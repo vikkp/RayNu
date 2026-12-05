@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 2e63ed1fa9bc7d955eeeb6f1d53c8ec4c8f83d2f
-last_commit_short: 2e63ed1f
+last_commit: 0fb56c862f762562959eb24f3dcec1522f5e98d2
+last_commit_short: 0fb56c86
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `2e63ed1f` (parent; this commit records A8 lived) |
-| Summary | **A8 lived.** Support matrix published. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `0fb56c86` (parent; this commit records E17 in flight) |
+| Summary | **E17 in flight.** Guest console and host serial are separate. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | A8 lived, S1, wave 7. B6, B7, B8, B9, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | E17 in flight, S1, wave 7. A8, B6, B7, B8, B9, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-e17-logs | 94 | 72 | **E17 in flight on `cursor/wave-7-a8-e17`.** Guest console and host serial are separate rings. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-a8-matrix | 94 | 72 | **A8 lived.** Support matrix names the lab R640 and keeps later chassis and NICs unbooted. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-lived | 94 | 72 | **B9 lived on `bd75a134e47e` / run `47567935913`.** NTP off. After reboot, −0.341 s over 63.5 min. RTC matched universal time. Console piece stays 82. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-pmtmr | 94 | 72 | **B9 host PM-timer TSC and stale D10.** Nominal 2.100 GHz is no longer the stored rate when the PCH timer or the Stall window is within 5%. A D10 reply older than 2 seconds does not replace the RTC anchor. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |

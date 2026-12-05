@@ -30,6 +30,7 @@ pub const API_V1_PATHS: &[&str] = &[
     "/host/panic",
     "/logs/serial",
     "/logs/guest",
+    "/logs/guest/{slot}",
     "/console/keys",
     "/vms",
     "/images",

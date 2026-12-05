@@ -61,6 +61,10 @@ fn spa_post_console_keys_reach_guest_com1() {
     assert!(spa.contains("g-keys"), "{spa}");
     assert!(spa.contains("not VNC"), "{spa}");
     assert!(spa.contains("Host serial log"), "{spa}");
+    assert!(spa.contains("id=\"guest-log\""), "{spa}");
+    assert!(spa.contains("id=\"serial-log\""), "{spa}");
+    assert!(!spa.contains("=== guest COM1 ==="), "{spa}");
+    assert!(!spa.contains("=== host UART ==="), "{spa}");
     assert!(CONSOLE_HOST_RESIDUAL_NOTE.contains("not iron"));
     assert!(firmware_console_serves_spa_keys());
 
@@ -109,7 +113,68 @@ fn spa_post_console_keys_reach_guest_com1() {
     let guest_log = core::str::from_utf8(&out[..n]).unwrap_or("");
     assert!(guest_log.contains("HTTP/1.1 200"), "{guest_log}");
     assert!(guest_log.contains("lo"), "{guest_log}");
+    crate::boot::serial::serial_log_clear();
+    crate::boot::serial::write_line_nowait("boot: host-ring");
+    crate::guest::slot::set_current(0);
     crate::boot::serial::spa_guest_log_clear();
+    crate::boot::serial::spa_guest_log_push_for_test(b'A');
+    crate::guest::slot::with_slot(1, || {
+        crate::boot::serial::spa_guest_log_clear();
+        crate::boot::serial::spa_guest_log_push_for_test(b'B');
+    });
+    let n = handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /logs/guest/0 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        &mut out,
+    )
+    .unwrap_or(0);
+    let slot0 = core::str::from_utf8(&out[..n]).unwrap_or("");
+    assert!(slot0.contains("HTTP/1.1 200"), "{slot0}");
+    assert!(slot0.contains("A"), "{slot0}");
+    assert!(!slot0.contains("boot: host-ring"), "{slot0}");
+    let n = handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /logs/guest/1 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        &mut out,
+    )
+    .unwrap_or(0);
+    let slot1 = core::str::from_utf8(&out[..n]).unwrap_or("");
+    assert!(slot1.contains("HTTP/1.1 200"), "{slot1}");
+    assert!(slot1.contains("B"), "{slot1}");
+    assert!(!slot1.contains("A\n") && !slot1.contains("boot:"), "{slot1}");
+    let n = handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /logs/serial HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        &mut out,
+    )
+    .unwrap_or(0);
+    let serial = core::str::from_utf8(&out[..n]).unwrap_or("");
+    assert!(serial.contains("HTTP/1.1 200"), "{serial}");
+    assert!(serial.contains("boot: host-ring"), "{serial}");
+    assert!(!serial.contains("\nA") && !serial.contains("\nB"), "{serial}");
+    let n = handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /logs/guest/9 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        &mut out,
+    )
+    .unwrap_or(0);
+    let bad = core::str::from_utf8(&out[..n]).unwrap_or("");
+    assert!(bad.contains("HTTP/1.1 400"), "{bad}");
+    crate::boot::serial::spa_guest_log_clear();
+    crate::guest::slot::with_slot(1, || crate::boot::serial::spa_guest_log_clear());
+    crate::boot::serial::serial_log_clear();
 
     uart_reset();
     crate::devices::guest_irq::reset();

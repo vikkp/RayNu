@@ -501,7 +501,28 @@ pub fn handle_http_request(
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut log = [0u8; crate::boot::serial::GUEST_TX_CAP];
-        let n = crate::boot::serial::spa_guest_log_snapshot(&mut log);
+        let n = crate::boot::serial::spa_guest_log_snapshot_of(
+            crate::guest::slot::console_owner(),
+            &mut log,
+        );
+        return format_http_response(200, "text/plain; charset=utf-8", &log[..n], out);
+    }
+    // GET /logs/guest/{slot} — one guest's console, not the host ring.
+    if let Some(rest) = parsed.path.strip_prefix("/logs/guest/") {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        let Ok(slot) = rest.parse::<usize>() else {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        };
+        if slot >= crate::guest::slot::MAX_GUESTS {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        let mut log = [0u8; crate::boot::serial::GUEST_TX_CAP];
+        let n = crate::boot::serial::spa_guest_log_snapshot_of(slot, &mut log);
         return format_http_response(200, "text/plain; charset=utf-8", &log[..n], out);
     }
     // Spare image is latched: Overview chooses boot-as-is or a clean

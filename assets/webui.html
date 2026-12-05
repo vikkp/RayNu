@@ -46,7 +46,7 @@ input.token{min-width:12rem}
 .acts{display:flex;gap:.35rem}
 .note,#status{font-size:.86rem;margin-top:1rem}
 .note{max-width:44rem;font-size:.8rem;color:rgba(12,26,34,.5)}
-#serial-log{max-height:16rem;overflow:auto;font:12px monospace;white-space:pre-wrap;padding:.4rem;border:1px solid var(--line);background:rgba(255,255,255,.7)}
+#serial-log,#guest-log{max-height:16rem;overflow:auto;font:12px monospace;white-space:pre-wrap;padding:.4rem;border:1px solid var(--line);background:rgba(255,255,255,.7)}
 #iso-bar{height:8px;background:#c5d5dc;margin:.4rem 0}#iso-fill{height:8px;width:0;background:var(--sea)}
 #vnic{margin:.8rem 0 1rem}#vnic[hidden]{display:none}#vnic-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem}#btn-vnic-x{padding:.1rem .45rem;line-height:1;min-width:0}
 #h-ip,#h-gw,#h-dns,#h-name{min-width:9rem}
@@ -170,9 +170,12 @@ input.token{min-width:12rem}
 </section>
 <section class="pg" data-pg="activity">
 <h2>Guest console</h2>
+<div class="toolbar"><select id="g-slot"><option value="">Console owner</option><option value="0">Guest 0</option><option value="1">Guest 1</option></select><input id="g-keys" autocomplete="off"/><button class="pri" id="btn-keys" data-action="keys">Send</button><button class="ghost" id="btn-guest-log" type="button">Refresh guest</button></div>
+<pre id="guest-log" class="empty">GET /logs/guest</pre>
+<h2>Host log</h2>
 <p class="empty">Host serial log</p>
-<div class="toolbar"><input id="g-keys" autocomplete="off"/><button class="pri" id="btn-keys" data-action="keys">Send</button><button class="ghost" id="btn-logs" data-action="logs">Refresh log</button></div>
-<pre id="serial-log" class="empty">GET /logs/guest</pre>
+<div class="toolbar"><button class="ghost" id="btn-logs" data-action="logs">Refresh host log</button></div>
+<pre id="serial-log" class="empty">GET /logs/serial</pre>
 <h2>Audit</h2>
 <div class="toolbar"><button class="ghost" id="btn-audit-json" type="button">Audit JSON</button><button class="ghost" id="btn-audit-csv" type="button">Audit CSV</button></div>
 </section>
@@ -182,7 +185,7 @@ input.token{min-width:12rem}
 </main>
 <script>
 (function(){
-const L=document.getElementById("vm-list"),I=document.getElementById("img-list"),G=document.getElementById("serial-log"),S=document.getElementById("status"),T=document.getElementById("f-token"),A="/vms",TK="raynu-v-token",KK="raynu-v-known";
+const L=document.getElementById("vm-list"),I=document.getElementById("img-list"),G=document.getElementById("serial-log"),GL=document.getElementById("guest-log"),S=document.getElementById("status"),T=document.getElementById("f-token"),A="/vms",TK="raynu-v-token",KK="raynu-v-known";
 let known=[],hostOk=0,items=[],isoP="idle",isoN="No ISO yet",listBusy=0,up=0,hold=0,spareBody=null,vnicVm=null;
 function def(){return"raynu-v-bringup"}
 function loadT(){try{const t=sessionStorage.getItem(TK);return t&&t.length?t:def()}catch(e){return def()}}
@@ -240,7 +243,10 @@ async function deployIso(){const iso=num("f-iso",1)||1;await isoCall("/iso/"+iso
 async function installIso(){const iso=num("f-iso",1)||1;await isoCall("/iso/"+iso+"/install","ISO "+iso+" installer armed","ISO install failed")}
 async function attachCdrom(){const iso=num("f-iso",1)||1;const typ=(document.getElementById("f-image")||{}).value||"linux_iso";let path="/iso/"+iso+"/attach";if(typ&&typ!=="none")path+="/"+typ;await isoCall(path,"ISO "+iso+" host CD attached (not guest UEFI)","CD attach failed")}
 async function armFirmwareCd(){const iso=num("f-iso",1)||1;await isoCall("/iso/"+iso+"/firmware","ISO "+iso+" firmware CD armed (not guest UEFI)","Firmware arm failed")}
-async function refreshLogs(){if(up)return;setS("Fetching console…");let g="",h="",ok=0;try{const r=await api("GET","/logs/guest");if(r.ok){ok=1;g=await r.text()}}catch(e){}try{const r=await api("GET","/logs/serial");hostOk=r.ok||hostOk;if(r.ok){ok=1;h=await r.text()}}catch(e){}if(!ok){setS("Log failed");paint();return}G.className="";G.textContent=(g?"=== guest COM1 ===\n"+g+"\n":"")+(h?"=== host UART ===\n"+h:"")||"(empty)";setS("Console refreshed");paint()}
+function guestLogPath(){const s=document.getElementById("g-slot");const v=s&&s.value;return (v==="0"||v==="1")?"/logs/guest/"+v:"/logs/guest"}
+async function refreshGuest(){if(up||!GL)return;let g="";try{const r=await api("GET",guestLogPath());if(r.ok)g=await r.text()}catch(e){}GL.className="";GL.textContent=g||"(empty)"}
+async function refreshHostLog(){if(up||!G)return;let h="",ok=0;try{const r=await api("GET","/logs/serial");hostOk=r.ok||hostOk;if(r.ok){ok=1;h=await r.text()}}catch(e){}if(!ok){setS("Log failed");paint();return}G.className="";G.textContent=h||"(empty)";setS("Host log refreshed");paint()}
+async function refreshLogs(){if(up)return;setS("Fetching console…");await refreshGuest();await refreshHostLog()}
 async function sendKeys(){const el=document.getElementById("g-keys");let k=el.value;if(!k)return;if(k.charCodeAt(k.length-1)!==13)k+="\r";const res=await fetch("/console/keys",{method:"POST",headers:{"Authorization":auth(),"Content-Type":"text/plain"},body:k});hostOk=res.ok||hostOk;setS(res.ok?"Sent keys":"Keys failed ("+res.status+")");if(res.ok)el.value=""}
 async function powerOff(){if(!confirm("Power off RayNu-V on this chassis?"))return;setS("Powering off…");const res=await fetch("/host/poweroff",{method:"POST",headers:{"Authorization":auth()}});hostOk=res.ok||hostOk;setS(res.ok?"Host powering off":"Power off failed ("+res.status+")")}
 async function panicDump(){if(!confirm("Dump to COM2 and reboot RayNu-V? Saved guests start on the next RayNu boot."))return;setS("Panic dump…");const res=await fetch("/host/panic",{method:"POST",headers:{"Authorization":auth()}});hostOk=res.ok||hostOk;setS(res.ok?"Dumping and rebooting":"Panic refused ("+res.status+")")}
@@ -398,7 +404,8 @@ document.getElementById("btn-iso-deploy").onclick=deployIso;
 document.getElementById("btn-iso-install").onclick=installIso;
 document.getElementById("btn-iso-attach").onclick=attachCdrom;
 document.getElementById("btn-iso-firmware").onclick=armFirmwareCd;
-document.getElementById("btn-logs").onclick=refreshLogs;
+document.getElementById("btn-logs").onclick=refreshHostLog;
+document.getElementById("btn-guest-log").onclick=refreshGuest;
 document.getElementById("btn-audit-json").onclick=function(){saveAudit("/audit/export.json","raynu-audit.json")};
 document.getElementById("btn-audit-csv").onclick=function(){saveAudit("/audit/export.csv","raynu-audit.csv")};
 document.getElementById("btn-keys").onclick=sendKeys;

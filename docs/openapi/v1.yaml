@@ -59,7 +59,10 @@ paths:
       summary: Host serial log
   /logs/guest:
     get:
-      summary: Guest console log
+      summary: Guest console log of the console owner
+  /logs/guest/{slot}:
+    get:
+      summary: Guest console log of one slot
   /console/keys:
     post:
       summary: Send keys to the guest console

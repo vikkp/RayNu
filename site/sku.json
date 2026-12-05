@@ -20,14 +20,14 @@
   "counts": {
     "S1": {
       "lived": 60,
-      "in flight": 1,
-      "planned": 7,
+      "in flight": 2,
+      "planned": 6,
       "total": 68
     },
     "Final": {
       "lived": 60,
-      "in flight": 1,
-      "planned": 70,
+      "in flight": 2,
+      "planned": 69,
       "total": 131
     }
   },
@@ -919,24 +919,24 @@
         {
           "id": "E17",
           "capability": "Guest log separated from host log on the page",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "\"The guest log still mixes host lines\"",
+          "note": "Branch `cursor/wave-7-a8-e17`. `GET /logs/serial` is the host ring. `GET /logs/guest` and `GET /logs/guest/{slot}` are the guest console. Not lived",
           "wave": "7"
         }
       ],
       "counts": {
         "S1": {
           "lived": 7,
-          "in flight": 1,
-          "planned": 1,
+          "in flight": 2,
+          "planned": 0,
           "total": 9
         },
         "Final": {
           "lived": 7,
-          "in flight": 1,
-          "planned": 9,
+          "in flight": 2,
+          "planned": 8,
           "total": 17
         }
       }
@@ -1631,8 +1631,8 @@
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
         "lived": 6,
-        "in flight": 1,
-        "planned": 3,
+        "in flight": 2,
+        "planned": 2,
         "total": 10
       },
       "closed": false
@@ -1893,7 +1893,7 @@
     {
       "id": "E17",
       "capability": "Guest log separated from host log on the page",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     }
   ],

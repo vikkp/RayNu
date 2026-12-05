@@ -14052,7 +14052,7 @@ unsafe fn handle_raynu_f_service() -> bool {
     struct Sink;
     impl crate::raynu_f::ConsoleSink for Sink {
         fn write_byte(&mut self, b: u8) {
-            serial::write_byte(b);
+            serial::write_guest_byte_nowait(b);
         }
         fn has_input(&self) -> bool {
             if RAYNU_F_PENDING_RX.load(Ordering::Acquire) != 0x100 {
@@ -17296,7 +17296,8 @@ unsafe fn emit_guest_uart_byte(b: u8) {
     // Guest UART nowait (do not clear COM2_LIVE): iron 115e5ee froze SOL
     // at PAT after blocking THR wait on this tee. Iron f423d03 dropped
     // Linux printk (guest UART TX ring drain retries when THRE returns).
-    serial::write_byte_nowait(b);
+    // Guest bytes stay in the SPA guest log. Host `boot:` lines do not.
+    serial::write_guest_byte_nowait(b);
     COM_BYTES.fetch_add(1, Ordering::AcqRel);
     let m = eltorito_com_match_step(ELTORITO_COM_MATCH.load(Ordering::Acquire), b);
     ELTORITO_COM_MATCH.store(m, Ordering::Release);
