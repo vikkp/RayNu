@@ -1,8 +1,8 @@
 ---
 hda_version: 1
-last_updated: 2026-11-23
-last_commit: 49354f43006963ed712715b5ff0c1767887d0400
-last_commit_short: 49354f43
+last_updated: 2026-12-05
+last_commit: ba4014eeee537fbf41b23cf286f2d341b397a8c4
+last_commit_short: ba4014ee
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b21-gate2 | 0.0 | 99 | **Iron `ba4014eeee53` / run `45251376083`: gate 2.** 16/16 cores online. Ubuntu 2 vCPUs on cores 0 and 1, parallel checksum 27.6 s vs 26.2 s. Alpine on core 2 beside it. Stop of Alpine left `1 guest(s) still on` and the existing Ubuntu SSH printed `nproc` 2. Four vCPUs sat on cores 0–3 and `nproc` printed 4. `boot: H2 panic spa` reset the host; the same EFI came back and autostarted guest 3. In-guest `sudo poweroff` did not clear the slot. `hold_max_us` about 21 s and about 140 s is the B22 limit. Gate 3 is not run. Not lived. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-11-23 | wave-7-b21-rax | 0.0 | 99 | **`49354f43` on iron reached GRUB and stopped at `PIT2 55ms`.** The VM-entry stubs copied the monitor holder with `mov al` after guest `RAX` was loaded, so GRUB's port return lost its low byte and the 600 s wall cap restarted the slot (`VmStopped guest_id=0`, `GuestRestarted reason=1`). The holder byte is saved before `RAX` is loaded. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-11-19 | wave-7-b21-uefi-compile | 0.0 | 99 | **`4220af8b` did not compile the EFI.** `RESTART_REASON` used `AtomicU8` without the import, and the recall wait called `yield_monitor_until` from outside its module. `GuestRestarted` now uses the no-wait COM2 writer, the same path as the other mirrors that fire while a guest holds the console. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-11-19 | wave-7-b21-step5 | 0.0 | 99 | **Gate 2 step 5 on `772a9fc3`.** Stop of slot 1 returned from `on_guest_left` after `switch_in` of `CUR_VCPU` (vCPU 1, homed on another core) and `set_on` cleared the guest that was still running. The idle loop then booted slot 0 (`guest slot 0 boots again guests_on=0`). The switch now names a core-0 vCPU, a failed switch leaves the other guest on, a launch is refused while a unit is up or homed, and a slot is recalled before it is turned off. `GuestRestarted` is the hypervisor's own restart. `wait_core` is the waiter; `prev_h` is who released the monitor. IOAPIC and wake kicks are edge-triggered. The stall pulse is suppressed for any slot in firmware. The 10–20 s freeze is core 0 holding the monitor across the initrd `LoadFile` (`try_copy_ext4_initrd`); yielding there is the B22 question, not done. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
