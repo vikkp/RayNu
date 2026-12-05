@@ -354,10 +354,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `caf9ad37` |
-| Summary | **B21 lived on iron `caf9ad37a9c4` / run `47529115220`.** Sixteen host cores. A vCPU 0 on a non-zero core. Ubuntu `nproc` 2 with the second vCPU on its own host core. Power-cycle autostart brought it back. Alpine beside it left SSH at `nproc` 2. Wave 7 stays open. Months **0.0 held**. Overall **99 held**. |
+| Commit | `e48e2d7c` (parent; B9 in flight on `cursor/wave-7-b9-guest-clock`) |
+| Summary | **B9 guest clock is in flight ([ADR-025](adr/ADR-025.md)).** One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. kvmclock stays Wave 17 K3. Not lived. Wave 7 stays open. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | B21 lived, S1, wave 7. B6, B7, and B8 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-clock | 0.0 | 99 | **B9 guest clock is in flight on `cursor/wave-7-b9-guest-clock` ([ADR-025](adr/ADR-025.md)).** One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. CPUID `0x15` (Skylake-SP 25 MHz crystal), else `0x16`, else the pre-EBS Stall. kvmclock and leaf `0x4000_0000` stay Wave 17 K3. Not lived. Not an F11. Wave 7 stays open. Rollback stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b21-lived | 0.0 | 99 | **Iron `caf9ad37a9c4` / run `47529115220`: B21 lived.** `online=16 of 16`. A guest vCPU 0 ran on a non-zero host core. Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×). Power-cycle printed `boot: B5 autostart start off=19327352832` and `boot: B21 vcpu 1 on host core 1`. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2. `lock_wait_max_us=10817252`, `hold_max_us=19113626`. Evidence [`2026-12-05-caf9ad37`](evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md). Wave 7 stays open. Rollback stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b21-gate3-review | 0.0 | 99 | **`671e9221` fixes four Gate 3 bugs in `493c3803`.** A moved VMCS is `VMLAUNCH`ed, core 0 rewrites `HOST_RSP`, recall copies the guest before VMCLEAR, and SPA Stop of a remote vCPU 0 is handed to core 0 once. Do not flash `eca7e3b1`. Not on iron. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b21-gate3-tree | 0.0 | 99 | **Gate 3 is in the tree at `8e743443` and is not flashed.** An in-guest S5 with no page ask is a shutdown, so `sudo poweroff` reaches the same stop as the page. The vCPU menu is left alone while it has focus. After Linux is up, a core-0 switch may move vCPU 0 onto another core while core 0 keeps a unit; an INIT or SIPI brings it back. Nested QEMU did not start: `kvm_intel` is built in and `enable_shadow_vmcs` stays `Y`. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |

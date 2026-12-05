@@ -20,14 +20,14 @@
   "counts": {
     "S1": {
       "lived": 58,
-      "in flight": 1,
-      "planned": 9,
+      "in flight": 2,
+      "planned": 8,
       "total": 68
     },
     "Final": {
       "lived": 58,
-      "in flight": 1,
-      "planned": 72,
+      "in flight": 2,
+      "planned": 71,
       "total": 131
     }
   },
@@ -226,10 +226,10 @@
         {
           "id": "B9",
           "capability": "Guest clock: TSC/kvmclock-style stable time source, no drift at idle",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
-          "ref": "ADR-021",
-          "note": "PIT 100 Hz lived on `c9f4451a`; drift under load untested",
+          "ref": "ADR-025",
+          "note": "In flight on `cursor/wave-7-b9-guest-clock` (ADR-025). One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not lived",
           "wave": "7"
         },
         {
@@ -353,14 +353,14 @@
       "counts": {
         "S1": {
           "lived": 10,
-          "in flight": 0,
-          "planned": 1,
+          "in flight": 1,
+          "planned": 0,
           "total": 11
         },
         "Final": {
           "lived": 10,
-          "in flight": 0,
-          "planned": 12,
+          "in flight": 1,
+          "planned": 11,
           "total": 22
         }
       }
@@ -1631,8 +1631,8 @@
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
         "lived": 4,
-        "in flight": 1,
-        "planned": 5,
+        "in flight": 2,
+        "planned": 4,
         "total": 10
       },
       "closed": false
@@ -1875,7 +1875,7 @@
     {
       "id": "B9",
       "capability": "Guest clock: TSC/kvmclock-style stable time source, no drift at idle",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {

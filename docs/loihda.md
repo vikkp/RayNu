@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `caf9ad37` |
-| Summary | **B21 lived on iron `caf9ad37a9c4`.** vCPUs on host cores. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `e48e2d7c` (parent; B9 in flight on `cursor/wave-7-b9-guest-clock`) |
+| Summary | **B9 guest clock is in flight (ADR-025).** One TSC base after Linux handoff. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | B21 lived, S1, wave 7. B6, B7, and B8 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-b9-clock | 94 | 72 | **B9 guest clock is in flight on `cursor/wave-7-b9-guest-clock` (ADR-025).** One TSC base for the guest timers after Linux handoff. kvmclock stays Wave 17 K3. Not lived. Console piece stays 82. No piece score moves. Wave 7 stays open. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b21-lived | 94 | 72 | **Iron `caf9ad37a9c4` / run `47529115220`: B21 lived.** Ubuntu `nproc` 2 on a real second host core. Power-cycle autostart and Alpine beside it. Console piece stays 82. No piece score moves. Wave 7 stays open. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b21-gate3-review | 94 | 72 | **`671e9221` fixes the Gate 3 review of `493c3803`.** Not flashed. `eca7e3b1` is not the stick. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b21-gate3-tree | 94 | 72 | **Gate 3 code is in the tree, not on iron.** In-guest S5 stops the slot. vCPU 0 may leave core 0 after Linux handoff. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
