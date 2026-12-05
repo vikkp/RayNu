@@ -7380,6 +7380,23 @@ fn tick_hpet_on_exit(basic: u32, gpa: u64, qual: u64) {
                 HPET_TICKS.fetch_add(1, Ordering::AcqRel);
             }
         }
+        let preempt_or_hlt =
+            basic == EXIT_REASON_PREEMPTION_TIMER || basic == EXIT_REASON_HLT;
+        if crate::devices::guest_platform::linux_pit_edge(now) == Some(true)
+            && crate::devices::ide_cdrom::product_iso_window_armed()
+            && preempt_or_hlt
+            && serial::linux_earlycon_share()
+        {
+            linux_prefer_pit_until_driver_ok();
+            let overlay = crate::devices::guest_serial_answer::apk_overlay_needs_pit();
+            let need = crate::devices::guest_virtio_blk::virtio_needs_pit_over_uart();
+            if basic == EXIT_REASON_PREEMPTION_TIMER
+                || (basic == EXIT_REASON_HLT
+                    && guest_uefi_linux_hlt_prefer_pit_during_apk(true, true, need, overlay))
+            {
+                linux_prefer_pit_during_apk();
+            }
+        }
         return;
     }
     if slot::current_vcpu() != 0 {
@@ -14559,8 +14576,7 @@ unsafe fn maybe_virtio_stall_dump() {
     VIRTIO_STALL_PROBE_STEP.store(0, Ordering::Release);
     virtio_stall_dump_ring(false);
     virtio_stall_dump_ring(true);
-    if guest_uefi_virtio_stall_dump_pit(true) {
-        crate::devices::guest_irq::raise_pit();
+    if guest_uefi_virtio_stall_dump_pit(true) && raise_pit_for_jiffies() {
         linux_prefer_pit_during_apk();
         serial::write_line_nowait(
             "boot: guest-UEFI virtio stall dump PIT (apk jiffies; not ISO-INSTALL-OK)",
@@ -14847,6 +14863,20 @@ fn linux_prefer_pit_until_driver_ok() {
     }
 }
 
+/// Channel 0 for a jiffy. While the Linux clock is live this is the TSC
+/// edge, and only if PIC IRQ 0 or IOAPIC GSI 2 is unmasked (ADR-025).
+/// The stepped raise stays in place until that handoff.
+#[cfg(target_os = "uefi")]
+fn raise_pit_for_jiffies() -> bool {
+    match crate::devices::guest_platform::linux_pit_edge(cpu::rdtsc()) {
+        None => {
+            crate::devices::guest_irq::raise_pit();
+            true
+        }
+        Some(raised) => raised,
+    }
+}
+
 /// Raise overlay PIT at most once per [`LINUX_PIT_RESUME_MIN_TSC`].
 /// linux PIT resume paced. Not `ISO-INSTALL-OK`.
 #[cfg(target_os = "uefi")]
@@ -14856,6 +14886,18 @@ fn linux_raise_overlay_pit_paced() {
         return;
     }
     let now = cpu::rdtsc();
+    if let Some(raised) = crate::devices::guest_platform::linux_pit_edge(now) {
+        if raised
+            && LINUX_PIT_PACED_LOG
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            serial::write_line_nowait(
+                "boot: guest-UEFI linux PIT resume paced (apk jiffies; not ISO-INSTALL-OK)",
+            );
+        }
+        return;
+    }
     let last = LINUX_PIT_RESUME_TSC.load(Ordering::Acquire);
     if !guest_uefi_linux_pit_resume_elapsed(now, last, LINUX_PIT_RESUME_MIN_TSC) {
         return;
@@ -14916,8 +14958,9 @@ unsafe fn linux_product_iso_raise_pit(uart: bool) {
     ) {
         return;
     }
-    crate::devices::guest_irq::raise_pit();
-    linux_prefer_pit_until_driver_ok();
+    if raise_pit_for_jiffies() {
+        linux_prefer_pit_until_driver_ok();
+    }
     let _ = crate::devices::lapic_virt::poll_timer_expiry();
 }
 
@@ -15144,8 +15187,9 @@ unsafe fn handle_virtio_bar_ept(gpa: u64, qual: u64) -> bool {
         crate::devices::ide_cdrom::product_iso_window_armed(),
         crate::devices::guest_virtio_blk::virtio_needs_pit_over_uart(),
     ) {
-        crate::devices::guest_irq::raise_pit();
-        linux_prefer_pit_during_apk();
+        if raise_pit_for_jiffies() {
+            linux_prefer_pit_during_apk();
+        }
     }
     if guest_uefi_virtio_mmio_polls_lapic(
         linux,

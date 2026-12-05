@@ -835,3 +835,51 @@ fn cmos_bcd_encodes_utc_and_clears_uip() {
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
     reset();
 }
+
+#[test]
+fn pit_channel0_periods_stay_on_the_tsc_grid() {
+    let tsc = 2_100_000_000u64;
+    for hz in [100u64, 250, 1000] {
+        let reload = (super::PIT_HZ / hz) as u16;
+        let period = super::pit_period_tsc(reload, tsc);
+        let ideal = tsc / hz;
+        let err = period.abs_diff(ideal);
+        assert!(
+            err * hz < tsc / 20,
+            "hz={hz} period={period} ideal={ideal}"
+        );
+        assert_eq!(super::pit_counter_from_tsc(0, reload, tsc), reload);
+        let mid = super::pit_counter_from_tsc(period / 2, reload, tsc);
+        assert!(mid < reload && mid > 0, "mid={mid} reload={reload}");
+    }
+    let reload = (super::PIT_HZ / 1000) as u16;
+    let period = super::pit_period_tsc(reload, tsc);
+    let mut next = period;
+    for i in 0..1000u64 {
+        let jitter = (i * 13) % (period / 2).max(1);
+        let advanced = super::advance_deadline(next, next + jitter, period);
+        assert_eq!(advanced, next + period, "edge {i}");
+        next = advanced;
+    }
+    assert_eq!(next, period + 1000 * period);
+    assert_eq!(super::advance_deadline(5_000, 7_500, 1_000), 8_000);
+    assert!(!super::pit_irq_due_raises(true, false, false));
+    assert!(super::pit_irq_due_raises(true, true, false));
+    assert!(super::pit_irq_due_raises(true, false, true));
+    assert!(!super::pit_irq_due_raises(false, true, true));
+
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(tsc);
+    let start = 1_000_000u64;
+    super::arm_linux_clock(start);
+    let period = super::pit_period_tsc(0xFFFF, tsc);
+    assert_eq!(super::linux_pit_edge(start + period), Some(false));
+    assert_eq!(crate::devices::guest_irq::pic_snap().pit_raises, 0);
+    crate::devices::guest_irq::note_linux_dev_irq();
+    crate::devices::guest_irq::arm_firmware_virtual_wire();
+    assert!(crate::devices::guest_irq::pit_line_unmasked());
+    assert_eq!(super::linux_pit_edge(start + period * 2), Some(true));
+    assert!(crate::devices::guest_irq::pic_snap().pit_raises >= 1);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}

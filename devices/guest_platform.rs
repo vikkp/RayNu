@@ -1043,6 +1043,10 @@ static PM_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static HPET_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 /// Set once at Linux handoff, cleared on slot reset (ADR-025).
 static LINUX_CLOCK_LIVE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// TSC when channel 0 was loaded (or at handoff, until Linux programs it).
+static PIT_START_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Next channel-0 IRQ, as a host TSC. 0 means "not scheduled yet".
+static PIT_NEXT_IRQ_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
 fn with_plat<R>(f: impl FnOnce(&mut Platform) -> R) -> R {
     while PLAT_LOCK.swap(true, Ordering::Acquire) {
@@ -1239,6 +1243,8 @@ pub fn reset() {
     PM_BASE_TSC.store(0, Ordering::Release);
     HPET_BASE_TSC.store(0, Ordering::Release);
     LINUX_CLOCK_LIVE.store(false, Ordering::Release);
+    PIT_START_TSC.store(0, Ordering::Release);
+    PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
     crate::mgmt::guest_power::clear();
     crate::devices::guest_irq::reset();
     crate::devices::guest_uart::reset();
@@ -1270,7 +1276,7 @@ fn pit_write_cmd(p: &mut Platform, val: u8) {
     }
     let access = (val >> 4) & 3;
     if access == 0 {
-        p.pit_latch = p.pit;
+        p.pit_latch = pit_count_now(p);
         p.pit_latch_n = 2;
         return;
     }
@@ -1284,20 +1290,12 @@ fn pit_write_cmd(p: &mut Platform, val: u8) {
 fn pit_write_data(p: &mut Platform, val: u8) {
     if p.pit_access == 1 {
         p.pit_reload = (p.pit_reload & 0xFF00) | u16::from(val);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         return;
     }
     if p.pit_access == 2 {
         p.pit_reload = (p.pit_reload & 0x00FF) | (u16::from(val) << 8);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         return;
     }
     if !p.pit_hi {
@@ -1305,13 +1303,31 @@ fn pit_write_data(p: &mut Platform, val: u8) {
         p.pit_hi = true;
     } else {
         p.pit_reload = (p.pit_reload & 0x00FF) | (u16::from(val) << 8);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         p.pit_hi = false;
     }
+}
+
+fn pit_commit_count(p: &mut Platform) {
+    p.pit = if p.pit_reload == 0 {
+        0xFFFF
+    } else {
+        p.pit_reload
+    };
+    if linux_clock_live() {
+        PIT_START_TSC.store(crate::arch::cpu::rdtsc(), Ordering::Release);
+        PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
+    }
+}
+
+fn pit_count_now(p: &Platform) -> u16 {
+    if linux_clock_live() {
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        let start = PIT_START_TSC.load(Ordering::Acquire);
+        let now = crate::arch::cpu::rdtsc();
+        return pit_counter_from_tsc(now.wrapping_sub(start), p.pit_reload, hz);
+    }
+    p.pit
 }
 
 fn pit_read_data(p: &mut Platform) -> u8 {
@@ -1323,18 +1339,23 @@ fn pit_read_data(p: &mut Platform) -> u8 {
         p.pit_latch_n = 0;
         return (p.pit_latch >> 8) as u8;
     }
+    let count = pit_count_now(p);
     if p.pit_access == 3 {
         if !p.pit_rd_hi {
             p.pit_rd_hi = true;
-            return p.pit as u8;
+            return count as u8;
         }
         p.pit_rd_hi = false;
-        let v = (p.pit >> 8) as u8;
-        pit_tick_locked(p);
+        let v = (count >> 8) as u8;
+        if !linux_clock_live() {
+            pit_tick_locked(p);
+        }
         return v;
     }
-    let v = p.pit as u8;
-    pit_tick_locked(p);
+    let v = count as u8;
+    if !linux_clock_live() {
+        pit_tick_locked(p);
+    }
     v
 }
 
@@ -1456,6 +1477,94 @@ pub fn arm_linux_clock(now: u64) {
     }
     PM_BASE_TSC.store(now, Ordering::Release);
     HPET_BASE_TSC.store(now, Ordering::Release);
+    PIT_START_TSC.store(now, Ordering::Release);
+    PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
+}
+
+/// Counts in one channel-0 period. A reload of 0 is 65536 counts.
+pub fn pit_counts(reload: u16) -> u64 {
+    if reload == 0 {
+        65536
+    } else {
+        u64::from(reload)
+    }
+}
+
+/// Host TSC ticks for one channel-0 period at `tsc_hz` (0 → 2.1 GHz).
+pub fn pit_period_tsc(reload: u16, tsc_hz: u64) -> u64 {
+    let hz = if tsc_hz == 0 { 2_100_000_000 } else { tsc_hz };
+    let p = u128::from(pit_counts(reload)) * u128::from(hz) / u128::from(PIT_HZ);
+    p.max(1) as u64
+}
+
+/// Channel-0 count after `elapsed_tsc`, counting down from `reload`.
+pub fn pit_counter_from_tsc(elapsed_tsc: u64, reload: u16, tsc_hz: u64) -> u16 {
+    if tsc_hz == 0 {
+        return reload;
+    }
+    let counts = u128::from(pit_counts(reload));
+    let ticks = (elapsed_tsc as u128) * u128::from(PIT_HZ) / u128::from(tsc_hz);
+    let phase = ticks % counts;
+    let left = counts - phase;
+    if left == 65536 {
+        0
+    } else {
+        left as u16
+    }
+}
+
+/// Next deadline strictly after `now`, on the grid `deadline + k * period`.
+pub fn advance_deadline(deadline: u64, now: u64, period: u64) -> u64 {
+    let period = period.max(1);
+    if now < deadline {
+        return deadline;
+    }
+    let late = now.wrapping_sub(deadline) as u128;
+    let k = late / u128::from(period) + 1;
+    deadline.wrapping_add((k * u128::from(period)) as u64)
+}
+
+/// One channel-0 edge is due. The next deadline moves by exact multiples
+/// of `period_tsc`, so a late exit does not accumulate phase error.
+/// False when the Linux clock is not live.
+pub fn pit_poll_irq_due(now: u64, tsc_hz: u64) -> bool {
+    if !linux_clock_live() || tsc_hz == 0 {
+        return false;
+    }
+    let reload = with_plat(|p| p.pit_reload);
+    let period = pit_period_tsc(reload, tsc_hz);
+    let mut next = PIT_NEXT_IRQ_TSC.load(Ordering::Acquire);
+    if next == 0 {
+        let start = PIT_START_TSC.load(Ordering::Acquire);
+        next = start.wrapping_add(period);
+    }
+    if now < next {
+        PIT_NEXT_IRQ_TSC.store(next, Ordering::Release);
+        return false;
+    }
+    PIT_NEXT_IRQ_TSC.store(advance_deadline(next, now, period), Ordering::Release);
+    true
+}
+
+/// Live clock owns the raise decision. `None` means the caller uses the
+/// stepped `raise_pit`. `Some` is whether an unmasked edge was raised.
+pub fn linux_pit_edge(now: u64) -> Option<bool> {
+    if !linux_clock_live() {
+        return None;
+    }
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
+    let due = pit_poll_irq_due(now, hz);
+    let raised = due && crate::devices::guest_irq::pit_line_unmasked();
+    if raised {
+        crate::devices::guest_irq::raise_pit_line();
+    }
+    Some(raised)
+}
+
+/// IRQ 0 is delivered only when the edge is due and the PIC or the
+/// IOAPIC pin is unmasked (ADR-025).
+pub fn pit_irq_due_raises(due: bool, pic_unmasked: bool, gsi2_unmasked: bool) -> bool {
+    due && (pic_unmasked || gsi2_unmasked)
 }
 
 /// True after [`arm_linux_clock`] when the TSC rate is known.

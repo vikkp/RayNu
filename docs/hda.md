@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: b465da712497786879cf09a3219401903aa60ac7
-last_commit_short: b465da71
+last_commit: cb30ab0e930a3a06c5f4f179a889ce5997e45f00
+last_commit_short: cb30ab0e
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `b465da71` (TSC parent; PM/HPET/CMOS is this commit) |
-| Summary | **B9 ACPI PM timer, HPET, and CMOS follow the TSC after Linux handoff.** The 24-bit PM counter wraps from `u128` ticks. HPET is monotonic on every vCPU exit. Not lived. Months **0.0 held**. Overall **99 held**. |
+| Commit | `cb30ab0e` (PM parent; PIT channel 0 is this commit) |
+| Summary | **B9 PIT channel 0 counts from the TSC at 1,193,182 Hz.** IRQ 0 is raised on that grid only while PIC IRQ 0 or IOAPIC GSI 2 is unmasked. Not lived. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-pit | 0.0 | 99 | **B9 PIT channel 0 is the TSC at 1,193,182 Hz.** The next IRQ advances by exact multiples of the period. A masked PIC IRQ 0 and a masked IOAPIC GSI 2 raise nothing, so idle exits stay quiet after Linux moves to the local-APIC timer. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-pm-hpet | 0.0 | 99 | **B9 ACPI PM timer, HPET, and CMOS RTC follow the TSC after Linux handoff.** PM ticks are `((now - base) * 3_579_545 / tsc_hz)` in `u128`, masked to 24 bits. HPET main is 100 MHz and does not step backward. CMOS `0x00`–`0x09` / `0x32` is BCD UTC when a wall time exists, and `0x0A` UIP stays clear. Pre-Linux still steps `ACPI_PM_STEP`. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-tsc | 0.0 | 99 | **B9 TSC rate and the pre-EBS RTC anchor.** `tsc_hz` is CPUID `0x15` (Skylake-SP 25 MHz crystal → 2.1 GHz), else `0x16`, else the Stall window. COM2 prints `boot: B9 tsc_hz=` and `boot: B9 host rtc unix=`. `wall_unix_now` prefers D10 SNTP. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-clock | 0.0 | 99 | **B9 guest clock is in flight on `cursor/wave-7-b9-guest-clock` ([ADR-025](adr/ADR-025.md)).** One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. CPUID `0x15` (Skylake-SP 25 MHz crystal), else `0x16`, else the pre-EBS Stall. kvmclock and leaf `0x4000_0000` stay Wave 17 K3. Not lived. Not an F11. Wave 7 stays open. Rollback stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |

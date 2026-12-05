@@ -357,10 +357,25 @@ pub fn lower_virtio_iso() {
 /// after Linux masked the PIC (ACPI `rest_init`). PIT skips IOAPIC pin 0.
 /// MADT IRQ0 ISO GSI 2. Not `ISO-INSTALL-OK`.
 pub fn raise_pit() {
-    PIT_RAISES.fetch_add(1, Ordering::AcqRel);
     crate::devices::guest_platform::pit_tick();
+    raise_pit_line();
+}
+
+/// PIT IRQ 0 without stepping the counter. The live clock computes the
+/// count from the TSC, so a raise must not also subtract `0x40`.
+pub fn raise_pit_line() {
+    PIT_RAISES.fetch_add(1, Ordering::AcqRel);
     raise_pic_irq(PIT_IRQ);
     raise_ioapic_gsi(PIT_IOAPIC_GSI);
+}
+
+/// PIC IRQ 0 or IOAPIC GSI 2 can deliver. A masked line stays quiet.
+pub fn pit_line_unmasked() -> bool {
+    if !product_live() {
+        return false;
+    }
+    let pic = with_irq(|c| c.master.imr & 1 == 0);
+    pic || ioapic_pin_unmasked(PIT_IOAPIC_GSI)
 }
 
 /// Latch 8259 IRR only. PIT uses this so IOAPIC pin 0 stays clear.
