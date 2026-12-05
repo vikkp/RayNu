@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 0fb56c862f762562959eb24f3dcec1522f5e98d2
-last_commit_short: 0fb56c86
+last_commit: 9245fb18f75ee0b44651cdd4e22dcf2e445ef44d
+last_commit_short: 9245fb18
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `0fb56c86` (parent; this commit records E17 in flight) |
-| Summary | **E17 in flight.** Guest console and host serial are separate. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `9245fb18` (parent; this commit records E17 lived) |
+| Summary | **E17 lived.** Guest console and host log are separate on the page. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | E17 in flight, S1, wave 7. A8, B6, B7, B8, B9, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | E17 lived, S1, wave 7. A8, B6, B7, B8, B9, and B21 stay lived. E11 stays in flight. Wave 7 open. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-e17-lived | 94 | 72 | **E17 lived on `9245fb18f75e` / run `47580127064`.** Guest console was Ubuntu only. Host log was hypervisor lines only. E11 stays in flight. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e17-logs | 94 | 72 | **E17 in flight on `cursor/wave-7-a8-e17`.** Guest console and host serial are separate rings. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-a8-matrix | 94 | 72 | **A8 lived.** Support matrix names the lab R640 and keeps later chassis and NICs unbooted. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-lived | 94 | 72 | **B9 lived on `bd75a134e47e` / run `47567935913`.** NTP off. After reboot, −0.341 s over 63.5 min. RTC matched universal time. Console piece stays 82. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |

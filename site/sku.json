@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 60,
-      "in flight": 2,
+      "lived": 61,
+      "in flight": 1,
       "planned": 6,
       "total": 68
     },
     "Final": {
-      "lived": 60,
-      "in flight": 2,
+      "lived": 61,
+      "in flight": 1,
       "planned": 69,
       "total": 131
     }
@@ -919,23 +919,23 @@
         {
           "id": "E17",
           "capability": "Guest log separated from host log on the page",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Branch `cursor/wave-7-a8-e17`. `GET /logs/serial` is the host ring. `GET /logs/guest` and `GET /logs/guest/{slot}` are the guest console. Not lived",
+          "note": "Iron `9245fb18f75e` / push run `47580127064` on `cursor/wave-7-a8-e17`. Activity guest console was Ubuntu `ttyS0` only. Host log was `boot:` lines only, including `RAYNU-V-M8-CONSOLE-OK`. Evidence `docs/evidence/r640/2026-12-05-9245fb18-wave-7-e17-ok.md`. E11 stays in flight",
           "wave": "7"
         }
       ],
       "counts": {
         "S1": {
-          "lived": 7,
-          "in flight": 2,
+          "lived": 8,
+          "in flight": 1,
           "planned": 0,
           "total": 9
         },
         "Final": {
-          "lived": 7,
-          "in flight": 2,
+          "lived": 8,
+          "in flight": 1,
           "planned": 8,
           "total": 17
         }
@@ -1630,8 +1630,8 @@
       "iron": "B8",
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
-        "lived": 6,
-        "in flight": 2,
+        "lived": 7,
+        "in flight": 1,
         "planned": 2,
         "total": 10
       },
@@ -1887,12 +1887,6 @@
     {
       "id": "E11",
       "capability": "Guest console in the browser (serial and framebuffer), keyboard works",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
-      "id": "E17",
-      "capability": "Guest log separated from host log on the page",
       "status": "in flight",
       "role": "host-first"
     }
