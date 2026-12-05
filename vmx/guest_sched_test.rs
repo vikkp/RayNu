@@ -217,6 +217,66 @@ fn home_vcpu_is_the_one_on_core_0() {
 }
 
 #[test]
+fn a_moved_vmcs_is_launched_and_core0_rewrites_host_rsp() {
+    let cleared = crate::arch::host_smp::NO_CORE as usize;
+    assert!(moved_vmcs_needs_launch(cleared, 0));
+    assert!(moved_vmcs_needs_launch(cleared, 2));
+    assert!(moved_vmcs_needs_launch(2, 0));
+    assert!(moved_vmcs_needs_launch(0, 2));
+    assert!(!moved_vmcs_needs_launch(0, 0));
+    assert!(!moved_vmcs_needs_launch(2, 2));
+    assert!(rewrite_host_rsp(2, 0, 4), "core 0 loads a VMCS that ran on core 2");
+    assert!(rewrite_host_rsp(cleared, 0, 4));
+    assert!(rewrite_host_rsp(0, 0, 4), "more than one core rewrites every load");
+    assert!(!rewrite_host_rsp(0, 0, 1));
+    let s = include_str!("guest_sched.rs");
+    let f = s.find("fn switch_in(").expect("switch_in");
+    let body = &s[f..f + 4000];
+    let home = body.find("home_of(next)").expect("prev home");
+    let set = body.find("set_home(next,").expect("set home");
+    assert!(home < set, "prev home is read before it is overwritten");
+    assert!(body.contains("AP_NEEDS_LAUNCH"));
+    assert!(body.contains("bind_host_rsp()"));
+    let g = include_str!("guest_uefi.rs");
+    let bind = g.find("fn bind_host_rsp()").expect("bind");
+    let bind_body = &g[bind..bind + 600];
+    assert!(
+        !bind_body.contains("if core == 0"),
+        "core 0 rewrites HOST_RSP"
+    );
+    assert!(bind_body.contains("stack_top_of(core)"));
+}
+
+#[test]
+fn recall_saves_once_and_a_remote_vcpu0_takes_stop() {
+    assert!(save_context_before_clear(false));
+    assert!(!save_context_before_clear(true));
+    assert!(take_stop_on_exit(true, 0));
+    assert!(!take_stop_on_exit(true, 1));
+    assert!(take_stop_on_exit(false, 0));
+    assert!(take_stop_on_exit(false, 3));
+    let g = include_str!("guest_uefi.rs");
+    let rec = g.find("fn remote_recall_and_park(").expect("recall");
+    let body = &g[rec..rec + 900];
+    let save = body.find("switch_out(").expect("save");
+    let clear = body.find("vmclear(").expect("clear");
+    assert!(body.contains("save_context_before_clear"));
+    assert!(save < clear, "context is saved before VMCLEAR");
+    let halt = g.find("fn ap_halt_pause(").expect("halt");
+    assert!(g[halt..halt + 800].contains("remote_recall_and_park(true)"));
+    let exit = g.find("fn guest_uefi_vmexit()").expect("exit");
+    assert!(g[exit..exit + 1500].contains("remote_recall_and_park(false)"));
+    let smp = include_str!("../arch/host_smp.rs");
+    let hand = smp.find("fn ap_hand_home(").expect("hand");
+    assert!(smp[hand..hand + 400].contains("remote_recall_and_park(false)"));
+    let stop = g.find("fn raynu_f_stop(").expect("stop");
+    let head = &g[stop..stop + 450];
+    assert!(head.contains("this_core() != 0"));
+    assert!(head.contains("hand_back_to_core0(false)"));
+    assert!(g.matches("take_stop_on_exit(").count() >= 2);
+}
+
+#[test]
 fn one_guest_always_stays() {
     for idle in [false, true] {
         for used in [0, Q - 1, Q, 10 * Q] {

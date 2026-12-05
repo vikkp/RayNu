@@ -6805,19 +6805,26 @@ unsafe fn hand_back_to_core0(reset: bool) -> ! {
         crate::arch::host_smp::REQ_LEAVE
     };
     crate::arch::host_smp::post_home_req(slot::current(), req);
-    remote_recall_and_park()
+    remote_recall_and_park(false)
 }
 
 /// VMCLEAR the VMCS this core loaded, then sleep until core 0 hands it a unit.
+///
+/// `already_saved` is set when the caller ran `switch_out` (halt-pause).
+/// A recall from an exit, and Service, still have the guest image only in
+/// the exit stub, so it is copied into the slot context before VMCLEAR.
 #[cfg(target_os = "uefi")]
-pub unsafe fn remote_recall_and_park() -> ! {
+pub unsafe fn remote_recall_and_park(already_saved: bool) -> ! {
     let core = crate::arch::host_smp::this_core();
     if crate::arch::host_smp::take_loaded(core) {
+        let u = slot::unit(slot::current(), slot::current_vcpu());
+        if guest_sched::save_context_before_clear(already_saved) {
+            guest_sched::switch_out(u, false, cpu::rdtsc());
+        }
         let vmcs = slot_vmcs();
         if vmcs != 0 {
             let _ = ops::vmclear(vmcs);
         }
-        let u = slot::unit(slot::current(), slot::current_vcpu());
         crate::arch::host_smp::set_home(u, crate::arch::host_smp::NO_CORE);
         crate::arch::host_smp::assign_unit(u, 0);
     }
@@ -6853,11 +6860,9 @@ pub unsafe fn on_ap_wake(core: usize) {
 #[cfg(target_os = "uefi")]
 unsafe fn bind_host_rsp() -> bool {
     let core = crate::arch::host_smp::this_core();
-    // Core 0's VMCS already names its stack. Rewriting it from a
-    // mis-identified exit would point the next exit at another core's stack.
-    if core == 0 {
-        return true;
-    }
+    // A VMCS that last ran on another core still names that core's stack.
+    // Core 0 included: `leave_hardware` compares `HOST_RSP` with
+    // `stack_top_of(0)` and spins on `wrong host stack` when they differ.
     let top = crate::arch::host_smp::stack_top_of(core);
     if top == 0 {
         return true;
@@ -6878,7 +6883,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     slot::set_current(slot::unit_slot(unit));
     slot::set_current_vcpu(slot::unit_vcpu(unit));
     if crate::arch::host_smp::recall_waiting(core) {
-        remote_recall_and_park();
+        remote_recall_and_park(true);
     }
     guest_sched::reenter(unit)
 }
@@ -7705,7 +7710,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
     if crate::arch::host_smp::running_remote(core_now)
         && crate::arch::host_smp::recall_waiting(core_now)
     {
-        remote_recall_and_park();
+        remote_recall_and_park(false);
     }
     if core_now == 0 {
         take_core0_home();
@@ -7738,8 +7743,10 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
     // After EBS, RAYNU_F_MODE is clear and Linux owns this exit path.
     // SPA Stop is posted inside the tick above. Consume it here or the
     // flag sits until the next hypervisor boot (iron f44ba647).
-    if !crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core())
-        && crate::mgmt::perc_boot_choice::take_guest_stop()
+    if guest_sched::take_stop_on_exit(
+        crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core()),
+        slot::current_vcpu(),
+    ) && crate::mgmt::perc_boot_choice::take_guest_stop()
     {
         serial::set_linux_earlycon_share(false);
         serial::set_linux_high_half(false);
@@ -9110,6 +9117,10 @@ unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // The slot is on from here: the scheduler may give it the CPU and a
     // leave is a guest that ran (ADR-022).
     guest_sched::mark_running();
+    // This VMLAUNCH is the BSP's first entry. Home it on core 0 so a later
+    // switch on core 0 does not treat the VMCS as cleared.
+    crate::arch::host_smp::set_home(slot::unit(slot::current(), slot::current_vcpu()), 0);
+    AP_NEEDS_LAUNCH.store(false, Ordering::Release);
     crate::arch::host_smp::monitor_leave();
     raynu_f_vmlaunch();
 }
@@ -10534,6 +10545,11 @@ unsafe extern "C" fn raynu_f_launch_failed() -> ! {
 /// F2b stop: summarize and leave to E4. Not `ISO-INSTALL-OK`.
 #[cfg(target_os = "uefi")]
 unsafe fn raynu_f_stop(why: &str) -> ! {
+    // A non-zero core posts the stop and returns the VMCS. Core 0 runs
+    // this function again and prints the summary once.
+    if crate::arch::host_smp::this_core() != 0 {
+        hand_back_to_core0(false);
+    }
     RAYNU_F_MODE.store(false, Ordering::Release);
     note_firmware_phase(slot::current(), false);
     crate::mgmt::guest_stop::note_raynu_f(
@@ -10595,8 +10611,10 @@ unsafe fn raynu_f_stop(why: &str) -> ! {
 #[cfg(target_os = "uefi")]
 unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64) -> ! {
     crate::mgmt::maybe_tick_standing_spa();
-    if !crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core())
-        && crate::mgmt::perc_boot_choice::take_guest_stop()
+    if guest_sched::take_stop_on_exit(
+        crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core()),
+        slot::current_vcpu(),
+    ) && crate::mgmt::perc_boot_choice::take_guest_stop()
     {
         raynu_f_stop("spa-stop");
     }

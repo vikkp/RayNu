@@ -829,7 +829,7 @@ pub unsafe fn home_unit_for(slot_n: usize) -> usize {
 #[cfg(target_os = "uefi")]
 pub unsafe fn ap_hand_home(req: u8) -> ! {
     post_home_req(crate::guest::slot::current(), req);
-    crate::vmx::guest_uefi::remote_recall_and_park()
+    crate::vmx::guest_uefi::remote_recall_and_park(false)
 }
 
 #[cfg(target_os = "uefi")]

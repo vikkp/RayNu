@@ -287,6 +287,31 @@ pub fn start_audit_is_vm_started(operator_or_autostart: bool) -> bool {
     operator_or_autostart
 }
 
+/// The VMCS last ran on another core, or has not been launched on this one.
+/// The next entry is `VMLAUNCH`. `NO_CORE` counts: that is a VMCLEAR.
+pub fn moved_vmcs_needs_launch(prev_home: usize, core: usize) -> bool {
+    prev_home != core
+}
+
+/// Rewrite `HOST_RSP` for this core. A VMCS recalled from somewhere else
+/// still names that core's stack, including when this core is core 0.
+/// With more than one core online, every load rewrites it.
+pub fn rewrite_host_rsp(prev_home: usize, core: usize, online: usize) -> bool {
+    prev_home != core || online > 1
+}
+
+/// SPA Stop is taken on core 0, and on a non-zero core when that exit is
+/// vCPU 0. A later vCPU leaves the flag for vCPU 0.
+pub fn take_stop_on_exit(remote: bool, vcpu: usize) -> bool {
+    !remote || vcpu == 0
+}
+
+/// Recall and a home hand-off still have the exit image in the stub.
+/// Halt-pause already copied it.
+pub fn save_context_before_clear(already_saved: bool) -> bool {
+    !already_saved
+}
+
 /// vCPU of a slot that core 0 may `VMPTRLD`.
 ///
 /// `assigned[v]` is the core that holds vCPU `v` (0 is core 0). vCPU 0
@@ -664,7 +689,7 @@ mod hw {
 
     /// Save the vCPU on the CPU. Its VMCS stays loaded and launched.
     /// `cur` is a unit, `(slot, vcpu)`.
-    unsafe fn switch_out(cur: usize, idle: bool, now: u64) {
+    pub unsafe fn switch_out(cur: usize, idle: bool, now: u64) {
         let s = slot::unit_slot(cur);
         let v = slot::unit_vcpu(cur);
         serial::side_break_stale(now);
@@ -719,10 +744,19 @@ mod hw {
             return false;
         }
         let core = crate::arch::host_smp::this_core();
+        // Read the old home before this load records itself. A cleared
+        // VMCS (home `NO_CORE`) and a VMCS that last ran on another core
+        // both need `VMLAUNCH`, and both need this core's `HOST_RSP`.
+        let prev_home = crate::arch::host_smp::home_of(next);
+        if super::moved_vmcs_needs_launch(prev_home, core) {
+            super::super::AP_NEEDS_LAUNCH.at(s, v).store(true, Ordering::Release);
+        }
+        if super::rewrite_host_rsp(prev_home, core, crate::arch::host_smp::cores_online())
+            && !super::super::bind_host_rsp()
+        {
+            return false;
+        }
         if core != 0 {
-            if !super::super::bind_host_rsp() {
-                return false;
-            }
             crate::arch::host_smp::note_loaded(core);
         }
         let c = &*CTX.p_at(s, v);
@@ -953,7 +987,7 @@ mod hw {
     unsafe fn resume_on_ap(idle: bool) -> ! {
         let core = crate::arch::host_smp::this_core();
         if crate::arch::host_smp::recall_waiting(core) {
-            super::super::remote_recall_and_park();
+            super::super::remote_recall_and_park(false);
         }
         let cu = cur_unit();
         let now = cpu::rdtsc();
@@ -975,7 +1009,7 @@ mod hw {
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
                 if !switch_in(next, now) {
-                    super::super::remote_recall_and_park();
+                    super::super::remote_recall_and_park(true);
                 }
                 super::super::enter_guest()
             }
@@ -985,7 +1019,7 @@ mod hw {
     /// Load `unit` and enter it. The caller holds the monitor.
     pub unsafe fn launch_on_core(core: usize) -> bool {
         if crate::arch::host_smp::recall_waiting(core) {
-            super::super::remote_recall_and_park();
+            super::super::remote_recall_and_park(true);
         }
         let Some(unit) = (0..MAX_UNITS).find(|&u| {
             crate::arch::host_smp::assigned(u) == core
@@ -1003,7 +1037,7 @@ mod hw {
     /// After a halt pause, load `unit` again and enter it.
     pub unsafe fn reenter(unit: usize) -> ! {
         if !switch_in(unit, cpu::rdtsc()) {
-            super::super::remote_recall_and_park();
+            super::super::remote_recall_and_park(true);
         }
         super::super::enter_guest()
     }
