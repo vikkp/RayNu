@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: cb30ab0e930a3a06c5f4f179a889ce5997e45f00
-last_commit_short: cb30ab0e
+last_commit: 96ac1e156fd2b252d5493462b643915f5f957f1c
+last_commit_short: 96ac1e15
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `cb30ab0e` (PM parent; PIT channel 0 is this commit) |
-| Summary | **B9 PIT channel 0 counts from the TSC.** A masked line stays quiet. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `96ac1e15` (PIT parent; local-APIC timer is this commit) |
+| Summary | **B9 local-APIC timer deadlines stay on the TSC grid.** `NO_HZ_IDLE` stays quiet. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-b9-lapic | 94 | 72 | **B9 local-APIC timer is a 100 MHz bus on the TSC.** Periodic deadlines do not drift. An EOI without a new count stays quiet. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-pit | 94 | 72 | **B9 PIT channel 0 counts from the TSC.** IRQ 0 waits for an unmasked line. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-pm-hpet | 94 | 72 | **B9 PM timer, HPET, and CMOS follow the TSC after Linux handoff.** 24-bit wrap stays consistent. UIP stays clear. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-tsc | 94 | 72 | **B9 TSC rate and the pre-EBS RTC anchor.** CPUID `0x15`, else `0x16`, else Stall. `wall_unix_now` prefers D10 SNTP. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |

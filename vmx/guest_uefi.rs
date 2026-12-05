@@ -1564,6 +1564,36 @@ pub fn guest_uefi_preempt_unpaced_value(reload: u32, now: u64, due: u64, shift: 
     remaining.max(1)
 }
 
+/// Clamp a preemption count down to a local-APIC deadline (ADR-025).
+///
+/// `wake_pace` is the one-tick exit after a halted vCPU's timer came due.
+/// That exit is paced so the nominal PIT deadline stays where it was.
+/// A deadline that is already sooner than `current` is the same kind of
+/// exit. Firmware and a guest with no armed timer leave `current` alone.
+pub fn guest_uefi_lapic_preempt_clamp(
+    current: u32,
+    paced: bool,
+    now: u64,
+    deadline: Option<u64>,
+    shift: u32,
+    wake_pace: bool,
+    linux_live: bool,
+) -> (u32, bool) {
+    if wake_pace {
+        return (1, true);
+    }
+    if !linux_live || current == 0 {
+        return (current, paced);
+    }
+    let clamped =
+        crate::devices::lapic_virt::clamp_preempt_to_deadline(current, now, deadline, shift);
+    if clamped < current {
+        (clamped, true)
+    } else {
+        (current, paced)
+    }
+}
+
 /// M8.9 post-TX trace stage. 0 = no guest TX yet, 1 = TX seen (t0 line
 /// printed), 2 = 2 s line printed, 3 = 10 s line printed. Returns the
 /// stage whose line is due now, or `None`.
@@ -4494,6 +4524,9 @@ static PREEMPT_SHIFT: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(PREEMPT_SH
 static PREEMPT_NOMINAL_DUE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 /// The last resume armed a UART pacing clamp, not the nominal reload.
 static PREEMPT_UART_PACED: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
+/// Halt woke because the local-APIC deadline passed. The next entry is
+/// one paced preemption tick so the vector injects immediately (ADR-025).
+static LAPIC_WAKE_PACE: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
 /// This VM exit is a UART pacing tick (drain + inject only; no HPET step,
 /// no PIT raise, no exit-count bump). Cleared at resume.
 static UART_PACE_EXIT: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
@@ -5371,6 +5404,7 @@ pub fn reset_guest_uefi_launch() {
         Ordering::Release,
     );
     PREEMPT_UART_PACED.store(false, Ordering::Release);
+    LAPIC_WAKE_PACE.store(false, Ordering::Release);
     PREEMPT_TICK_TAKEN.store(false, Ordering::Release);
     PREEMPT_SHARED_ARMED.store(false, Ordering::Release);
     UART_PACE_EXIT.store(false, Ordering::Release);
@@ -6874,16 +6908,22 @@ unsafe fn bind_host_rsp() -> bool {
 #[cfg(target_os = "uefi")]
 pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
-    let ticks = hz / 5_000;
+    let slice = hz / 5_000;
     let start = cpu::rdtsc();
+    let deadline = crate::devices::lapic_virt::next_deadline_tsc();
     yield_monitor_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
-            || cpu::rdtsc().wrapping_sub(start) >= ticks
+            || deadline.is_some_and(|d| cpu::rdtsc() >= d)
+            || cpu::rdtsc().wrapping_sub(start) >= slice
     });
     slot::set_current(slot::unit_slot(unit));
     slot::set_current_vcpu(slot::unit_vcpu(unit));
     if crate::arch::host_smp::recall_waiting(core) {
         remote_recall_and_park(true);
+    }
+    if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
+        // 1-tick paced exit: the interrupt injects on the next preemption.
+        LAPIC_WAKE_PACE.store(true, Ordering::Release);
     }
     guest_sched::reenter(unit)
 }
@@ -7121,6 +7161,7 @@ unsafe fn ap_start(v: usize, page: u8) {
         LAST_PREEMPT_RIP.store(u64::MAX, Ordering::Release);
         PREEMPT_SAME_RIP.store(0, Ordering::Release);
         PREEMPT_UART_PACED.store(false, Ordering::Release);
+        LAPIC_WAKE_PACE.store(false, Ordering::Release);
         UART_PACE_EXIT.store(false, Ordering::Release);
         PREEMPT_TICK_TAKEN.store(false, Ordering::Release);
         PREEMPT_SHARED_ARMED.store(false, Ordering::Release);
@@ -7222,6 +7263,20 @@ pub fn guest_uefi_hpet_uart_tsc_step(tsc_delta: u64) -> u64 {
     crate::devices::guest_platform::hpet_ticks_from_tsc_delta(tsc_delta)
 }
 
+/// Apply a local-APIC deadline to a preemption count (ADR-025).
+/// A halt that woke on the timer asks for one paced tick.
+#[cfg(target_os = "uefi")]
+fn lapic_clamp_arm(value: u32, paced: bool, shift: u32) -> (u32, bool) {
+    let wake = LAPIC_WAKE_PACE.swap(false, Ordering::AcqRel);
+    let live = crate::devices::guest_platform::linux_clock_live();
+    let deadline = if live || wake {
+        crate::devices::lapic_virt::next_deadline_tsc()
+    } else {
+        None
+    };
+    guest_uefi_lapic_preempt_clamp(value, paced, cpu::rdtsc(), deadline, shift, wake, live)
+}
+
 /// Re-arm the VMX preemption timer for the next resume.
 ///
 /// Nominal: [`PREEMPT_RELOAD`] ticks (live HPET / PIT cadence) measured
@@ -7243,10 +7298,11 @@ fn arm_preempt_on_resume() {
         let ticks = guest_sched::clamp_ticks(shift)
             .map(u64::from)
             .unwrap_or(VMX_PREEMPTION_TIMER_TICKS);
+        let (ticks, paced) = lapic_clamp_arm(ticks as u32, true, shift);
         // SAFETY: VMX root, the AP's VMCS is current. Scheduling ticks only.
         // KANI-TARGET: AP preemption timer (outside Proven Core).
-        let _ = unsafe { ops::vmwrite(VMX_PREEMPTION_TIMER_VALUE, ticks) };
-        PREEMPT_UART_PACED.store(true, Ordering::Release);
+        let _ = unsafe { ops::vmwrite(VMX_PREEMPTION_TIMER_VALUE, u64::from(ticks)) };
+        PREEMPT_UART_PACED.store(paced, Ordering::Release);
         return;
     }
     let reload = PREEMPT_RELOAD.load(Ordering::Acquire);
@@ -7284,6 +7340,7 @@ fn arm_preempt_on_resume() {
             quantum,
         );
         PREEMPT_NOMINAL_DUE_TSC.store(due, Ordering::Release);
+        let (value, paced) = lapic_clamp_arm(value, paced, shift);
         PREEMPT_UART_PACED.store(paced, Ordering::Release);
         PREEMPT_SHARED_ARMED.store(true, Ordering::Release);
         // SAFETY: VMX-root with this guest's VMCS current (resume path or
@@ -7301,7 +7358,16 @@ fn arm_preempt_on_resume() {
         let _ = unsafe { ops::vmwrite(VMX_PREEMPTION_TIMER_VALUE, VMX_PREEMPTION_TIMER_TICKS) };
     }
     if reload == 0 {
-        PREEMPT_UART_PACED.store(false, Ordering::Release);
+        let (value, paced) = lapic_clamp_arm(u32::MAX, false, shift);
+        if paced || value != u32::MAX {
+            PREEMPT_UART_PACED.store(paced, Ordering::Release);
+            // SAFETY: VMX-root, this guest's VMCS is current. One tick when
+            // the local-APIC deadline is already due. KANI-TARGET: B9
+            // preemption clamp with no nominal reload (outside Proven Core).
+            let _ = unsafe { ops::vmwrite(VMX_PREEMPTION_TIMER_VALUE, u64::from(value)) };
+        } else {
+            PREEMPT_UART_PACED.store(false, Ordering::Release);
+        }
         return;
     }
     let now = cpu::rdtsc();
@@ -7329,6 +7395,7 @@ fn arm_preempt_on_resume() {
     } else {
         (guest_uefi_preempt_unpaced_value(reload, now, due, shift), false)
     };
+    let (value, paced) = lapic_clamp_arm(value, paced, shift);
     PREEMPT_UART_PACED.store(paced, Ordering::Release);
     // SAFETY: VMX-root with the guest-UEFI VMCS current (called from the
     // resume path only). KANI-TARGET: guest-UEFI preemption timer arm
@@ -9520,6 +9587,7 @@ unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform::ResetSrc)
         Ordering::Release,
     );
     PREEMPT_UART_PACED.store(false, Ordering::Release);
+    LAPIC_WAKE_PACE.store(false, Ordering::Release);
     PREEMPT_TICK_TAKEN.store(false, Ordering::Release);
     PREEMPT_SHARED_ARMED.store(false, Ordering::Release);
     UART_PACE_EXIT.store(false, Ordering::Release);

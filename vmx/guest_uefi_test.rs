@@ -3951,3 +3951,45 @@ fn smp_service_precedes_inject_and_collapse_is_on_the_leave_paths() {
     let flush = g[reset..].find("serial::flush_guest_tx()").expect("flush");
     assert!(g[reset..reset + flush].contains("smp_collapse()"));
 }
+
+#[test]
+fn lapic_deadline_clamps_preemption_and_wakes_a_halt_with_one_tick() {
+    let now = 1_000_000u64;
+    let shift = 5u32;
+    let quantum = 1_000u32;
+    assert_eq!(
+        super::guest_uefi_lapic_preempt_clamp(quantum, false, now, Some(now + 100), shift, false, true),
+        (3, true)
+    );
+    assert_eq!(
+        super::guest_uefi_lapic_preempt_clamp(
+            quantum,
+            false,
+            now,
+            Some(now + 1_000_000),
+            shift,
+            false,
+            true
+        ),
+        (quantum, false)
+    );
+    assert_eq!(
+        super::guest_uefi_lapic_preempt_clamp(quantum, false, now, Some(now), shift, true, true),
+        (1, true),
+        "1-tick paced exit"
+    );
+    assert_eq!(
+        super::guest_uefi_lapic_preempt_clamp(quantum, false, now, Some(now), shift, false, false),
+        (quantum, false),
+        "pre-Linux leaves the quantum"
+    );
+    let g = include_str!("guest_uefi.rs");
+    let halt = g.find("pub unsafe fn ap_halt_pause(").expect("halt");
+    let body = &g[halt..halt + 900];
+    assert!(body.contains("next_deadline_tsc()"));
+    assert!(body.contains("remote_recall_and_park(true)"));
+    assert!(body.contains("LAPIC_WAKE_PACE.store(true"));
+    assert!(g.contains("fn lapic_clamp_arm("));
+    let arm = g.find("fn arm_preempt_on_resume()").expect("arm");
+    assert!(g[arm..arm + 4000].contains("lapic_clamp_arm("));
+}

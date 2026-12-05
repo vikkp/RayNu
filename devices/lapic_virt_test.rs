@@ -122,6 +122,59 @@ fn relatch_if_idle_arms_a_stalled_one_shot() {
 }
 
 #[test]
+fn apic_bus_is_100_mhz_and_periodic_phase_does_not_drift() {
+    assert_eq!(tsc_per_bus_cycle(2_100_000_000), 21);
+    assert_eq!(tsc_per_bus_cycle(0), 21);
+    assert_eq!(tsc_per_bus_cycle(3_200_000_000), 32);
+    assert_eq!(timer_period_tsc(1_000, 16, 2_100_000_000), 1_000 * 16 * 21);
+    let period = 1_000_000u64;
+    let mut deadline = period;
+    for i in 0..1000u64 {
+        let jitter = (i * 17) % (period / 2);
+        let next = advance_periodic_deadline(deadline, deadline + jitter, period);
+        assert_eq!(next, deadline + period, "tick {i}");
+        deadline = next;
+    }
+    assert_eq!(deadline, period * 1001);
+    // 2.5 periods late is three exact periods, not "now plus one".
+    assert_eq!(advance_periodic_deadline(5_000, 7_500, 1_000), 8_000);
+}
+
+#[test]
+fn no_hz_idle_one_shot_stays_quiet_after_eoi() {
+    let _guard = lock();
+    reset();
+    assert!(wrmsr(0x80F, 0x1FF).is_some());
+    assert!(wrmsr(0x832, 0xEF).is_some());
+    assert!(wrmsr(0x838, 1000).is_some());
+    assert!(on_host_timer_fire());
+    assert_eq!(take_timer_vector(), Some(0xEF));
+    assert!(wrmsr(0x80B, 0).is_some(), "EOI");
+    assert!(!relatch_if_idle(0));
+    assert!(!relatch_if_idle(relatch_gap_tsc(0).saturating_add(10)));
+    assert!(!timer_vector_pending());
+}
+
+#[test]
+fn preemption_clamp_fires_at_the_sooner_deadline() {
+    let shift = 5u32;
+    let quantum = 1_000u32;
+    let now = 1_000_000u64;
+    assert_eq!(
+        clamp_preempt_to_deadline(quantum, now, Some(now + 100), shift),
+        3
+    );
+    assert_eq!(
+        clamp_preempt_to_deadline(quantum, now, Some(now + 1_000_000), shift),
+        quantum
+    );
+    assert_eq!(clamp_preempt_to_deadline(quantum, now, Some(now), shift), 1);
+    assert_eq!(clamp_preempt_to_deadline(quantum, now, None, shift), quantum);
+    assert_eq!(relatch_gap_tsc(2_100_000_000), 2_100_000_000 / 20);
+    assert!(relatch_gap_tsc(0) > 2_000_000);
+}
+
+#[test]
 fn take_timer_vector_leaves_a_higher_irr_bit() {
     let _guard = lock();
     reset();

@@ -54,8 +54,75 @@ const SVR_ENABLED: u32 = 1 << 8;
 /// Version 0x14, 6 LVT entries (Intel xAPIC). Sink zeros made this 0.
 pub const XAPIC_VERSION: u32 = 0x0005_0014;
 
-/// TSC ticks per undivided APIC-bus cycle (~100 MHz bus @ ~3.2 GHz TSC).
-const TSC_PER_BUS_CYCLE: u64 = 32;
+/// Virtual local-APIC bus. 100 MHz, so one bus cycle is 10 ns (ADR-025).
+pub const APIC_BUS_HZ: u64 = 100_000_000;
+/// Used when [`crate::boot::raynu_f_flag::tsc_hz`] is still 0.
+pub const TSC_HZ_FALLBACK: u64 = 2_100_000_000;
+
+/// TSC ticks in one undivided APIC-bus cycle. `u128` so a 72 h product
+/// of count × divide × this ratio does not wrap a `u64`.
+pub fn tsc_per_bus_cycle(tsc_hz: u64) -> u64 {
+    let hz = if tsc_hz == 0 { TSC_HZ_FALLBACK } else { tsc_hz };
+    let n = u128::from(hz) / u128::from(APIC_BUS_HZ);
+    n.max(1) as u64
+}
+
+/// TSC ticks from `INIT_COUNT` through one period at the current divider.
+pub fn timer_period_tsc(init: u32, divide: u32, tsc_hz: u64) -> u64 {
+    if init == 0 || divide == 0 {
+        return 1;
+    }
+    let ticks = u128::from(init) * u128::from(divide) * u128::from(tsc_per_bus_cycle(tsc_hz));
+    ticks.max(1) as u64
+}
+
+/// APIC counts elapsed. Divide happens in `u128`.
+pub fn apic_counts_from_tsc(elapsed_tsc: u64, divide: u32, tsc_hz: u64) -> u64 {
+    let per = u128::from(tsc_per_bus_cycle(tsc_hz));
+    if per == 0 || divide == 0 {
+        return 0;
+    }
+    (u128::from(elapsed_tsc) / per / u128::from(divide)) as u64
+}
+
+/// Next periodic deadline on the original grid. A late sample jumps by
+/// `k * period`, so the phase error is zero.
+pub fn advance_periodic_deadline(deadline: u64, now: u64, period: u64) -> u64 {
+    let period = period.max(1);
+    if now < deadline {
+        return deadline;
+    }
+    let late = now.wrapping_sub(deadline) as u128;
+    let k = late / u128::from(period) + 1;
+    deadline.wrapping_add((k * u128::from(period)) as u64)
+}
+
+/// Minimum TSC between stalled-vector relatches. 50 ms.
+pub fn relatch_gap_tsc(tsc_hz: u64) -> u64 {
+    let hz = if tsc_hz == 0 { TSC_HZ_FALLBACK } else { tsc_hz };
+    hz / 20
+}
+
+/// Shrink a VMX preemption count so it expires at `deadline` when that is
+/// sooner than `current`. At least 1. A missing deadline leaves `current`.
+pub fn clamp_preempt_to_deadline(
+    current: u32,
+    now: u64,
+    deadline: Option<u64>,
+    shift: u32,
+) -> u32 {
+    if current == 0 {
+        return 0;
+    }
+    let Some(dl) = deadline else {
+        return current;
+    };
+    if dl <= now {
+        return 1;
+    }
+    let remain = ((dl - now) >> shift.min(31)).min(u64::from(u32::MAX)) as u32;
+    current.min(remain.max(1))
+}
 
 static APIC_ID: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_TPR: PerVcpuCell<u32> = per_vcpu_cell!(0);
@@ -78,6 +145,10 @@ static PENDING_VECTOR: PerVcpuCell<Option<u8>> = per_vcpu_cell!(None);
 static TIMER_RELA_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
 /// TSC when INIT_COUNT was last written (countdown base).
 static TIMER_START_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
+/// TSC at which the current period expires. Periodic mode adds `k * period`.
+static TIMER_DEADLINE_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
+/// The timer vector was latched and has not been EOI'd.
+static TIMER_OWED: PerVcpuCell<bool> = per_vcpu_cell!(false);
 static TIMER_RUNNING: PerVcpuCell<bool> = per_vcpu_cell!(false);
 /// Last ICR high (destination). A following ICR low sends the IPI.
 static APIC_ICR_HIGH: PerVcpuCell<u32> = per_vcpu_cell!(0);
@@ -530,14 +601,18 @@ fn arm_guest_delivery_if_needed() {
 
 /// Elapsed APIC timer counts since INIT_COUNT write (may exceed INIT).
 fn elapsed_counts() -> u64 {
-    // SAFETY: VMEXIT path.
+    // SAFETY: VMEXIT path. The countdown words belong to this vCPU.
+    // KANI-TARGET: LAPIC countdown from the TSC (outside Proven Core).
     unsafe {
         if !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
             return 0;
         }
         let elapsed_tsc = cpu::rdtsc().wrapping_sub((*TIMER_START_TSC.p()));
-        let bus = elapsed_tsc / TSC_PER_BUS_CYCLE;
-        bus / divide_value((*APIC_DIVIDE.p())) as u64
+        apic_counts_from_tsc(
+            elapsed_tsc,
+            divide_value((*APIC_DIVIDE.p())),
+            crate::boot::raynu_f_flag::tsc_hz(),
+        )
     }
 }
 
@@ -566,6 +641,15 @@ fn current_count_raw() -> u32 {
 fn handle_eoi() {
     if let Some(v) = highest_bit(APIC_ISR.p().cast_const()) {
         bit_clear(APIC_ISR.p(), v);
+        // An EOI of the timer vector without a new INIT_COUNT is NO_HZ_IDLE.
+        // Relatch must not put that vector back.
+        if v == lvt_timer_vector() {
+            // SAFETY: VMEXIT path. One vCPU's owed bit.
+            // KANI-TARGET: LAPIC timer EOI clears the owed vector (outside Proven Core).
+            unsafe {
+                (*TIMER_OWED.p()) = false;
+            }
+        }
         crate::devices::guest_irq::ioapic_eoi(v);
     }
 }
@@ -618,9 +702,19 @@ fn start_countdown(val: u32) {
             (*TIMER_RUNNING.p()) = false;
             (*HOST_TIMER_FOR_GUEST.p()) = false;
             (*PENDING_VECTOR.p()) = None;
+            (*TIMER_DEADLINE_TSC.p()) = 0;
+            (*TIMER_OWED.p()) = false;
             return;
         }
-        (*TIMER_START_TSC.p()) = cpu::rdtsc();
+        let now = cpu::rdtsc();
+        (*TIMER_START_TSC.p()) = now;
+        let period = timer_period_tsc(
+            val,
+            divide_value((*APIC_DIVIDE.p())),
+            crate::boot::raynu_f_flag::tsc_hz(),
+        );
+        (*TIMER_DEADLINE_TSC.p()) = now.wrapping_add(period);
+        (*TIMER_OWED.p()) = false;
         (*TIMER_RUNNING.p()) = true;
         arm_guest_delivery_if_needed();
     }
@@ -695,6 +789,7 @@ pub fn force_firmware_lapic_timer_expiry() -> bool {
             (*APIC_INIT_COUNT.p()) = 1;
         }
         (*TIMER_START_TSC.p()) = 0;
+        (*TIMER_DEADLINE_TSC.p()) = 0;
         (*TIMER_RUNNING.p()) = true;
         (*HOST_TIMER_FOR_GUEST.p()) = true;
         (*PENDING_VECTOR.p()) = Some(lvt_timer_vector());
@@ -736,7 +831,7 @@ pub fn timer_vector_pending() -> bool {
 /// A write of 0 is a cancel and stays idle. Iron `4ed6522c`: `sleep 1`
 /// returned, then `timeout` did not.
 pub fn relatch_if_idle(now: u64) -> bool {
-    const MIN_TSC: u64 = 2_000_000;
+    let gap = relatch_gap_tsc(crate::boot::raynu_f_flag::tsc_hz());
     // SAFETY: VMEXIT / host-test path. LVT and IRR are the virtual APIC.
     // KANI-TARGET: stalled one-shot relatch (outside Proven Core).
     unsafe {
@@ -746,12 +841,36 @@ pub fn relatch_if_idle(now: u64) -> bool {
         if (*APIC_INIT_COUNT.p()) == 0 || ((*TIMER_RUNNING.p()) && (*HOST_TIMER_FOR_GUEST.p())) {
             return false;
         }
-        if (*TIMER_RELA_TSC.p()) != 0 && now.wrapping_sub((*TIMER_RELA_TSC.p())) < MIN_TSC {
+        // The guest EOI'd this vector and did not write INIT_COUNT again.
+        if !(*TIMER_OWED.p()) {
+            return false;
+        }
+        if (*TIMER_RELA_TSC.p()) != 0 && now.wrapping_sub((*TIMER_RELA_TSC.p())) < gap {
             return false;
         }
         (*TIMER_RELA_TSC.p()) = now;
         set_irr(lvt_timer_vector());
         true
+    }
+}
+
+/// TSC deadline of the running, unmasked local-APIC timer.
+pub fn next_deadline_tsc() -> Option<u64> {
+    // SAFETY: VMEXIT / host-test path. The deadline word is this vCPU's.
+    // KANI-TARGET: LAPIC timer deadline read (outside Proven Core).
+    unsafe {
+        if !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
+            return None;
+        }
+        if ((*APIC_LVT_TIMER.p()) & LVT_MASKED) != 0 {
+            return None;
+        }
+        let d = *TIMER_DEADLINE_TSC.p();
+        if d == 0 {
+            None
+        } else {
+            Some(d)
+        }
     }
 }
 
@@ -765,7 +884,8 @@ pub fn take_timer_vector() -> Option<u32> {
 /// Host LAPIC one-shot expired for a guest-armed virtual timer.
 /// Latches IRR (and GTIMER3); does **not** by itself program VM-entry inject.
 pub fn on_host_timer_fire() -> bool {
-    // SAFETY: VMEXIT path.
+    // SAFETY: VMEXIT path. Deadline and owed bit are this vCPU's.
+    // KANI-TARGET: periodic LAPIC deadline advance (outside Proven Core).
     unsafe {
         if !(*HOST_TIMER_FOR_GUEST.p()) {
             return false;
@@ -775,6 +895,7 @@ pub fn on_host_timer_fire() -> bool {
         (*PENDING_VECTOR.p()) = None;
         if timer_should_deliver() {
             set_irr(v);
+            (*TIMER_OWED.p()) = true;
         }
         if !(*GTIMER3_OK.p()) {
             (*GTIMER3_OK.p()) = true;
@@ -784,11 +905,24 @@ pub fn on_host_timer_fire() -> bool {
             && (*APIC_INIT_COUNT.p()) != 0
             && timer_should_deliver()
         {
-            (*TIMER_START_TSC.p()) = cpu::rdtsc();
+            let period = timer_period_tsc(
+                *APIC_INIT_COUNT.p(),
+                divide_value(*APIC_DIVIDE.p()),
+                crate::boot::raynu_f_flag::tsc_hz(),
+            );
+            let now = cpu::rdtsc();
+            let prev = *TIMER_DEADLINE_TSC.p();
+            let base = if prev == 0 { now } else { prev };
+            let next = advance_periodic_deadline(base, now, period);
+            (*TIMER_DEADLINE_TSC.p()) = next;
+            // Phase base is one period before the new deadline, so the
+            // count reads the remainder of this period.
+            (*TIMER_START_TSC.p()) = next.wrapping_sub(period);
             (*TIMER_RUNNING.p()) = true;
             arm_guest_delivery_if_needed();
         } else {
             (*TIMER_RUNNING.p()) = false;
+            (*TIMER_DEADLINE_TSC.p()) = 0;
         }
         true
     }
@@ -968,6 +1102,8 @@ pub fn reset() {
         (*APIC_OK_PRINT.p()) = false;
         (*PENDING_VECTOR.p()) = None;
         (*TIMER_START_TSC.p()) = 0;
+        (*TIMER_DEADLINE_TSC.p()) = 0;
+        (*TIMER_OWED.p()) = false;
         (*TIMER_RELA_TSC.p()) = 0;
         (*TIMER_RUNNING.p()) = false;
     }
