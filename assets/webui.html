@@ -274,6 +274,7 @@ function hostQuad(id){const v=(document.getElementById(id).value||"").trim();ret
 async function saveHostAddr(){if(up)return;const ip=(document.getElementById("h-ip").value||"").trim();if(!ip){setS("IP required");return}const q="/host/addr/"+ip+"/"+document.getElementById("h-px").value+"/"+hostQuad("h-gw")+"/"+hostQuad("h-dns")+"/"+hostNameToken();setS("Saving host address…");const res=await api("POST",q);setS(res.ok?"Address saved. Used on the next boot.":("Address refused ("+res.status+")"));loadHostAddr()}
 async function clearHostAddr(){if(up)return;setS("Clearing host address…");const res=await api("POST","/host/addr/clear");setS(res.ok?"Next boot uses DHCP.":("Clear refused ("+res.status+")"));loadHostAddr()}
 function paintSpare(b){
+const cpu=document.activeElement;if(cpu&&cpu.getAttribute&&cpu.getAttribute("aria-label")==="vCPUs")return;
 const box=document.getElementById("spare-list");
 const g=b.guests||[];
 if(!g.length){box.className="empty";box.textContent="No guest on the spare.";return}
