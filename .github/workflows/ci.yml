@@ -37,6 +37,8 @@ jobs:
         run: ./tools/check-d11-docs.sh
       - name: H8 support policy
         run: ./tools/check-h8-docs.sh
+      - name: A8 support matrix
+        run: ./tools/check-a8-docs.sh
 
   test-host:
     name: host tests

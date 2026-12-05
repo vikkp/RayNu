@@ -19,15 +19,15 @@
   },
   "counts": {
     "S1": {
-      "lived": 59,
+      "lived": 60,
       "in flight": 1,
-      "planned": 8,
+      "planned": 7,
       "total": 68
     },
     "Final": {
-      "lived": 59,
+      "lived": 60,
       "in flight": 1,
-      "planned": 71,
+      "planned": 70,
       "total": 131
     }
   },
@@ -106,10 +106,10 @@
         {
           "id": "A8",
           "capability": "Hardware support matrix published: R640 lived; R650/R660; BCM5720/57416; X710; PERC H740P/H750; NVMe",
-          "status": "planned",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "R640 + BCM5720 + H740P lived; rest planned",
+          "note": "`docs/customer/support-matrix.md`. CI `./tools/check-a8-docs.sh` in the `site-chrome` job. R640, BCM5720, H740P Mini, Ubuntu 26.04, Alpine, B6, B7, B8, B21, and B9 are the lived rows. R650, R660, BCM57416, X710, H750, and NVMe stay under Not in this shipment",
           "wave": "7"
         },
         {
@@ -133,15 +133,15 @@
       ],
       "counts": {
         "S1": {
-          "lived": 7,
+          "lived": 8,
           "in flight": 0,
-          "planned": 1,
+          "planned": 0,
           "total": 8
         },
         "Final": {
-          "lived": 7,
+          "lived": 8,
           "in flight": 0,
-          "planned": 3,
+          "planned": 2,
           "total": 10
         }
       }
@@ -1630,9 +1630,9 @@
       "iron": "B8",
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
-        "lived": 5,
+        "lived": 6,
         "in flight": 1,
-        "planned": 4,
+        "planned": 3,
         "total": 10
       },
       "closed": false
@@ -1893,12 +1893,6 @@
     {
       "id": "E17",
       "capability": "Guest log separated from host log on the page",
-      "status": "planned",
-      "role": "host-first"
-    },
-    {
-      "id": "A8",
-      "capability": "Hardware support matrix published: R640 lived; R650/R660; BCM5720/57416; X710; PERC H740P/H750; NVMe",
       "status": "planned",
       "role": "host-first"
     }

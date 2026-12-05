@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: bd75a134e47e14acd198137c977d934616945340
-last_commit_short: bd75a134
+last_commit: 2e63ed1fa9bc7d955eeeb6f1d53c8ec4c8f83d2f
+last_commit_short: 2e63ed1f
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,10 +354,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `bd75a134` (parent; this commit records B9 lived) |
-| Summary | **B9 lived on `bd75a134e47e` / run `47567935913`.** `src=pmtmr` 2095075380 Hz. NTP off. After reboot, −0.341 s over 63.5 min. Wave 7 stays open. Not a tag. Months **0.0 held**. Overall **99 held**. |
+| Commit | `2e63ed1f` (parent; this commit records A8 lived) |
+| Summary | **A8 lived.** `docs/customer/support-matrix.md` and `./tools/check-a8-docs.sh` in CI `site-chrome`. R650, R660, BCM57416, X710, H750, and NVMe stay unbooted. Wave 7 stays open. Not a tag. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | B9 lived, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | A8 lived, S1, wave 7. B6, B7, B8, B9, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-a8-matrix | 0.0 | 99 | **A8 lived.** The support matrix names the lab R640, BCM5720, and H740P Mini, and keeps R650, R660, BCM57416, X710, H750, and NVMe under Not in this shipment. CI runs `./tools/check-a8-docs.sh` in `site-chrome`. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-lived | 0.0 | 99 | **B9 lived on iron `bd75a134e47e` / push run `47567935913`.** `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). No IRQ 0 row; `LOC` counted. `c349eda0` did not close. Not a tag. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-pmtmr | 0.0 | 99 | **B9 host PM-timer TSC and stale D10.** `c349eda0` stored nominal 2.100 GHz (`src=cpuid15`) while `stall_hz` was 2.09567 GHz, and a D10 reply that sat through the 19 s autostart was stamped as now. `tsc_hz` is now the host ACPI PM timer over 100 ms (`src=pmtmr`), then the 100 ms Stall, then CPUID. A reply with RTT over 2 seconds is discarded and retried twice. Not lived. Not an F11 of this commit. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-iron | 0.0 | 99 | **B9 iron `c349eda0f283` / run `47546735748`.** `tsc_hz=2100000000 src=cpuid15`. NTP off. Mac interval 9034.511 s, guest 9034.508 s, drift -0.002 s. `acpi_pm` registered, no `inconsistent` line. After `sudo reboot` the guest was 44.6 s behind the Mac and then lost 0.91 s in 383 s. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
