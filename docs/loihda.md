@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 18a4783b15b7a59cbf0344b0d8b474aeab378b08
-last_commit_short: 18a4783b
+last_commit: bd75a134e47e14acd198137c977d934616945340
+last_commit_short: bd75a134
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `18a4783b` (parent; this commit is the PM-timer TSC and stale-D10 fix) |
-| Summary | **B9 clock fix.** Host PM timer names `tsc_hz`. A stale D10 reply is discarded. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `bd75a134` (parent; this commit records B9 lived) |
+| Summary | **B9 lived.** Idle hour against the Mac after reboot, NTP off. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | B9 lived, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-b9-lived | 94 | 72 | **B9 lived on `bd75a134e47e` / run `47567935913`.** NTP off. After reboot, −0.341 s over 63.5 min. RTC matched universal time. Console piece stays 82. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-pmtmr | 94 | 72 | **B9 host PM-timer TSC and stale D10.** Nominal 2.100 GHz is no longer the stored rate when the PCH timer or the Stall window is within 5%. A D10 reply older than 2 seconds does not replace the RTC anchor. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-iron | 94 | 72 | **B9 iron `c349eda0f283`.** Idle hour against the Mac passed. The reboot lost 44.6 s and then 0.91 s in 383 s. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-close-criteria | 94 | 72 | **B9 close criteria.** Guest NTP stays off for the hour. Drift is the guest interval minus the Mac interval. Console piece stays 82. No piece score moves. Not lived. Bar A 94. Bar B 72. Overall 80. |

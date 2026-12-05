@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 58,
-      "in flight": 2,
+      "lived": 59,
+      "in flight": 1,
       "planned": 8,
       "total": 68
     },
     "Final": {
-      "lived": 58,
-      "in flight": 2,
+      "lived": 59,
+      "in flight": 1,
       "planned": 71,
       "total": 131
     }
@@ -226,10 +226,10 @@
         {
           "id": "B9",
           "capability": "Guest clock: TSC/kvmclock-style stable time source, no drift at idle",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-025",
-          "note": "In flight on `cursor/wave-7-b9-guest-clock` (ADR-025). One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. The close is NTP off in the guest and one idle hour against a Mac clock (TEMPLATE-b9). Iron `c349eda0f283` / run `47546735748` lost time: nominal CPUID 2.100 GHz against a spread-spectrum TSC, and a stale D10 reply (evidence). The follow-up calibrates from the host PM timer and discards an SNTP reply older than 2 seconds. kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not lived",
+          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open",
           "wave": "7"
         },
         {
@@ -352,14 +352,14 @@
       ],
       "counts": {
         "S1": {
-          "lived": 10,
-          "in flight": 1,
+          "lived": 11,
+          "in flight": 0,
           "planned": 0,
           "total": 11
         },
         "Final": {
-          "lived": 10,
-          "in flight": 1,
+          "lived": 11,
+          "in flight": 0,
           "planned": 11,
           "total": 22
         }
@@ -1630,8 +1630,8 @@
       "iron": "B8",
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
-        "lived": 4,
-        "in flight": 2,
+        "lived": 5,
+        "in flight": 1,
         "planned": 4,
         "total": 10
       },
@@ -1872,12 +1872,6 @@
   ],
   "current_wave": "7",
   "next_up": [
-    {
-      "id": "B9",
-      "capability": "Guest clock: TSC/kvmclock-style stable time source, no drift at idle",
-      "status": "in flight",
-      "role": "host-first"
-    },
     {
       "id": "C4",
       "capability": "Datastore: carve, grow, delete guest disks across the whole VD from the SPA",
