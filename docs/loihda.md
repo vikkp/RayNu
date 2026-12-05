@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 8e743443ad333ffc7d7d2f00cf741759a8aaea47
-last_commit_short: 8e743443
+last_commit: 671e9221b3775ac3fb13931637b916e7d607c18b
+last_commit_short: 671e9221
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-b21-gate3-review | 94 | 72 | **`671e9221` fixes the Gate 3 review of `493c3803`.** Not flashed. `eca7e3b1` is not the stick. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b21-gate3-tree | 94 | 72 | **Gate 3 code is in the tree, not on iron.** In-guest S5 stops the slot. vCPU 0 may leave core 0 after Linux handoff. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b21-gate2-pass | 94 | 72 | **Iron `ba4014eeee53`: gate 2.** Stop of Alpine left Ubuntu's SSH answering. Four vCPUs on cores 0–3. Panic reboot returned to the same EFI. In-guest poweroff did not clear the slot. Gate 3 is not run. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-11-19 | wave-7-b21-gate2 | 94 | 72 | **Iron `b47e029d88aa`: gate 2 in progress.** `nproc` printed `2`. Section 9 steps 2–5 and 7 are not run. vCPU 0 stayed on core 0. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
