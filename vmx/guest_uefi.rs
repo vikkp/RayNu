@@ -9272,6 +9272,21 @@ unsafe fn raynu_f_configure_high_ram() {
 /// Exception intercepts drop to the Linux bitmap first: the firmware-phase
 /// `#PF` handler repairs OVMF's identity tables at `0x400000` (our own CR3
 /// region), which must never run against a kernel we launched.
+/// Zero the HPET main counter in the kept sink. A reboot keeps `SINK_HPA`,
+/// and the live counter will not step backward (ADR-025).
+#[cfg(target_os = "uefi")]
+unsafe fn zero_hpet_main_for_boot() {
+    let sink = SINK_HPA.load(Ordering::Acquire);
+    if sink == 0 {
+        return;
+    }
+    // SAFETY: 2 MiB exclusive sink allocated at launch. The guest is stopped
+    // at handoff or at F7 relaunch. The main counter is 8 bytes.
+    // KANI-TARGET: B9 HPET main zero on reboot (outside Proven Core).
+    let bytes = unsafe { core::slice::from_raw_parts_mut(sink as *mut u8, 2 * 1024 * 1024) };
+    let _ = crate::devices::guest_platform::hpet_reset_main_sink(bytes);
+}
+
 #[cfg(target_os = "uefi")]
 unsafe fn raynu_f_linux_handoff() {
     crate::devices::guest_irq::note_linux_dev_irq();
@@ -9289,6 +9304,8 @@ unsafe fn raynu_f_linux_handoff() {
     LINUX_EFER_NX_HOLD.store(true, Ordering::Release);
     RAYNU_F_MODE.store(false, Ordering::Release);
     // ADR-025: one TSC base from this handoff. Pre-Linux keeps the step.
+    // The sink is kept across reboot; zero the main counter before the new base.
+    zero_hpet_main_for_boot();
     crate::devices::guest_platform::arm_linux_clock(cpu::rdtsc());
     note_firmware_phase(slot::current(), false);
     serial::write_str("boot: RayNu-F EBS hand-off to Stage-46 Linux exit path exits=");
@@ -9463,7 +9480,7 @@ unsafe fn raynu_f_reapply_host_xsave() {
 /// | `SAVED_VMCS` | KEEP | same private VMCS; AP VMCS words stay allocated |
 /// | `AP_STATE` / `AP_NEEDS_LAUNCH` / `AP_SAW_*` | RESET | `smp_collapse` before relaunch |
 /// | `RAM_HPA` | KEEP | same 32 MiB slab (contents zeroed, then launch rebuilds) |
-/// | `EPT_PML4` / `SINK_HPA` / `HOLE_ZERO_HPA` / `MMIO_SCRATCH_*` / `REPORT_RAM_*` | KEEP | EPT maps; do not zero 1 GiB extra |
+/// | `EPT_PML4` / `SINK_HPA` / `HOLE_ZERO_HPA` / `MMIO_SCRATCH_*` / `REPORT_RAM_*` | KEEP | EPT maps stay. HPET main counter is zeroed; do not zero 1 GiB extra |
 /// | `FLASH_HPA`/`FLASH_LEN` | KEEP | retained OVMF copy unused on this path |
 /// | `E4_ALLOC`/`E4_LIFE`/`E4_RSP`/`E4_RESUME` | KEEP | leave_to_e4 continuation |
 /// | `HOST_XCR0_SAVED` / `HOST_OSXSAVE_SAVED` / `HOST_XSAVE_CAPTURED` | KEEP | do **not** set `HOST_XSAVE_RESTORED` |
@@ -9669,6 +9686,7 @@ unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform::ResetSrc)
         1,
     );
     guest_uefi_mtrr_reset();
+    zero_hpet_main_for_boot();
     crate::devices::guest_platform::reset();
     crate::devices::lapic_virt::reset();
     crate::devices::guest_virtio_blk::reset_keep_disk();

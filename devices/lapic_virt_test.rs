@@ -127,6 +127,15 @@ fn apic_bus_is_100_mhz_and_periodic_phase_does_not_drift() {
     assert_eq!(tsc_per_bus_cycle(0), 21);
     assert_eq!(tsc_per_bus_cycle(3_200_000_000), 32);
     assert_eq!(timer_period_tsc(1_000, 16, 2_100_000_000), 1_000 * 16 * 21);
+    // Stall-like rate that is not a multiple of 100 MHz. Truncating
+    // `hz / 100 MHz` first (20) would give 320_000; the full product is 335_310.
+    let odd = 2_095_691_200u64;
+    let got = timer_period_tsc(1_000, 16, odd);
+    let exact = u128::from(1_000u32) * u128::from(16u32) * u128::from(odd) / u128::from(APIC_BUS_HZ);
+    assert!((got as u128).abs_diff(exact) <= 1, "got={got} exact={exact}");
+    assert_eq!(got, 335_310);
+    let truncated = 1_000u64 * 16 * (odd / APIC_BUS_HZ);
+    assert_ne!(got as u64, truncated);
     let period = 1_000_000u64;
     let mut deadline = period;
     for i in 0..1000u64 {

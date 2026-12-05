@@ -68,21 +68,29 @@ pub fn tsc_per_bus_cycle(tsc_hz: u64) -> u64 {
 }
 
 /// TSC ticks from `INIT_COUNT` through one period at the current divider.
+///
+/// `init * divide * tsc_hz / 100 MHz` in `u128`. Dividing `tsc_hz` by the
+/// bus rate first drops the remainder (~4.8% on a Stall rate that is not
+/// a multiple of 100 MHz).
 pub fn timer_period_tsc(init: u32, divide: u32, tsc_hz: u64) -> u64 {
     if init == 0 || divide == 0 {
         return 1;
     }
-    let ticks = u128::from(init) * u128::from(divide) * u128::from(tsc_per_bus_cycle(tsc_hz));
+    let hz = if tsc_hz == 0 { TSC_HZ_FALLBACK } else { tsc_hz };
+    let ticks = u128::from(init) * u128::from(divide) * u128::from(hz) / u128::from(APIC_BUS_HZ);
     ticks.max(1) as u64
 }
 
-/// APIC counts elapsed. Divide happens in `u128`.
+/// APIC counts elapsed. `elapsed * bus_hz / (tsc_hz * divide)` in `u128`.
 pub fn apic_counts_from_tsc(elapsed_tsc: u64, divide: u32, tsc_hz: u64) -> u64 {
-    let per = u128::from(tsc_per_bus_cycle(tsc_hz));
-    if per == 0 || divide == 0 {
+    if divide == 0 {
         return 0;
     }
-    (u128::from(elapsed_tsc) / per / u128::from(divide)) as u64
+    let hz = if tsc_hz == 0 { TSC_HZ_FALLBACK } else { tsc_hz };
+    if hz == 0 {
+        return 0;
+    }
+    (u128::from(elapsed_tsc) * u128::from(APIC_BUS_HZ) / (u128::from(hz) * u128::from(divide))) as u64
 }
 
 /// Next periodic deadline on the original grid. A late sample jumps by
@@ -590,9 +598,13 @@ fn irr_reg_index(reg: u32) -> Option<usize> {
 }
 
 fn arm_guest_delivery_if_needed() {
-    // SAFETY: VMEXIT path.
+    // SAFETY: VMEXIT path. INIT_COUNT is this vCPU's countdown.
+    // KANI-TARGET: LAPIC one-shot arm (outside Proven Core).
     unsafe {
-        if (*TIMER_RUNNING.p()) && timer_should_deliver() && current_count_raw() != 0 {
+        // A count of 1 at divide 1 can expire between the TSC sample in
+        // start_countdown and a CUR_COUNT read. INIT_COUNT still says the
+        // guest armed a timer.
+        if (*TIMER_RUNNING.p()) && timer_should_deliver() && (*APIC_INIT_COUNT.p()) != 0 {
             (*HOST_TIMER_FOR_GUEST.p()) = true;
             (*PENDING_VECTOR.p()) = Some(lvt_timer_vector());
         }
@@ -757,12 +769,18 @@ pub fn host_timer_armed_for_guest() -> bool {
 /// Guest-UEFI has no host LAPIC one-shot. Poll CUR_COUNT on VMX preempt/HLT
 /// and latch IRR when the virtual countdown reaches zero. Does not inject.
 pub fn poll_timer_expiry() -> bool {
-    // SAFETY: VMEXIT path.
+    // SAFETY: VMEXIT path. The deadline word is this vCPU's.
+    // KANI-TARGET: LAPIC deadline poll (outside Proven Core).
     unsafe {
         if !(*HOST_TIMER_FOR_GUEST.p()) || !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
             return false;
         }
-        if elapsed_counts() < (*APIC_INIT_COUNT.p()) as u64 {
+        let deadline = *TIMER_DEADLINE_TSC.p();
+        if deadline != 0 {
+            if cpu::rdtsc() < deadline {
+                return false;
+            }
+        } else if elapsed_counts() < (*APIC_INIT_COUNT.p()) as u64 {
             return false;
         }
     }

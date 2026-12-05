@@ -1587,6 +1587,18 @@ pub fn hpet_live_main(cur: u64, now: u64, base: u64, tsc_hz: u64) -> u64 {
     cur.max(hpet_from_tsc(now, base, tsc_hz))
 }
 
+/// Zero the HPET main counter. `SINK_HPA` is kept across a guest reboot,
+/// and [`hpet_live_sink`] will not step backward, so a second boot would
+/// otherwise sit on the previous boot's count until uptime catches up.
+pub fn hpet_reset_main_sink(sink: &mut [u8]) -> bool {
+    if sink.len() < HPET_SINK_OFF + 0xF8 {
+        return false;
+    }
+    let off = HPET_SINK_OFF + 0xF0;
+    sink[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
+    true
+}
+
 /// Write the live HPET main counter. Returns the value stored.
 pub fn hpet_live_sink(sink: &mut [u8], now: u64, tsc_hz: u64) -> u64 {
     if sink.len() < HPET_SINK_OFF + 0xF8 || !linux_clock_live() {

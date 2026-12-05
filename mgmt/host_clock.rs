@@ -180,9 +180,12 @@ pub fn civil_from_unix(unix: u64) -> (i32, u32, u32, u32, u32, u32) {
     (y, m, d, hour, minute, second)
 }
 
-/// Unix seconds from a civil time. `tz_minutes_east` is the UEFI offset
-/// of the local fields from UTC (`None` means the fields are already UTC).
-/// UTC = local − offset.
+/// Unix seconds from a civil time.
+///
+/// `tz_minutes_west` is UEFI `EFI_TIME.TimeZone` (UEFI Spec §8.3): minutes
+/// the local time is west of UTC. Central (UTC−6) is `+360`. `None` means
+/// the fields are already UTC. `Local = UTC − TimeZone`, so
+/// `UTC = local + TimeZone`.
 pub fn unix_from_civil(
     year: i32,
     month: u32,
@@ -190,7 +193,7 @@ pub fn unix_from_civil(
     hour: u32,
     minute: u32,
     second: u32,
-    tz_minutes_east: Option<i16>,
+    tz_minutes_west: Option<i16>,
 ) -> Option<u64> {
     if hour > 23 || minute > 59 || second > 59 {
         return None;
@@ -204,8 +207,8 @@ pub fn unix_from_civil(
         .saturating_add(u64::from(hour) * 3600)
         .saturating_add(u64::from(minute) * 60)
         .saturating_add(u64::from(second));
-    let offset = i64::from(tz_minutes_east.unwrap_or(0)) * 60;
-    let utc = (local as i64).checked_sub(offset)?;
+    let offset = i64::from(tz_minutes_west.unwrap_or(0)) * 60;
+    let utc = (local as i64).checked_add(offset)?;
     if utc < 0 {
         None
     } else {
@@ -416,8 +419,8 @@ mod host_clock_test {
             civil_from_unix(leap + 86_400),
             (2024, 3, 1, 0, 0, 0)
         );
-        // UEFI offset is minutes east of UTC. Central is −360.
-        let local = unix_from_civil(2026, 12, 5, 9, 51, 0, Some(-360)).unwrap();
+        // UEFI TimeZone is minutes west of UTC. Central (UTC−6) is +360.
+        let local = unix_from_civil(2026, 12, 5, 9, 51, 0, Some(360)).unwrap();
         let utc = unix_from_civil(2026, 12, 5, 15, 51, 0, Some(0)).unwrap();
         assert_eq!(local, utc);
         assert!(days_from_civil(2024, 2, 30).is_none());

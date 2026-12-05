@@ -798,6 +798,23 @@ fn hpet_scales_at_100_mhz_and_does_not_step_backward() {
 }
 
 #[test]
+fn hpet_main_starts_at_zero_after_a_reboot() {
+    let hz = 2_100_000_000u64;
+    let mut sink = vec![0u8; super::HPET_SINK_OFF + 0x100];
+    assert!(hpet_init_sink(&mut sink));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    let off = super::HPET_SINK_OFF + 0xF0;
+    sink[off..off + 8].copy_from_slice(&50_000_000_000u64.to_le_bytes());
+    assert!(super::hpet_reset_main_sink(&mut sink));
+    let fresh = super::hpet_live_sink(&mut sink, hz, hz);
+    assert_eq!(fresh, 100_000_000, "one second from a zeroed main counter");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
 fn cmos_bcd_encodes_utc_and_clears_uip() {
     use super::{cmos_bcd_from_unix, cmos_live_byte, to_bcd};
     assert_eq!(to_bcd(0), 0x00);

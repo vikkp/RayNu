@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: 96ac1e156fd2b252d5493462b643915f5f957f1c
-last_commit_short: 96ac1e15
+last_commit: a20d3508bbae3faad1326c83275710a0156bad8b
+last_commit_short: a20d3508
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `96ac1e15` (PIT parent; local-APIC timer is this commit) |
-| Summary | **B9 virtual local-APIC timer is a 100 MHz bus on the TSC.** Periodic deadlines advance by exact multiples. A halted vCPU wakes on its deadline. `NO_HZ_IDLE` stays quiet after EOI. Not lived. Months **0.0 held**. Overall **99 held**. |
+| Commit | `a20d3508` (parent; pre-flash clock fixes are this commit) |
+| Summary | **B9 pre-flash fixes.** HPET main counter is zeroed on handoff and on reboot. UEFI TimeZone is minutes west of UTC. The 100 MHz APIC period uses the full `u128` product. Not lived. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-preflash | 0.0 | 99 | **B9 pre-flash fixes on `a20d3508`.** The kept HPET sink is zeroed at Linux handoff and at F7 relaunch, so a second boot does not sit on the previous count. UEFI `TimeZone` is minutes west of UTC (`UTC = local + TimeZone`). The APIC period is `init * divide * tsc_hz / 100 MHz` in `u128`, and expiry follows `TIMER_DEADLINE_TSC`. Not lived. Not an F11. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-lapic | 0.0 | 99 | **B9 virtual local-APIC timer is a 100 MHz bus derived from `tsc_hz`.** Periodic mode advances `TIMER_DEADLINE_TSC` by exact multiples of the period. The VMX preemption timer clamps down to that deadline. A halted vCPU wakes on it and takes a 1-tick paced exit. `relatch_if_idle` waits 50 ms and stays quiet after an EOI with no new `INIT_COUNT`. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-pit | 0.0 | 99 | **B9 PIT channel 0 is the TSC at 1,193,182 Hz.** The next IRQ advances by exact multiples of the period. A masked PIC IRQ 0 and a masked IOAPIC GSI 2 raise nothing, so idle exits stay quiet after Linux moves to the local-APIC timer. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-pm-hpet | 0.0 | 99 | **B9 ACPI PM timer, HPET, and CMOS RTC follow the TSC after Linux handoff.** PM ticks are `((now - base) * 3_579_545 / tsc_hz)` in `u128`, masked to 24 bits. HPET main is 100 MHz and does not step backward. CMOS `0x00`–`0x09` / `0x32` is BCD UTC when a wall time exists, and `0x0A` UIP stays clear. Pre-Linux still steps `ACPI_PM_STEP`. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
