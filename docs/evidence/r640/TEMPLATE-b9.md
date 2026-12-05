@@ -29,8 +29,8 @@ from that boot.
 ## Required serial markers
 
 - [ ] `build: sha=c349eda0f283 run=47546735748`
-- [ ] `boot: B9 tsc_hz=<hz> src=cpuid15 stall_hz=<hz> (ADR-025; not ISO-INSTALL-OK)`
-- [ ] `stall_hz` is within a few percent of `tsc_hz`. `src=stall` does not pass.
+- [ ] `boot: B9 tsc_hz=<hz> src=pmtmr stall_hz=<hz> (ADR-025; not ISO-INSTALL-OK)`
+- [ ] `stall_hz` is within 5% of `tsc_hz`. On this R640 `src=cpuid15` means the host PM timer was not used.
 - [ ] `boot: B9 host rtc unix=<n> (ADR-025; not ISO-INSTALL-OK)`
 - [ ] `date -u -d @<n>` on the Mac is the time written down before F11, within a few seconds
 - [ ] Guest 3 reaches `raynusrv2 login:` and SSH answers

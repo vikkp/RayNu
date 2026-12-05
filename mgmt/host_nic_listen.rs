@@ -563,48 +563,96 @@ pub fn maybe_tick_bcm5720_standing_spa() {
     crate::mgmt::megaraid::flush_autostart();
 }
 
-/// One SNTP query after the SPA is up. A reply sets the host clock.
-/// Eight seconds with no reply prints `boot: D10 ntp none` and stops.
-fn d10_ntp_tick(sockets: &mut SocketSet, millis: i64) {
-    use core::sync::atomic::{AtomicBool, Ordering};
+fn d10_write_u64(prefix: &str, v: u64) {
+    serial::write_str_nowait(prefix);
+    let mut buf = [0u8; 20];
+    let n = crate::mgmt::host_clock::fmt_u64(v, &mut buf);
+    serial::write_str_nowait(core::str::from_utf8(&buf[..n]).unwrap_or("0"));
+}
+
+fn d10_ntp_none() {
+    serial::write_line_nowait("boot: D10 ntp none");
+}
+
+/// One SNTP query after the SPA is up. A fresh reply sets the host clock.
+///
+/// A reply whose round trip is longer than two seconds was sitting in the
+/// RX ring (autostart holds core 0). It is discarded, `SENT` is cleared,
+/// and the next tick may send again, up to two retries. Each attempt times
+/// out from its own send TSC, not from boot-relative milliseconds.
+fn d10_ntp_tick(sockets: &mut SocketSet) {
+    use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
     static SENT: AtomicBool = AtomicBool::new(false);
     static DONE: AtomicBool = AtomicBool::new(false);
+    static SENT_TSC: AtomicU64 = AtomicU64::new(0);
+    static SENDS: AtomicU32 = AtomicU32::new(0);
     if DONE.load(Ordering::Acquire) {
         return;
     }
     let Some(handle) = (unsafe { COEXIST_UDP_HANDLE }) else {
         if !DONE.swap(true, Ordering::AcqRel) {
-            serial::write_line_nowait("boot: D10 ntp none");
+            d10_ntp_none();
         }
         return;
     };
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
     let sock = sockets.get_mut::<udp::Socket>(handle);
     if !SENT.load(Ordering::Acquire) {
+        if SENDS.load(Ordering::Acquire) >= crate::mgmt::host_clock::SNTP_MAX_SENDS {
+            if !DONE.swap(true, Ordering::AcqRel) {
+                d10_ntp_none();
+            }
+            return;
+        }
         let mut req = [0u8; 48];
         crate::mgmt::host_clock::encode_request(&mut req);
         let server = crate::mgmt::host_clock::NTP_SERVER;
         let ip = Ipv4Address::new(server[0], server[1], server[2], server[3]);
         let ep = smoltcp::wire::IpEndpoint::new(IpAddress::Ipv4(ip), 123);
         if sock.send_slice(&req, ep).is_ok() {
+            SENT_TSC.store(crate::arch::cpu::rdtsc(), Ordering::Release);
             SENT.store(true, Ordering::Release);
+            SENDS.fetch_add(1, Ordering::AcqRel);
             serial::write_line_nowait("boot: D10 ntp query 162.159.200.123");
         }
         return;
     }
+    let now = crate::arch::cpu::rdtsc();
+    let sent = SENT_TSC.load(Ordering::Acquire);
     if let Ok((data, _)) = sock.recv() {
         if let Some(unix) = crate::mgmt::host_clock::decode_reply(data) {
-            crate::mgmt::host_clock::note_sync(unix);
-            serial::write_str_nowait("boot: D10 ntp 162.159.200.123 unix=");
-            let mut buf = [0u8; 20];
-            let n = crate::mgmt::host_clock::fmt_u64(unix, &mut buf);
-            serial::write_str_nowait(core::str::from_utf8(&buf[..n]).unwrap_or("0"));
+            let rtt = now.wrapping_sub(sent);
+            if !crate::mgmt::host_clock::accept_sntp_rtt(rtt, hz) {
+                serial::write_str_nowait("boot: D10 ntp stale rtt_ms=");
+                let mut buf = [0u8; 20];
+                let ms = crate::mgmt::host_clock::sntp_rtt_ms(rtt, hz);
+                let n = crate::mgmt::host_clock::fmt_u64(ms, &mut buf);
+                serial::write_str_nowait(core::str::from_utf8(&buf[..n]).unwrap_or("0"));
+                serial::write_line_nowait(" (retry; not ISO-INSTALL-OK)");
+                SENT.store(false, Ordering::Release);
+                if SENDS.load(Ordering::Acquire) >= crate::mgmt::host_clock::SNTP_MAX_SENDS
+                    && !DONE.swap(true, Ordering::AcqRel)
+                {
+                    d10_ntp_none();
+                }
+                return;
+            }
+            let mid = crate::mgmt::host_clock::sntp_midpoint_tsc(sent, rtt);
+            crate::mgmt::host_clock::note_sync_at(unix, mid);
+            d10_write_u64("boot: D10 ntp 162.159.200.123 unix=", unix);
+            d10_write_u64(" rtt_ms=", crate::mgmt::host_clock::sntp_rtt_ms(rtt, hz));
             serial::write_line_nowait("");
             DONE.store(true, Ordering::Release);
             return;
         }
     }
-    if millis > 8_000 && !DONE.swap(true, Ordering::AcqRel) {
-        serial::write_line_nowait("boot: D10 ntp none");
+    if crate::mgmt::host_clock::sntp_attempt_timed_out(now.wrapping_sub(sent), hz) {
+        SENT.store(false, Ordering::Release);
+        if SENDS.load(Ordering::Acquire) >= crate::mgmt::host_clock::SNTP_MAX_SENDS
+            && !DONE.swap(true, Ordering::AcqRel)
+        {
+            d10_ntp_none();
+        }
     }
 }
 
@@ -712,7 +760,7 @@ pub fn tick_bcm5720_coexist() {
                 smoltcp::iface::PollResult::SocketStateChanged
             )
         });
-        d10_ntp_tick(sockets, millis);
+        d10_ntp_tick(sockets);
 
         let mut skip_accept = false;
         if COEXIST_PENDING_PANIC {

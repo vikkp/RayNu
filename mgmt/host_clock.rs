@@ -58,14 +58,58 @@ pub fn decode_reply(buf: &[u8]) -> Option<u64> {
     }
 }
 
-/// Remember `unix` as the time at this TSC sample.
-pub fn note_sync(unix: u64) {
+/// One query plus two retries. A stale reply does not consume the clock.
+pub const SNTP_MAX_SENDS: u32 = 3;
+
+/// Remember `unix` as the time at `tsc` (ADR-025).
+///
+/// `tsc` is the sample that belongs with the unix time, not the TSC at
+/// which a late packet happened to be parsed.
+pub fn note_sync_at(unix: u64, tsc: u64) {
     if !(UNIX_MIN..=UNIX_MAX).contains(&unix) {
         return;
     }
-    TSC_AT.store(crate::arch::cpu::rdtsc(), Ordering::Release);
+    TSC_AT.store(tsc, Ordering::Release);
     UNIX_AT.store(unix, Ordering::Release);
     SYNCED.store(true, Ordering::Release);
+}
+
+/// Remember `unix` as the time at this TSC sample.
+pub fn note_sync(unix: u64) {
+    note_sync_at(unix, crate::arch::cpu::rdtsc());
+}
+
+/// True when a reply's TSC round trip is at most two seconds.
+///
+/// A packet that sat in the RX ring through autostart is longer than that
+/// and must not replace the RTC anchor. `tsc_hz == 0` accepts nothing.
+pub fn accept_sntp_rtt(rtt_tsc: u64, tsc_hz: u64) -> bool {
+    if tsc_hz == 0 {
+        return false;
+    }
+    rtt_tsc <= tsc_hz.saturating_mul(2)
+}
+
+/// TSC at the middle of the round trip. The unix time in the reply matches
+/// that instant, not the send and not the recv.
+pub fn sntp_midpoint_tsc(sent_tsc: u64, rtt_tsc: u64) -> u64 {
+    sent_tsc.wrapping_add(rtt_tsc / 2)
+}
+
+/// Round-trip milliseconds, for the COM2 line.
+pub fn sntp_rtt_ms(rtt_tsc: u64, tsc_hz: u64) -> u64 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    ((rtt_tsc as u128).saturating_mul(1000) / u128::from(tsc_hz)) as u64
+}
+
+/// True when this attempt has waited more than eight seconds with no reply.
+pub fn sntp_attempt_timed_out(elapsed_tsc: u64, tsc_hz: u64) -> bool {
+    if tsc_hz == 0 {
+        return false;
+    }
+    elapsed_tsc > tsc_hz.saturating_mul(8)
 }
 
 pub fn synced() -> bool {
@@ -366,7 +410,10 @@ mod host_clock_test {
         let unix = 1_793_404_800u64;
         let ntp = (unix + NTP_UNIX_OFFSET) as u32;
         assert_eq!(decode_reply(&reply(ntp, 4, 3)), Some(unix));
-        assert!(decode_reply(&reply(ntp, 3, 3)).is_none(), "a request is not a reply");
+        assert!(
+            decode_reply(&reply(ntp, 3, 3)).is_none(),
+            "a request is not a reply"
+        );
         assert!(decode_reply(&reply(ntp, 4, 0)).is_none());
         assert!(decode_reply(&reply(100, 4, 1)).is_none());
         note_sync(unix);
@@ -415,10 +462,7 @@ mod host_clock_test {
         }
         // 2024-02-29 plus one day is 2024-03-01.
         let leap = unix_from_civil(2024, 2, 29, 0, 0, 0, Some(0)).unwrap();
-        assert_eq!(
-            civil_from_unix(leap + 86_400),
-            (2024, 3, 1, 0, 0, 0)
-        );
+        assert_eq!(civil_from_unix(leap + 86_400), (2024, 3, 1, 0, 0, 0));
         // UEFI TimeZone is minutes west of UTC. Central (UTC−6) is +360.
         let local = unix_from_civil(2026, 12, 5, 9, 51, 0, Some(360)).unwrap();
         let utc = unix_from_civil(2026, 12, 5, 15, 51, 0, Some(0)).unwrap();
@@ -438,7 +482,10 @@ mod host_clock_test {
         let wall = wall_unix_now().unwrap();
         assert!(wall >= anchor && wall < anchor + 5, "wall={wall}");
         assert!(!synced());
-        assert!(unix_now().is_none(), "D10 unix_now stays unset without SNTP");
+        assert!(
+            unix_now().is_none(),
+            "D10 unix_now stays unset without SNTP"
+        );
         let sntp = 1_793_404_800u64;
         note_sync(sntp);
         let now = wall_unix_now().unwrap();
@@ -447,5 +494,27 @@ mod host_clock_test {
         clear_for_test();
         crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
         assert!(wall_unix_now().is_none());
+    }
+
+    #[test]
+    fn sntp_rtt_rejects_a_stale_reply_and_stamps_the_midpoint() {
+        let hz = 2_100_000_000u64;
+        let ms15 = hz * 15 / 1000;
+        assert!(accept_sntp_rtt(ms15, hz));
+        assert!(accept_sntp_rtt(hz * 2, hz));
+        assert!(!accept_sntp_rtt(hz * 2 + 1, hz));
+        assert!(
+            !accept_sntp_rtt(hz * 20, hz),
+            "a reply held through autostart"
+        );
+        assert!(!accept_sntp_rtt(1, 0));
+        assert_eq!(sntp_rtt_ms(hz * 20, hz), 20_000);
+        assert_eq!(sntp_rtt_ms(ms15, hz), 15);
+        assert_eq!(sntp_midpoint_tsc(1_000, 100), 1_050);
+        assert_eq!(sntp_midpoint_tsc(u64::MAX - 10, 40), 9);
+        assert!(!sntp_attempt_timed_out(hz * 8, hz));
+        assert!(sntp_attempt_timed_out(hz * 8 + 1, hz));
+        assert!(!sntp_attempt_timed_out(hz * 8 + 1, 0));
+        assert_eq!(SNTP_MAX_SENDS, 3);
     }
 }

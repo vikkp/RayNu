@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: 1bfb2d82bc32703ef7f0497660f644f78ac5893c
-last_commit_short: 1bfb2d82
+last_commit: 18a4783b15b7a59cbf0344b0d8b474aeab378b08
+last_commit_short: 18a4783b
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `1bfb2d82` (parent; this commit records the B9 iron attempt) |
-| Summary | **B9 iron `c349eda0` / run `47546735748`.** NTP off. Drift -0.002 s over 2 h 31 min. After reboot the guest was 44.6 s behind and then lost 0.91 s in 383 s. Not lived. Months **0.0 held**. Overall **99 held**. |
+| Commit | `18a4783b` (parent; this commit is the PM-timer TSC and stale-D10 fix) |
+| Summary | **B9 clock fix.** `tsc_hz` comes from the host ACPI PM timer, then a 100 ms Stall, then CPUID. A D10 reply older than 2 seconds is discarded. Not lived. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-pmtmr | 0.0 | 99 | **B9 host PM-timer TSC and stale D10.** `c349eda0` stored nominal 2.100 GHz (`src=cpuid15`) while `stall_hz` was 2.09567 GHz, and a D10 reply that sat through the 19 s autostart was stamped as now. `tsc_hz` is now the host ACPI PM timer over 100 ms (`src=pmtmr`), then the 100 ms Stall, then CPUID. A reply with RTT over 2 seconds is discarded and retried twice. Not lived. Not an F11 of this commit. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-iron | 0.0 | 99 | **B9 iron `c349eda0f283` / run `47546735748`.** `tsc_hz=2100000000 src=cpuid15`. NTP off. Mac interval 9034.511 s, guest 9034.508 s, drift -0.002 s. `acpi_pm` registered, no `inconsistent` line. After `sudo reboot` the guest was 44.6 s behind the Mac and then lost 0.91 s in 383 s. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-close-criteria | 0.0 | 99 | **B9 close criteria.** The evidence form requires NTP off (`chrony`, `systemd-timesyncd`) before the 60 s smoke and the idle hour, paired guest `date -u +%s.%N` and Mac `time.time()` at T0 and T0 + 1 h, drift `(guest_T1 - guest_T0) - (mac_T1 - mac_T0)`, and `time ssh … 'sleep 60'`. A guest clock compared with itself does not close the row. Not lived. Not an F11 of this commit. The stick stays run `47546735748` / `build: sha=c349eda0f283`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-preflash | 0.0 | 99 | **B9 pre-flash fixes on `a20d3508`.** The kept HPET sink is zeroed at Linux handoff and at F7 relaunch, so a second boot does not sit on the previous count. UEFI `TimeZone` is minutes west of UTC (`UTC = local + TimeZone`). The APIC period is `init * divide * tsc_hz / 100 MHz` in `u128`, and expiry follows `TIMER_DEADLINE_TSC`. Not lived. Not an F11. Scores held. Months **0.0 held**. Overall **99 held**. |
