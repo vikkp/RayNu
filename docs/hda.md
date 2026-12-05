@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: a20d3508bbae3faad1326c83275710a0156bad8b
-last_commit_short: a20d3508
+last_commit: c349eda0f283c18d00b17c2b3a0f8455bc83f285
+last_commit_short: c349eda0
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `a20d3508` (parent; pre-flash clock fixes are this commit) |
-| Summary | **B9 pre-flash fixes.** HPET main counter is zeroed on handoff and on reboot. UEFI TimeZone is minutes west of UTC. The 100 MHz APIC period uses the full `u128` product. Not lived. Months **0.0 held**. Overall **99 held**. |
+| Commit | `c349eda0` (parent; this commit is the B9 close checklist) |
+| Summary | **B9 close criteria.** Guest NTP is stopped before the idle hour. Drift is `(guest_T1 - guest_T0) - (mac_T1 - mac_T0)` plus `time ssh … sleep 60`. The form is `docs/evidence/r640/TEMPLATE-b9.md`. Not lived. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-close-criteria | 0.0 | 99 | **B9 close criteria.** The evidence form requires NTP off (`chrony`, `systemd-timesyncd`) before the 60 s smoke and the idle hour, paired guest `date -u +%s.%N` and Mac `time.time()` at T0 and T0 + 1 h, drift `(guest_T1 - guest_T0) - (mac_T1 - mac_T0)`, and `time ssh … 'sleep 60'`. A guest clock compared with itself does not close the row. Not lived. Not an F11 of this commit. The stick stays run `47546735748` / `build: sha=c349eda0f283`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-preflash | 0.0 | 99 | **B9 pre-flash fixes on `a20d3508`.** The kept HPET sink is zeroed at Linux handoff and at F7 relaunch, so a second boot does not sit on the previous count. UEFI `TimeZone` is minutes west of UTC (`UTC = local + TimeZone`). The APIC period is `init * divide * tsc_hz / 100 MHz` in `u128`, and expiry follows `TIMER_DEADLINE_TSC`. Not lived. Not an F11. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-lapic | 0.0 | 99 | **B9 virtual local-APIC timer is a 100 MHz bus derived from `tsc_hz`.** Periodic mode advances `TIMER_DEADLINE_TSC` by exact multiples of the period. The VMX preemption timer clamps down to that deadline. A halted vCPU wakes on it and takes a 1-tick paced exit. `relatch_if_idle` waits 50 ms and stays quiet after an EOI with no new `INIT_COUNT`. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-pit | 0.0 | 99 | **B9 PIT channel 0 is the TSC at 1,193,182 Hz.** The next IRQ advances by exact multiples of the period. A masked PIC IRQ 0 and a masked IOAPIC GSI 2 raise nothing, so idle exits stay quiet after Linux moves to the local-APIC timer. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |

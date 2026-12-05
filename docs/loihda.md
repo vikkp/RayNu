@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: a20d3508bbae3faad1326c83275710a0156bad8b
-last_commit_short: a20d3508
+last_commit: c349eda0f283c18d00b17c2b3a0f8455bc83f285
+last_commit_short: c349eda0
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `a20d3508` (parent; pre-flash clock fixes are this commit) |
-| Summary | **B9 pre-flash fixes.** HPET zeroed on reboot. UEFI timezone sign. Full APIC period. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `c349eda0` (parent; this commit is the B9 close checklist) |
+| Summary | **B9 close criteria.** NTP off, then one idle hour against a Mac clock. Console piece stays 82. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-b9-close-criteria | 94 | 72 | **B9 close criteria.** Guest NTP stays off for the hour. Drift is the guest interval minus the Mac interval. Console piece stays 82. No piece score moves. Not lived. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-preflash | 94 | 72 | **B9 pre-flash fixes.** HPET main counter starts at 0 on the next boot. UEFI TimeZone is minutes west. APIC period keeps the remainder. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-lapic | 94 | 72 | **B9 local-APIC timer is a 100 MHz bus on the TSC.** Periodic deadlines do not drift. An EOI without a new count stays quiet. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-b9-pit | 94 | 72 | **B9 PIT channel 0 counts from the TSC.** IRQ 0 waits for an unmasked line. Not lived. Console piece stays 82. No piece score moves. Bar A 94. Bar B 72. Overall 80. |

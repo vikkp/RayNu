@@ -229,7 +229,7 @@
           "status": "in flight",
           "ships": "S1",
           "ref": "ADR-025",
-          "note": "In flight on `cursor/wave-7-b9-guest-clock` (ADR-025). One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not lived",
+          "note": "In flight on `cursor/wave-7-b9-guest-clock` (ADR-025). One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. The close is NTP off in the guest and one idle hour against a Mac clock (TEMPLATE-b9). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not lived",
           "wave": "7"
         },
         {
