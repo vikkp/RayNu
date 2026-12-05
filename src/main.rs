@@ -87,6 +87,10 @@ fn main() -> Status {
         boot_note("boot: no PE/ESP bzImage — will use embedded minimal");
     }
 
+    // ADR-025: the UEFI RTC is the wall anchor until D10 SNTP answers.
+    // TSC calibration above (inside the asset probe) has already run.
+    r640_hypervisor::mgmt::host_clock::capture_rtc_pre_ebs();
+
     // M7.6 / ADR-012: PRE-EBS Tcp4 mgmt HTTP window (soft-fail → guest path).
     // Tcp4/SNP die at ExitBootServices — concurrent post-EBS listen is a residual.
     // E5 lab: ESP isoinstall.txt arms 1MiB install disk; isoreboot.txt = second boot.

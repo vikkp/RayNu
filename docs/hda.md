@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: caf9ad37a9c4e2363eeea6d6f68dfdf738d530a0
-last_commit_short: caf9ad37
+last_commit: 4429b22ae2ffa22e081ef491e40cefc381f5b0c7
+last_commit_short: 4429b22a
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `e48e2d7c` (parent; B9 in flight on `cursor/wave-7-b9-guest-clock`) |
-| Summary | **B9 guest clock is in flight ([ADR-025](adr/ADR-025.md)).** One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. kvmclock stays Wave 17 K3. Not lived. Wave 7 stays open. Months **0.0 held**. Overall **99 held**. |
+| Commit | `4429b22a` (docs parent; TSC rate is this commit) |
+| Summary | **B9 TSC rate is CPUID `0x15`, else `0x16`, else Stall.** Pre-EBS RTC anchor. `wall_unix_now` prefers D10 SNTP. Not lived. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | B9 in flight, S1, wave 7. B6, B7, B8, and B21 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-b9-tsc | 0.0 | 99 | **B9 TSC rate and the pre-EBS RTC anchor.** `tsc_hz` is CPUID `0x15` (Skylake-SP 25 MHz crystal → 2.1 GHz), else `0x16`, else the Stall window. COM2 prints `boot: B9 tsc_hz=` and `boot: B9 host rtc unix=`. `wall_unix_now` prefers D10 SNTP. Not lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b9-clock | 0.0 | 99 | **B9 guest clock is in flight on `cursor/wave-7-b9-guest-clock` ([ADR-025](adr/ADR-025.md)).** One TSC base for the ACPI PM timer, HPET, PIT channel 0, CMOS RTC, and the virtual local-APIC timer after Linux handoff. CPUID `0x15` (Skylake-SP 25 MHz crystal), else `0x16`, else the pre-EBS Stall. kvmclock and leaf `0x4000_0000` stay Wave 17 K3. Not lived. Not an F11. Wave 7 stays open. Rollback stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b21-lived | 0.0 | 99 | **Iron `caf9ad37a9c4` / run `47529115220`: B21 lived.** `online=16 of 16`. A guest vCPU 0 ran on a non-zero host core. Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×). Power-cycle printed `boot: B5 autostart start off=19327352832` and `boot: B21 vcpu 1 on host core 1`. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2. `lock_wait_max_us=10817252`, `hold_max_us=19113626`. Evidence [`2026-12-05-caf9ad37`](evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md). Wave 7 stays open. Rollback stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-b21-gate3-review | 0.0 | 99 | **`671e9221` fixes four Gate 3 bugs in `493c3803`.** A moved VMCS is `VMLAUNCH`ed, core 0 rewrites `HOST_RSP`, recall copies the guest before VMCLEAR, and SPA Stop of a remote vCPU 0 is handed to core 0 once. Do not flash `eca7e3b1`. Not on iron. Scores held. Months **0.0 held**. Overall **99 held**. |
