@@ -6818,6 +6818,7 @@ pub unsafe fn remote_recall_and_park() -> ! {
             let _ = ops::vmclear(vmcs);
         }
         let u = slot::unit(slot::current(), slot::current_vcpu());
+        crate::arch::host_smp::set_home(u, crate::arch::host_smp::NO_CORE);
         crate::arch::host_smp::assign_unit(u, 0);
     }
     crate::arch::host_smp::finish_recall(core);
@@ -7672,6 +7673,30 @@ unsafe fn reserve_guest_uefi_host_stack(alloc: &mut FrameAllocator) -> Option<(u
     Some((guard, host_rsp))
 }
 
+/// A non-zero core parked a slot on core 0. Leave and reset switch onto
+/// that slot's VMCS first. Service is only cleared: the unit is already
+/// back on core 0's queue, and its next exit here runs `smp_service`.
+#[cfg(target_os = "uefi")]
+unsafe fn take_core0_home() {
+    let Some((s, req)) = crate::arch::host_smp::take_home_req() else {
+        return;
+    };
+    if req == crate::arch::host_smp::REQ_SERVICE {
+        return;
+    }
+    let on = guest_sched::adopt_for_home(s);
+    slot::set_current(s);
+    if !on {
+        return;
+    }
+    if req == crate::arch::host_smp::REQ_RESET {
+        raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
+    }
+    serial::set_linux_earlycon_share(false);
+    serial::set_linux_high_half(false);
+    raynu_f_stop("home-leave");
+}
+
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.
 #[cfg(target_os = "uefi")]
 pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
@@ -7683,15 +7708,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
         remote_recall_and_park();
     }
     if core_now == 0 {
-        if let Some((s, req)) = crate::arch::host_smp::take_home_req() {
-            slot::set_current(s);
-            if req == crate::arch::host_smp::REQ_RESET {
-                raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
-            }
-            serial::set_linux_earlycon_share(false);
-            serial::set_linux_high_half(false);
-            raynu_f_stop("home-leave");
-        }
+        take_core0_home();
     }
     LAUNCH_ENTERED.store(true, Ordering::Release);
     MMIO_INSN_LEN.store(0, Ordering::Relaxed);
@@ -8395,6 +8412,12 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
 
     if resume {
         drain_virtio_product_iso();
+        if crate::arch::host_smp::this_core() != 0
+            && slot::current_vcpu() == 0
+            && crate::devices::lapic_virt::ap_request_pending()
+        {
+            crate::arch::host_smp::ap_hand_home(crate::arch::host_smp::REQ_SERVICE);
+        }
         if slot::vcpus() > 1 {
             smp_service();
         }
@@ -17799,6 +17822,27 @@ unsafe fn load_saved_xmm(x: &[u8; 256]) {
     // SAFETY: as [`saved_xmm`]; the resume trampoline reads it next.
     // KANI-TARGET: guest scheduler XMM image write (outside Proven Core).
     core::ptr::addr_of_mut!(SAVED_XMM).write(SavedXmm(*x));
+}
+
+/// Linux owns this slot: firmware has handed off, and RayNu-F is not the
+/// guest on the VMCS. vCPU 0 may then leave core 0.
+#[cfg(target_os = "uefi")]
+pub(crate) fn bsp_past_firmware(slot_n: usize) -> bool {
+    RAYNU_F_LINUX_HANDOFF.of(slot_n).load(Ordering::Acquire)
+        && !RAYNU_F_MODE.of(slot_n).load(Ordering::Acquire)
+}
+
+/// VMCLEAR the VMCS that is current. False when there is none, or the
+/// instruction refuses.
+///
+/// # Safety
+/// VMX root. The caller holds the monitor. The current VMCS is ours.
+#[cfg(target_os = "uefi")]
+pub(crate) unsafe fn vmclear_current_vmcs() -> bool {
+    let vmcs = slot_vmcs();
+    // SAFETY: the slot VMCS is the HV-owned identity-mapped page.
+    // KANI-TARGET: offload VMCLEAR (outside Proven Core).
+    vmcs != 0 && ops::vmclear(vmcs).is_ok()
 }
 
 /// The current slot's VMCS, or 0 when the slot has no machine.

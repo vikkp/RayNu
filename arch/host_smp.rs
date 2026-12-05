@@ -14,7 +14,8 @@
 //! - I2. Only the core that loaded `u`'s VMCS executes VMX instructions on it.
 //! - I3. That home changes only when the loaded core clears it, then the
 //!   core that switches it in stores itself.
-//! - I4. Core 0 keeps a unit whenever a slot is on. vCPU 0 is not placed away.
+//! - I4. Core 0 keeps a unit whenever a slot is on. vCPU 0 leaves core 0
+//!   only after Linux is up, and only when another unit stays.
 //! - I5. A slot handed back to core 0 is not picked until that hand-off is taken.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -105,17 +106,32 @@ static CORE0_EXITS: AtomicU64 = AtomicU64::new(0);
 /// Set by the core that changed EPT. The target core flushes before its next entry.
 static INVEPT_PENDING: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 /// Work core 0 must do for a slot. Leave outranks reset so a stop is not
-/// turned into a relaunch if both are posted.
+/// turned into a relaunch if both are posted. Service is the lowest: it
+/// only brings vCPU 0 back so the next exit on core 0 can start an AP.
 pub const REQ_NONE: u8 = 0;
 pub const REQ_RESET: u8 = 1;
 pub const REQ_LEAVE: u8 = 2;
+pub const REQ_SERVICE: u8 = 3;
 
 static HOME_REQ: [AtomicU8; crate::guest::slot::MAX_GUESTS] =
     [const { AtomicU8::new(REQ_NONE) }; crate::guest::slot::MAX_GUESTS];
 
-/// Higher request wins. Leave is 2, reset is 1.
+/// Higher rank wins. Leave, then reset, then service. The numeric values
+/// are not the rank: service is 3 and still loses to both of the others.
 pub fn merge_home_req(cur: u8, req: u8) -> u8 {
-    cur.max(req)
+    fn rank(r: u8) -> u8 {
+        match r {
+            REQ_LEAVE => 3,
+            REQ_RESET => 2,
+            REQ_SERVICE => 1,
+            _ => 0,
+        }
+    }
+    if rank(req) > rank(cur) {
+        req
+    } else {
+        cur
+    }
 }
 
 pub fn post_home_req(slot: usize, req: u8) {
@@ -689,6 +705,167 @@ pub unsafe fn wait_mailbox(core: usize) {
     {
         let _ = core;
     }
+}
+
+/// Ask the core that holds `unit` to VMCLEAR it, and wait.
+/// A unit that was placed and never loaded is assigned back to core 0.
+///
+/// # Safety
+/// Core 0 holds the monitor. The wait drops it until the other core finishes.
+#[cfg(target_os = "uefi")]
+pub unsafe fn recall_unit(unit: usize) {
+    if this_core() != 0 || unit >= MAX_CORES {
+        return;
+    }
+    let home = home_of(unit);
+    if home != 0 && home != NO_CORE as usize {
+        request_recall(home);
+        crate::vmx::guest_uefi::yield_monitor_until(Some(home), || recall_finished(home));
+        return;
+    }
+    if assigned(unit) != 0 {
+        assign_unit(unit, 0);
+    }
+}
+
+/// Move `unit` off core 0 when [`offload_dest`] names a core.
+///
+/// Called only from a core-0 `Pick::Switch`, after the unit is switched
+/// out and before the next unit is loaded. vCPU 0 moves only once Linux
+/// is up, nothing is latched for an AP, and no home request is waiting.
+///
+/// # Safety
+/// Core 0 holds the monitor. The unit's VMCS is current.
+#[cfg(target_os = "uefi")]
+pub unsafe fn offload(unit: usize) {
+    use crate::guest::slot;
+    if this_core() != 0 || cores_online() <= 1 || unit >= MAX_CORES {
+        return;
+    }
+    let s = slot::unit_slot(unit);
+    let v = slot::unit_vcpu(unit);
+    if assigned(unit) != 0 || !slot::is_on(s) || !slot::vcpu_up(s, v) {
+        return;
+    }
+    let eligible_bsp = crate::vmx::guest_uefi::bsp_past_firmware(s)
+        && !home_req_pending(s)
+        && !crate::devices::lapic_virt::ap_request_pending();
+    if v == 0 && !eligible_bsp {
+        return;
+    }
+    let mut loads = [0u8; MAX_CORES];
+    for s2 in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s2) {
+            continue;
+        }
+        for v2 in 0..slot::MAX_VCPUS {
+            if !slot::vcpu_up(s2, v2) {
+                continue;
+            }
+            let c = assigned(slot::unit(s2, v2));
+            if c < MAX_CORES {
+                loads[c] = loads[c].saturating_add(1);
+            }
+        }
+    }
+    let Some(core) = offload_dest(v, v != 0 || eligible_bsp, &loads, cores_online()) else {
+        return;
+    };
+    if !crate::vmx::guest_uefi::vmclear_current_vmcs() {
+        crate::boot::serial::write_line_nowait(
+            "boot: B21 VMCLEAR refused the vCPU; it stays on core 0 (ADR-024; not ISO-INSTALL-OK)",
+        );
+        return;
+    }
+    set_home(unit, NO_CORE);
+    assign_unit(unit, core);
+    poke_core(core);
+    emit_offload(s, v, core);
+}
+
+/// vCPU core 0 should enter for `slot_n`.
+///
+/// A started vCPU already on core 0 wins (vCPU 0 first). When none is,
+/// vCPU 0 is recalled and the return line is printed.
+///
+/// # Safety
+/// Core 0 holds the monitor.
+#[cfg(target_os = "uefi")]
+pub unsafe fn home_unit_for(slot_n: usize) -> usize {
+    use crate::guest::slot;
+    if slot_n >= slot::MAX_GUESTS {
+        return 0;
+    }
+    let mut assigned = [0u8; slot::MAX_VCPUS];
+    for v in 0..slot::MAX_VCPUS {
+        assigned[v] = self::assigned(slot::unit(slot_n, v)) as u8;
+    }
+    let up = slot::up_mask(slot_n);
+    if let Some(v) = crate::vmx::guest_uefi::guest_sched::home_vcpu(up, &assigned) {
+        slot::set_slot_vcpu(slot_n, v);
+        return v;
+    }
+    if bsp_return_needed(up, &assigned) {
+        let u = slot::unit(slot_n, 0);
+        recall_unit(u);
+        assign_unit(u, 0);
+        set_home(u, NO_CORE);
+        slot::set_slot_vcpu(slot_n, 0);
+        emit_bsp_home(slot_n);
+        return 0;
+    }
+    slot::set_slot_vcpu(slot_n, 0);
+    0
+}
+
+/// Post `req` for the current slot and give its VMCS back to core 0.
+///
+/// Service is the lowest request. Core 0 clears it and does not stop the
+/// guest: the unit is on core 0's queue, and its next exit there runs
+/// `smp_service`.
+///
+/// # Safety
+/// A non-zero core holds the monitor, on the exit path of vCPU 0.
+#[cfg(target_os = "uefi")]
+pub unsafe fn ap_hand_home(req: u8) -> ! {
+    post_home_req(crate::guest::slot::current(), req);
+    crate::vmx::guest_uefi::remote_recall_and_park()
+}
+
+#[cfg(target_os = "uefi")]
+fn emit_dec(mut n: u64) {
+    if n == 0 {
+        crate::boot::serial::write_byte_nowait(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = 20;
+    while n > 0 && i > 0 {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+    }
+    for &b in &buf[i..] {
+        crate::boot::serial::write_byte_nowait(b);
+    }
+}
+
+#[cfg(target_os = "uefi")]
+fn emit_offload(slot: usize, vcpu: usize, core: usize) {
+    crate::boot::serial::write_str_nowait("boot: B21 vcpu ");
+    emit_dec(slot as u64);
+    crate::boot::serial::write_byte_nowait(b'.');
+    emit_dec(vcpu as u64);
+    crate::boot::serial::write_str_nowait(" on host core ");
+    emit_dec(core as u64);
+    crate::boot::serial::write_line_nowait(" (ADR-024; not ISO-INSTALL-OK)");
+}
+
+#[cfg(target_os = "uefi")]
+fn emit_bsp_home(slot: usize) {
+    crate::boot::serial::write_str_nowait("boot: B21 vcpu ");
+    emit_dec(slot as u64);
+    crate::boot::serial::write_line_nowait(".0 back on host core 0 (ADR-024; not ISO-INSTALL-OK)");
 }
 
 /// Remember core 0's `HOST_RSP`. Called when that stack is reserved.
@@ -1363,6 +1540,48 @@ pub fn pick_core(loads: &[u8], online: usize) -> usize {
         }
     }
     best
+}
+
+/// Where a unit core 0 just switched out may move, if anywhere.
+///
+/// `loads[0]` still counts the unit. The move has to leave core 0 with a
+/// unit, and the destination lighter than core 0 is now (`loads[c] + 1 <
+/// loads[0]`). vCPU 0 moves only when `eligible_bsp` is set. One online
+/// core never moves anyone.
+pub fn offload_dest(
+    vcpu: usize,
+    eligible_bsp: bool,
+    loads: &[u8],
+    online: usize,
+) -> Option<usize> {
+    if online <= 1 || loads.is_empty() || vcpu >= crate::guest::slot::MAX_VCPUS {
+        return None;
+    }
+    if vcpu == 0 && !eligible_bsp {
+        return None;
+    }
+    let c = pick_core(loads, online);
+    if c == 0 || c >= loads.len() {
+        return None;
+    }
+    if loads[c].saturating_add(1) >= loads[0] {
+        return None;
+    }
+    Some(c)
+}
+
+/// vCPU 0 is up, and every started vCPU of the slot sits on some other core.
+pub fn bsp_return_needed(up_mask: u8, assigned: &[u8]) -> bool {
+    if up_mask & 1 == 0 {
+        return false;
+    }
+    let n = assigned.len().min(crate::guest::slot::MAX_VCPUS);
+    for v in 0..n {
+        if up_mask & (1u8 << v) != 0 && assigned.get(v).copied().unwrap_or(0) == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Core a vCPU is placed on when it comes up. vCPU 0 stays on core 0.

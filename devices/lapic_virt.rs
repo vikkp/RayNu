@@ -362,6 +362,24 @@ pub fn take_ap_init(v: usize) -> bool {
     AP_INIT.at(slot::current(), v).swap(false, Ordering::AcqRel)
 }
 
+/// INIT or SIPI is latched for an AP of `slot_n`. Takes nothing.
+pub fn ap_request_pending_on(slot_n: usize) -> bool {
+    for v in 1..slot::MAX_VCPUS {
+        if AP_INIT.at(slot_n, v).load(Ordering::Acquire) {
+            return true;
+        }
+        if AP_SIPI.at(slot_n, v).load(Ordering::Acquire) != 0xFFFF {
+            return true;
+        }
+    }
+    false
+}
+
+/// INIT or SIPI is latched for an AP of the current slot. Takes nothing.
+pub fn ap_request_pending() -> bool {
+    ap_request_pending_on(slot::current())
+}
+
 /// SIPI page latched for vCPU `v` of the current slot, once.
 pub fn take_ap_sipi(v: usize) -> Option<u8> {
     if v >= slot::MAX_VCPUS {

@@ -388,6 +388,30 @@ fn smp_ipi_init_sipi_and_nmi_follow_the_destination() {
 }
 
 #[test]
+fn ap_request_pending_reads_the_latches_and_leaves_them() {
+    let _guard = lock();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    reset();
+    crate::guest::slot::with_vcpu(slot, 1, reset);
+    assert!(!ap_request_pending());
+    assert!(mmio_access(APIC_GPA + 0x310, true, 1 << 24).is_some());
+    assert!(mmio_access(APIC_GPA + 0x300, true, (5 << 8) | (1 << 14) | (1 << 15)).is_some());
+    assert!(ap_request_pending());
+    assert!(ap_request_pending(), "a second read still sees INIT");
+    assert!(take_ap_init(1));
+    assert!(!ap_request_pending());
+    assert!(mmio_access(APIC_GPA + 0x300, true, (6 << 8) | 0x08).is_some());
+    assert!(ap_request_pending());
+    assert_eq!(take_ap_sipi(1), Some(0x08));
+    assert!(!ap_request_pending());
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    reset();
+}
+
+#[test]
 fn remote_lapic_writes_go_through_one_seam() {
     let src = include_str!("lapic_virt.rs");
     assert_eq!(src.matches("APIC_IRR.p_at(").count(), 1);

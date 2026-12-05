@@ -213,6 +213,7 @@ fn home_vcpu_is_the_one_on_core_0() {
     assert_eq!(home_vcpu(0b11, &[0, 1, 0, 0]), Some(0));
     assert_eq!(home_vcpu(0b10, &[0, 1, 0, 0]), None);
     assert_eq!(home_vcpu(0b01, &[0, 2, 0, 0]), Some(0));
+    assert_eq!(home_vcpu(0b01, &[2, 0, 0, 0]), None);
 }
 
 #[test]

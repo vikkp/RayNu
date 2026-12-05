@@ -572,6 +572,10 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
     assert_eq!(merge_home_req(REQ_RESET, REQ_LEAVE), REQ_LEAVE);
     assert_eq!(merge_home_req(REQ_LEAVE, REQ_RESET), REQ_LEAVE);
     assert_eq!(merge_home_req(REQ_NONE, REQ_RESET), REQ_RESET);
+    assert_eq!(merge_home_req(REQ_SERVICE, REQ_LEAVE), REQ_LEAVE);
+    assert_eq!(merge_home_req(REQ_LEAVE, REQ_SERVICE), REQ_LEAVE);
+    assert_eq!(merge_home_req(REQ_SERVICE, REQ_RESET), REQ_RESET);
+    assert_eq!(merge_home_req(REQ_NONE, REQ_SERVICE), REQ_SERVICE);
     post_home_req(1, REQ_RESET);
     post_home_req(1, REQ_LEAVE);
     assert!(home_req_pending(1));
@@ -585,6 +589,25 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
     assert!(body.contains("set_current(s)"), "core 0 switches to the slot first");
     assert!(!g.contains("REMOTE_STOP"));
     assert!(!g.contains("REMOTE_RESET"));
+    assert!(g.contains("REQ_SERVICE"));
+    assert!(g.contains("ap_hand_home("));
+    let sched = include_str!("../vmx/guest_sched.rs");
+    assert!(sched.contains("host_smp::offload("));
+    assert!(sched.contains("home_unit_for("));
+}
+
+#[test]
+fn offload_leaves_core0_a_unit_and_holds_vcpu0_until_linux() {
+    assert_eq!(offload_dest(0, true, &[1, 0, 0, 0], 4), None);
+    assert_eq!(offload_dest(0, true, &[2, 0, 0, 0], 4), Some(1));
+    assert_eq!(offload_dest(0, false, &[2, 0, 0, 0], 4), None);
+    assert_eq!(offload_dest(1, false, &[2, 0, 0, 0], 4), Some(1));
+    assert_eq!(offload_dest(0, true, &[2, 1, 0, 0], 4), Some(2));
+    assert_eq!(offload_dest(0, true, &[2, 1, 1, 0], 4), None);
+    assert_eq!(offload_dest(0, true, &[2], 1), None);
+    assert!(bsp_return_needed(0b01, &[2, 0, 0, 0]));
+    assert!(!bsp_return_needed(0b11, &[0, 2, 0, 0]));
+    assert!(!bsp_return_needed(0b10, &[1, 2, 0, 0]));
 }
 
 #[test]

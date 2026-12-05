@@ -289,9 +289,9 @@ pub fn start_audit_is_vm_started(operator_or_autostart: bool) -> bool {
 
 /// vCPU of a slot that core 0 may `VMPTRLD`.
 ///
-/// `assigned[v]` is the core that holds vCPU `v` (0 is core 0). vCPU 0 stays
-/// on core 0 while its up-bit is set (plan 5g, I4). A vCPU another core left
-/// in `CUR_VCPU` is not a VMCS this core can load.
+/// `assigned[v]` is the core that holds vCPU `v` (0 is core 0). vCPU 0
+/// first, then any later vCPU still on core 0. `None` when every started
+/// vCPU sits on another core: the caller recalls vCPU 0.
 pub fn home_vcpu(up_mask: u8, assigned: &[u8]) -> Option<usize> {
     let n = assigned.len().min(4);
     if up_mask & 1 != 0 && assigned.first().copied().unwrap_or(1) == 0 {
@@ -603,9 +603,6 @@ mod hw {
         slot::unit(slot::current(), slot::current_vcpu())
     }
 
-    /// Name a vCPU of `slot` whose VMCS is on core 0, and store it in
-    /// `CUR_VCPU[slot]`. vCPU 0 when it is up. Falls back to 0 when every
-    /// started vCPU sits on another core; the caller then reports the miss.
     /// Bring every unit of `slot` back, then clear up/assigned/home.
     /// Core 0: recall this slot's remote units, then clear them.
     pub unsafe fn recall_slot(slot_n: usize) {
@@ -637,13 +634,32 @@ mod hw {
     }
 
     fn select_home_vcpu(slot_n: usize) -> usize {
-        let mut assigned = [0u8; slot::MAX_VCPUS];
-        for v in 0..slot::MAX_VCPUS {
-            assigned[v] = crate::arch::host_smp::assigned(slot::unit(slot_n, v)) as u8;
+        // SAFETY: caller is core 0 on the leave path and holds the monitor.
+        unsafe { crate::arch::host_smp::home_unit_for(slot_n) }
+    }
+
+    /// Make `slot_n` the guest on this core, with a VMCS core 0 can load.
+    ///
+    /// The unit that is on the CPU is switched out first. vCPU 0 is recalled
+    /// when it is the only way back onto core 0.
+    ///
+    /// # Safety
+    /// Core 0 holds the monitor, on an exit, before the exit is dispatched.
+    pub unsafe fn adopt_for_home(slot_n: usize) -> bool {
+        if !crate::arch::host_smp::assert_core0("adopt_for_home") {
+            return false;
         }
-        let v = super::home_vcpu(slot::up_mask(slot_n), &assigned).unwrap_or(0);
-        slot::set_slot_vcpu(slot_n, v);
-        v
+        let cu = cur_unit();
+        if slot::unit_slot(cu) == slot_n
+            && slot::unit_vcpu(cu) == 0
+            && crate::arch::host_smp::assigned(cu) == 0
+        {
+            return true;
+        }
+        let now = cpu::rdtsc();
+        switch_out(cu, false, now);
+        let v = crate::arch::host_smp::home_unit_for(slot_n);
+        switch_in(slot::unit(slot_n, v), cpu::rdtsc())
     }
 
     /// Save the vCPU on the CPU. Its VMCS stays loaded and launched.
@@ -1037,6 +1053,7 @@ mod hw {
             }
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
+                crate::arch::host_smp::offload(cu);
                 if !switch_in(next, now) {
                     serial::write_line_nowait(
                         "boot: guest switch failed: VMPTRLD refused the next guest's VMCS",
@@ -1133,6 +1150,7 @@ mod hw {
         let waited_tsc = now.wrapping_sub(OFF_TSC.at(s, v).load(Ordering::Acquire));
         let work = halted
             && (slot::take_wake_vcpu(s, v)
+                || (v == 0 && crate::devices::lapic_virt::ap_request_pending_on(s))
                 || slot::with_vcpu(s, v, || {
                     (v == 0 && crate::mgmt::perc_boot_choice::stop_pending())
                         || super::super::guest_irq_waiting(now)
