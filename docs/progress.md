@@ -191,7 +191,9 @@ Lived status for closed gates. Roadmap weeks stay in [CLAUDE.md](../CLAUDE.md); 
 
 ## Next (numbered)
 
-**B7 lived 2026-11-18.** Iron `505ef6bdbc73` / run `44336344309`. Ubuntu on the tail reported `nproc` `1`, then after the Guests menu was set to 2 it reported `nproc` `2` (`Brought up 1 node, 2 CPUs`, `boot: B7 vcpu 1 long mode`). Alpine on the 8192 MiB image then reached `localhost login:` while Ubuntu at `10.99.99.200` kept answering. Evidence `docs/evidence/r640/2026-11-18-505ef6bd-wave-7-b7-smp-ok.md`. N CPUs visible, one core of capacity. B21 is next and is not started. Wave 7 stays open. GitHub Latest and the rollback stay `v0.1.7-b6` (`4f581a4dcd93` / run `44174137515`). The next wave close is `v0.1.7-wave7-closed`.
+**B21 lived 2026-12-05.** Iron `caf9ad37a9c4` / run `47529115220`. Sixteen host cores online. A guest's vCPU 0 ran on a non-zero host core. Ubuntu at 2 vCPUs printed `nproc` 2 with the second vCPU on its own host core (`boot: B21 vcpu 1 on host core 2`). A power-cycle autostarted that guest at 2 vCPUs (`boot: B5 autostart start off=19327352832`), and Alpine beside it reached `localhost:~#` while the same SSH session still printed `nproc` 2. Evidence `docs/evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md`. Wave 7 stays open. GitHub Latest and the rollback stay `v0.1.7-b6` (`4f581a4dcd93` / run `44174137515`). The next wave close is `v0.1.7-wave7-closed`.
+
+**B7 lived 2026-11-18.** Iron `505ef6bdbc73` / run `44336344309`. Ubuntu on the tail reported `nproc` `1`, then after the Guests menu was set to 2 it reported `nproc` `2` (`Brought up 1 node, 2 CPUs`, `boot: B7 vcpu 1 long mode`). Alpine on the 8192 MiB image then reached `localhost login:` while Ubuntu at `10.99.99.200` kept answering. Evidence `docs/evidence/r640/2026-11-18-505ef6bd-wave-7-b7-smp-ok.md`. N CPUs visible, one core of capacity.
 
 **ADR-021 D11 lived 2026-11-07.** Port roles are fixed in `docs/customer/port-roles.md`: port 3 is the page, port 4 is the guests, iDRAC is Dedicated or LOM3. CI runs `./tools/check-d11-docs.sh`. No new EFI. Wave 6 stays open. Next host-first row is H8.
 

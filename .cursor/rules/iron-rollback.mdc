@@ -23,6 +23,8 @@ This is GitHub Latest and the current rollback. It is the EFI on which two produ
 
 A rebuild of the tag commit will not stamp `4f581a4dcd93`. The previous rollback is `v0.1.6-wave6-closed`.
 
+B21 lived on iron `caf9ad37a9c4` / run `47529115220` (2026-12-05). That EFI is not this tag and not the rollback. Wave 7 is still open.
+
 ## Flash `v0.1.0-m8-9-lan` to return to the M8.9 close
 
 This is the rollback when a wave 2 EFI (D5 link state, D4 uplink discovery, D6 carrier) misbehaves. It is **not** GitHub Latest. COM2 on this file printed `boot: M8.9 smbios type11 network.network.10-raynu table=345 file=103 + unit-dropin sysinit.target~10-raynu (this boot only; disk unchanged)`; the guest then installed `/run/systemd/network/10-raynu.network` from the credential with nothing typed, `enp0s5` was routable on `10.99.99.200/24`, and SSH from the LAN reached `raynusrv2`.

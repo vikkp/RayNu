@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 57,
-      "in flight": 2,
+      "lived": 58,
+      "in flight": 1,
       "planned": 9,
       "total": 68
     },
     "Final": {
-      "lived": 57,
-      "in flight": 2,
+      "lived": 58,
+      "in flight": 1,
       "planned": 72,
       "total": 131
     }
@@ -334,10 +334,10 @@
         {
           "id": "B21",
           "capability": "Guest vCPUs run on more than one host core (host AP bring-up, per-core VMXON); a guest's vCPU count is capped at the host cores online",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-024",
-          "note": "Branch `cursor/wave-7-b21-host-cores-25ca`. Iron `dc1bcc800c1e` / run `44389087185`: `online=16 of 16`, each core `VMXON ok`. Guest vCPUs stayed on core 0 (`B21 cores 0:[0.0 0.1]`, `Brought up 1 node, 2 CPUs`). Gate 1. Iron `bd6811abb106` / run `44591450680` printed a clean log, stopped at `Enabling conditiona`, and `https://10.99.99.201:8443` did not load. The page is polled on the core-0 exit, so that loop is not returning. Iron `620f7c384b59` / run `44601192905` did not load `https://10.99.99.201:8443` and `10.99.99.201` did not answer ping. The onecore boot was skipped. `tx_empty` and the overdue PIT raise are back to `dc1bcc800c1e`. The pulse is on the highest core every 2 seconds. Iron `b93fed44` / run `44611120039` froze at `o=01ecbb55` `x=32291668` (`o = x + 1`) and `n=01ecbb57`: that exit resumed, and another core holds the next ticket. `4e2304c4` moves the holder with the ticket. `9ed0887a` leaves the landing stub as `dc1bcc80`: a normal exit stores the holder in `monitor_enter`. `acquire` and the entry-failure stubs call `claim_holder`, with 32 bytes of home space on those calls. Iron `b47e029d88aa` / run `44622224710`: gate 2 in progress. `boot: B21 vcpu 1 on host core 1`, `cores 0:[0.0] 1:[0.1]`, `Brought up 1 node, 2 CPUs`, `raynusrv2 login:`. SPA `https://10.99.99.201:8443` loaded. `ssh` to `10.99.99.200`, `nproc` printed `2`. Section 9 steps 2–5 and 7 are not run on that stick. Gate 2 then passed on iron `ba4014eeee53` / run `45251376083`: 16/16 cores online; Ubuntu 2 vCPUs `0:[0.0] 1:[0.1]`, parallel checksum 27.6 s vs 26.2 s (1.05×); Alpine beside it `0:[0.0 1.0] 1:[0.1] 2:[1.1]`; Ubuntu reboot left Alpine up; Stop of Alpine printed `VmStopped guest_id=1` and `1 guest(s) still on` with Ubuntu's SSH still answering; 4 vCPUs `0:[0.0] 1:[0.1] 2:[0.2] 3:[0.3]`, `nproc` 4; `boot: H2 panic spa` then the same EFI came back and autostarted guest 3. In-guest `sudo poweroff` did not clear the slot. Gate 3 is built at `671e9221` (review fixes on `493c3803`: VMLAUNCH after VMCLEAR, core 0 rewrites `HOST_RSP`, recall saves the guest before the clear, SPA Stop of a remote vCPU 0 is handed to core 0). Not run on iron. Do not flash `eca7e3b1`. Evidence `docs/evidence/r640/2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Not lived",
+          "note": "Iron `caf9ad37a9c4` / run `47529115220`, branch `cursor/wave-7-b21-host-cores-25ca`. Evidence `2026-12-05-caf9ad37-wave-7-b21-ok.md`. Gate 3. `boot: B21 host cores online=16 of 16`. Both guests at 1 vCPU, one vCPU 0 on a non-zero host core. Ubuntu 3000 MiB sha256 alone 27.349 s, together 27.766 s (1.02×); Alpine alone 1m44.72s, together 1m45.64s (1.01×); digest `831915f03becfbeb02351635d673bc5d59dfa22fe1c55c772b85f6d64ba89884`. Stop, Shut down, in-guest reboot, and in-guest poweroff of the guest on a non-zero core left the other guest answering (`home-leave`, `B4 power off`, `GuestRestarted` `src=cf9`, `vcpu 1.0 back on host core 0`). Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, cores `0:[0.0] 1:[1.0] 2:[0.1]`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×), `Brought up 1 node, 2 CPUs`, clock source `tsc`, 60 s on the guest clock. Power-cycle autostart `boot: B5 autostart start off=19327352832`, `vcpus=2`, `boot: B21 vcpu 1 on host core 1`, `nproc` 2. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2 (`boot: B21 vcpu 0.0 on host core 2`). Lock waits recorded: `lock_wait_max_us=10817252` and `hold_max_us=19113626`. Gate 2 on `ba4014eeee53` / run `45251376083` is `2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -346,20 +346,20 @@
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-024",
-          "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit, with the lock-wait numbers B21 prints",
+          "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit. Iron `caf9ad37a9c4` recorded `lock_wait_max_us=10817252` and `hold_max_us=19113626`",
           "wave": "11"
         }
       ],
       "counts": {
         "S1": {
-          "lived": 9,
-          "in flight": 1,
+          "lived": 10,
+          "in flight": 0,
           "planned": 1,
           "total": 11
         },
         "Final": {
-          "lived": 9,
-          "in flight": 1,
+          "lived": 10,
+          "in flight": 0,
           "planned": 12,
           "total": 22
         }
@@ -1630,8 +1630,8 @@
       "iron": "B8",
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
-        "lived": 3,
-        "in flight": 2,
+        "lived": 4,
+        "in flight": 1,
         "planned": 5,
         "total": 10
       },
@@ -1872,12 +1872,6 @@
   ],
   "current_wave": "7",
   "next_up": [
-    {
-      "id": "B21",
-      "capability": "Guest vCPUs run on more than one host core (host AP bring-up, per-core VMXON); a guest's vCPU count is capped at the host cores online",
-      "status": "in flight",
-      "role": "host-first"
-    },
     {
       "id": "B9",
       "capability": "Guest clock: TSC/kvmclock-style stable time source, no drift at idle",
