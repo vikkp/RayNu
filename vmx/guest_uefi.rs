@@ -7363,6 +7363,25 @@ fn tick_hpet_on_exit(basic: u32, gpa: u64, qual: u64) {
             let _ = crate::devices::lapic_virt::relatch_if_idle(cpu::rdtsc());
         }
     }
+    if crate::devices::guest_platform::linux_clock_live() {
+        let now = cpu::rdtsc();
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        let sink = SINK_HPA.load(Ordering::Acquire);
+        if sink != 0 {
+            // SAFETY: 2 MiB exclusive sink allocated at launch. Every vCPU
+            // exit writes the same main counter; the monitor serializes it.
+            // KANI-TARGET: B9 live HPET main counter (outside Proven Core).
+            let v = crate::devices::guest_platform::hpet_live_sink(
+                unsafe { core::slice::from_raw_parts_mut(sink as *mut u8, 2 * 1024 * 1024) },
+                now,
+                hz,
+            );
+            if v != 0 {
+                HPET_TICKS.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        return;
+    }
     if slot::current_vcpu() != 0 {
         return;
     }
@@ -9185,6 +9204,8 @@ unsafe fn raynu_f_linux_handoff() {
     RAYNU_F_LINUX_HANDOFF.store(true, Ordering::Release);
     LINUX_EFER_NX_HOLD.store(true, Ordering::Release);
     RAYNU_F_MODE.store(false, Ordering::Release);
+    // ADR-025: one TSC base from this handoff. Pre-Linux keeps the step.
+    crate::devices::guest_platform::arm_linux_clock(cpu::rdtsc());
     note_firmware_phase(slot::current(), false);
     serial::write_str("boot: RayNu-F EBS hand-off to Stage-46 Linux exit path exits=");
     write_dec(u64::from(RAYNU_F_EXITS.load(Ordering::Acquire)));

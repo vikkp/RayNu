@@ -1037,6 +1037,12 @@ static PM1_SCI: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static HOST_ENUM: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static ACPI_PM: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static LAST_CMOS: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
+/// TSC sample at Linux handoff. ACPI PM reads are `(now - base) * PM_HZ / tsc_hz`.
+static PM_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// TSC sample at Linux handoff. HPET main is `(now - base) * 100 MHz / tsc_hz`.
+static HPET_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Set once at Linux handoff, cleared on slot reset (ADR-025).
+static LINUX_CLOCK_LIVE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 
 fn with_plat<R>(f: impl FnOnce(&mut Platform) -> R) -> R {
     while PLAT_LOCK.swap(true, Ordering::Acquire) {
@@ -1230,6 +1236,9 @@ pub fn reset() {
     HOST_ENUM.store(false, Ordering::Release);
     ACPI_PM.store(0, Ordering::Release);
     LAST_CMOS.store(0, Ordering::Release);
+    PM_BASE_TSC.store(0, Ordering::Release);
+    HPET_BASE_TSC.store(0, Ordering::Release);
+    LINUX_CLOCK_LIVE.store(false, Ordering::Release);
     crate::mgmt::guest_power::clear();
     crate::devices::guest_irq::reset();
     crate::devices::guest_uart::reset();
@@ -1334,6 +1343,9 @@ pub fn acpi_pm_timer_reads() -> u32 {
     ACPI_PM.load(Ordering::Acquire)
 }
 
+/// ACPI power-management timer, 3.579545 MHz (ACPI spec). 24-bit.
+pub const ACPI_PM_HZ: u64 = 3_579_545;
+
 /// ~1.17 s of ACPI PM time (3.579545 MHz, 24-bit). Nested VT-x `2674629`:
 /// BOTH-OK then n=32768 `ataio=0` `acpi=16612` `port=0` `hpet=10`
 /// (`in eax,dx` at `rip=0x6fb153`). 64 Ki step is ~18 ms so a 1 s
@@ -1422,8 +1434,136 @@ pub fn raynu_f_pit2_io(
     Some((rax & !mask) | (u64::from(v) & mask))
 }
 
+/// 24-bit PM ticks for `delta_tsc` at `tsc_hz`. The multiply is `u128`
+/// so 72 h at 2.1 GHz does not wrap a 64-bit product (ADR-025).
+pub fn pm_ticks_from_tsc(delta_tsc: u64, tsc_hz: u64) -> u128 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    (delta_tsc as u128) * u128::from(ACPI_PM_HZ) / u128::from(tsc_hz)
+}
+
+/// 24-bit ACPI PM counter at `now`, counting from `base`.
+pub fn pm_timer_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u32 {
+    (pm_ticks_from_tsc(now.wrapping_sub(base), tsc_hz) as u32) & 0x00FF_FFFF
+}
+
+/// Arm the real-time guest clock once. A second call keeps the first base.
+/// Linux handoff is the caller (`RAYNU_F_LINUX_HANDOFF && !RAYNU_F_MODE`).
+pub fn arm_linux_clock(now: u64) {
+    if LINUX_CLOCK_LIVE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    PM_BASE_TSC.store(now, Ordering::Release);
+    HPET_BASE_TSC.store(now, Ordering::Release);
+}
+
+/// True after [`arm_linux_clock`] when the TSC rate is known.
+pub fn linux_clock_live() -> bool {
+    LINUX_CLOCK_LIVE.load(Ordering::Acquire) && crate::boot::raynu_f_flag::tsc_hz() > 0
+}
+
+/// HPET main-counter ticks (100 MHz, 10 ns) from a TSC delta.
+pub fn hpet_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u64 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    let delta = now.wrapping_sub(base) as u128;
+    ((delta * 100_000_000u128) / u128::from(tsc_hz)) as u64
+}
+
+/// Monotonic HPET main: never moves backward when another vCPU exits later
+/// with an older sample already written.
+pub fn hpet_live_main(cur: u64, now: u64, base: u64, tsc_hz: u64) -> u64 {
+    cur.max(hpet_from_tsc(now, base, tsc_hz))
+}
+
+/// Write the live HPET main counter. Returns the value stored.
+pub fn hpet_live_sink(sink: &mut [u8], now: u64, tsc_hz: u64) -> u64 {
+    if sink.len() < HPET_SINK_OFF + 0xF8 || !linux_clock_live() {
+        return 0;
+    }
+    let off = HPET_SINK_OFF + 0xF0;
+    let mut cur = [0u8; 8];
+    cur.copy_from_slice(&sink[off..off + 8]);
+    let base = HPET_BASE_TSC.load(Ordering::Acquire);
+    let v = hpet_live_main(u64::from_le_bytes(cur), now, base, tsc_hz);
+    sink[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    v
+}
+
+/// BCD byte. `26` → `0x26`.
+pub fn to_bcd(v: u32) -> u8 {
+    let v = v % 100;
+    ((v / 10) << 4 | (v % 10)) as u8
+}
+
+/// CMOS clock bytes from a unix second. Weekday is 1 = Sunday.
+pub struct CmosBcd {
+    pub sec: u8,
+    pub min: u8,
+    pub hour: u8,
+    pub dow: u8,
+    pub day: u8,
+    pub month: u8,
+    pub year: u8,
+    pub century: u8,
+}
+
+pub fn cmos_bcd_from_unix(unix: u64) -> CmosBcd {
+    let (y, m, d, h, min, s) = crate::mgmt::host_clock::civil_from_unix(unix);
+    let days = unix / 86_400;
+    // 1970-01-01 was Thursday. Sunday = 0, CMOS Sunday = 1.
+    let wday = ((days + 4) % 7) as u32;
+    CmosBcd {
+        sec: to_bcd(s),
+        min: to_bcd(min),
+        hour: to_bcd(h),
+        dow: to_bcd(wday + 1),
+        day: to_bcd(d),
+        month: to_bcd(m),
+        year: to_bcd((y.rem_euclid(100)) as u32),
+        century: to_bcd((y.div_euclid(100)) as u32),
+    }
+}
+
+/// Live CMOS data-port byte. `0x0A` keeps the stored rate bits and clears UIP.
+pub fn cmos_live_byte(unix: u64, idx: u8, status_a: u8) -> u8 {
+    let c = cmos_bcd_from_unix(unix);
+    match idx {
+        0x00 => c.sec,
+        0x02 => c.min,
+        0x04 => c.hour,
+        0x06 => c.dow,
+        0x07 => c.day,
+        0x08 => c.month,
+        0x09 => c.year,
+        0x32 => c.century,
+        0x0A => status_a & 0x7F,
+        _ => status_a,
+    }
+}
+
+fn cmos_data_byte(p: &Platform, idx: u8) -> u8 {
+    if matches!(
+        idx,
+        0x00 | 0x02 | 0x04 | 0x06 | 0x07 | 0x08 | 0x09 | 0x32 | 0x0A
+    ) {
+        if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
+            return cmos_live_byte(unix, idx, p.cmos[0x0A]);
+        }
+    }
+    p.cmos[idx as usize]
+}
+
 fn tick_pm_timer(p: &mut Platform) -> u32 {
     ACPI_PM.fetch_add(1, Ordering::AcqRel);
+    if linux_clock_live() {
+        let now = crate::arch::cpu::rdtsc();
+        let base = PM_BASE_TSC.load(Ordering::Acquire);
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        return pm_timer_from_tsc(now, base, hz);
+    }
     let v = p.pm_timer & 0x00FF_FFFF;
     p.pm_timer = p.pm_timer.wrapping_add(ACPI_PM_STEP);
     v
@@ -1637,7 +1777,7 @@ pub fn io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
             LAST_CMOS.store(idx, Ordering::Release);
             if is_in {
                 note_cmos_mem(idx);
-                let v = p.cmos[idx as usize] as u64;
+                let v = u64::from(cmos_data_byte(p, idx));
                 return (rax & !mask) | (v & mask);
             }
             p.cmos[idx as usize] = rax as u8;

@@ -739,3 +739,99 @@ fn raynu_f_pit2_waits_one_grub_second_scale() {
     assert_eq!(raynu_f_pit2_io(0x3F8, true, 1, 0, 0, hz), None);
     raynu_f_pit2_reset();
 }
+
+#[test]
+fn pm_timer_is_monotonic_across_the_24_bit_wrap_for_72h() {
+    use super::{pm_ticks_from_tsc, pm_timer_from_tsc, ACPI_PM_HZ};
+    let hz = 2_100_000_000u64;
+    let hour = 3_600u128;
+    let ticks_72h = pm_ticks_from_tsc(72 * 3_600 * hz, hz);
+    assert_eq!(ticks_72h, 72 * hour * u128::from(ACPI_PM_HZ));
+    // A sample just under the 24-bit modulus, then 100 ms later (past the wrap).
+    let want = 0x00FF_FFF0u128;
+    let now = ((want * u128::from(hz)) / u128::from(ACPI_PM_HZ)) as u64;
+    let a = pm_timer_from_tsc(now, 0, hz);
+    let later = now.saturating_add(hz / 10);
+    let b = pm_timer_from_tsc(later, 0, hz);
+    assert!(a > 0x00F0_0000, "a={a:#x}");
+    assert!(b < a, "wrapped b={b:#x} a={a:#x}");
+    let inc = b.wrapping_sub(a) & 0x00FF_FFFF;
+    let direct = pm_timer_from_tsc(later, now, hz);
+    assert!(inc.abs_diff(direct) <= 1, "inc={inc:#x} direct={direct:#x}");
+    // Unarmed host path still steps. Live backing stays off at tsc_hz 0.
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    assert!(!super::linux_clock_live() || crate::boot::raynu_f_flag::tsc_hz() > 0);
+    assert!(super::linux_clock_live());
+    // A read with base 0 and a real rdtsc is some 24-bit value, not the step.
+    let live = io(0, true, 4, 0) as u32;
+    assert_eq!(live & 0xFF00_0000, 0);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+    assert!(!super::linux_clock_live());
+    let stepped = io(0, true, 4, 0) as u32;
+    assert_eq!(stepped, 0);
+    assert_eq!(io(0, true, 4, 0) as u32, ACPI_PM_STEP);
+    reset();
+}
+
+#[test]
+fn hpet_scales_at_100_mhz_and_does_not_step_backward() {
+    use super::{hpet_from_tsc, hpet_live_main};
+    let hz = 2_100_000_000u64;
+    assert_eq!(hpet_from_tsc(hz, 0, hz), 100_000_000);
+    assert_eq!(hpet_from_tsc(hz / 2, 0, hz), 50_000_000);
+    assert_eq!(hpet_live_main(80_000_000, hz / 2, 0, hz), 80_000_000);
+    assert_eq!(hpet_live_main(10, hz, 0, hz), 100_000_000);
+    let mut sink = vec![0u8; super::HPET_SINK_OFF + 0x100];
+    assert!(hpet_init_sink(&mut sink));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    let v = super::hpet_live_sink(&mut sink, hz, hz);
+    assert_eq!(v, 100_000_000);
+    let again = super::hpet_live_sink(&mut sink, hz / 2, hz);
+    assert_eq!(again, 100_000_000, "a later vCPU with an older sample stays put");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn cmos_bcd_encodes_utc_and_clears_uip() {
+    use super::{cmos_bcd_from_unix, cmos_live_byte, to_bcd};
+    assert_eq!(to_bcd(0), 0x00);
+    assert_eq!(to_bcd(9), 0x09);
+    assert_eq!(to_bcd(26), 0x26);
+    assert_eq!(to_bcd(59), 0x59);
+    let unix = crate::mgmt::host_clock::unix_from_civil(2024, 2, 29, 15, 7, 8, Some(0)).unwrap();
+    let c = cmos_bcd_from_unix(unix);
+    assert_eq!(c.sec, 0x08);
+    assert_eq!(c.min, 0x07);
+    assert_eq!(c.hour, 0x15);
+    assert_eq!(c.day, 0x29);
+    assert_eq!(c.month, 0x02);
+    assert_eq!(c.year, 0x24);
+    assert_eq!(c.century, 0x20);
+    // 2024-02-29 was Thursday. CMOS Sunday = 1, so Thursday = 5.
+    assert_eq!(c.dow, 0x05);
+    assert_eq!(cmos_live_byte(unix, 0x09, 0xA6), 0x24);
+    assert_eq!(cmos_live_byte(unix, 0x0A, 0xA6), 0x26, "UIP clear, rate kept");
+    // No wall clock: the stored byte is what the port returns.
+    crate::mgmt::host_clock::clear_for_test();
+    reset();
+    let _ = io(0x70, false, 1, 0x09);
+    assert_eq!(io(0x71, true, 1, 0) as u8, 0x26);
+    let _ = io(0x70, false, 1, 0x0A);
+    assert_eq!(io(0x71, true, 1, 0) as u8, 0x26);
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    crate::mgmt::host_clock::note_rtc_boot(unix, crate::arch::cpu::rdtsc());
+    let _ = io(0x70, false, 1, 0x09);
+    let year = io(0x71, true, 1, 0) as u8;
+    assert_eq!(year, 0x24);
+    let _ = io(0x70, false, 1, 0x0A);
+    assert_eq!(io(0x71, true, 1, 0) as u8 & 0x80, 0);
+    crate::mgmt::host_clock::clear_for_test();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+    reset();
+}
