@@ -141,6 +141,18 @@ jobs:
               echo "QEMU boot gate failed attempt ${attempt} — retrying nested-KVM Linux #DF flake"
             done
             [[ "$ok" -eq 1 ]]
+            # ADR-024 WP11: four host cores, same skip when this runner has
+            # no VMX. The line is `boot: B21 host cores online=4 of 4`.
+            ok4=0
+            for attempt in 1 2 3 4 5 6 7; do
+              if HOST_SMP=4 RAYNU_F=1 REQUIRE_VMX=1 QEMU_ACCEL=kvm ./tools/qemu-boot-test.sh \
+                && grep -q "B21 host cores online=4" target/m0-serial.log; then
+                ok4=1
+                break
+              fi
+              echo "HOST_SMP=4 boot gate failed attempt ${attempt}"
+            done
+            [[ "$ok4" -eq 1 ]]
           elif [[ -r /dev/kvm && -w /dev/kvm ]]; then
             # No nested VT-x on this runner: the guest-UEFI leg (and RayNu-F)
             # cannot run. RAYNU_F=1 is still staged for consistency.
