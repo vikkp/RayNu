@@ -191,6 +191,8 @@ Lived status for closed gates. Roadmap weeks stay in [CLAUDE.md](../CLAUDE.md); 
 
 ## Next (numbered)
 
+**E11 lived 2026-12-05.** Iron `4a5e0013e7ee` / run `47597904659`. COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`. Linux registered `simpledrm` `fb0` and `PNP0303:PS2K` on IRQ 1. The Activity canvas showed `raynusrv2 login:` and a typed login reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 is current. GitHub Latest stays `v0.1.7-b6`. Not a tag.
+
 **B21 lived 2026-12-05.** Iron `caf9ad37a9c4` / run `47529115220`. Sixteen host cores online. A guest's vCPU 0 ran on a non-zero host core. Ubuntu at 2 vCPUs printed `nproc` 2 with the second vCPU on its own host core (`boot: B21 vcpu 1 on host core 2`). A power-cycle autostarted that guest at 2 vCPUs (`boot: B5 autostart start off=19327352832`), and Alpine beside it reached `localhost:~#` while the same SSH session still printed `nproc` 2. Evidence `docs/evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md`. Wave 7 stays open. GitHub Latest and the rollback stay `v0.1.7-b6` (`4f581a4dcd93` / run `44174137515`). The next wave close is `v0.1.7-wave7-closed`.
 
 **B7 lived 2026-11-18.** Iron `505ef6bdbc73` / run `44336344309`. Ubuntu on the tail reported `nproc` `1`, then after the Guests menu was set to 2 it reported `nproc` `2` (`Brought up 1 node, 2 CPUs`, `boot: B7 vcpu 1 long mode`). Alpine on the 8192 MiB image then reached `localhost login:` while Ubuntu at `10.99.99.200` kept answering. Evidence `docs/evidence/r640/2026-11-18-505ef6bd-wave-7-b7-smp-ok.md`. N CPUs visible, one core of capacity.

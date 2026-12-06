@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 63,
-      "in flight": 1,
+      "lived": 64,
+      "in flight": 0,
       "planned": 4,
       "total": 68
     },
     "Final": {
-      "lived": 63,
-      "in flight": 1,
+      "lived": 64,
+      "in flight": 0,
       "planned": 67,
       "total": 131
     }
@@ -220,7 +220,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `8f69297c69a8` / run `42398077199`, pull-request merge of `d0a0d7cf`. Signed SHA256 `ee32b9db82c8a682833a1fbb5e3a18bbe0f014963e84d1a2a5ce5eb5e030e6e0`. `boot: B4 acpi rsdp gpa=0x804000 (power button, PCI0 IRQ 11, MADT local APIC and I/O APIC)`. Linux: `ACPI: APIC 0x804340`, `IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23`, `INT_SRC_OVR bus_irq 0 global_irq 2`, `Using ACPI (MADT) for SMP configuration information`, `Switch to symmetric I/O mode setup`, `Using IOAPIC for interrupt routing`. Disk MSI-X `boot: B8 virtio msi-x vec=21`, then `vda1 vda2 vda3` and `raynusrv2 login:`. Timer `linux PIT GSI 2`. `take11=0`. The `09b23c5d` boot had `ACPI MADT or MP tables are not detected` and `Using PIC`. virtio-net printed `PCI INT A: no GSI` for `00:05.0` because `_PRT` named only slots 2 and 3, and an RX completion signaled MSI-X queue 1. Follow-up confirmed on `64ddddafeffa` / run `42424856392`, pull-request merge of `9e3661fe`. DSDT length `0x11E`. `virtio-pci 0000:00:05.0: enabling device` with no `PCI INT A: no GSI`. Disk MSI-X `vec=21` again. Queue-notify COM2 lines stop at `n=961`. `systemd-networkd-wait-online` finished, `ssh.service` started, and `ssh vikkp@10.99.99.200` reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-11-08-64ddddaf-wave-7-b8-guest-ssh-ok.md`. Wave 7 stays open",
+          "note": "Iron `8f69297c69a8` / run `42398077199`, pull-request merge of `d0a0d7cf`. Signed SHA256 `ee32b9db82c8a682833a1fbb5e3a18bbe0f014963e84d1a2a5ce5eb5e030e6e0`. `boot: B4 acpi rsdp gpa=0x804000 (power button, PCI0 IRQ 11, MADT local APIC and I/O APIC)`. Linux: `ACPI: APIC 0x804340`, `IOAPIC[0]: apic_id 0, version 17, address 0xfec00000, GSI 0-23`, `INT_SRC_OVR bus_irq 0 global_irq 2`, `Using ACPI (MADT) for SMP configuration information`, `Switch to symmetric I/O mode setup`, `Using IOAPIC for interrupt routing`. Disk MSI-X `boot: B8 virtio msi-x vec=21`, then `vda1 vda2 vda3` and `raynusrv2 login:`. Timer `linux PIT GSI 2`. `take11=0`. The `09b23c5d` boot had `ACPI MADT or MP tables are not detected` and `Using PIC`. virtio-net printed `PCI INT A: no GSI` for `00:05.0` because `_PRT` named only slots 2 and 3, and an RX completion signaled MSI-X queue 1. Follow-up confirmed on `64ddddafeffa` / run `42424856392`, pull-request merge of `9e3661fe`. DSDT length `0x11E`. `virtio-pci 0000:00:05.0: enabling device` with no `PCI INT A: no GSI`. Disk MSI-X `vec=21` again. Queue-notify COM2 lines stop at `n=961`. `systemd-networkd-wait-online` finished, `ssh.service` started, and `ssh vikkp@10.99.99.200` reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-11-08-64ddddaf-wave-7-b8-guest-ssh-ok.md`. Wave 7 closed 2026-12-05",
           "wave": "7"
         },
         {
@@ -229,7 +229,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-025",
-          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open",
+          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest stays `v0.1.7-b6`. Wave 7 closed 2026-12-05",
           "wave": "7"
         },
         {
@@ -337,7 +337,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-024",
-          "note": "Iron `caf9ad37a9c4` / run `47529115220`, branch `cursor/wave-7-b21-host-cores-25ca`. Evidence `2026-12-05-caf9ad37-wave-7-b21-ok.md`. Gate 3. `boot: B21 host cores online=16 of 16`. Both guests at 1 vCPU, one vCPU 0 on a non-zero host core. Ubuntu 3000 MiB sha256 alone 27.349 s, together 27.766 s (1.02×); Alpine alone 1m44.72s, together 1m45.64s (1.01×); digest `831915f03becfbeb02351635d673bc5d59dfa22fe1c55c772b85f6d64ba89884`. Stop, Shut down, in-guest reboot, and in-guest poweroff of the guest on a non-zero core left the other guest answering (`home-leave`, `B4 power off`, `GuestRestarted` `src=cf9`, `vcpu 1.0 back on host core 0`). Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, cores `0:[0.0] 1:[1.0] 2:[0.1]`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×), `Brought up 1 node, 2 CPUs`, clock source `tsc`, 60 s on the guest clock. Power-cycle autostart `boot: B5 autostart start off=19327352832`, `vcpus=2`, `boot: B21 vcpu 1 on host core 1`, `nproc` 2. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2 (`boot: B21 vcpu 0.0 on host core 2`). Lock waits recorded: `lock_wait_max_us=10817252` and `hold_max_us=19113626`. Gate 2 on `ba4014eeee53` / run `45251376083` is `2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
+          "note": "Iron `caf9ad37a9c4` / run `47529115220`, branch `cursor/wave-7-b21-host-cores-25ca`. Evidence `2026-12-05-caf9ad37-wave-7-b21-ok.md`. Gate 3. `boot: B21 host cores online=16 of 16`. Both guests at 1 vCPU, one vCPU 0 on a non-zero host core. Ubuntu 3000 MiB sha256 alone 27.349 s, together 27.766 s (1.02×); Alpine alone 1m44.72s, together 1m45.64s (1.01×); digest `831915f03becfbeb02351635d673bc5d59dfa22fe1c55c772b85f6d64ba89884`. Stop, Shut down, in-guest reboot, and in-guest poweroff of the guest on a non-zero core left the other guest answering (`home-leave`, `B4 power off`, `GuestRestarted` `src=cf9`, `vcpu 1.0 back on host core 0`). Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, cores `0:[0.0] 1:[1.0] 2:[0.1]`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×), `Brought up 1 node, 2 CPUs`, clock source `tsc`, 60 s on the guest clock. Power-cycle autostart `boot: B5 autostart start off=19327352832`, `vcpus=2`, `boot: B21 vcpu 1 on host core 1`, `nproc` 2. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2 (`boot: B21 vcpu 0.0 on host core 2`). Lock waits recorded: `lock_wait_max_us=10817252` and `hold_max_us=19113626`. Gate 2 on `ba4014eeee53` / run `45251376083` is `2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Wave 7 closed 2026-12-05. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -403,7 +403,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. COM2 `boot: C4 disk table adopted start=8589934592 n=2` after `boot: perc copy skip present alt=16777215`. LD 1 `3169417691136` attached. LD 0 `429496467456` untouched. SPA carved 2048 MiB at 28672 MiB, grew it to 4096 MiB, then deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. E11 stays in flight. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. COM2 `boot: C4 disk table adopted start=8589934592 n=2` after `boot: perc copy skip present alt=16777215`. LD 1 `3169417691136` attached. LD 0 `429496467456` untouched. SPA carved 2048 MiB at 28672 MiB, grew it to 4096 MiB, then deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -421,7 +421,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. A 20971520-byte `c6-test.iso` paused at 524288 bytes, survived a browser reload, resumed, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. E11 stays in flight. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. A 20971520-byte `c6-test.iso` paused at 524288 bytes, survived a browser reload, resumed, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -865,10 +865,10 @@
         {
           "id": "E11",
           "capability": "Guest console in the browser (serial and framebuffer), keyboard works",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "M8.3",
-          "note": "Host GOP and PS/2 on `cursor/wave-7-e11-framebuffer` (`35a75857`). Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`",
+          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 is current. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -922,20 +922,20 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `9245fb18f75e` / push run `47580127064` on `cursor/wave-7-a8-e17`. Activity guest console was Ubuntu `ttyS0` only. Host log was `boot:` lines only, including `RAYNU-V-M8-CONSOLE-OK`. Evidence `docs/evidence/r640/2026-12-05-9245fb18-wave-7-e17-ok.md`. E11 stays in flight",
+          "note": "Iron `9245fb18f75e` / push run `47580127064` on `cursor/wave-7-a8-e17`. Activity guest console was Ubuntu `ttyS0` only. Host log was `boot:` lines only, including `RAYNU-V-M8-CONSOLE-OK`. Evidence `docs/evidence/r640/2026-12-05-9245fb18-wave-7-e17-ok.md`. E11 lived on `4a5e0013e7ee`",
           "wave": "7"
         }
       ],
       "counts": {
         "S1": {
-          "lived": 8,
-          "in flight": 1,
+          "lived": 9,
+          "in flight": 0,
           "planned": 0,
           "total": 9
         },
         "Final": {
-          "lived": 8,
-          "in flight": 1,
+          "lived": 9,
+          "in flight": 0,
           "planned": 8,
           "total": 17
         }
@@ -1603,7 +1603,7 @@
         "H8"
       ],
       "iron": "A7",
-      "why": "Needs C8 (lived) so an update keeps guests. A5 lived 2026-11-05: RayNu-V `db` certificate, shim not built. A7 lived 2026-11-05: `318c6617c99b` restored `BOOTX64.OLD` and the next F11 was `fa3f4860c6a7` / run `42096983983`. A4 lived 2026-11-07: `4e327820e039` / run `42384654720` reached `pending 0 · durable yes · saved` while Guest 3 stayed running. H5 lived 2026-11-07: `docs/customer/` install, cabling, operator runbook, and support matrix, checked by `./tools/check-h5-docs.sh`. F10 lived 2026-11-07: iDRAC `10.99.99.24` on Dedicated and on LOM3 `NIC.Integrated.1-3-1`, page `4e327820e039` with Guest 3 running both times, then Dedicated again. D11 lived 2026-11-07: `docs/customer/port-roles.md`, port 3 management, port 4 guests, iDRAC Dedicated or LOM3. H8 lived 2026-11-07. Terms accepted. Wave 6 close tag is `v0.1.6-wave6-closed`. Current rollback is `v0.1.7-b6`, GitHub Latest. Wave 6 is closed. Wave 7 is open.",
+      "why": "Needs C8 (lived) so an update keeps guests. A5 lived 2026-11-05: RayNu-V `db` certificate, shim not built. A7 lived 2026-11-05: `318c6617c99b` restored `BOOTX64.OLD` and the next F11 was `fa3f4860c6a7` / run `42096983983`. A4 lived 2026-11-07: `4e327820e039` / run `42384654720` reached `pending 0 · durable yes · saved` while Guest 3 stayed running. H5 lived 2026-11-07: `docs/customer/` install, cabling, operator runbook, and support matrix, checked by `./tools/check-h5-docs.sh`. F10 lived 2026-11-07: iDRAC `10.99.99.24` on Dedicated and on LOM3 `NIC.Integrated.1-3-1`, page `4e327820e039` with Guest 3 running both times, then Dedicated again. D11 lived 2026-11-07: `docs/customer/port-roles.md`, port 3 management, port 4 guests, iDRAC Dedicated or LOM3. H8 lived 2026-11-07. Terms accepted. Wave 6 close tag is `v0.1.6-wave6-closed`. Current rollback is `v0.1.7-b6`, GitHub Latest. Wave 6 is closed. Wave 7 closed 2026-12-05.",
       "counts": {
         "lived": 7,
         "in flight": 0,
@@ -1628,14 +1628,14 @@
         "A8"
       ],
       "iron": "B8",
-      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
+      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed.",
       "counts": {
-        "lived": 9,
-        "in flight": 1,
+        "lived": 10,
+        "in flight": 0,
         "planned": 0,
         "total": 10
       },
-      "closed": false
+      "closed": true
     },
     {
       "id": "8",
@@ -1870,25 +1870,26 @@
       "closed": false
     }
   ],
-  "current_wave": "7",
+  "current_wave": "8",
   "next_up": [
     {
-      "id": "E11",
-      "capability": "Guest console in the browser (serial and framebuffer), keyboard works",
-      "status": "in flight",
-      "role": "host-first"
-    }
-  ],
-  "filler": [
+      "id": "F3",
+      "capability": "Redfish Tier 1 on the page: thermal, fans, PSU",
+      "status": "planned",
+      "role": "iron thread"
+    },
     {
       "id": "F4",
       "capability": "SMBIOS DIMM and NUMA topology on the page",
-      "wave": "8"
+      "status": "planned",
+      "role": "host-first"
     },
     {
       "id": "F5",
       "capability": "Hardware events into the audit log (thermal, PSU, DIMM)",
-      "wave": "8"
+      "status": "planned",
+      "role": "host-first"
     }
-  ]
+  ],
+  "filler": []
 }

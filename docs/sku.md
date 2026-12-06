@@ -10,7 +10,7 @@ Two shipments, one catalog. Every capability a professional operator expects fro
 
 ## Today's box, after Wave 6
 
-Wave 6 closed on 7 November 2026. B6 lived on 17 November 2026. GitHub Latest is `v0.1.7-b6`. The stick that lived it is `4f581a4dcd93` / CI `44174137515`. Wave 7 is open. The previous rollback is `v0.1.6-wave6-closed` (`4e327820e039` / CI `42384654720`).
+Wave 6 closed on 7 November 2026. Wave 7 closed on 5 December 2026. E11 lived on `4a5e0013e7ee` / CI `47597904659`. GitHub Latest is `v0.1.7-b6`. The stick that lived B6 is `4f581a4dcd93` / CI `44174137515`. Wave 8 is current. The previous rollback is `v0.1.6-wave6-closed` (`4e327820e039` / CI `42384654720`).
 
 - One signed `r640-hypervisor.efi` on one PowerEdge R640. Secure Boot is on. The page is `https://10.99.99.201:8443/`. Guest 3 is running.
 - The page is TLS 1.3 with the operator certificate. The operator signs in. This tree does not open plaintext HTTP before ExitBootServices.

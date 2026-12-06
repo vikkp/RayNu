@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: bd96fb700d636c626fa2f1e5e251406605ab1efa
-last_commit_short: bd96fb70
+last_commit: 4a5e0013e7eeea6eddea495c4f73f3f200218699
+last_commit_short: 4a5e0013
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -150,7 +150,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 **What it is.** Firmware SPA `POST /console/keys` injects operator keys into guest COM1. `GET /logs/guest` is the guest COM1 TX copy (survives SOL drain; **not iDRAC COM2**). HostReady UART (`RAYNU-V-M8-CONSOLE-HOST-OK`) still round-trips. `GET /logs/serial` remains HV UART. Not VNC. Standing HTTPS during RayNu-F is firmware-in-tree.
 
-**Product effect.** Operators should not need iDRAC SOL to see Alpine or to type one command. On this tip Activity showed `abc` run by Alpine (`-sh: abc: not found`) and `RAYNU-V-M8-CONSOLE-OK`, with Host green. The same log tail still copies host UART lines (`HTTP keep-alive`), because those lines use `write_line_nowait` on the shared UART. **not VNC**. A6 is lived once. The mixed tail is why this piece stays at 82.
+**Product effect.** Operators should not need iDRAC SOL to see Alpine or to type one command. On `4a5e0013e7ee` Activity **Connect display** painted `tty1` and a typed login reached `vikkp@raynusrv2:~$`. The serial log tail still copies host UART lines (`HTTP keep-alive`), because those lines use `write_line_nowait` on the shared UART. **not VNC**. A6 is lived once. The mixed tail is why this piece stays at 82.
 
 ### 7. PERC RAID I/O — 86%
 
@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `bd96fb70` (parent; this commit keeps E11 in flight) |
-| Summary | **E11 stays in flight.** `0xF0` ACKs before the scancode-set byte. Not lived. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `4a5e0013` (parent; this commit records E11 lived) |
+| Summary | **E11 lived on `4a5e0013e7ee`.** The canvas reached `vikkp@raynusrv2:~$`. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | E11 in flight, S1, wave 7. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | E11 lived, S1, wave 7 closed, wave 8 current. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-e11-lived | 94 | 72 | **E11 lived on `4a5e0013e7ee` / run `47597904659`.** The canvas logged into `tty1` as `vikkp@raynusrv2`. Wave 7 closed. Wave 8 is current. Console piece stays 82. The mixed host UART tail is still the remainder. SKU stays 94. No piece score moves. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-f0-ack | 94 | 72 | **E11 stays in flight.** `0xF0` ACKs `0xFA` on IRQ 1 before the scancode-set byte. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-preflash | 94 | 72 | **E11 stays in flight.** Keyboard replies raise IRQ 1. Stop keeps the framebuffer. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-framebuffer | 94 | 72 | **E11 is in flight on `cursor/wave-7-e11-framebuffer`.** Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
