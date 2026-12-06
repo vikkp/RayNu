@@ -760,6 +760,55 @@ pub fn handle_http_request(
             out,
         );
     }
+    // E11 framebuffer and PS/2. Serial keys stay on POST /console/keys.
+    // GET /console/fb
+    // GET /console/fb/{slot}/{y}/{hash}
+    // POST /console/kbd
+    // POST /console/kbd/{slot}
+    if let Some(kind) = crate::mgmt::fb_console::classify_console(parsed.path) {
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        match kind {
+            crate::mgmt::fb_console::ConsolePath::Bad => {
+                return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+            }
+            crate::mgmt::fb_console::ConsolePath::Fb { slot, y, hash } => {
+                if !matches!(parsed.method, RestMethod::Get) {
+                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                }
+                return match crate::mgmt::fb_console::with_frame(slot, y, hash, |body| {
+                    format_http_response(200, "application/octet-stream", body, out)
+                }) {
+                    Some(n) => n,
+                    None => format_http_response(
+                        404,
+                        "application/json",
+                        b"{\"ok\":false,\"reason\":\"nofb\"}",
+                        out,
+                    ),
+                };
+            }
+            crate::mgmt::fb_console::ConsolePath::Kbd { slot } => {
+                if !matches!(parsed.method, RestMethod::Post) {
+                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                }
+                return match crate::mgmt::fb_console::take_scancodes(slot, http_body(raw).as_bytes()) {
+                    crate::mgmt::fb_console::KbdResult::Bad => {
+                        format_http_response(400, "text/plain; charset=utf-8", b"bad hex", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Idle => {
+                        format_http_response(409, "text/plain; charset=utf-8", b"idle", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Pushed(n) => {
+                        let mut body = [0u8; 32];
+                        let len = crate::mgmt::fb_console::pushed_json(n, &mut body);
+                        format_http_response(200, "application/json", &body[..len], out)
+                    }
+                };
+            }
+        }
+    }
     // M8.3: SPA keyboard → guest COM1. GET /logs/serial stays HV UART.
     if parsed.path == "/console/keys" {
         if !matches!(parsed.method, RestMethod::Post) {

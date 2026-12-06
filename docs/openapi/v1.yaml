@@ -66,6 +66,18 @@ paths:
   /console/keys:
     post:
       summary: Send keys to the guest console
+  /console/fb:
+    get:
+      summary: Framebuffer band for the console owner
+  /console/fb/{slot}/{y}/{hash}:
+    get:
+      summary: Framebuffer band for one guest
+  /console/kbd:
+    post:
+      summary: PS/2 scancodes for the console owner
+  /console/kbd/{slot}:
+    post:
+      summary: PS/2 scancodes for one guest
   /vms:
     get:
       summary: List guests
