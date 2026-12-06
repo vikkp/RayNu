@@ -3,7 +3,7 @@
   // worker.yml watches this file; deploy then purges the edge cache.
   // Last trigger: 2026-08-26T18:35Z — Kimi Kleen sweep on request.
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "raynuv",
+  "name": "raynu-v",
   "compatibility_date": "2026-07-19",
   "observability": {
     "enabled": true
