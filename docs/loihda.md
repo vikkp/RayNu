@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: ddba28ce95e036d43f3e5731fafc845cebec04bd
-last_commit_short: ddba28ce
+last_commit: ac4eedd8fadfdb169909355a2b1cf6fce30bbeb4
+last_commit_short: ac4eedd8
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `ddba28ce` (parent; this commit names `v0.1.7-wave7-closed`) |
-| Summary | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived. Iron EFI `4a5e0013e7ee` / run `47597904659`. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `ac4eedd8` (parent; this commit puts F3, F4, and F5 in flight) |
+| Summary | **F3, F4, and F5 are in flight.** Not lived. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | E11 lived, S1, wave 7 closed, wave 8 current. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-8-hardware | 94 | 72 | **F3, F4, and F5 are in flight on `cursor/wave-8-hardware`.** Not lived. Console piece stays 82. SKU stays 94. No piece score moves. GitHub Latest stays `v0.1.7-wave7-closed`. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | v0.1.7-wave7-closed | 94 | 72 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640. Iron EFI `4a5e0013e7ee` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback `v0.1.7-b6`. Console piece stays 82. SKU stays 94. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-lived | 94 | 72 | **E11 lived on `4a5e0013e7ee` / run `47597904659`.** The canvas logged into `tty1` as `vikkp@raynusrv2`. Wave 7 closed. Wave 8 is current. Console piece stays 82. The mixed host UART tail is still the remainder. SKU stays 94. No piece score moves. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-f0-ack | 94 | 72 | **E11 stays in flight.** `0xF0` ACKs `0xFA` on IRQ 1 before the scancode-set byte. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |

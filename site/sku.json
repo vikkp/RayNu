@@ -20,14 +20,14 @@
   "counts": {
     "S1": {
       "lived": 64,
-      "in flight": 0,
-      "planned": 4,
+      "in flight": 3,
+      "planned": 1,
       "total": 68
     },
     "Final": {
       "lived": 64,
-      "in flight": 0,
-      "planned": 67,
+      "in flight": 3,
+      "planned": 64,
       "total": 131
     }
   },
@@ -969,28 +969,28 @@
         {
           "id": "F3",
           "capability": "Redfish Tier 1 on the page: thermal, fans, PSU",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "",
+          "note": "Branch `cursor/wave-8-hardware`. TLS 1.2 client, durable iDRAC sector under the ISO checkpoint, Thermal and Power only. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
           "id": "F4",
           "capability": "SMBIOS DIMM and NUMA topology on the page",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Parsed at boot; not shown",
+          "note": "Branch `cursor/wave-8-hardware`. SMBIOS Type 17 and SRAT/SLIT, including x2APIC, copied before ExitBootServices. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
           "id": "F5",
           "capability": "Hardware events into the audit log (thermal, PSU, DIMM)",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "",
+          "note": "Branch `cursor/wave-8-hardware`. Discriminants 88, 89, 90. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -1042,14 +1042,14 @@
       "counts": {
         "S1": {
           "lived": 3,
-          "in flight": 0,
-          "planned": 3,
+          "in flight": 3,
+          "planned": 0,
           "total": 6
         },
         "Final": {
           "lived": 3,
-          "in flight": 0,
-          "planned": 7,
+          "in flight": 3,
+          "planned": 4,
           "total": 10
         }
       }
@@ -1649,8 +1649,8 @@
       "why": "Tier 1 only. Host work plus one iron screenshot.",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 3,
+        "in flight": 3,
+        "planned": 0,
         "total": 3
       },
       "closed": false
@@ -1875,19 +1875,19 @@
     {
       "id": "F3",
       "capability": "Redfish Tier 1 on the page: thermal, fans, PSU",
-      "status": "planned",
+      "status": "in flight",
       "role": "iron thread"
     },
     {
       "id": "F4",
       "capability": "SMBIOS DIMM and NUMA topology on the page",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
       "id": "F5",
       "capability": "Hardware events into the audit log (thermal, PSU, DIMM)",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     }
   ],

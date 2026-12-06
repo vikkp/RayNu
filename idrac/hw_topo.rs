@@ -461,6 +461,7 @@ pub fn capture_pre_ebs() {
         crate::boot::serial::write_line(s);
     }
     with_hw_topo(|t| *t = topo);
+    crate::idrac::hw_events::note_boot_topology();
 }
 
 #[cfg(not(target_os = "uefi"))]

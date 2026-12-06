@@ -424,6 +424,20 @@ pub fn event_from_disc(disc: u64) -> Option<AuditEvent> {
             disk_bytes: 0,
         },
         87 => AuditEvent::DiskDeleted { spare_off: 0 },
+        88 => AuditEvent::HardwareThermal {
+            max_celsius: 0,
+            health: 0,
+        },
+        89 => AuditEvent::HardwarePsu {
+            ok_count: 0,
+            total: 0,
+            health: 0,
+        },
+        90 => AuditEvent::HardwareDimm {
+            populated: 0,
+            total_slots: 0,
+            total_gib: 0,
+        },
         _ => return None,
     })
 }

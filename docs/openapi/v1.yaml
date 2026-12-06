@@ -54,6 +54,20 @@ paths:
   /host/panic:
     post:
       summary: Dump to COM2 and reboot
+  /host/hardware:
+    get:
+      summary: SMBIOS topology, Redfish Tier 1, and hardware audit notes
+  /host/idrac:
+    get:
+      summary: Read the saved iDRAC target without the password
+    post:
+      summary: Save the iDRAC target and poll Redfish
+  /host/idrac/clear:
+    post:
+      summary: Forget the saved iDRAC target
+  /host/hardware/poll:
+    post:
+      summary: Poll Redfish Tier 1 now
   /logs/serial:
     get:
       summary: Host serial log

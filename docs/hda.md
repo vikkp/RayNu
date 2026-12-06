@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: ddba28ce95e036d43f3e5731fafc845cebec04bd
-last_commit_short: ddba28ce
+last_commit: ac4eedd8fadfdb169909355a2b1cf6fce30bbeb4
+last_commit_short: ac4eedd8
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `ddba28ce` (parent; this commit names `v0.1.7-wave7-closed`) |
-| Summary | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. The iron EFI is `4a5e0013e7ee` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. S1 is 64 of 68 lived. Wave 8 is current. Months **0.0 held**. Overall **99 held**. |
+| Commit | `ac4eedd8` (parent; this commit puts F3, F4, and F5 in flight) |
+| Summary | **F3, F4, and F5 are in flight on `cursor/wave-8-hardware`.** Not lived. GitHub Latest stays `v0.1.7-wave7-closed`. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | Wave 7 closed. E11 lived. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-8-hardware | 0.0 | 99 | **F3, F4, and F5 are in flight on `cursor/wave-8-hardware`.** SMBIOS Type 17, SRAT/SLIT, a TLS 1.2 Redfish client for Thermal and Power, and audit discriminants 88–90. Not lived. Not an F11. GitHub Latest stays `v0.1.7-wave7-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | v0.1.7-wave7-closed | 0.0 | 99 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. Iron EFI `4a5e0013e7ee` / run `47597904659`. CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. S1 64/68 lived. Wave 8 is current. Next wave close `v0.1.8-wave8-closed`. Previous rollback `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-lived | 0.0 | 99 | **E11 lived on iron `4a5e0013e7ee` / push run `47597904659`.** COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`. Linux registered `simpledrm` `fb0` and `PNP0303:PS2K` IRQ 1. Activity **Connect display** showed `Display live` and `raynusrv2 login:`. Typing on the canvas reached `vikkp@raynusrv2:~$`. Evidence [`2026-12-05-4a5e0013`](evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md). Wave 7 closed. Wave 8 is current. Not a tag. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-f0-ack | 0.0 | 99 | **E11 stays in flight.** `0xF0` pushes `0xFA` and raises IRQ 1 before the scancode-set parameter. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
