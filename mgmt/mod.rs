@@ -461,6 +461,7 @@ pub mod tcp4_uefi;
 pub mod tls;
 #[cfg(any(test, feature = "uefi-bin"))]
 pub mod tls12;
+pub mod tls12_client;
 pub mod tls_coexist;
 pub mod usb_bot;
 pub mod webui;

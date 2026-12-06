@@ -6,9 +6,11 @@ This is what a Shipment 1 customer gets for a year. The terms were accepted 2026
 
 A supported release is a git tag. The tag names one signed `r640-hypervisor.efi`, its SHA256, and the build line the page shows: `build <sha> · CI <run>`.
 
-The current release, and the rollback a new flash returns to, is [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed). GitHub Latest is that tag. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, and `E11` lived on the R640. S1 is 64 of 68 lived. Wave 8 is current. The next wave close is `v0.1.8-wave8-closed`. A wave number is the tag's minor number.
+The current release, and the rollback a new flash returns to, is [`v0.1.8-wave8-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed). GitHub Latest is that tag. Wave 8 is closed: `F3`, `F4`, and `F5` lived on the R640. S1 is 67 of 68 lived. Wave 9 is current. Next is `H3`, the 72-hour iron soak and the Shipment 1 release. A wave number is the tag's minor number.
 
-The image that lived the Wave 7 close on the R640 is `4a5e0013e7eeea6eddea495c4f73f3f200218699`, CI run `47597904659`. The page showed `build 4a5e0013e7ee · CI 47597904659`. The CI artifact SHA256 is `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. The signed SHA256 of that stick was not recorded. A rebuild of this tag stamps its own build line and does not stamp `4a5e0013e7ee`. The stick keeps `4a5e0013e7ee` until that file is staged.
+The image that lived the Wave 8 close on the R640 was built from `5c3b0cb80170e34db4d4d83da30498daded2e46c`, CI run `47646315215`. COM2 printed `build: sha=3eb66d164c5e run=47646315215`. That stamp is the pull-request merge of the source, not the branch tip. The CI artifact SHA256 is `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. The signed SHA256 of that stick was not recorded. A rebuild of this tag stamps its own build line and does not stamp `3eb66d164c5e`. The release attaches that CI artifact, not a rebuild.
+
+The image that lived the Wave 7 close on the R640 is `4a5e0013e7eeea6eddea495c4f73f3f200218699`, CI run `47597904659`. The page showed `build 4a5e0013e7ee · CI 47597904659`. The CI artifact SHA256 is `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. The signed SHA256 of that stick was not recorded. A rebuild of that tag does not stamp `4a5e0013e7ee`. Its tag is `v0.1.7-wave7-closed`.
 
 The image that lived B6 is `4f581a4dcd93`, CI run `44174137515`. The signed SHA256 of that stick was not recorded. Its tag is `v0.1.7-b6`.
 
@@ -18,6 +20,7 @@ Older tags stay available. They are not Latest:
 
 | Tag | Build |
 |-----|--------|
+| `v0.1.7-wave7-closed` | `4a5e0013e7ee` |
 | `v0.1.7-b6` | `4f581a4dcd93` |
 | `v0.1.6-wave6-closed` | `4e327820e039` |
 | `v0.1.0-wave-5-closed` | `9516e470` |

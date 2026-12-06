@@ -468,6 +468,23 @@ pub enum AuditEvent {
     DiskDeleted {
         spare_off: u64,
     },
+    /// Hottest sensor on a Redfish poll. `health`: 0 ok, 1 warning, 2 critical.
+    HardwareThermal {
+        max_celsius: u16,
+        health: u8,
+    },
+    /// PSU count from the same poll. `health` uses the same codes.
+    HardwarePsu {
+        ok_count: u8,
+        total: u8,
+        health: u8,
+    },
+    /// SMBIOS DIMM population captured at boot.
+    HardwareDimm {
+        populated: u8,
+        total_slots: u8,
+        total_gib: u16,
+    },
 }
 
 /// One sealed audit record in the hash chain.
@@ -721,6 +738,9 @@ pub(crate) fn event_discriminant(event: AuditEvent) -> u64 {
         AuditEvent::DiskCarved { .. } => 85,
         AuditEvent::DiskGrown { .. } => 86,
         AuditEvent::DiskDeleted { .. } => 87,
+        AuditEvent::HardwareThermal { .. } => 88,
+        AuditEvent::HardwarePsu { .. } => 89,
+        AuditEvent::HardwareDimm { .. } => 90,
     }
 }
 
@@ -1341,6 +1361,42 @@ fn mirror_audit_to_com1(event: AuditEvent) {
         AuditEvent::DiskDeleted { spare_off } => {
             serial::write_str_nowait("RAYNU-V-AUDIT: DiskDeleted off=");
             write_u64_nowait(spare_off);
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::HardwareThermal {
+            max_celsius,
+            health,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: HardwareThermal max_c=");
+            write_u32_nowait(u32::from(max_celsius));
+            serial::write_str_nowait(" health=");
+            write_u32_nowait(u32::from(health));
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::HardwarePsu {
+            ok_count,
+            total,
+            health,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: HardwarePsu ok=");
+            write_u32_nowait(u32::from(ok_count));
+            serial::write_str_nowait("/");
+            write_u32_nowait(u32::from(total));
+            serial::write_str_nowait(" health=");
+            write_u32_nowait(u32::from(health));
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::HardwareDimm {
+            populated,
+            total_slots,
+            total_gib,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: HardwareDimm pop=");
+            write_u32_nowait(u32::from(populated));
+            serial::write_str_nowait("/");
+            write_u32_nowait(u32::from(total_slots));
+            serial::write_str_nowait(" gib=");
+            write_u32_nowait(u32::from(total_gib));
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::GuestCpuSaved { spare_off, prev, n } => {

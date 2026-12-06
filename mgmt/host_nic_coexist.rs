@@ -30,6 +30,7 @@ pub fn tick_native_coexist() {
         crate::mgmt::megaraid::flush_host_addr();
         crate::mgmt::megaraid::flush_operator();
         crate::mgmt::megaraid::flush_guest_cpu();
+        crate::mgmt::megaraid::flush_idrac();
         crate::mgmt::megaraid::flush_host_cert();
     }
 }

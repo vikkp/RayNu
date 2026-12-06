@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
-last_updated: 2026-12-05
-last_commit: ddba28ce95e036d43f3e5731fafc845cebec04bd
-last_commit_short: ddba28ce
+last_updated: 2026-12-06
+last_commit: 5c3b0cb80170e34db4d4d83da30498daded2e46c
+last_commit_short: 5c3b0cb8
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,11 +207,11 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `ddba28ce` (parent; this commit names `v0.1.7-wave7-closed`) |
-| Summary | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived. Iron EFI `4a5e0013e7ee` / run `47597904659`. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `5c3b0cb8` (the source this F11 merged; COM2 stamped `3eb66d164c5e`) |
+| Summary | **GitHub Latest is `v0.1.8-wave8-closed`.** Previous rollback `v0.1.7-wave7-closed`. Wave 9 is current. Console piece stays 82. SKU stays 94. TLS stays 88. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
-| Gates touched | E11 lived, S1, wave 7 closed, wave 8 current. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
+| Gates touched | F3, F4, F5 lived. S1 67/68. H3 not started. No doorbell. No format of UBUNTU0. |
 
 ---
 
@@ -219,6 +219,10 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-06 | v0.1.8-wave8-closed | 94 | 72 | **GitHub Latest is `v0.1.8-wave8-closed`.** Iron source `5c3b0cb80170` / run `47646315215`, COM2 `3eb66d164c5e`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback `v0.1.7-wave7-closed`. Wave 9 is current. H3 is not started. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
+| 2026-12-06 | wave-8-lived | 94 | 72 | **F3, F4, and F5 lived on `3eb66d164c5e` / run `47646315215`.** The page showed 4/24 DIMMs, 64 GiB, 2 NUMA nodes, CPU 29C, 16 fans, and PSU 2/2 at 177 W. Wave 8 closed. Wave 9 is current. H3 is not started. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`. Bar A 94. Bar B 72. Overall 80. |
+| 2026-12-06 | wave-8-redfish-fix | 94 | 72 | **F3, F4, and F5 stay in flight.** The Redfish client keeps a full TLS record and a closed HTTP body. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. GitHub Latest stays `v0.1.7-wave7-closed`. Bar A 94. Bar B 72. Overall 80. |
+| 2026-12-05 | wave-8-hardware | 94 | 72 | **F3, F4, and F5 are in flight on `cursor/wave-8-hardware`.** Not lived. Console piece stays 82. SKU stays 94. No piece score moves. GitHub Latest stays `v0.1.7-wave7-closed`. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | v0.1.7-wave7-closed | 94 | 72 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640. Iron EFI `4a5e0013e7ee` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback `v0.1.7-b6`. Console piece stays 82. SKU stays 94. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-lived | 94 | 72 | **E11 lived on `4a5e0013e7ee` / run `47597904659`.** The canvas logged into `tty1` as `vikkp@raynusrv2`. Wave 7 closed. Wave 8 is current. Console piece stays 82. The mixed host UART tail is still the remainder. SKU stays 94. No piece score moves. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-f0-ack | 94 | 72 | **E11 stays in flight.** `0xF0` ACKs `0xFA` on IRQ 1 before the scancode-set byte. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |

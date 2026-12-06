@@ -553,23 +553,32 @@ fn uefi_rsdp_ptr() -> Option<*const u8> {
     })
 }
 
-/// Copy the first FACP in an XSDT (`wide`) or RSDT into `out`.
+/// Copy one SDT named `sig` from an XSDT (`wide`) or RSDT into `out`.
+///
+/// `min_len` is the smallest declared table this caller will accept.
+/// FACP needs 92. SRAT and SLIT need the ACPI header (36).
 #[cfg(target_os = "uefi")]
-fn copy_facp(root: *const u8, wide: bool, out: &mut [u8]) -> bool {
+fn copy_named_sdt(
+    root: *const u8,
+    wide: bool,
+    sig: &[u8; 4],
+    out: &mut [u8],
+    min_len: usize,
+) -> Option<usize> {
     let mut hdr = [0u8; 36];
     if !copy_phys(root, &mut hdr) {
-        return false;
+        return None;
     }
     let expect = if wide { *b"XSDT" } else { *b"RSDT" };
     if hdr[0..4] != expect {
-        return false;
+        return None;
     }
     let Ok(len_bytes) = hdr[4..8].try_into() else {
-        return false;
+        return None;
     };
     let length = u32::from_le_bytes(len_bytes) as usize;
     if !(36..=4096).contains(&length) {
-        return false;
+        return None;
     }
     let stride = if wide { 8 } else { 4 };
     let n = ((length - 36) / stride).min(64);
@@ -577,7 +586,7 @@ fn copy_facp(root: *const u8, wide: bool, out: &mut [u8]) -> bool {
         let mut ent = [0u8; 8];
         // SAFETY: `root` is the XSDT or RSDT, and `i` stays inside the
         // length field just checked (at most 64 entries).
-        // KANI-TARGET: host PM-timer SDT entry (outside Proven Core).
+        // KANI-TARGET: host ACPI SDT entry (outside Proven Core).
         let ent_ptr = unsafe { root.add(36 + i * stride) };
         let nbytes = if wide { 8 } else { 4 };
         if !copy_phys(ent_ptr, &mut ent[..nbytes]) {
@@ -596,23 +605,57 @@ fn copy_facp(root: *const u8, wide: bool, out: &mut [u8]) -> bool {
         }
         let ptr = addr as *const u8;
         let mut tab = [0u8; 8];
-        if !copy_phys(ptr, &mut tab) || &tab[0..4] != b"FACP" {
+        if !copy_phys(ptr, &mut tab) || tab[0..4] != *sig {
             continue;
         }
         let Ok(decl_bytes) = tab[4..8].try_into() else {
             continue;
         };
         let declared = u32::from_le_bytes(decl_bytes) as usize;
-        if declared < 92 {
+        if declared < min_len || out.is_empty() {
             continue;
         }
         let take = declared.min(out.len());
         out[..take].fill(0);
         if copy_phys(ptr, &mut out[..take]) {
-            return true;
+            return Some(take);
         }
     }
-    false
+    None
+}
+
+/// Copy the first FACP in an XSDT (`wide`) or RSDT into `out`.
+#[cfg(target_os = "uefi")]
+fn copy_facp(root: *const u8, wide: bool, out: &mut [u8]) -> bool {
+    copy_named_sdt(root, wide, b"FACP", out, 92).is_some()
+}
+
+/// Copy `SRAT`, `SLIT`, or another SDT. Pre-EBS only.
+///
+/// Returns the number of bytes placed in `out` (the declared length, or
+/// `out.len()` when the table is longer than the buffer).
+#[cfg(target_os = "uefi")]
+pub fn copy_acpi_table(sig: &[u8; 4], out: &mut [u8]) -> Option<usize> {
+    let rsdp = uefi_rsdp_ptr()?;
+    let mut rsdp_buf = [0u8; 36];
+    if !copy_phys(rsdp, &mut rsdp_buf) {
+        return None;
+    }
+    let addrs = parse_rsdp(&rsdp_buf)?;
+    if addrs.xsdt != 0 {
+        if let Some(n) = copy_named_sdt(addrs.xsdt as *const u8, true, sig, out, 36) {
+            return Some(n);
+        }
+    }
+    if addrs.rsdt != 0 {
+        return copy_named_sdt(addrs.rsdt as *const u8, false, sig, out, 36);
+    }
+    None
+}
+
+#[cfg(not(target_os = "uefi"))]
+pub fn copy_acpi_table(_sig: &[u8; 4], _out: &mut [u8]) -> Option<usize> {
+    None
 }
 
 /// TSC Hz from the host ACPI PM timer, or `None` when the port is absent.

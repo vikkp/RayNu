@@ -90,6 +90,9 @@ fn main() -> Status {
     // ADR-025: the UEFI RTC is the wall anchor until D10 SNTP answers.
     // TSC calibration above (inside the asset probe) has already run.
     r640_hypervisor::mgmt::host_clock::capture_rtc_pre_ebs();
+    // ADR-021 F4: SMBIOS Type 17 and ACPI SRAT/SLIT while the firmware map
+    // still covers those tables. One COM2 line. Not lived until iron prints it.
+    r640_hypervisor::idrac::hw_topo::capture_pre_ebs();
 
     // M7.6 / ADR-012: PRE-EBS Tcp4 mgmt HTTP window (soft-fail → guest path).
     // Tcp4/SNP die at ExitBootServices — concurrent post-EBS listen is a residual.

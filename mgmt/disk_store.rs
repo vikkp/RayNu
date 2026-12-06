@@ -990,6 +990,8 @@ mod tests {
             let cpu = crate::mgmt::guest_cpu::cpu_lba(bytes).unwrap();
             let disk = disk_table_lba(bytes).unwrap();
             let iso = iso_meta_lba(bytes).unwrap();
+            let idrac = crate::mgmt::megaraid::idrac_cfg_lba(bytes).unwrap();
+            assert!(idrac + 1 == iso, "idrac under iso");
             assert!(iso + 1 == disk, "iso under disk");
             assert!(disk + 1 == cpu, "disk under cpu");
             assert!(cpu + 1 == cert, "cpu under cert");
@@ -1002,6 +1004,7 @@ mod tests {
             let map = crate::mgmt::fw_update::fw_map(bytes).unwrap();
             assert!(map.slot_lba[0] < map.slot_lba[1]);
             assert!(map.slot_lba[1] < map.header_lba);
+            assert!(map.header_lba < idrac);
             assert!(map.header_lba < iso);
             let floor0 = crate::mgmt::iso_library::library_floor(bytes, 0).unwrap();
             assert_eq!(floor0, bytes - HIGH_META_RESERVE);

@@ -115,6 +115,21 @@ input.token{min-width:12rem}
 <button class="ghost" id="btn-fw-keep" type="button">Keep this slot</button>
 </div>
 <p class="note" id="fw-note">Stages the other slot on the spare. Keep this slot arms the next boot to copy it over EFI/BOOT/BOOTX64.EFI and save the previous file as BOOTX64.OLD. The boot after that runs the new image. Roll back then restores BOOTX64.OLD on the following boot. The spare write runs while the guest keeps running. Reboot when the line says saved. The page is the record. A serial console is not required for that. Activity still shows the host log after the page is up.</p>
+<h3>Hardware</h3>
+<p class="note" id="hw-sum">Hardware: not loaded</p>
+<p class="note" id="hw-mem"></p>
+<pre class="note" id="hw-lists"></pre>
+<p class="note" id="hw-ev"></p>
+<div class="toolbar">
+<label>iDRAC <input id="idrac-host" placeholder="host" autocomplete="off"/></label>
+<label>Port <input id="idrac-port" value="443" autocomplete="off"/></label>
+<label>User <input id="idrac-user" autocomplete="off"/></label>
+<label>Password <input id="idrac-pass" type="password" autocomplete="off"/></label>
+<button class="pri" id="btn-idrac" type="button">Save iDRAC</button>
+<button class="ghost" id="btn-idrac-poll" type="button">Poll now</button>
+<button class="ghost" id="btn-idrac-clear" type="button">Clear</button>
+</div>
+<p class="note" id="hw-idrac-note"></p>
 <div id="ports" class="empty">Ports: no link sample yet.</div>
 </section>
 <section class="pg" data-pg="guests">
@@ -222,7 +237,7 @@ else if(isoP==="fail")dot("iso","bad",isoN);
 else if(isoP==="ok"||isoOn)dot("iso","ok",isoOn?"ISO is on a guest":isoN);
 else dot("iso","",isoN);
 }
-function show(p){document.querySelectorAll("[data-pg]").forEach(function(el){el.classList.toggle("on",el.getAttribute("data-pg")===p)});document.querySelectorAll("nav [data-go]").forEach(function(el){el.classList.toggle("on",el.getAttribute("data-go")===p)});if(p==="guests"){loadDs();loadIsoStatus()}}
+function show(p){document.querySelectorAll("[data-pg]").forEach(function(el){el.classList.toggle("on",el.getAttribute("data-pg")===p)});document.querySelectorAll("nav [data-go]").forEach(function(el){el.classList.toggle("on",el.getAttribute("data-go")===p)});if(p==="guests"){loadDs();loadIsoStatus()}if(p==="overview")loadHardware()}
 document.querySelectorAll("nav [data-go]").forEach(function(el){el.onclick=function(){show(el.getAttribute("data-go"))}});
 async function listVms(){
 if(listBusy||up)return;
@@ -257,6 +272,36 @@ async function refreshHostLog(){if(up||!G)return;let h="",ok=0;try{const r=await
 async function refreshLogs(){if(up)return;setS("Fetching console…");await refreshGuest();await refreshHostLog()}
 async function sendKeys(){const el=document.getElementById("g-keys");let k=el.value;if(!k)return;if(k.charCodeAt(k.length-1)!==13)k+="\r";const res=await fetch("/console/keys",{method:"POST",headers:{"Authorization":auth(),"Content-Type":"text/plain"},body:k});hostOk=res.ok||hostOk;setS(res.ok?"Sent keys":"Keys failed ("+res.status+")");if(res.ok)el.value=""}
 async function powerOff(){if(!confirm("Power off RayNu-V on this chassis?"))return;setS("Powering off…");const res=await fetch("/host/poweroff",{method:"POST",headers:{"Authorization":auth()}});hostOk=res.ok||hostOk;setS(res.ok?"Host powering off":"Power off failed ("+res.status+")")}
+var hwN=0;
+function hwName(row){return row&&row.name?row.name:""}
+async function loadHardware(){
+if(!document.querySelector('.pg.on[data-pg="overview"]'))return;
+let h,c;
+try{h=await (await api("GET","/host/hardware")).json()}catch(e){return}
+try{c=await (await api("GET","/host/idrac")).json()}catch(e){c=null}
+const t=h.topo||{},r=h.redfish||{};
+const temps=(r.temps||[]).map(function(x){return hwName(x)+" "+x.c+"C"}).join(", ");
+const fans=(r.fans||[]).map(function(x){return hwName(x)+" "+x.rpm+" rpm"}).join(", ");
+const psus=(r.psus||[]).map(function(x){return hwName(x)+" "+(x.present?x.w+"W":"absent")}).join(", ");
+const ok=(r.psus||[]).filter(function(x){return x.present&&x.health==="ok"}).length;
+document.getElementById("hw-sum").textContent=r.ok?("Thermal "+((r.temps&&r.temps.length)||0)+" max "+Math.max.apply(null,[0].concat((r.temps||[]).map(function(x){return x.c||0})))+"C · fans "+((r.fans&&r.fans.length)||0)+" · PSU "+ok+"/"+(r.psus||[]).length+" · "+(r.watts||0)+" W"):("Redfish "+(r.err||"not configured"));
+const dimms=(t.dimms||[]).map(function(d){return d.loc+" "+(d.mib/1024)+" GiB "+d.mts+" MT/s"}).join(", ");
+const nodes=(t.nodes||[]).map(function(nd){return "node "+nd.id+" cpu "+nd.cpu+" ram "+Math.round((nd.ram_mib||0)/1024)+" GiB "+(nd.slit||[]).join("/")}).join("; ");
+document.getElementById("hw-mem").textContent=(t.populated||0)+"/"+(t.slots||0)+" DIMMs · "+Math.round((t.ram_mib||0)/1024)+" GiB · "+(t.numa||0)+" NUMA"+(dimms?(" · "+dimms):"")+(nodes?(" · "+nodes):"");
+document.getElementById("hw-lists").textContent=[temps,fans,psus].filter(Boolean).join("\n");
+const ev=(h.events||[]).map(function(e){return e.k+" "+e.a+"/"+e.b+"/"+e.c}).join(" · ");
+document.getElementById("hw-ev").textContent=ev?("Events: "+ev):"Events: none yet";
+if(c){document.getElementById("hw-idrac-note").textContent=c.configured?("Saved "+c.host+" user "+c.user+(c.cert_sha256?(" cert "+c.cert_sha256.slice(0,16)):"")+(c.err?(" · "+c.err):"")):"iDRAC not saved"}
+}
+async function saveIdrac(){
+const body=[document.getElementById("idrac-host").value,document.getElementById("idrac-port").value||"443",document.getElementById("idrac-user").value,document.getElementById("idrac-pass").value].join("\n");
+const res=await fetch("/host/idrac",{method:"POST",headers:{Authorization:auth(),"Content-Type":"text/plain"},body:body});
+setS(res.ok?"iDRAC saved":"iDRAC refused ("+res.status+")");
+if(res.ok)document.getElementById("idrac-pass").value="";
+loadHardware();
+}
+async function pollIdrac(){const res=await api("POST","/host/hardware/poll");setS(res.ok?"Polling iDRAC":"Poll refused ("+res.status+")");loadHardware()}
+async function clearIdrac(){const res=await api("POST","/host/idrac/clear");setS(res.ok?"iDRAC cleared":"Clear refused");loadHardware()}
 async function panicDump(){if(!confirm("Dump to COM2 and reboot RayNu-V? Saved guests start on the next RayNu boot."))return;setS("Panic dump…");const res=await fetch("/host/panic",{method:"POST",headers:{"Authorization":auth()}});hostOk=res.ok||hostOk;setS(res.ok?"Dumping and rebooting":"Panic refused ("+res.status+")")}
 function paintClock(j){const el=document.getElementById("host-clock");if(!el)return;el.textContent=j&&j.synced?("Clock: "+j.unix):"Clock: not synced"}
 function hostFocus(){const e=document.activeElement;return e&&String(e.id||"").indexOf("h-")===0}
@@ -334,6 +379,7 @@ if(j.clock)paintClock(j.clock);
 if(j.operator)paintOp(j.operator);
 if(j.cert)paintCert(j.cert);
 if(j.update)paintUpdate(j.update);
+hwN++;if(hwN===1||hwN%5===0)loadHardware();
 }
 function paintStop(b){
 const el=document.getElementById("guest-stop");if(!el)return;
@@ -425,6 +471,9 @@ document.getElementById("btn-audit-json").onclick=function(){saveAudit("/audit/e
 document.getElementById("btn-audit-csv").onclick=function(){saveAudit("/audit/export.csv","raynu-audit.csv")};
 document.getElementById("btn-keys").onclick=sendKeys;
 document.getElementById("btn-poweroff").onclick=powerOff;
+document.getElementById("btn-idrac").onclick=saveIdrac;
+document.getElementById("btn-idrac-poll").onclick=pollIdrac;
+document.getElementById("btn-idrac-clear").onclick=clearIdrac;
 document.getElementById("btn-panic").onclick=panicDump;
 document.getElementById("btn-host-addr").onclick=saveHostAddr;
 document.getElementById("btn-host-dhcp").onclick=clearHostAddr;
@@ -444,7 +493,7 @@ window.raynuWebUi={listVms:listVms,startVm:startVm,stopVm:stopVm,createVm:create
 async function saveAudit(path,name){setS("Audit…");let res;try{res=await api("GET",path)}catch(e){setS("Audit dropped");return}if(!res.ok){setS("Audit refused ("+res.status+")");return}const blob=await res.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setS("Audit saved")}
 async function loadOp(){let r;try{r=await fetch("/auth/operator")}catch(e){return}if(!r.ok)return;let j=null;try{j=await r.json()}catch(e){return}paintOp(j)}
 function paintOp(j){const line=document.getElementById("op-line");if(!line||!j)return;if(j.set){line.textContent="Operator: "+j.name;if((T.value||"")===def()){T.value="";saveT("")}}else line.textContent="Operator: none yet"}
-async function postOp(path){const name=document.getElementById("op-name").value;const pass=document.getElementById("op-pass").value;if(!name||!pass){setS("Name and password");return}const headers={"Content-Type":"text/plain"};if(path==="/auth/operator")headers.Authorization=auth();const body=name+"\n"+pass;const waits=[300,600,1000,1500,2200];let res=null;for(let attempt=0;attempt<=waits.length;attempt++){try{res=await fetch(path,{method:"POST",headers:headers,body:body});break}catch(e){if(attempt===waits.length){setS("Account dropped");return}setS("Signing in…");await new Promise(function(r){setTimeout(r,waits[attempt])})}}let j=null;try{j=await res.json()}catch(e){}if(res.ok&&j&&j.token){T.value=j.token;saveT(j.token);document.getElementById("op-pass").value="";setS(path==="/auth/login"?"Signed in":"Account saved");if(path==="/auth/login"){loadDs();loadIsoStatus()}}else setS(res.status===401?"Sign-in refused":"Account refused ("+res.status+")");loadOp()}
+async function postOp(path){const name=document.getElementById("op-name").value;const pass=document.getElementById("op-pass").value;if(!name||!pass){setS("Name and password");return}const headers={"Content-Type":"text/plain"};if(path==="/auth/operator")headers.Authorization=auth();const body=name+"\n"+pass;const waits=[300,600,1000,1500,2200];let res=null;for(let attempt=0;attempt<=waits.length;attempt++){try{res=await fetch(path,{method:"POST",headers:headers,body:body});break}catch(e){if(attempt===waits.length){setS("Account dropped");return}setS("Signing in…");await new Promise(function(r){setTimeout(r,waits[attempt])})}}let j=null;try{j=await res.json()}catch(e){}if(res.ok&&j&&j.token){T.value=j.token;saveT(j.token);document.getElementById("op-pass").value="";setS(path==="/auth/login"?"Signed in":"Account saved");if(path==="/auth/login"){loadDs();loadIsoStatus();loadHardware()}}else setS(res.status===401?"Sign-in refused":"Account refused ("+res.status+")");loadOp()}
 async function stageUpdate(){if(up)return;const input=document.getElementById("fw-file");const f=input&&input.files&&input.files[0];if(!f){setS("Choose an EFI");return}let buf;try{buf=new Uint8Array(await f.arrayBuffer())}catch(e){setS("Update dropped");return}const chunk=48*1024;up=1;hold=1;setS("Staging…");try{for(let off=0;off<buf.length;off+=chunk){const body=buf.subarray(off,Math.min(off+chunk,buf.length));let res;try{res=await fetch("/host/update/chunk/"+off+"/"+buf.length,{method:"POST",headers:{Authorization:auth(),"Content-Type":"application/octet-stream"},body})}catch(e){setS("Update dropped");return}if(!res.ok){setS("Update refused ("+res.status+")");return}}setS("Staged. The stick is unchanged.")}finally{up=0;hold=0;loadOverview()}}
 async function postUpdate(path){let res;try{res=await api("POST",path)}catch(e){setS("Update dropped");return}setS(res.ok?"Update saved":("Update refused ("+res.status+")"));loadOverview()}
 function paintUpdate(j){const line=document.getElementById("fw-line");if(!line||!j)return;const p=j.pending==null?"none":String(j.pending);var extra="";if(j.revert)extra=" · restore old";else if(j.apply!=null)extra=" · stick "+j.apply;else if(j.swapped)extra=" · old saved";if(j.saved===false)extra+=" · saving";else if(j.saved)extra+=" · saved";line.textContent="Update: active "+j.active+" · pending "+p+" · durable "+(j.durable?"yes":"no")+extra}

@@ -679,6 +679,55 @@ pub fn handle_http_request(
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
+    // ADR-021 F3/F4/F5. Tier 1 Redfish and SMBIOS on the Overview page.
+    // GET /host/hardware
+    // GET /host/idrac
+    // POST /host/idrac
+    // POST /host/idrac/clear
+    // POST /host/hardware/poll
+    if parsed.path == "/host/hardware"
+        || parsed.path == "/host/idrac"
+        || parsed.path == "/host/idrac/clear"
+        || parsed.path == "/host/hardware/poll"
+    {
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        if parsed.path == "/host/hardware" {
+            if !matches!(parsed.method, RestMethod::Get) {
+                return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+            }
+            let mut body = [0u8; 16384];
+            let n = crate::idrac::hw_events::hardware_json(&mut body);
+            return format_http_response(200, "application/json", &body[..n], out);
+        }
+        if parsed.path == "/host/idrac" && matches!(parsed.method, RestMethod::Get) {
+            let mut body = [0u8; 512];
+            let n = crate::idrac::hw_events::idrac_json(&mut body);
+            return format_http_response(200, "application/json", &body[..n], out);
+        }
+        if parsed.path == "/host/idrac" && matches!(parsed.method, RestMethod::Post) {
+            return match crate::idrac::hw_events::save_idrac_body(http_body(raw)) {
+                Ok(()) => {
+                    crate::mgmt::megaraid::flush_idrac();
+                    format_http_response(200, "application/json", b"{\"ok\":true}", out)
+                }
+                Err(_) => format_http_response(400, "text/plain; charset=utf-8", b"bad request", out),
+            };
+        }
+        if parsed.path == "/host/idrac/clear" && matches!(parsed.method, RestMethod::Post) {
+            crate::idrac::hw_events::clear_idrac();
+            crate::mgmt::megaraid::flush_idrac();
+            return format_http_response(200, "application/json", b"{\"ok\":true}", out);
+        }
+        if parsed.path == "/host/hardware/poll" && matches!(parsed.method, RestMethod::Post) {
+            if !crate::idrac::hw_events::poll_now() {
+                return format_http_response(409, "text/plain; charset=utf-8", b"unconfigured", out);
+            }
+            return format_http_response(200, "application/json", b"{\"ok\":true}", out);
+        }
+        return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+    }
     if parsed.path == "/host/clock" {
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
