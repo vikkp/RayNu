@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: 59f3f59eca6e46a3f43987d125dcc4c11fe0f2d7
-last_commit_short: 59f3f59e
+last_commit: bd96fb700d636c626fa2f1e5e251406605ab1efa
+last_commit_short: bd96fb70
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,8 +354,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `59f3f59e` (parent; this commit keeps E11 in flight) |
-| Summary | **E11 stays in flight.** Keyboard replies raise IRQ 1. Stop keeps the framebuffer for the next Start. The page asks for `owner` and clears its hash when the slot changes. Not lived. Not an F11. Months **0.0 held**. Overall **99 held**. |
+| Commit | `bd96fb70` (parent; this commit keeps E11 in flight) |
+| Summary | **E11 stays in flight.** `0xF0` now ACKs `0xFA` and raises IRQ 1 before the scancode-set byte. Not lived. Not an F11. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | E11 in flight, S1, wave 7. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-e11-f0-ack | 0.0 | 99 | **E11 stays in flight.** `0xF0` pushes `0xFA` and raises IRQ 1 before the scancode-set parameter. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-preflash | 0.0 | 99 | **E11 stays in flight.** Identify and scancode-set replies raise IRQ 1. An aux byte does not enter the keyboard queue. Stop blacks the framebuffer and the next Start still has it. The page uses `owner` and drops the old hash on a slot change. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-framebuffer | 0.0 | 99 | **E11 is in flight on `cursor/wave-7-e11-framebuffer`.** A 1024x768 GOP surface and a PS/2 keyboard are in the firmware. The Activity page can connect the display and send scancodes. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-c4-c6-lived | 0.0 | 99 | **C4 and C6 lived on iron `05f3ab9fedb0` / push run `47588567845`.** COM2 `boot: C4 disk table adopted start=8589934592 n=2`. SPA carved 2048 MiB, grew it to 4096 MiB, and deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. `c6-test.iso` paused at 524288 bytes, survived a reload, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. E11 stays in flight. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |

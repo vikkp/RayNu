@@ -585,7 +585,10 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_LED;
             }
-            0xF0 => p.kbc_expect = KBC_EXPECT_SCANCODE,
+            0xF0 => {
+                kbc_push(p, 0xFA);
+                p.kbc_expect = KBC_EXPECT_SCANCODE;
+            }
             0xF3 => {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_EXTRA;

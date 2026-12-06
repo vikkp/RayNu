@@ -979,8 +979,9 @@ fn i8042_identify_scancode_set_and_aux_do_not_share_the_keyboard_queue() {
             }
         }
         super::io(0x60, false, 1, 0xF0);
-        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
-        assert_eq!(irr() & 0x02, 0);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
         super::io(0x60, false, 1, 0x00);
         assert_ne!(irr() & 0x02, 0);
         crate::devices::guest_irq::lower_kbd();
