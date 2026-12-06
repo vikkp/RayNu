@@ -1,14 +1,14 @@
 ---
 hda_version: 1
-last_updated: 2026-12-05
-last_commit: e5aeaa5539e9edc30483c61f18f435ab3389dd90
-last_commit_short: e5aeaa55
+last_updated: 2026-12-06
+last_commit: 5c3b0cb80170e34db4d4d83da30498daded2e46c
+last_commit_short: 5c3b0cb8
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
 months_to_everest_prev: 0.0
 velocity_commits_30d: 620
-velocity_gates_30d: 66
+velocity_gates_30d: 69
 overall_pct: 99
 confidence: high
 baseline_date: 2026-07-20
@@ -27,7 +27,7 @@ summit_prod_pct: 100
 > **Living document.** Updated on every meaningful commit by Cursor (see `.cursor/rules/hda-update.mdc`).  
 > **North star product loop (“Mount Everest”):** **CLOSED on iron 2026-09-11.**  
 > Ship the EFI → boot on a **real PowerEdge R640** → **network-reachable** vSphere-like UI → **deploy a Linux ISO** (M7 / ADR-009). Production bar (M6.8–M6.9) is already closed on Latitude. **Next mountain: M8 operator hardening** ([ADR-018](adr/ADR-018.md)).  
-> **Iron rollback:** GitHub Latest [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed), the Wave 7 close. The iron EFI is `4a5e0013e7eeea6eddea495c4f73f3f200218699` / run `47597904659` (`build: sha=4a5e0013e7ee run=47597904659`). CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) (`4f581a4dcd93` / run `44174137515`). Older Wave 6 pin [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed). Next wave close `v0.1.8-wave8-closed`. Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
+> **Iron rollback:** GitHub Latest [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed), the Wave 7 close. The iron EFI is `4a5e0013e7eeea6eddea495c4f73f3f200218699` / run `47597904659` (`build: sha=4a5e0013e7ee run=47597904659`). CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) (`4f581a4dcd93` / run `44174137515`). Older Wave 6 pin [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed). Wave 8 closed 2026-12-06 on iron `3eb66d164c5e` / run `47646315215` and is not this tag. Wave 9 is current. S1 is 67 of 68 lived. Next wave close `v0.1.8-wave8-closed`. Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
 
 Pillars: **[V]** verified core · **[Z]** single binary · **[D]** iDRAC-native · **[A]** audit-first.  
 Authoritative gates: [`docs/progress.md`](progress.md) · plan: [`m7_plan.md`](m7_plan.md) (closed) · M8: [`m8_plan.md`](m8_plan.md) · ADR: [`adr/ADR-009.md`](adr/ADR-009.md) · close: [`adr/ADR-018.md`](adr/ADR-018.md) · constitution: [`CLAUDE.md`](../CLAUDE.md).
@@ -44,7 +44,7 @@ Authoritative gates: [`docs/progress.md`](progress.md) · plan: [`m7_plan.md`](m
 | **Confidence** | high | E1–E6 on COM2. M8 named separately so polish cannot reopen the summit |
 | **Hypervisor core (VMX/EPT/Linux/multi-VM)** | ~88% | proved on real R640 through M4 |
 | **Ship EFI artifact** | ~95% | M7.0 + iron kits under `releases/` |
-| **Real R640 boot** | ~98% | E2 closed; Redfish/soak follow-ons only |
+| **Real R640 boot** | ~98% | E2 closed. Tier-1 Redfish lived 2026-12-06 on `3eb66d164c5e`. The 72-hour soak remains |
 | **vSphere-like UI (network)** | ~98% | E3 + E3b + Phase F + P0-14 + **P0-63 Phase B CLOSED on iron**. **M8.1 TLS iron CLOSED** (`RAYNU-V-M8-TLS-OK`). A6 keyboard lived once. SPA host power-off lived. `bda7a59b` logged in from the spare image. The next EFI adds Overview boot-or-reinstall and waits for that click. Packed, not lived. Auth parked. |
 | **Deploy Linux ISO** | ~99% | **DONE on iron end-to-end** (Phase A `56a3ffd` + Phase B SPA `f72b4276`). HV-reboot persist **DONE on evidence** (`4af78b43`). Remaining 1% is **M8** (upload / catalog persist / minted persist-OK / multi-distro) |
 | **Production bar (M6.8–M6.9)** | **100%** | soak + EXT closed on Latitude |
@@ -191,7 +191,7 @@ Ordered for critical path (parallelize B with D design):
 |----|------------|--------|-------------------|------------|------------------|
 | P0-1 | **M7.0** Release kit: tag, SHA256, size gate, USB/iDRAC runbook | A | **DONE** | — | `tools/package-release.sh`, runbook |
 | P0-2 | **M7.5** R640 boot gate (real iron) | B | **DONE** | P0-1 helpful | `RAYNU-V-R640-BOOT-OK` 2026-08-15; evidence closed |
-| P0-3 | Live Tier-1 Redfish (read-only health) | B | 0.5 | P0-2 | `idrac/` — after first boot |
+| P0-3 | Live Tier-1 Redfish (read-only health) | B | **DONE** | P0-2 | Iron `3eb66d164c5e` / run `47646315215`: `boot: F3 redfish ok temps=4 max_c=29 fans=16 psus=2/2 watts=177`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md` |
 | P0-4 | **M7.1** Minimal HTTP server (serve SPA + REST) | C | **DONE** | size budget | Host + iron SNP residual **PRE-EBS** (E3); firmware Tcp4 absent |
 | P0-12 | **M7.8 / E3b** Host-owned mgmt NIC (ADR-013) | C | **DONE** | P0-4 | `RAYNU-V-M7-HOST-NIC-HTTP-OK` 2026-08-20; BCM5720 `:38` after `BOOT-OK` |
 | P0-13 | **ADR-013 Phase F** Native HTTP beside VMX | C | **DONE** | P0-12 | coexist `10.99.99.149:8443` 2026-08-20; G0 scheduled; G1–G3 parked |
@@ -354,11 +354,11 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `e5aeaa55` (parent; this commit fixes the Redfish client before any F11) |
-| Summary | **F3, F4, and F5 stay in flight.** The TLS client keeps a 16 KiB record, the poller does not drop bytes in `SynSent`, and a closed HTTP body still parses. Not lived. Not an F11. GitHub Latest stays `v0.1.7-wave7-closed`. Months **0.0 held**. Overall **99 held**. |
+| Commit | `5c3b0cb8` (the source this F11 merged; COM2 stamped `3eb66d164c5e`) |
+| Summary | **F3, F4, and F5 lived on iron `3eb66d164c5e` / run `47646315215`.** COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`, `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`, `HardwareThermal max_c=29 health=0`, `HardwarePsu ok=2/2 health=0`. Wave 8 closed. Wave 9 is current. H3 is not started. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | Wave 7 closed. E11 lived. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
-| Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
+| Gates touched | F3, F4, F5 lived. Wave 8 closed. S1 67/68. No doorbell. No format of UBUNTU0. |
+| Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. TLS 88 held. |
 
 ## Blockers & risks (Everest-relevant)
 
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-06 | wave-8-lived | 0.0 | 99 | **F3, F4, and F5 lived on iron `3eb66d164c5e` / run `47646315215`.** COM2 `boot: F3 idrac wr lba=6190268887 match`, `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`, `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`, `RAYNU-V-AUDIT: HardwareThermal max_c=29 health=0`, `RAYNU-V-AUDIT: HardwarePsu ok=2/2 health=0`. Overview showed the same counts. `health=0` is OK. Evidence [`2026-12-06-3eb66d16`](evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md). Wave 8 closed. Wave 9 is current. H3, the 72-hour soak, is not started. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`. S1 67/68 lived. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-06 | wave-8-redfish-fix | 0.0 | 99 | **F3, F4, and F5 stay in flight.** The Redfish client accepts a 16 KiB TLS record, does not drop the handshake while TCP is in `SynSent`, and parses a `Connection: close` body. A failed poll waits 60 s. Not lived. Not an F11. GitHub Latest stays `v0.1.7-wave7-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-8-hardware | 0.0 | 99 | **F3, F4, and F5 are in flight on `cursor/wave-8-hardware`.** SMBIOS Type 17, SRAT/SLIT, a TLS 1.2 Redfish client for Thermal and Power, and audit discriminants 88–90. Not lived. Not an F11. GitHub Latest stays `v0.1.7-wave7-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | v0.1.7-wave7-closed | 0.0 | 99 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. Iron EFI `4a5e0013e7ee` / run `47597904659`. CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. S1 64/68 lived. Wave 8 is current. Next wave close `v0.1.8-wave8-closed`. Previous rollback `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
@@ -1335,7 +1336,7 @@ Mount Everest:  CLOSED on iron 2026-09-11 (`f72b4276` / `34552377351`)
 Loop:          Ship EFI → R640 → UI → Linux ISO  (M7 / ADR-009)
 COM2:          HTTP-OK 10.99.99.145:8443 → SPA Start RayNu-F → ISO-INSTALL-OK → DISK-BOOT-OK → login:
 Months left:   0.0  (ETA 2026-09; overall 99% — not 100%)
-Next move:     Wave 7 closed 2026-12-05. GitHub Latest is v0.1.7-wave7-closed. Iron EFI 4a5e0013e7ee / run 47597904659. A rebuild of the tag does not stamp 4a5e0013e7ee. S1 64/68 lived. Wave 8 is current. Next wave close v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/m8_plan.md.
+Next move:     Wave 8 closed 2026-12-06 on 3eb66d164c5e / run 47646315215. F3, F4, and F5 lived. S1 67/68. Wave 9 is current: H3, the 72-hour soak, is not started. Not a tag. GitHub Latest stays v0.1.7-wave7-closed (iron EFI 4a5e0013e7ee / run 47597904659). Next wave close v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/m8_plan.md.
 Rollback:      GitHub Latest v0.1.7-wave7-closed. Iron EFI 4a5e0013e7ee / run 47597904659 / CI artifact SHA256 a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646. Previous v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
 Older M8.8:    v0.1.0-m8-8-ubuntu → CI 38454398693 / COM2 sha=c3a70e623aec / EFI SHA256 08ef31ba87136577102ac378d8e0a512327994e8794c41c64444f5be5f8812c4
 Older SPA:     v0.1.0-m8-perc-spa → CI 36362775808 / COM2 sha=8ad2ac89125e / EFI SHA256 6d5dc7cbe088182b6dcd7896717f1cb204ba2e3604f477404ef0b809349c6849

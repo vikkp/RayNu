@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 64,
-      "in flight": 3,
+      "lived": 67,
+      "in flight": 0,
       "planned": 1,
       "total": 68
     },
     "Final": {
-      "lived": 64,
-      "in flight": 3,
+      "lived": 67,
+      "in flight": 0,
       "planned": 64,
       "total": 131
     }
@@ -868,7 +868,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "M8.3",
-          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 is current. GitHub Latest is `v0.1.7-wave7-closed`",
+          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 closed 2026-12-06. Wave 9 is current. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "7"
         },
         {
@@ -969,28 +969,28 @@
         {
           "id": "F3",
           "capability": "Redfish Tier 1 on the page: thermal, fans, PSU",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Branch `cursor/wave-8-hardware`. TLS 1.2 client, durable iDRAC sector under the ISO checkpoint, Thermal and Power only. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Iron `3eb66d164c5e` / run `47646315215`, the pull-request merge of `5c3b0cb80170` into `92e79941`. COM2 `boot: F3 idrac wr lba=6190268887 match` and `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`. Overview: Thermal 4 max 29C, fans 16, PSU 2/2, 177 W. CPU1 28C, CPU2 29C, inlet 14C, exhaust 25C. PS1 156 W, PS2 0 W, both present and health OK. Saved `10.99.99.24:443` user `root`, leaf `7582c77ddfa87309`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Wave 9 is current. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
           "id": "F4",
           "capability": "SMBIOS DIMM and NUMA topology on the page",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Branch `cursor/wave-8-hardware`. SMBIOS Type 17 and SRAT/SLIT, including x2APIC, copied before ExitBootServices. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Same boot. COM2 `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1 (ADR-005)`. Overview: 4/24 DIMMs, 64 GiB, 2 NUMA. A1, A2, B1, and B2 each 16 GiB at 2666 MT/s. Node 0: 16 CPUs, 32 GiB, distances 10/21. Node 1: 16 CPUs, 32 GiB, distances 21/10. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
           "id": "F5",
           "capability": "Hardware events into the audit log (thermal, PSU, DIMM)",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Branch `cursor/wave-8-hardware`. Discriminants 88, 89, 90. Not lived. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Same boot. COM2 `RAYNU-V-AUDIT: HardwareThermal max_c=29 health=0` and `RAYNU-V-AUDIT: HardwarePsu ok=2/2 health=0`. Boot also emitted `HardwareDimm pop=4/24 gib=64`. Overview events `dimm 4/24/64 · thermal 29/0/0 · psu 2/2/0`. health 0 is OK. Discriminants 88, 89, 90. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -1041,14 +1041,14 @@
       ],
       "counts": {
         "S1": {
-          "lived": 3,
-          "in flight": 3,
+          "lived": 6,
+          "in flight": 0,
           "planned": 0,
           "total": 6
         },
         "Final": {
-          "lived": 3,
-          "in flight": 3,
+          "lived": 6,
+          "in flight": 0,
           "planned": 4,
           "total": 10
         }
@@ -1214,7 +1214,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.7-wave7-closed` (Wave 7 closed; iron EFI `4a5e0013e7ee` / run `47597904659`; CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`; a rebuild of the tag does not stamp `4a5e0013e7ee`). The next wave close is `v0.1.8-wave8-closed`. Wave 8 is current. S1 is 64 of 68 lived. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The lab stick is `4a5e0013e7ee` until a build of the tag is staged.",
+          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.7-wave7-closed` (Wave 7 closed; iron EFI `4a5e0013e7ee` / run `47597904659`; CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`; a rebuild of the tag does not stamp `4a5e0013e7ee`). The next wave close is `v0.1.8-wave8-closed`. Wave 8 closed 2026-12-06 on iron and is not this tag. Wave 9 is current. S1 is 67 of 68 lived. Not a tag. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The lab stick is `4a5e0013e7ee` until a build of the tag is staged.",
           "wave": "6"
         }
       ],
@@ -1628,7 +1628,7 @@
         "A8"
       ],
       "iron": "B8",
-      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. S1 is 64 of 68 lived. Wave 8 is current. GitHub Latest is `v0.1.7-wave7-closed`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback is `v0.1.7-b6`. Next wave close is `v0.1.8-wave8-closed`.",
+      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. S1 is 67 of 68 lived. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 is current. GitHub Latest stays `v0.1.7-wave7-closed`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback is `v0.1.7-b6`. Next wave close is `v0.1.8-wave8-closed`. Not a tag.",
       "counts": {
         "lived": 10,
         "in flight": 0,
@@ -1646,14 +1646,14 @@
         "F5"
       ],
       "iron": "F3",
-      "why": "Tier 1 only. Host work plus one iron screenshot.",
+      "why": "F3, F4, and F5 lived 2026-12-06 on `3eb66d164c5e` / run `47646315215` (pull-request merge of `5c3b0cb8`). COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177` and `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`. Wave 8 is closed. Wave 9 is current. S1 is 67 of 68 lived. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`.",
       "counts": {
-        "lived": 0,
-        "in flight": 3,
+        "lived": 3,
+        "in flight": 0,
         "planned": 0,
         "total": 3
       },
-      "closed": false
+      "closed": true
     },
     {
       "id": "9",
@@ -1870,26 +1870,20 @@
       "closed": false
     }
   ],
-  "current_wave": "8",
+  "current_wave": "9",
   "next_up": [
     {
-      "id": "F3",
-      "capability": "Redfish Tier 1 on the page: thermal, fans, PSU",
-      "status": "in flight",
+      "id": "H3",
+      "capability": "72-hour soak on the R640 with a guest under load",
+      "status": "planned",
       "role": "iron thread"
-    },
-    {
-      "id": "F4",
-      "capability": "SMBIOS DIMM and NUMA topology on the page",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
-      "id": "F5",
-      "capability": "Hardware events into the audit log (thermal, PSU, DIMM)",
-      "status": "in flight",
-      "role": "host-first"
     }
   ],
-  "filler": []
+  "filler": [
+    {
+      "id": "D12",
+      "capability": "Operator chooses which port is management and which is guest uplink",
+      "wave": "10"
+    }
+  ]
 }
