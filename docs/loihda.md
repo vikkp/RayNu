@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 4a5e0013e7eeea6eddea495c4f73f3f200218699
-last_commit_short: 4a5e0013
+last_commit: ddba28ce95e036d43f3e5731fafc845cebec04bd
+last_commit_short: ddba28ce
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `4a5e0013` (parent; this commit records E11 lived) |
-| Summary | **E11 lived on `4a5e0013e7ee`.** The canvas reached `vikkp@raynusrv2:~$`. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `ddba28ce` (parent; this commit names `v0.1.7-wave7-closed`) |
+| Summary | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived. Iron EFI `4a5e0013e7ee` / run `47597904659`. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | E11 lived, S1, wave 7 closed, wave 8 current. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | v0.1.7-wave7-closed | 94 | 72 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640. Iron EFI `4a5e0013e7ee` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback `v0.1.7-b6`. Console piece stays 82. SKU stays 94. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-lived | 94 | 72 | **E11 lived on `4a5e0013e7ee` / run `47597904659`.** The canvas logged into `tty1` as `vikkp@raynusrv2`. Wave 7 closed. Wave 8 is current. Console piece stays 82. The mixed host UART tail is still the remainder. SKU stays 94. No piece score moves. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-f0-ack | 94 | 72 | **E11 stays in flight.** `0xF0` ACKs `0xFA` on IRQ 1 before the scancode-set byte. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-preflash | 94 | 72 | **E11 stays in flight.** Keyboard replies raise IRQ 1. Stop keeps the framebuffer. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
@@ -582,7 +583,7 @@ Overall:       80% · confidence medium
 NOW:           SKU card is what a signature holds today. One dedicated box. Ubuntu on a 10 GiB tail. M8.9 closed on 0d865c7f. Wave 6 is closed. ADR-021 B8 lived 2026-11-07 on `8f69297c` / run `42398077199`: Linux uses the I/O APIC and the disk completed on MSI-X `vec=21`. `raynusrv2 login:`. Follow-up confirmed 2026-11-08 on `64ddddafeffa` / run `42424856392`: `ssh vikkp@10.99.99.200` reached a shell. Wave 7 stays open. ADR-021 B6 is in flight: a second product guest is seated, and Stop boots it on the same VMCS. One guest is on the CPU. The slice clock counts that guest. One extra VMCS then runs a halt and returns. When the disks differ, the seated guest keeps its turn and stores reads and writes on its own disk. LBA 0 is not posted. COM2 can print `boot: B6 both product guests have been entered; confirm this line on COM2`. The guest already on the CPU keeps its devices. The guest operating system is still waiting. Iron `76f66f5c` seated the second guest, then the running guest entered the Stage 46 hold. This head prints the confirm line while Linux has COM2 and brings that guest back once. B7 still publishes one CPU and is not on this flash. The companion counter stays zero until that guest itself is entered. ADR-021 B7 is in flight: a non-self INIT then startup page is recorded. The MADT still publishes one CPU. Not an F11. A5 lived 2026-11-05. A7 lived 2026-11-05. A4 lived 2026-11-07: 4e327820e039 / run 42384654720 reached durable yes · saved while Guest 3 stayed running. H5 lived 2026-11-07: docs/customer/. F10 lived 2026-11-07: iDRAC Dedicated and LOM3, SPA stayed up. D11 lived 2026-11-07: port 3 page, port 4 guests. H8 accepted 2026-11-07. Auth.token A5 stays parked. Standing SPA is 10.99.99.201. Do not format UBUNTU0. The 2.9 TB VD is not this disk. Bar A 94. Bar B 72. Overall 80. perc 86. unmodified 45. SKU 94. TLS 88. months A 0.25. months B 1.25. docs/adr/ADR-019.md
 Open:          link state on the SPA (D5) · iron AUTH-OK (parked) · unmodified ISO without the serial amendment · the whole spare VD · cluster
 Everest:       still closed (HDA 99% / 0.0 months) — different mountain
-Rollback:      GitHub Latest v0.1.7-b6. Lab stick that lived B6 is 4f581a4dcd93 / run 44174137515. Previous v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720. Older v0.1.0-m8-9-lan → M8.9 close (COM2 sha=0d865c7fcb0a, CI 40603110937, SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b). v0.1.0-m8-8-ubuntu → older M8.8 close (c3a70e623aec, CI 38454398693). v0.1.0-everest-closed (f72b4276) is the M7 pin, not Latest.
+Rollback:      GitHub Latest v0.1.7-wave7-closed. Iron EFI 4a5e0013e7ee / run 47597904659. A rebuild of the tag does not stamp 4a5e0013e7ee. Previous v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720. Older v0.1.0-m8-9-lan → M8.9 close (COM2 sha=0d865c7fcb0a, CI 40603110937, SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b). v0.1.0-m8-8-ubuntu → older M8.8 close (c3a70e623aec, CI 38454398693). v0.1.0-everest-closed (f72b4276) is the M7 pin, not Latest.
 Sit:           Ubuntu is the OS. Do not setup-disk. Do not format the ~298 GB Toshiba. Identify disks by size, never by sdX.
 ```
 

@@ -7,11 +7,26 @@ alwaysApply: true
 
 # Iron rollback
 
-You are working in **RayNu-V** (`vikkp/RayNu`). GitHub Latest and the current rollback is **`v0.1.7-b6`**. Wave 7 is not closed. The next wave close is `v0.1.7-wave7-closed`. The lab stick that lived B6 is `4f581a4dcd93` / run `44174137515`. The previous rollback is `v0.1.6-wave6-closed` (`4e327820e039` / run `42384654720`). Older pins stay below. **`v0.1.0-m8-9-lan`** is the wave 2 pin. **`v0.1.0-m8-8-ubuntu`** is the older M8.8 pin. **`v0.1.0-m8-perc-spa`** is the older SPA-choice pin. **A4s** is the older standing-SPA pin. **`v0.1.0-everest-closed`** is the M7 install-loop pin, not Latest.
+You are working in **RayNu-V** (`vikkp/RayNu`). GitHub Latest and the current rollback is **`v0.1.7-wave7-closed`**. Wave 7 is closed. The next wave close is `v0.1.8-wave8-closed`. The iron EFI that lived the Wave 7 close is `4a5e0013e7eeea6eddea495c4f73f3f200218699` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. The previous rollback is `v0.1.7-b6` (`4f581a4dcd93` / run `44174137515`). Older pins stay below. **`v0.1.6-wave6-closed`** is the Wave 6 pin (`4e327820e039` / run `42384654720`). **`v0.1.0-m8-9-lan`** is the wave 2 pin. **`v0.1.0-m8-8-ubuntu`** is the older M8.8 pin. **`v0.1.0-m8-perc-spa`** is the older SPA-choice pin. **A4s** is the older standing-SPA pin. **`v0.1.0-everest-closed`** is the M7 install-loop pin, not Latest.
+
+## Flash `v0.1.7-wave7-closed` to return to the Wave 7 close
+
+This is GitHub Latest and the current rollback. Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. S1 is 64 of 68 lived. Wave 8 is current.
+
+| Field | Value |
+|----|----|
+| GitHub | https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed |
+| EFI that lived E11 | `4a5e0013e7eeea6eddea495c4f73f3f200218699` |
+| CI | `--run 47597904659` · COM2 `build: sha=4a5e0013e7ee run=47597904659` |
+| CI artifact SHA256 | `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646` |
+| Signed SHA256 | not recorded |
+| Lived | GOP `1024x768` at GPA `0xe0000000`, `simpledrm` `fb0`, `PNP0303:PS2K` on IRQ 1, canvas login to `vikkp@raynusrv2:~$`. The other nine Wave 7 rows lived on earlier iron sticks in this wave |
+
+A rebuild of the tag commit will not stamp `4a5e0013e7ee`. The previous rollback is `v0.1.7-b6`.
 
 ## Flash `v0.1.7-b6` to return to the B6 close
 
-This is GitHub Latest and the current rollback. It is the EFI on which two product guests ran side by side. Wave 7 is not closed, and B7 is not in this tag.
+This is the previous rollback. It is the EFI on which two product guests ran side by side. It is not GitHub Latest. B7 is not in this tag.
 
 | Field | Value |
 |----|----|
@@ -21,9 +36,9 @@ This is GitHub Latest and the current rollback. It is the EFI on which two produ
 | Signed SHA256 | not recorded |
 | Lived | Ubuntu at `raynusrv2 login:`, Alpine at `localhost login:` on its own span, `boot: guests on=2` with both `runs=` counts moving, `ssh` to `10.99.99.200` with both on, Stop of Alpine left one guest on. The operator then started Alpine again to `localhost login:` and Shut down completed. COM2 for those two steps was not pasted |
 
-A rebuild of the tag commit will not stamp `4f581a4dcd93`. The previous rollback is `v0.1.6-wave6-closed`.
+A rebuild of the tag commit will not stamp `4f581a4dcd93`. The rollback before this tag is `v0.1.6-wave6-closed`.
 
-B21 lived on iron `caf9ad37a9c4` / run `47529115220` (2026-12-05). That EFI is not this tag and not the rollback. Wave 7 is still open.
+B21 lived on iron `caf9ad37a9c4` / run `47529115220` (2026-12-05). That EFI is not this tag. Wave 7 closed on `4a5e0013e7ee`.
 
 ## Flash `v0.1.0-m8-9-lan` to return to the M8.9 close
 

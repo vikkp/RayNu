@@ -517,7 +517,7 @@ COM2 must read `build: sha=c3a70e623aec`. Not GitHub Latest.
 → EFI built from `1f33eeda72f99e432204dc943386d99d3d341be8` / CI `--run 36137732145` /
 SHA256 `5539d83806e120eb6c331c11281407c0f902b121a770c7faa46d6a1a26280693`.
 COM2 must read `build: sha=1f33eeda72f9`. Not GitHub Latest.
-**Current rollback (GitHub Latest):** [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) → B6 lived on `4f581a4dcd93` / CI `--run 44174137515`. A rebuild of the tag does not stamp `4f581a4dcd93`. Wave 7 is not closed. Previous [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed).
+**Current rollback (GitHub Latest):** [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed) → Wave 7 closed. The iron EFI is `4a5e0013e7eeea6eddea495c4f73f3f200218699` / CI `--run 47597904659` (`build: sha=4a5e0013e7ee run=47597904659`). CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Wave 8 is current. The next wave close is `v0.1.8-wave8-closed`. Previous [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) (`4f581a4dcd93` / `--run 44174137515`).
 **Everest-loop rollback (M7 pin, not Latest):**
 [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed)
 → git `f72b4276d198b5e90147e9be1037d0d0b7213a28` / CI `--run 34552377351` /

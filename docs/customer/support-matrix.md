@@ -14,7 +14,7 @@ What Shipment 1 runs on. A row marked supported has booted on the lab R640. Anyt
 | Guests | Ubuntu 26.04 LTS and Alpine Linux. Two guests at once. Multi-vCPU on real host cores. Stable TSC and ACPI PM timer | B6 two guests, B7 / B8 / B21 vCPUs on host cores, B9 `src=pmtmr` |
 | Management | The page on TCP 8443 | Operator sign-in, address, certificate, audit export |
 
-Reference lived builds. GitHub Latest is `v0.1.7-b6` (`4f581a4dcd93`, CI `44174137515`). Wave 7 iron: B21 `caf9ad37a9c4`, B9 `bd75a134e47e`. Wave 6 close is `v0.1.6-wave6-closed` (`4e327820e039`, CI `42384654720`).
+Reference lived builds. GitHub Latest is `v0.1.7-wave7-closed`. The iron EFI is `4a5e0013e7ee` (CI `47597904659`). A rebuild of the tag does not stamp that line. Previous rollback `v0.1.7-b6` (`4f581a4dcd93`, CI `44174137515`). Wave 7 iron: B21 `caf9ad37a9c4`, B9 `bd75a134e47e`. Wave 6 close is `v0.1.6-wave6-closed` (`4e327820e039`, CI `42384654720`).
 
 ## Not in this shipment
 

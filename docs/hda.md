@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: 4a5e0013e7eeea6eddea495c4f73f3f200218699
-last_commit_short: 4a5e0013
+last_commit: ddba28ce95e036d43f3e5731fafc845cebec04bd
+last_commit_short: ddba28ce
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -27,7 +27,7 @@ summit_prod_pct: 100
 > **Living document.** Updated on every meaningful commit by Cursor (see `.cursor/rules/hda-update.mdc`).  
 > **North star product loop (“Mount Everest”):** **CLOSED on iron 2026-09-11.**  
 > Ship the EFI → boot on a **real PowerEdge R640** → **network-reachable** vSphere-like UI → **deploy a Linux ISO** (M7 / ADR-009). Production bar (M6.8–M6.9) is already closed on Latitude. **Next mountain: M8 operator hardening** ([ADR-018](adr/ADR-018.md)).  
-> **Iron rollback:** GitHub Latest [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6), the B6 close. The lab stick that lived it is `4f581a4dcd93` / run `44174137515` (signed SHA256 not recorded). Previous rollback [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed), the Wave 6 close (`4e327820e039` / run `42384654720` / signed SHA256 `1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a`). Older wave 5 pin [`v0.1.0-wave-5-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-wave-5-closed) (`9516e470`). Older wave 2 pin [`v0.1.0-m8-9-lan`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-m8-9-lan). Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
+> **Iron rollback:** GitHub Latest [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed), the Wave 7 close. The iron EFI is `4a5e0013e7eeea6eddea495c4f73f3f200218699` / run `47597904659` (`build: sha=4a5e0013e7ee run=47597904659`). CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) (`4f581a4dcd93` / run `44174137515`). Older Wave 6 pin [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed). Next wave close `v0.1.8-wave8-closed`. Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
 
 Pillars: **[V]** verified core · **[Z]** single binary · **[D]** iDRAC-native · **[A]** audit-first.  
 Authoritative gates: [`docs/progress.md`](progress.md) · plan: [`m7_plan.md`](m7_plan.md) (closed) · M8: [`m8_plan.md`](m8_plan.md) · ADR: [`adr/ADR-009.md`](adr/ADR-009.md) · close: [`adr/ADR-018.md`](adr/ADR-018.md) · constitution: [`CLAUDE.md`](../CLAUDE.md).
@@ -354,10 +354,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `4a5e0013` (parent; this commit records E11 lived) |
-| Summary | **E11 lived on iron `4a5e0013e7ee` / push run `47597904659`.** The canvas showed `tty1` and a typed login to `vikkp@raynusrv2:~$`. Wave 7 closed. Wave 8 is current. Months **0.0 held**. Overall **99 held**. |
+| Commit | `ddba28ce` (parent; this commit names `v0.1.7-wave7-closed`) |
+| Summary | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. The iron EFI is `4a5e0013e7ee` / run `47597904659`. A rebuild of the tag does not stamp `4a5e0013e7ee`. S1 is 64 of 68 lived. Wave 8 is current. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | E11 lived, S1, wave 7 closed, wave 8 current. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
+| Gates touched | Wave 7 closed. E11 lived. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | v0.1.7-wave7-closed | 0.0 | 99 | **GitHub Latest is `v0.1.7-wave7-closed`.** Wave 7 is 10/10 lived on the R640: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11`. Iron EFI `4a5e0013e7ee` / run `47597904659`. CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. A rebuild of the tag does not stamp `4a5e0013e7ee`. S1 64/68 lived. Wave 8 is current. Next wave close `v0.1.8-wave8-closed`. Previous rollback `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-lived | 0.0 | 99 | **E11 lived on iron `4a5e0013e7ee` / push run `47597904659`.** COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`. Linux registered `simpledrm` `fb0` and `PNP0303:PS2K` IRQ 1. Activity **Connect display** showed `Display live` and `raynusrv2 login:`. Typing on the canvas reached `vikkp@raynusrv2:~$`. Evidence [`2026-12-05-4a5e0013`](evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md). Wave 7 closed. Wave 8 is current. Not a tag. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-f0-ack | 0.0 | 99 | **E11 stays in flight.** `0xF0` pushes `0xFA` and raises IRQ 1 before the scancode-set parameter. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e11-preflash | 0.0 | 99 | **E11 stays in flight.** Identify and scancode-set replies raise IRQ 1. An aux byte does not enter the keyboard queue. Stop blacks the framebuffer and the next Start still has it. The page uses `owner` and drops the old hash on a slot change. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
@@ -1332,8 +1333,8 @@ Mount Everest:  CLOSED on iron 2026-09-11 (`f72b4276` / `34552377351`)
 Loop:          Ship EFI → R640 → UI → Linux ISO  (M7 / ADR-009)
 COM2:          HTTP-OK 10.99.99.145:8443 → SPA Start RayNu-F → ISO-INSTALL-OK → DISK-BOOT-OK → login:
 Months left:   0.0  (ETA 2026-09; overall 99% — not 100%)
-Next move:     Wave 7 closed 2026-12-05. E11 lived on 4a5e0013e7ee / run 47597904659. Wave 8 is current. GitHub Latest stays v0.1.7-b6. The lab stick is 4a5e0013e7ee. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. Not a tag. See docs/m8_plan.md.
-Rollback:      GitHub Latest v0.1.7-b6. Lab stick that lived B6 is 4f581a4dcd93 / run 44174137515 (signed SHA256 not recorded). Previous v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
+Next move:     Wave 7 closed 2026-12-05. GitHub Latest is v0.1.7-wave7-closed. Iron EFI 4a5e0013e7ee / run 47597904659. A rebuild of the tag does not stamp 4a5e0013e7ee. S1 64/68 lived. Wave 8 is current. Next wave close v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/m8_plan.md.
+Rollback:      GitHub Latest v0.1.7-wave7-closed. Iron EFI 4a5e0013e7ee / run 47597904659 / CI artifact SHA256 a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646. Previous v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
 Older M8.8:    v0.1.0-m8-8-ubuntu → CI 38454398693 / COM2 sha=c3a70e623aec / EFI SHA256 08ef31ba87136577102ac378d8e0a512327994e8794c41c64444f5be5f8812c4
 Older SPA:     v0.1.0-m8-perc-spa → CI 36362775808 / COM2 sha=8ad2ac89125e / EFI SHA256 6d5dc7cbe088182b6dcd7896717f1cb204ba2e3604f477404ef0b809349c6849
 Standing SPA:  v0.1.0-m8-a4s → CI 36137732145 / COM2 sha=1f33eeda72f9 / EFI SHA256 5539d83806e120eb6c331c11281407c0f902b121a770c7faa46d6a1a26280693
