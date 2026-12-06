@@ -605,7 +605,7 @@ fn copy_named_sdt(
         }
         let ptr = addr as *const u8;
         let mut tab = [0u8; 8];
-        if !copy_phys(ptr, &mut tab) || &tab[0..4] != sig[..] {
+        if !copy_phys(ptr, &mut tab) || tab[0..4] != *sig {
             continue;
         }
         let Ok(decl_bytes) = tab[4..8].try_into() else {
