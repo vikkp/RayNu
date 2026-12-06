@@ -852,6 +852,15 @@ fn parse_mib(s: &str) -> Option<u32> {
 fn apply_action(action: CatalogAction) -> GuestCatalogHttp {
     let installed = crate::mgmt::megaraid::perc_image_boot_latched();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
+    if let CatalogAction::Linux { disk_mib } = action {
+        if crate::mgmt::disk_store::attached() {
+            let bytes = mib_to_bytes(disk_mib);
+            let window_install = installed && bytes.is_some_and(|b| b <= SLICE1_WINDOW_BYTES);
+            if !window_install {
+                return carve_linux_tail(disk_mib, true, spare);
+            }
+        }
+    }
     let library = crate::mgmt::iso_library::held_bytes();
     let occupied = occupied_guest_end();
     match decide_with_layout(
@@ -901,6 +910,19 @@ fn apply_action(action: CatalogAction) -> GuestCatalogHttp {
     }
 }
 
+fn carve_linux_tail(disk_mib: u32, installed: bool, spare: u64) -> GuestCatalogHttp {
+    match crate::mgmt::disk_store::carve(u64::from(disk_mib)) {
+        Ok(e) => match slot_for_install() {
+            Ok(slot) => crate::guest::slot::with_slot(slot, || {
+                store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
+            }),
+            Err(body) => ready(200, body, None),
+        },
+        Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
+        Err(_) => ready(409, b"{\"ok\":false,\"reason\":\"baddisk\"}", None),
+    }
+}
+
 fn start_tail() -> GuestCatalogHttp {
     use super::perc_boot_choice::{
         apply_tail_boot_choice, PercChoiceApply, VmcsGuest, CHOICE_TAIL_BOOT,
@@ -946,7 +968,8 @@ fn start_tail() -> GuestCatalogHttp {
 
 fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
     use super::perc_boot_choice::{apply_tail_boot_at, PercChoiceApply, CHOICE_TAIL_BOOT};
-    let installed = crate::mgmt::megaraid::perc_image_boot_latched();
+    let installed =
+        crate::mgmt::megaraid::perc_image_boot_latched() || crate::mgmt::disk_store::attached();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
     let (tails, n) = discovered_tails();
     let Some(disk) = tails[..n].iter().find(|d| d.spare_off == spare_off) else {
@@ -1218,6 +1241,21 @@ fn known_tail_bytes(spare: u64, installed: bool) -> u64 {
 
 /// Every GPT tail after the 8 GiB window, in order. Host tests see none.
 fn discovered_tails() -> ([FoundDisk; GUEST_DISK_MAX], usize) {
+    if crate::mgmt::disk_store::attached() {
+        let mut pairs = [(0u64, 0u64); GUEST_DISK_MAX];
+        let n = crate::mgmt::disk_store::copy_disks(&mut pairs);
+        let mut out = [FoundDisk {
+            spare_off: 0,
+            disk_bytes: 0,
+        }; GUEST_DISK_MAX];
+        for i in 0..n {
+            out[i] = FoundDisk {
+                spare_off: pairs[i].0,
+                disk_bytes: pairs[i].1,
+            };
+        }
+        return (out, n);
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         cached_tails()
@@ -2100,6 +2138,7 @@ mod guest_catalog_test {
         let host = catalog_numbers(0, SLICE1_WINDOW_BYTES, false);
         assert_eq!(host.placeable_bytes, SLICE1_WINDOW_BYTES);
         assert_eq!(host.free_bytes, 0);
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
         crate::mgmt::iso_library::clear_library_for_test();
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let ten = 10_240u64 * 1024 * 1024;
@@ -2171,10 +2210,11 @@ mod guest_catalog_test {
 
     #[test]
     fn waiting_iso_is_a_row_until_guests_chooses_it() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
         crate::mgmt::iso_library::clear_library_for_test();
         clear_perc_spa_choice_for_test();
         let sector = [0x11u8; 512];
-        assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector).is_ok());
+        assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector, b"").is_ok());
         assert!(!crate::mgmt::iso_library::library_complete());
         let numbers = catalog_numbers(IRON_LD1_BYTES, SLICE1_WINDOW_BYTES, true);
         let ten = 10_240u64 * 1024 * 1024;
@@ -2193,7 +2233,7 @@ mod guest_catalog_test {
         );
         let early = core::str::from_utf8(&buf[..n]).unwrap_or("");
         assert!(!early.contains("\"id\":3"), "{early}");
-        assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector).is_ok());
+        assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector, b"").is_ok());
         assert!(crate::mgmt::iso_library::library_complete());
         assert!(!crate::mgmt::iso_library::present_as_cd());
         let n = write_list_json(

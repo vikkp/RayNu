@@ -454,7 +454,7 @@ pub fn handle_http_request(
         if !auth_allows(parsed.auth_token) {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
-        let mut body = [0u8; 256];
+        let mut body = [0u8; 512];
         let n = crate::mgmt::iso_library::library_status_json(&mut body);
         return format_http_response(200, "application/json", &body[..n], out);
     }

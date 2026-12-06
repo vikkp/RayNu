@@ -411,6 +411,19 @@ pub fn event_from_disc(disc: u64) -> Option<AuditEvent> {
             guest_id: 0,
             reason: 0,
         },
+        84 => AuditEvent::DatastoreAttached {
+            target_id: 0,
+            size_bytes: 0,
+        },
+        85 => AuditEvent::DiskCarved {
+            spare_off: 0,
+            disk_bytes: 0,
+        },
+        86 => AuditEvent::DiskGrown {
+            spare_off: 0,
+            disk_bytes: 0,
+        },
+        87 => AuditEvent::DiskDeleted { spare_off: 0 },
         _ => return None,
     })
 }
@@ -476,6 +489,55 @@ mod persist_test {
             event_from_disc(82),
             Some(AuditEvent::GuestCpuSaved { .. })
         ));
+    }
+
+    #[test]
+    fn datastore_events_round_trip_tags_84_through_87() {
+        let mut boot1 = AuditRing::new();
+        boot1
+            .append(AuditEvent::DatastoreAttached {
+                target_id: 1,
+                size_bytes: 16,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskCarved {
+                spare_off: 1024,
+                disk_bytes: 2048,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskGrown {
+                spare_off: 1024,
+                disk_bytes: 4096,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskDeleted { spare_off: 1024 })
+            .unwrap();
+        let mut image = [0u8; IMAGE_BYTES];
+        assert!(encode_ring(&boot1, &mut image));
+        let boot2 = decode_ring(&image).unwrap();
+        assert!(boot2.verify_chain());
+        assert_eq!(boot2.len(), 4);
+        assert!(matches!(
+            event_from_disc(84),
+            Some(AuditEvent::DatastoreAttached { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(85),
+            Some(AuditEvent::DiskCarved { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(86),
+            Some(AuditEvent::DiskGrown { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(87),
+            Some(AuditEvent::DiskDeleted { .. })
+        ));
+        assert!(matches!(boot2.get(0).unwrap().event, AuditEvent::DatastoreAttached { .. }));
+        assert!(matches!(boot2.get(3).unwrap().event, AuditEvent::DiskDeleted { .. }));
     }
 
     #[test]

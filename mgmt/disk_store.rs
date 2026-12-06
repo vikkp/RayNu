@@ -181,7 +181,67 @@ fn commit(table: &DiskTable) -> bool {
     if !encode_table(table, &mut sector) {
         return false;
     }
-    decode_table(&sector).is_some_and(|back| back.count == table.count && back.gen == table.gen)
+    if !decode_table(&sector).is_some_and(|back| back.count == table.count && back.gen == table.gen)
+    {
+        return false;
+    }
+    // Host tests stop at the encode check. UEFI writes the sector when a
+    // VD is already armed, and treats an unarmed Mini as "not yet".
+    crate::mgmt::megaraid::perc_write_disk_table(&sector)
+}
+
+/// The table sector SPA attach persists. `None` when the encode fails.
+pub fn encoded_table() -> Option<[u8; 512]> {
+    let table = with_table(|t| *t);
+    let mut sector = [0u8; 512];
+    if encode_table(&table, &mut sector) {
+        Some(sector)
+    } else {
+        None
+    }
+}
+
+/// Boot bind after the image copy. Does not write the table.
+pub fn mark_attached(id: u8, bytes: u64) {
+    TARGET.store(id, Ordering::Release);
+    VD_BYTES.store(bytes, Ordering::Release);
+    ATTACHED.store(true, Ordering::Release);
+}
+
+pub fn restore_table(table: DiskTable) {
+    with_table(|t| *t = table);
+}
+
+pub fn clear_attach() {
+    ATTACHED.store(false, Ordering::Release);
+    TARGET.store(0, Ordering::Release);
+    VD_BYTES.store(0, Ordering::Release);
+    with_table(|t| *t = DiskTable::empty(MIB));
+}
+
+/// Disks the Guests list should show. At most `out.len()` entries.
+pub fn copy_disks(out: &mut [(u64, u64)]) -> usize {
+    with_table(|t| {
+        let n = (t.count as usize).min(out.len());
+        for i in 0..n {
+            out[i] = (t.ents[i].spare_off, t.ents[i].disk_bytes);
+        }
+        n
+    })
+}
+
+/// A carved disk the tail choice may boot. At least 64 MiB, inside the ceiling.
+pub fn fits_attached(off: u64, bytes: u64) -> bool {
+    if !attached() || bytes < DISK_MIN_MIB * MIB || off % ALIGN != 0 || bytes % ALIGN != 0 {
+        return false;
+    }
+    let Some(cap) = ceiling() else {
+        return false;
+    };
+    if off < data_start() || off.saturating_add(bytes) > cap {
+        return false;
+    }
+    disk_bytes_of(off) == Some(bytes)
 }
 
 /// Attach in memory. Refuses a second attach, a small VD, and a foreign GPT
@@ -333,13 +393,18 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
             disk_bytes: need,
             flags: 0,
         };
+        let prev = *t;
         let n = t.count as usize;
         t.ents[n] = ent;
         t.count += 1;
         t.gen = t.gen.wrapping_add(1);
         sort_table(t);
+        if !crate::mgmt::megaraid::perc_zero_extent_header(off) {
+            *t = prev;
+            return Err("zero");
+        }
         if !commit(t) {
-            t.count -= 1;
+            *t = prev;
             return Err("commit");
         }
         Ok(ent)
@@ -374,12 +439,12 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     }
     let need = mib.checked_mul(MIB).ok_or("small")?;
     let cap = ceiling().ok_or("ceiling")?;
-    with_table(|t| {
+    let grown = with_table(|t| {
         let n = t.count as usize;
         let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
             return Err("missing");
         };
-        if need < t.ents[i].disk_bytes {
+        if need <= t.ents[i].disk_bytes {
             return Err("shrink");
         }
         let next = if i + 1 < n {
@@ -390,17 +455,22 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
         if off.saturating_add(need) > next {
             return Err("nospace");
         }
+        let old = t.ents[i].disk_bytes;
+        let old_gen = t.gen;
         t.ents[i].disk_bytes = need;
         t.gen = t.gen.wrapping_add(1);
         if !commit(t) {
+            t.ents[i].disk_bytes = old;
+            t.gen = old_gen;
             return Err("commit");
         }
-        crate::audit_log!(crate::audit::AuditEvent::DiskGrown {
-            spare_off: off,
-            disk_bytes: need,
-        });
         Ok(need)
-    })
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskGrown {
+        spare_off: off,
+        disk_bytes: grown,
+    });
+    Ok(grown)
 }
 
 pub fn delete_disk(off: u64) -> Result<(), &'static str> {
@@ -422,27 +492,39 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if lba < 2048 {
         return Err("lba0");
     }
+    if !crate::mgmt::megaraid::perc_zero_extent_header(off) {
+        return Err("zero");
+    }
     with_table(|t| {
         let n = t.count as usize;
         let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
             return Err("missing");
         };
+        let prev = *t;
         for j in i + 1..n {
             t.ents[j - 1] = t.ents[j];
         }
         t.count -= 1;
         t.gen = t.gen.wrapping_add(1);
         if !commit(t) {
+            *t = prev;
             return Err("commit");
         }
-        crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
         Ok(())
-    })
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    Ok(())
 }
 
 pub fn adopt_found(found: &[(u64, u64)]) {
+    let start = with_table(|t| t.data_start_off);
+    adopt_found_with_start(start, found);
+}
+
+/// First boot of an attached VD. Fills the table and does not write it.
+pub fn adopt_found_with_start(start: u64, found: &[(u64, u64)]) {
     with_table(|t| {
-        t.count = 0;
+        *t = DiskTable::empty(start);
         for (off, bytes) in found.iter().take(DATASTORE_DISK_MAX) {
             if *off == 0 || *bytes == 0 {
                 continue;
@@ -533,7 +615,8 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
             return 0;
         }
         let max_grow = {
-            let next = table.ents.get(i + 1).map(|x| x.spare_off).unwrap_or(cap);
+            let active = &table.ents[..table.count as usize];
+            let next = active.get(i + 1).map(|x| x.spare_off).unwrap_or(cap);
             next.saturating_sub(e.spare_off) / MIB
         };
         if !put(buf, &mut n, b"{\"off\":") || !put_u64(buf, &mut n, e.spare_off) {
@@ -747,6 +830,14 @@ fn attach_http(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
     let raynu = vd.has_disk_table || vd.has_write_sig;
     match attach_vd(id, vd.size_bytes, vd.has_foreign_gpt, raynu, force) {
         Ok(()) => {
+            let Some(sector) = encoded_table() else {
+                clear_attach();
+                return json_reason(409, "commit", body);
+            };
+            if !crate::mgmt::megaraid::perc_attach_vd_live(id, vd.size_bytes, &sector) {
+                clear_attach();
+                return json_reason(409, "commit", body);
+            }
             crate::mgmt::megaraid::note_attached_target(id);
             json_reason(200, "attached", body)
         }
@@ -775,19 +866,40 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         };
     }
     if action == "install" {
+        if !crate::mgmt::iso_library::library_complete() {
+            return json_reason(409, "noiso", body);
+        }
         if !disk_known(off) {
             return json_reason(404, "missing", body);
         }
         if busy(off) {
             return json_reason(409, "running", body);
         }
+        let Some(slot) = crate::mgmt::guest_slots::free_slot() else {
+            return json_reason(409, "busy", body);
+        };
         let bytes = disk_bytes_of(off).unwrap_or(0);
         let spare = VD_BYTES.load(Ordering::Acquire);
-        return match crate::mgmt::perc_boot_choice::apply_tail_boot_at(true, spare, off, bytes) {
-            crate::mgmt::perc_boot_choice::PercChoiceApply::Accepted => {
-                json_reason(200, "install", body)
+        let installed = crate::mgmt::megaraid::perc_image_boot_latched() || attached();
+        let accepted = crate::guest::slot::with_slot(slot, || {
+            let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            let applied =
+                crate::mgmt::perc_boot_choice::apply_tail_choice(installed, spare, off, bytes);
+            if !matches!(
+                applied,
+                crate::mgmt::perc_boot_choice::PercChoiceApply::Accepted
+            ) {
+                return false;
             }
-            _ => json_reason(409, "install", body),
+            let _ = crate::mgmt::iso_library::choose_held_library();
+            crate::boot::raynu_f_flag::request_from_spa();
+            crate::mgmt::perc_boot_choice::note_perc_relaunch();
+            true
+        });
+        return if accepted {
+            json_reason(200, "install", body)
+        } else {
+            json_reason(409, "install", body)
         };
     }
     if let Some(mib_s) = action.strip_prefix("grow/") {
@@ -979,8 +1091,17 @@ mod tests {
         let again = carve(2 * 1024).unwrap();
         assert_eq!(again.spare_off, b.spare_off);
         assert!(grow(a.spare_off, 32).is_err());
+        assert_eq!(grow(a.spare_off, 64).unwrap_err(), "shrink");
         let tail = carve(64).unwrap();
         assert!(grow(tail.spare_off, 128).is_ok());
+        let mut listed = [0u8; 4096];
+        let ln = disks_json(&mut listed);
+        let listing = core::str::from_utf8(&listed[..ln]).unwrap();
+        let mark = "\"max_grow_mib\":";
+        let at = listing.rfind(mark).unwrap();
+        let rest = &listing[at + mark.len()..];
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        assert!(digits.parse::<u64>().unwrap() > 0, "{listing}");
         let huge = VD_BYTES.load(Ordering::Acquire) / MIB;
         assert_eq!(grow(a.spare_off, huge).unwrap_err(), "nospace");
         let mut sector = [0u8; 512];

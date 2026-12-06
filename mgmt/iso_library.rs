@@ -230,6 +230,9 @@ pub const STORED_UBUNTU_BYTES: u64 = 2_918_598_656;
 
 /// ISO 9660 primary volume descriptor, sector 16.
 const ISO_PVD_OFF: u64 = 32768;
+/// Checkpoint flush. Independent of the 64 MiB COM2 progress line.
+const ISO_META_FLUSH: u64 = 16 * 1024 * 1024;
+const ISO_META_MAGIC: &[u8; 8] = b"RAYNUISO";
 
 /// If this boot has no library in RAM, adopt the file already written at the
 /// high end of the spare when sector 16 starts with the ISO signature.
@@ -322,6 +325,10 @@ pub fn clear_library_operator() -> bool {
     }
     let zeros = [0u8; 512];
     if !write_upload_bytes(ISO_PVD_OFF, &zeros) {
+        return false;
+    }
+    if !crate::mgmt::megaraid::perc_wipe_iso_meta() {
+        clear_held();
         return false;
     }
     clear_held();
@@ -524,6 +531,165 @@ fn sha_finish() -> [u8; 32] {
     dig
 }
 
+fn set_iso_name(name: &[u8]) {
+    let n = name.len().min(64);
+    // SAFETY: one upload writer.
+    unsafe {
+        ISO_NAME = [0; 64];
+        ISO_NAME[..n].copy_from_slice(&name[..n]);
+    }
+    ISO_NAME_LEN.store(n as u8, Ordering::Release);
+}
+
+fn iso_name_bytes() -> ([u8; 64], usize) {
+    let n = (ISO_NAME_LEN.load(Ordering::Acquire) as usize).min(64);
+    let mut buf = [0u8; 64];
+    // SAFETY: the name is only replaced by the upload writer.
+    unsafe {
+        buf[..n].copy_from_slice(&ISO_NAME[..n]);
+    }
+    (buf, n)
+}
+
+fn sanitize_filename(head: &str) -> ([u8; 64], u8) {
+    let mut out = [0u8; 64];
+    let mut n = 0u8;
+    let Some(raw) = head.lines().find_map(|line| {
+        line.strip_prefix("X-Raynu-Filename:")
+            .or_else(|| line.strip_prefix("x-raynu-filename:"))
+    }) else {
+        return (out, 0);
+    };
+    for b in raw.trim().bytes() {
+        if n as usize >= 64 {
+            break;
+        }
+        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-') {
+            out[n as usize] = b;
+            n += 1;
+        }
+    }
+    (out, n)
+}
+
+/// One sector at `iso_meta_lba`. Bit 0 is complete. Bit 1 is a final digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IsoMeta {
+    pub flags: u8,
+    pub spare_off: u64,
+    pub total_bytes: u64,
+    pub received_bytes: u64,
+    pub sha_h: [u32; 8],
+    pub sha_final: [u8; 32],
+    pub name_len: u8,
+    pub name: [u8; 64],
+}
+
+fn meta_sum(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
+}
+
+pub fn encode_iso_meta(meta: &IsoMeta, buf: &mut [u8; 512]) -> bool {
+    if meta.name_len as usize > 64 {
+        return false;
+    }
+    buf.fill(0);
+    buf[..8].copy_from_slice(ISO_META_MAGIC);
+    buf[8] = 1;
+    buf[9] = meta.flags;
+    buf[16..24].copy_from_slice(&meta.spare_off.to_le_bytes());
+    buf[24..32].copy_from_slice(&meta.total_bytes.to_le_bytes());
+    buf[32..40].copy_from_slice(&meta.received_bytes.to_le_bytes());
+    for (i, w) in meta.sha_h.iter().enumerate() {
+        buf[40 + i * 4..44 + i * 4].copy_from_slice(&w.to_le_bytes());
+    }
+    buf[72..104].copy_from_slice(&meta.sha_final);
+    buf[104] = meta.name_len;
+    let n = meta.name_len as usize;
+    buf[105..105 + n].copy_from_slice(&meta.name[..n]);
+    let sum = meta_sum(&buf[..508]);
+    buf[508..512].copy_from_slice(&sum.to_le_bytes());
+    true
+}
+
+pub fn decode_iso_meta(buf: &[u8]) -> Option<IsoMeta> {
+    if buf.len() < 512 || &buf[..8] != ISO_META_MAGIC || buf[8] != 1 {
+        return None;
+    }
+    let sum = u32::from_le_bytes(buf[508..512].try_into().ok()?);
+    if sum != meta_sum(&buf[..508]) {
+        return None;
+    }
+    let name_len = buf[104];
+    if name_len as usize > 64 {
+        return None;
+    }
+    let mut sha_h = [0u32; 8];
+    for (i, w) in sha_h.iter_mut().enumerate() {
+        *w = u32::from_le_bytes(buf[40 + i * 4..44 + i * 4].try_into().ok()?);
+    }
+    let mut sha_final = [0u8; 32];
+    sha_final.copy_from_slice(&buf[72..104]);
+    let mut name = [0u8; 64];
+    let n = name_len as usize;
+    name[..n].copy_from_slice(&buf[105..105 + n]);
+    Some(IsoMeta {
+        flags: buf[9],
+        spare_off: u64::from_le_bytes(buf[16..24].try_into().ok()?),
+        total_bytes: u64::from_le_bytes(buf[24..32].try_into().ok()?),
+        received_bytes: u64::from_le_bytes(buf[32..40].try_into().ok()?),
+        sha_h,
+        sha_final,
+        name_len,
+        name,
+    })
+}
+
+/// The checkpoint the flush writes. Complete sets both flag bits.
+pub fn capture_iso_meta() -> [u8; 512] {
+    let (name, name_n) = iso_name_bytes();
+    let complete = library_complete();
+    let mut meta = IsoMeta {
+        flags: if complete { 0b11 } else { 0 },
+        spare_off: held().map(|p| p.spare_off).unwrap_or(0),
+        total_bytes: held_bytes(),
+        received_bytes: received_bytes(),
+        sha_h: Sha256Stream::new().h,
+        sha_final: [0; 32],
+        name_len: name_n as u8,
+        name,
+    };
+    // SAFETY: one upload writer.
+    unsafe {
+        meta.sha_h = SHA_H;
+        if complete {
+            meta.sha_final = SHA_FINAL;
+        }
+    }
+    let mut sector = [0u8; 512];
+    let _ = encode_iso_meta(&meta, &mut sector);
+    sector
+}
+
+/// Restore a partial or ready upload. Does not arm the CD.
+pub fn restore_iso_meta(meta: &IsoMeta) -> bool {
+    if meta.total_bytes == 0 || meta.received_bytes > meta.total_bytes {
+        return false;
+    }
+    LIB_OFF.store(meta.spare_off, Ordering::Release);
+    LIB_LEN.store(meta.total_bytes, Ordering::Release);
+    RECEIVED.store(meta.received_bytes, Ordering::Release);
+    // SAFETY: boot and the upload writer do not overlap.
+    unsafe {
+        SHA_H = meta.sha_h;
+        SHA_TOTAL = meta.received_bytes;
+        SHA_FINAL = meta.sha_final;
+    }
+    SHA.store(meta.flags & 0b10 != 0, Ordering::Release);
+    set_iso_name(&meta.name[..meta.name_len as usize]);
+    true
+}
+
 pub fn held_sha256() -> Option<[u8; 32]> {
     if SHA.load(Ordering::Acquire) {
         Some(unsafe { SHA_FINAL })
@@ -554,9 +720,15 @@ pub fn library_status_json(buf: &mut [u8]) -> usize {
     n = prefix.len();
     buf[n..n + state.len()].copy_from_slice(state);
     n += state.len();
-    let mid = b"\",\"name\":\"\",\"total\":";
+    let mid = b"\",\"name\":\"";
     buf[n..n + mid.len()].copy_from_slice(mid);
     n += mid.len();
+    let (name, name_n) = iso_name_bytes();
+    buf[n..n + name_n].copy_from_slice(&name[..name_n]);
+    n += name_n;
+    let tot = b"\",\"total\":";
+    buf[n..n + tot.len()].copy_from_slice(tot);
+    n += tot.len();
     n += write_u64_dec(&mut buf[n..], total);
     let rec = b",\"received\":";
     buf[n..n + rec.len()].copy_from_slice(rec);
@@ -667,7 +839,7 @@ pub fn read_bytes(off: u64, buf: &mut [u8]) -> bool {
 /// continue. Chunks after that must arrive in order. The last chunk leaves
 /// the file waiting. Guests chooses it before it becomes a CD. The bytes
 /// are not patched. Host tests accept the plan without a controller.
-pub fn accept_upload(off: u64, total: u64, body: &[u8]) -> Result<(), &'static str> {
+pub fn accept_upload(off: u64, total: u64, body: &[u8], name: &[u8]) -> Result<(), &'static str> {
     if total == 0 || total % 512 != 0 || body.is_empty() || body.len() % 512 != 0 {
         return fail_upload(total, "align");
     }
@@ -690,6 +862,9 @@ pub fn accept_upload(off: u64, total: u64, body: &[u8]) -> Result<(), &'static s
         if begin_library(spare, occupied, total).is_none() {
             return fail_upload(total, "place");
         }
+        if !name.is_empty() {
+            set_iso_name(name);
+        }
     }
     let got = RECEIVED.load(Ordering::Acquire);
     if off.saturating_add(body.len() as u64) <= got {
@@ -704,7 +879,6 @@ pub fn accept_upload(off: u64, total: u64, body: &[u8]) -> Result<(), &'static s
     if place.bytes != total {
         return Err("size");
     }
-    sha_update(body);
     let mut done = 0usize;
     while done < body.len() {
         let at = off + done as u64;
@@ -717,15 +891,19 @@ pub fn accept_upload(off: u64, total: u64, body: &[u8]) -> Result<(), &'static s
         }
         done += n;
     }
+    sha_update(body);
     let next = off + body.len() as u64;
     RECEIVED.store(next, Ordering::Release);
-    if library_progress_due(off, next, total) {
-        note_library_progress(next, total);
-    }
     if next == total {
         let dig = sha_finish();
         note_library_stored();
         note_c6_ready(total, &dig);
+    }
+    if got / ISO_META_FLUSH != next / ISO_META_FLUSH || next == total {
+        let _ = crate::mgmt::megaraid::perc_flush_iso_meta();
+    }
+    if library_progress_due(off, next, total) {
+        note_library_progress(next, total);
     }
     Ok(())
 }
@@ -881,7 +1059,8 @@ pub fn library_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
         Some(v) => v,
         None => return Some(library_status(400, b"{\"ok\":false,\"reason\":\"path\"}", out)),
     };
-    match accept_upload(off, total, body) {
+    let (fname, fname_n) = sanitize_filename(head);
+    match accept_upload(off, total, body, &fname[..fname_n as usize]) {
         Ok(()) => {
             let armed: &[u8] = if answerer_quiet() { b"true" } else { b"false" };
             let mut msg = [0u8; 192];
@@ -1034,6 +1213,13 @@ fn library_status(status: u16, body: &[u8], out: &mut [u8]) -> usize {
     n + body.len()
 }
 
+/// Host tests share the upload statics. Hold this for the whole test.
+#[cfg(test)]
+pub fn iso_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Host tests only.
 #[cfg(test)]
 pub fn clear_library_for_test() {
@@ -1050,6 +1236,7 @@ mod iso_library_test {
 
     #[test]
     fn m88_places_the_next_disk_after_the_tail_and_the_iso_at_the_high_end() {
+        let _iso = super::iso_test_lock();
         clear_library_for_test();
         let spare = IRON_LD1_BYTES;
         let window = PERC_IMAGE_BYTES;
@@ -1086,6 +1273,7 @@ mod iso_library_test {
 
     #[test]
     fn m88_upload_boot_and_reclaim_keep_a_failed_install() {
+        let _iso = super::iso_test_lock();
         clear_library_for_test();
         let spare = IRON_LD1_BYTES;
         let window = PERC_IMAGE_BYTES;
@@ -1132,6 +1320,7 @@ mod iso_library_test {
 
     #[test]
     fn m88_http_chunk_arms_the_cd_without_utf8() {
+        let _iso = super::iso_test_lock();
         clear_library_for_test();
         let total = 1024u64;
         let mut sector = [0xA5u8; 512];
@@ -1198,6 +1387,7 @@ mod iso_library_test {
 
     #[test]
     fn c6_sha256_matches_sha2_and_resume_stays_idempotent() {
+        let _iso = super::iso_test_lock();
         use sha2::{Digest, Sha256};
         let mut body = [0u8; 1024];
         for (i, b) in body.iter_mut().enumerate() {
@@ -1254,6 +1444,54 @@ mod iso_library_test {
         let st = core::str::from_utf8(&status[..sn]).unwrap();
         assert!(st.contains("\"state\":\"ready\""), "{st}");
         assert!(st.contains("\"cd\":false"), "{st}");
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn c6_iso_meta_restores_a_partial_upload_and_finishes_the_hash() {
+        let _iso = super::iso_test_lock();
+        use sha2::{Digest, Sha256};
+        clear_library_for_test();
+        let mut body = [0u8; 1024];
+        for (i, b) in body.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"POST /perc/library/0/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nX-Raynu-Filename: lab_guest.iso\r\n\r\n",
+        );
+        raw.extend_from_slice(&body[..512]);
+        let mut out = [0u8; 768];
+        let n = library_http_response(&raw, &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("200"));
+        let sector = capture_iso_meta();
+        let meta = decode_iso_meta(&sector).unwrap();
+        let mut mid = Sha256Stream::new();
+        mid.update(&body[..512]);
+        assert_eq!(meta.sha_h, mid.h, "checkpoint h");
+        assert_eq!(meta.received_bytes, 512);
+        assert_eq!(meta.total_bytes, 1024);
+        assert_eq!(&meta.name[..meta.name_len as usize], b"lab_guest.iso");
+        assert_eq!(meta.flags & 1, 0);
+        clear_library_for_test();
+        assert_eq!(received_bytes(), 0);
+        assert!(restore_iso_meta(&meta));
+        assert_eq!(received_bytes(), 512);
+        raw.clear();
+        raw.extend_from_slice(
+            b"POST /perc/library/512/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        );
+        raw.extend_from_slice(&body[512..]);
+        let n = library_http_response(&raw, &mut out).unwrap();
+        let done = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(done.contains("\"done\":true"), "{done}");
+        assert!(done.contains("\"cd\":false"), "{done}");
+        let expect = Sha256::digest(&body);
+        assert_eq!(held_sha256().unwrap().as_slice(), expect.as_slice());
+        let mut status = [0u8; 512];
+        let sn = library_status_json(&mut status);
+        let st = core::str::from_utf8(&status[..sn]).unwrap();
+        assert!(st.contains("lab_guest.iso"), "{st}");
         clear_library_for_test();
     }
 }

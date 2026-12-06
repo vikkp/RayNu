@@ -253,12 +253,26 @@ pub fn apply_spa_choice(image_latched: bool, choice: u8) -> PercChoiceApply {
 /// `spare_off ==` the 8 GiB window is the first tail. A larger `spare_off`
 /// is the next disk, after tails already on the spare. The window itself
 /// is never this disk.
+fn arm_tail_choice(choice: u8, spare_off: u64, disk_bytes: u64) -> PercChoiceApply {
+    match CHOICE.compare_exchange(CHOICE_PENDING, choice, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            TAIL_OFF.store(spare_off, Ordering::Release);
+            TAIL_BYTES.store(disk_bytes, Ordering::Release);
+            PercChoiceApply::Accepted
+        }
+        Err(_) => PercChoiceApply::AlreadyChosen,
+    }
+}
+
 pub fn apply_tail_choice(
     image_latched: bool,
     spare_bytes: u64,
     spare_off: u64,
     disk_bytes: u64,
 ) -> PercChoiceApply {
+    if crate::mgmt::disk_store::fits_attached(spare_off, disk_bytes) {
+        return arm_tail_choice(CHOICE_TAIL, spare_off, disk_bytes);
+    }
     if !image_latched {
         return PercChoiceApply::NoImage;
     }
@@ -309,6 +323,9 @@ pub fn apply_tail_boot_at(
 ) -> PercChoiceApply {
     if guest_stopped() {
         return PercChoiceApply::AlreadyChosen;
+    }
+    if crate::mgmt::disk_store::fits_attached(spare_off, disk_bytes) {
+        return arm_tail_choice(CHOICE_TAIL_BOOT, spare_off, disk_bytes);
     }
     if !image_latched {
         return PercChoiceApply::NoImage;
@@ -587,8 +604,10 @@ fn try_autostart(elapsed_secs: u32) {
         serial::write_line(" online (ADR-024)");
         return;
     }
+    let disk_bytes =
+        crate::mgmt::disk_store::disk_bytes_of(e.spare_off).unwrap_or(e.disk_bytes);
     let applied = if e.kind == CHOICE_TAIL_BOOT {
-        apply_tail_boot_at(installed, spare, e.spare_off, e.disk_bytes)
+        apply_tail_boot_at(installed, spare, e.spare_off, disk_bytes)
     } else {
         apply_spa_choice(installed, CHOICE_BOOT)
     };

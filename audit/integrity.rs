@@ -1315,7 +1315,7 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             serial::write_str_nowait("RAYNU-V-AUDIT: DatastoreAttached id=");
             write_u32_nowait(u32::from(target_id));
             serial::write_str_nowait(" bytes=");
-            write_u64(size_bytes);
+            write_u64_nowait(size_bytes);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::DiskCarved {
@@ -1323,9 +1323,9 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             disk_bytes,
         } => {
             serial::write_str_nowait("RAYNU-V-AUDIT: DiskCarved off=");
-            write_u64(spare_off);
+            write_u64_nowait(spare_off);
             serial::write_str_nowait(" bytes=");
-            write_u64(disk_bytes);
+            write_u64_nowait(disk_bytes);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::DiskGrown {
@@ -1333,14 +1333,14 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             disk_bytes,
         } => {
             serial::write_str_nowait("RAYNU-V-AUDIT: DiskGrown off=");
-            write_u64(spare_off);
+            write_u64_nowait(spare_off);
             serial::write_str_nowait(" bytes=");
-            write_u64(disk_bytes);
+            write_u64_nowait(disk_bytes);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::DiskDeleted { spare_off } => {
             serial::write_str_nowait("RAYNU-V-AUDIT: DiskDeleted off=");
-            write_u64(spare_off);
+            write_u64_nowait(spare_off);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::GuestCpuSaved { spare_off, prev, n } => {
@@ -1381,6 +1381,26 @@ fn write_u32(n: u32) {
 fn write_u32_nowait(n: u32) {
     use crate::boot::serial;
     let mut n = u64::from(n);
+    if n == 0 {
+        serial::write_byte_nowait(b'0');
+        return;
+    }
+    let mut buf = [0u8; 20];
+    let mut i = 0;
+    while n > 0 {
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        i += 1;
+    }
+    while i > 0 {
+        i -= 1;
+        serial::write_byte_nowait(buf[i]);
+    }
+}
+
+#[cfg(target_os = "uefi")]
+fn write_u64_nowait(mut n: u64) {
+    use crate::boot::serial;
     if n == 0 {
         serial::write_byte_nowait(b'0');
         return;
