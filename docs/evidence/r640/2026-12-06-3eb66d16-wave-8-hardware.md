@@ -14,7 +14,8 @@
 | Page | `https://10.99.99.201:8443/` |
 | Guest | Ubuntu 26.04 LTS, `raynusrv2`, autostart at `off=19327352832` |
 | Signed SHA256 | not recorded |
-| Release | not a tag. GitHub Latest stays `v0.1.7-wave7-closed` |
+| CI artifact SHA256 | `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd` |
+| Release | GitHub Latest `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback `v0.1.7-wave7-closed` |
 
 F3, F4, and F5 lived on this boot. Wave 8 closed. Wave 9 is current. The 72-hour soak is not started.
 

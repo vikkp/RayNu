@@ -229,7 +229,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-025",
-          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest is `v0.1.7-wave7-closed`. Wave 7 closed 2026-12-05",
+          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest is `v0.1.8-wave8-closed`. Wave 7 closed 2026-12-05",
           "wave": "7"
         },
         {
@@ -337,7 +337,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-024",
-          "note": "Iron `caf9ad37a9c4` / run `47529115220`, branch `cursor/wave-7-b21-host-cores-25ca`. Evidence `2026-12-05-caf9ad37-wave-7-b21-ok.md`. Gate 3. `boot: B21 host cores online=16 of 16`. Both guests at 1 vCPU, one vCPU 0 on a non-zero host core. Ubuntu 3000 MiB sha256 alone 27.349 s, together 27.766 s (1.02×); Alpine alone 1m44.72s, together 1m45.64s (1.01×); digest `831915f03becfbeb02351635d673bc5d59dfa22fe1c55c772b85f6d64ba89884`. Stop, Shut down, in-guest reboot, and in-guest poweroff of the guest on a non-zero core left the other guest answering (`home-leave`, `B4 power off`, `GuestRestarted` `src=cf9`, `vcpu 1.0 back on host core 0`). Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, cores `0:[0.0] 1:[1.0] 2:[0.1]`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×), `Brought up 1 node, 2 CPUs`, clock source `tsc`, 60 s on the guest clock. Power-cycle autostart `boot: B5 autostart start off=19327352832`, `vcpus=2`, `boot: B21 vcpu 1 on host core 1`, `nproc` 2. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2 (`boot: B21 vcpu 0.0 on host core 2`). Lock waits recorded: `lock_wait_max_us=10817252` and `hold_max_us=19113626`. Gate 2 on `ba4014eeee53` / run `45251376083` is `2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Wave 7 closed 2026-12-05. GitHub Latest is `v0.1.7-wave7-closed`",
+          "note": "Iron `caf9ad37a9c4` / run `47529115220`, branch `cursor/wave-7-b21-host-cores-25ca`. Evidence `2026-12-05-caf9ad37-wave-7-b21-ok.md`. Gate 3. `boot: B21 host cores online=16 of 16`. Both guests at 1 vCPU, one vCPU 0 on a non-zero host core. Ubuntu 3000 MiB sha256 alone 27.349 s, together 27.766 s (1.02×); Alpine alone 1m44.72s, together 1m45.64s (1.01×); digest `831915f03becfbeb02351635d673bc5d59dfa22fe1c55c772b85f6d64ba89884`. Stop, Shut down, in-guest reboot, and in-guest poweroff of the guest on a non-zero core left the other guest answering (`home-leave`, `B4 power off`, `GuestRestarted` `src=cf9`, `vcpu 1.0 back on host core 0`). Ubuntu at 2 vCPUs: `boot: B21 vcpu 1 on host core 2`, cores `0:[0.0] 1:[1.0] 2:[0.1]`, `nproc` 2, parallel checksum 27.807 s vs 26.188 s (1.06×), `Brought up 1 node, 2 CPUs`, clock source `tsc`, 60 s on the guest clock. Power-cycle autostart `boot: B5 autostart start off=19327352832`, `vcpus=2`, `boot: B21 vcpu 1 on host core 1`, `nproc` 2. Alpine beside it reached `localhost:~#` and the same SSH session still printed `nproc` 2 (`boot: B21 vcpu 0.0 on host core 2`). Lock waits recorded: `lock_wait_max_us=10817252` and `hold_max_us=19113626`. Gate 2 on `ba4014eeee53` / run `45251376083` is `2026-12-05-ba4014ee-wave-7-b21-gate2.md`. Wave 7 closed 2026-12-05. GitHub Latest is `v0.1.8-wave8-closed`",
           "wave": "7"
         },
         {
@@ -403,7 +403,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. COM2 `boot: C4 disk table adopted start=8589934592 n=2` after `boot: perc copy skip present alt=16777215`. LD 1 `3169417691136` attached. LD 0 `429496467456` untouched. SPA carved 2048 MiB at 28672 MiB, grew it to 4096 MiB, then deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest is `v0.1.7-wave7-closed`",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. COM2 `boot: C4 disk table adopted start=8589934592 n=2` after `boot: perc copy skip present alt=16777215`. LD 1 `3169417691136` attached. LD 0 `429496467456` untouched. SPA carved 2048 MiB at 28672 MiB, grew it to 4096 MiB, then deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest is `v0.1.8-wave8-closed`",
           "wave": "7"
         },
         {
@@ -421,7 +421,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. A 20971520-byte `c6-test.iso` paused at 524288 bytes, survived a browser reload, resumed, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest is `v0.1.7-wave7-closed`",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. A 20971520-byte `c6-test.iso` paused at 524288 bytes, survived a browser reload, resumed, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. Wave 7 closed when E11 lived on `4a5e0013e7ee`. GitHub Latest is `v0.1.8-wave8-closed`",
           "wave": "7"
         },
         {
@@ -868,7 +868,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "M8.3",
-          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 closed 2026-12-06. Wave 9 is current. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 closed 2026-12-06. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`",
           "wave": "7"
         },
         {
@@ -972,7 +972,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Iron `3eb66d164c5e` / run `47646315215`, the pull-request merge of `5c3b0cb80170` into `92e79941`. COM2 `boot: F3 idrac wr lba=6190268887 match` and `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`. Overview: Thermal 4 max 29C, fans 16, PSU 2/2, 177 W. CPU1 28C, CPU2 29C, inlet 14C, exhaust 25C. PS1 156 W, PS2 0 W, both present and health OK. Saved `10.99.99.24:443` user `root`, leaf `7582c77ddfa87309`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Wave 9 is current. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Iron `3eb66d164c5e` / run `47646315215`, the pull-request merge of `5c3b0cb80170` into `92e79941`. COM2 `boot: F3 idrac wr lba=6190268887 match` and `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`. Overview: Thermal 4 max 29C, fans 16, PSU 2/2, 177 W. CPU1 28C, CPU2 29C, inlet 14C, exhaust 25C. PS1 156 W, PS2 0 W, both present and health OK. Saved `10.99.99.24:443` user `root`, leaf `7582c77ddfa87309`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -981,7 +981,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Same boot. COM2 `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1 (ADR-005)`. Overview: 4/24 DIMMs, 64 GiB, 2 NUMA. A1, A2, B1, and B2 each 16 GiB at 2666 MT/s. Node 0: 16 CPUs, 32 GiB, distances 10/21. Node 1: 16 CPUs, 32 GiB, distances 21/10. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Same boot. COM2 `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1 (ADR-005)`. Overview: 4/24 DIMMs, 64 GiB, 2 NUMA. A1, A2, B1, and B2 each 16 GiB at 2666 MT/s. Node 0: 16 CPUs, 32 GiB, distances 10/21. Node 1: 16 CPUs, 32 GiB, distances 21/10. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -990,7 +990,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Same boot. COM2 `RAYNU-V-AUDIT: HardwareThermal max_c=29 health=0` and `RAYNU-V-AUDIT: HardwarePsu ok=2/2 health=0`. Boot also emitted `HardwareDimm pop=4/24 gib=64`. Overview events `dimm 4/24/64 · thermal 29/0/0 · psu 2/2/0`. health 0 is OK. Discriminants 88, 89, 90. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`",
+          "note": "Same boot. COM2 `RAYNU-V-AUDIT: HardwareThermal max_c=29 health=0` and `RAYNU-V-AUDIT: HardwarePsu ok=2/2 health=0`. Boot also emitted `HardwareDimm pop=4/24 gib=64`. Overview events `dimm 4/24/64 · thermal 29/0/0 · psu 2/2/0`. health 0 is OK. Discriminants 88, 89, 90. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -1196,7 +1196,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-018",
-          "note": "Current rollback `v0.1.7-wave7-closed` (GitHub Latest). Lived EFI `4a5e0013e7eeea6eddea495c4f73f3f200218699` / run `47597904659`, COM2 `build: sha=4a5e0013e7ee run=47597904659`. CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`. Signed SHA256 of the stick was not recorded. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous `v0.1.7-b6` (`4f581a4dcd93` / run `44174137515`). Older: `v0.1.6-wave6-closed` (`4e327820e039`), `v0.1.0-wave-5-closed` (`9516e470`), `v0.1.0-m8-9-lan` (`0d865c7f`), `v0.1.0-m8-8-ubuntu` (`c3a70e62`), `v0.1.0-everest-closed` (`f72b4276`)",
+          "note": "Current rollback `v0.1.8-wave8-closed` (GitHub Latest). Lived EFI source `5c3b0cb80170` / run `47646315215`, COM2 `build: sha=3eb66d164c5e run=47646315215`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. Signed SHA256 of the stick was not recorded. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`, CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`). Older: `v0.1.7-b6` (`4f581a4dcd93`), `v0.1.6-wave6-closed` (`4e327820e039`), `v0.1.0-wave-5-closed` (`9516e470`), `v0.1.0-m8-9-lan` (`0d865c7f`), `v0.1.0-m8-8-ubuntu` (`c3a70e62`), `v0.1.0-everest-closed` (`f72b4276`)",
           "wave": "0"
         },
         {
@@ -1214,7 +1214,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.7-wave7-closed` (Wave 7 closed; iron EFI `4a5e0013e7ee` / run `47597904659`; CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`; a rebuild of the tag does not stamp `4a5e0013e7ee`). The next wave close is `v0.1.8-wave8-closed`. Wave 8 closed 2026-12-06 on iron and is not this tag. Wave 9 is current. S1 is 67 of 68 lived. Not a tag. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The lab stick is `4a5e0013e7ee` until a build of the tag is staged.",
+          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.8-wave8-closed` (Wave 8 closed; iron source `5c3b0cb80170` / run `47646315215`; COM2 `build: sha=3eb66d164c5e run=47646315215`; CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`; a rebuild of the tag does not stamp `3eb66d164c5e`). Previous rollback is `v0.1.7-wave7-closed`. Next is Wave 9, `H3`, the 72-hour iron soak. S1 is 67 of 68 lived. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-wave7-closed`, `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The lab stick is `3eb66d164c5e` until a build of the tag is staged.",
           "wave": "6"
         }
       ],
@@ -1603,7 +1603,7 @@
         "H8"
       ],
       "iron": "A7",
-      "why": "Needs C8 (lived) so an update keeps guests. A5 lived 2026-11-05: RayNu-V `db` certificate, shim not built. A7 lived 2026-11-05: `318c6617c99b` restored `BOOTX64.OLD` and the next F11 was `fa3f4860c6a7` / run `42096983983`. A4 lived 2026-11-07: `4e327820e039` / run `42384654720` reached `pending 0 · durable yes · saved` while Guest 3 stayed running. H5 lived 2026-11-07: `docs/customer/` install, cabling, operator runbook, and support matrix, checked by `./tools/check-h5-docs.sh`. F10 lived 2026-11-07: iDRAC `10.99.99.24` on Dedicated and on LOM3 `NIC.Integrated.1-3-1`, page `4e327820e039` with Guest 3 running both times, then Dedicated again. D11 lived 2026-11-07: `docs/customer/port-roles.md`, port 3 management, port 4 guests, iDRAC Dedicated or LOM3. H8 lived 2026-11-07. Terms accepted. Wave 6 close tag is `v0.1.6-wave6-closed`. Previous rollback is `v0.1.7-b6`. GitHub Latest is `v0.1.7-wave7-closed`. Wave 6 is closed. Wave 7 closed 2026-12-05.",
+      "why": "Needs C8 (lived) so an update keeps guests. A5 lived 2026-11-05: RayNu-V `db` certificate, shim not built. A7 lived 2026-11-05: `318c6617c99b` restored `BOOTX64.OLD` and the next F11 was `fa3f4860c6a7` / run `42096983983`. A4 lived 2026-11-07: `4e327820e039` / run `42384654720` reached `pending 0 · durable yes · saved` while Guest 3 stayed running. H5 lived 2026-11-07: `docs/customer/` install, cabling, operator runbook, and support matrix, checked by `./tools/check-h5-docs.sh`. F10 lived 2026-11-07: iDRAC `10.99.99.24` on Dedicated and on LOM3 `NIC.Integrated.1-3-1`, page `4e327820e039` with Guest 3 running both times, then Dedicated again. D11 lived 2026-11-07: `docs/customer/port-roles.md`, port 3 management, port 4 guests, iDRAC Dedicated or LOM3. H8 lived 2026-11-07. Terms accepted. Wave 6 close tag is `v0.1.6-wave6-closed`. Previous rollback is `v0.1.7-b6`. GitHub Latest is `v0.1.8-wave8-closed`. Wave 6 is closed. Wave 7 closed 2026-12-05. Wave 8 closed 2026-12-06.",
       "counts": {
         "lived": 7,
         "in flight": 0,
@@ -1628,7 +1628,7 @@
         "A8"
       ],
       "iron": "B8",
-      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. S1 is 67 of 68 lived. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 is current. GitHub Latest stays `v0.1.7-wave7-closed`. A rebuild of the tag does not stamp `4a5e0013e7ee`. Previous rollback is `v0.1.7-b6`. Next wave close is `v0.1.8-wave8-closed`. Not a tag.",
+      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. S1 is 67 of 68 lived. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of that tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`). Next is Wave 9, `H3`, the 72-hour iron soak.",
       "counts": {
         "lived": 10,
         "in flight": 0,
@@ -1646,7 +1646,7 @@
         "F5"
       ],
       "iron": "F3",
-      "why": "F3, F4, and F5 lived 2026-12-06 on `3eb66d164c5e` / run `47646315215` (pull-request merge of `5c3b0cb8`). COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177` and `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`. Wave 8 is closed. Wave 9 is current. S1 is 67 of 68 lived. Not a tag. GitHub Latest stays `v0.1.7-wave7-closed`.",
+      "why": "F3, F4, and F5 lived 2026-12-06 on `3eb66d164c5e` / run `47646315215` (pull-request merge of `5c3b0cb8`). COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177` and `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`. Wave 8 is closed. Wave 9 is current. S1 is 67 of 68 lived. GitHub Latest is `v0.1.8-wave8-closed`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`.",
       "counts": {
         "lived": 3,
         "in flight": 0,
