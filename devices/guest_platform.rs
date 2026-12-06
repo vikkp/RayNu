@@ -478,7 +478,7 @@ const KBC_STAT_OBF: u8 = 0x01;
 const KBC_STAT_SYS: u8 = 0x04;
 /// 8042 status: keyboard unlocked (not IBF; unhandled `IN` was `0xFF`).
 const KBC_STAT_UNLOCK: u8 = 0x10;
-const KBC_QCAP: usize = 4;
+const KBC_QCAP: usize = 64;
 const KBC_EXPECT_NONE: u8 = 0;
 const KBC_EXPECT_CCB: u8 = 1;
 const KBC_EXPECT_OUT: u8 = 2;
@@ -513,6 +513,9 @@ fn kbc_pop(p: &mut Platform) -> u8 {
         p.kbc_q[i - 1] = p.kbc_q[i];
     }
     p.kbc_n -= 1;
+    if p.kbc_n > 0 && p.kbc_ccb & 0x01 != 0 {
+        crate::devices::guest_irq::raise_kbd();
+    }
     b
 }
 
@@ -528,6 +531,8 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
         0x60 => p.kbc_expect = KBC_EXPECT_CCB,
         0xD1 => p.kbc_expect = KBC_EXPECT_OUT,
         0xD4 => p.kbc_expect = KBC_EXPECT_EXTRA,
+        0xA9 => kbc_push(p, 0x00),
+        0xAD | 0xAE | 0xA7 | 0xA8 => {}
         _ => {}
     }
 }
@@ -564,6 +569,7 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_EXTRA;
             }
+            0xF4 | 0xF5 | 0xF6 => kbc_push(p, 0xFA),
             _ => kbc_push(p, 0xFA),
         },
     }
@@ -2066,6 +2072,30 @@ impl ResetSrc {
             ResetSrc::Acpi => "acpi",
         }
     }
+}
+
+/// Queue PS/2 Set-1 scancodes for `slot` and raise IRQ 1 when the controller
+/// has keyboard interrupts enabled. Returns how many bytes fit.
+pub fn push_kbd_scancodes(slot: usize, bytes: &[u8]) -> usize {
+    if slot >= crate::guest::slot::MAX_GUESTS || bytes.is_empty() {
+        return 0;
+    }
+    crate::guest::slot::with_slot(slot, || {
+        with_plat(|p| {
+            let mut n = 0usize;
+            for &b in bytes {
+                if p.kbc_n as usize >= KBC_QCAP {
+                    break;
+                }
+                kbc_push(p, b);
+                n += 1;
+            }
+            if n > 0 && p.kbc_ccb & 0x01 != 0 {
+                crate::devices::guest_irq::raise_kbd();
+            }
+            n
+        })
+    })
 }
 
 /// Classify a guest I/O as a reset request. Pure; host-tested.

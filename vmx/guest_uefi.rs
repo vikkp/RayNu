@@ -5878,7 +5878,7 @@ unsafe fn launch_uefi(
                     break;
                 }
                 REPORT_RAM_GPA[i].store(gpa, Ordering::Release);
-                if ept_map_2m_hpa_mt(gpa, hpa, false, true, GUEST_UEFI_EPT_MT_WB, false) {
+                if ept_map_2m_hpa_mt(gpa, hpa, false, true, GUEST_UEFI_EPT_MT_WB, false, false) {
                     pre += 1;
                 } else {
                     REPORT_RAM_GPA[i].store(u64::MAX, Ordering::Release);
@@ -5892,6 +5892,7 @@ unsafe fn launch_uefi(
                 serial::write_byte(b'\n');
             }
         }
+        arm_e11_framebuffer();
         // Stage 46: present the retained product ISO before the HPET 2 MiB
         // leaf so IOAPIC can be a 4 KiB trap instead of sink zeros.
         let _ = crate::mgmt::iso_install::present_boot_iso();
@@ -9006,6 +9007,7 @@ unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.system_table = layout.system_table;
         st.config_table = layout.config_table;
+        let _ = st.protocols.install_gop(layout.gop, layout.con_out);
     }
     // M8.9.5 / ADR-021 D7: the saved address rides to the guest as a systemd
     // credential in SMBIOS Type 11, found through `EFI_SMBIOS3_TABLE_GUID`
@@ -9323,6 +9325,7 @@ unsafe fn raynu_f_on_guest_reset(src: crate::devices::guest_platform::ResetSrc) 
         guest_id: slot::current() as u64,
         reason: guest_sched::RESTART_REBOOT,
     });
+    crate::mgmt::fb_console::clear_fb(slot::current());
     RAYNU_F_RESET_PENDING.store(true, Ordering::Release);
     let n = RAYNU_F_RESET_N.fetch_add(1, Ordering::AcqRel) + 1;
     // Linux earlycon share is still on here: blocking HV writes are dropped
@@ -10674,6 +10677,7 @@ unsafe fn raynu_f_stop(why: &str) -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
+    crate::mgmt::fb_console::set_slot_hpas(slot::current(), 0, 0);
     RAYNU_F_MODE.store(false, Ordering::Release);
     note_firmware_phase(slot::current(), false);
     crate::mgmt::guest_stop::note_raynu_f(
@@ -16762,6 +16766,43 @@ unsafe fn ept_link_empty_pd(pdpt_i: usize, pd_hpa: u64) -> bool {
     true
 }
 
+/// Two 2 MiB WB frames at `0xE0000000`, PAT ignored, so a guest
+/// `ioremap_wc` of the GOP surface stays coherent with host reads.
+#[cfg(target_os = "uefi")]
+unsafe fn arm_e11_framebuffer() {
+    let slot = slot::current();
+    let (mut h0, mut h1) = crate::mgmt::fb_console::slot_hpas(slot);
+    if h0 == 0 || h1 == 0 {
+        let Some(a) = crate::boot::handoff::take_report_ram_extra_2m() else {
+            serial::write_line("boot: E11 gop fb skip");
+            return;
+        };
+        let Some(b) = crate::boot::handoff::take_report_ram_extra_2m() else {
+            serial::write_line("boot: E11 gop fb skip");
+            return;
+        };
+        h0 = a;
+        h1 = b;
+    }
+    // SAFETY: exclusive 2 MiB frames from the leftover-DRAM bump, or the
+    // frames this slot already owns. KANI-TARGET: E11 framebuffer zero
+    // (outside Proven Core).
+    core::ptr::write_bytes(h0 as *mut u8, 0, 2 * 1024 * 1024);
+    core::ptr::write_bytes(h1 as *mut u8, 0, 2 * 1024 * 1024);
+    let ok0 = ept_map_2m_hpa_mt(0xE000_0000, h0, true, true, GUEST_UEFI_EPT_MT_WB, true, true);
+    let ok1 = ept_map_2m_hpa_mt(0xE020_0000, h1, true, true, GUEST_UEFI_EPT_MT_WB, true, true);
+    if !ok0 || !ok1 {
+        serial::write_line("boot: E11 gop fb map failed");
+        return;
+    }
+    crate::mgmt::fb_console::set_slot_hpas(slot, h0, h1);
+    serial::write_str("boot: E11 gop fb gpa=0xe0000000 hpa0=0x");
+    write_hex(h0);
+    serial::write_str(" hpa1=0x");
+    write_hex(h1);
+    serial::write_line(" 1024x768x32");
+}
+
 /// Map a 2 MiB EPT leaf for `gpa` to `hpa` (outside Proven Core).
 #[cfg(target_os = "uefi")]
 unsafe fn ept_map_2m_hpa(gpa: u64, hpa: u64, replace: bool) -> bool {
@@ -16771,7 +16812,7 @@ unsafe fn ept_map_2m_hpa(gpa: u64, hpa: u64, replace: bool) -> bool {
 /// `write=false` is R only (no W, no X). Iron `19b0c11` R+X executed zeros.
 #[cfg(target_os = "uefi")]
 unsafe fn ept_map_2m_hpa_rwe(gpa: u64, hpa: u64, replace: bool, write: bool) -> bool {
-    ept_map_2m_hpa_mt(gpa, hpa, replace, write, 0, true)
+    ept_map_2m_hpa_mt(gpa, hpa, replace, write, 0, true, false)
 }
 
 /// `mt` is the EPT leaf memory type (0 = UC scratch/sink; 6 = WB RAM).
@@ -16784,6 +16825,7 @@ unsafe fn ept_map_2m_hpa_mt(
     write: bool,
     mt: u64,
     invept: bool,
+    ignore_pat: bool,
 ) -> bool {
     let pml4 = EPT_PML4.load(Ordering::Acquire);
     if pml4 == 0 || hpa == 0 || (hpa & ((1 << 21) - 1)) != 0 {
@@ -16804,6 +16846,11 @@ unsafe fn ept_map_2m_hpa_mt(
     let pd_i = ((gpa >> 21) & 0x1ff) as usize;
     let e2 = core::ptr::read_volatile((pd as *const u64).add(pd_i));
     let mut want = crate::memory::ept_hw::ept_leaf_large(hpa, mt);
+    if ignore_pat {
+        // SDM 28.2.6 bit 6: ignore guest PAT so ioremap_wc stays WB-coherent
+        // with host reads of the same frames.
+        want |= 1 << 6;
+    }
     if !write {
         // SDM 28.2.2: bit 0 read, bit 1 write, bit 2 execute.
         want &= !0b110;
@@ -16964,7 +17011,7 @@ unsafe fn ept_map_2m_report_ram(gpa: u64) -> bool {
     if hpa == 0 {
         return false;
     }
-    ept_map_2m_hpa_mt(g, hpa, false, true, GUEST_UEFI_EPT_MT_WB, true)
+    ept_map_2m_hpa_mt(g, hpa, false, true, GUEST_UEFI_EPT_MT_WB, true, false)
 }
 
 /// Iron `e0d5c55`: already-present report-RAM fetch/write may lack X.
@@ -16979,7 +17026,7 @@ unsafe fn ept_map_2m_report_ram_replace(gpa: u64) -> bool {
     if hpa == 0 {
         return false;
     }
-    ept_map_2m_hpa_mt(g, hpa, true, true, GUEST_UEFI_EPT_MT_WB, true)
+    ept_map_2m_hpa_mt(g, hpa, true, true, GUEST_UEFI_EPT_MT_WB, true, false)
 }
 
 /// Host-zero firmware ZeroMem dest after WFE. Print once. Map dest and
@@ -18346,7 +18393,7 @@ unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
         };
         let hpa = REPORT_RAM_HPA[i].load(Ordering::Acquire);
         REPORT_RAM_GPA[i].store(g, Ordering::Release);
-        if ept_map_2m_hpa_mt(g, hpa, false, true, GUEST_UEFI_EPT_MT_WB, false) {
+        if ept_map_2m_hpa_mt(g, hpa, false, true, GUEST_UEFI_EPT_MT_WB, false, false) {
             pre += 1;
         } else {
             REPORT_RAM_GPA[i].store(u64::MAX, Ordering::Release);
@@ -18354,6 +18401,7 @@ unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
     }
     crate::arch::host_smp::invept_everywhere();
     REPORT_RAM_MAPS.store(pre as u32, Ordering::Release);
+    arm_e11_framebuffer();
 
     let _ = crate::mgmt::iso_install::present_boot_iso();
     let _ = ept_map_2m_scratch(0x8000_0000);

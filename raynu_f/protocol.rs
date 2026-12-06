@@ -14,6 +14,15 @@
 /// `EFI_GUID` as raw little-endian bytes (Data1 LE, Data2 LE, Data3 LE, Data4).
 pub type Guid = [u8; 16];
 
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID` {9042A9DE-23DC-4A38-96FB-7ADED080516A}.
+pub const GUID_GOP: Guid = [
+    0xDE, 0xA9, 0x42, 0x90, 0xDC, 0x23, 0x38, 0x4A, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A,
+];
+/// `EFI_CONSOLE_OUT_DEVICE_GUID` {D3B36F2C-D551-11D4-9A46-0090273FC14D}.
+pub const GUID_CONSOLE_OUT_DEVICE: Guid = [
+    0x2C, 0x6F, 0xB3, 0xD3, 0x51, 0xD5, 0xD4, 0x11, 0x9A, 0x46, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D,
+];
+
 /// `EFI_BLOCK_IO_PROTOCOL_GUID` {964E5B21-6459-11D2-8E39-00A0C969723B}.
 pub const GUID_BLOCK_IO: Guid = [
     0x21, 0x5B, 0x4E, 0x96, 0x59, 0x64, 0xD2, 0x11, 0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B,
@@ -370,6 +379,13 @@ impl Protocols {
     /// Whether `handle` has at least one protocol (i.e. still exists).
     pub fn handle_exists(&self, handle: u64) -> bool {
         self.slots.iter().any(|s| s.used && s.handle == handle)
+    }
+
+    /// GOP and the console-out device tag, both on the existing ConOut handle.
+    pub fn install_gop(&mut self, gop: u64, con_out: u64) -> bool {
+        self.install(super::tables::HANDLE_CONOUT, GUID_GOP, gop) == EFI_SUCCESS
+            && self.install(super::tables::HANDLE_CONOUT, GUID_CONSOLE_OUT_DEVICE, con_out)
+                == EFI_SUCCESS
     }
 
     /// Publish `guid` on `handle` pointing at `interface`. Replaces an

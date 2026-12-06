@@ -32,6 +32,8 @@ pub const VIRTIO_ISO_GSI: u8 = 18;
 pub const VIRTIO_PIC_IRQ: u8 = 11;
 /// ISA COM1. PIC already prefers IRQ 4 over PIT; IOAPIC must match.
 pub const UART_GSI: u8 = 4;
+/// ISA i8042 keyboard. Edge IRQ 1. PIC and IOAPIC both see it.
+pub const KBC_GSI: u8 = 1;
 /// ISA PIT. Linux `noapic` uses PIC IRQ 0 for jiffies / HLT wakeup.
 pub const PIT_IRQ: u8 = 0;
 /// MADT IRQ0 ISO GSI 2 (8259 cascade pin). Do not raise PIC IRQ 2.
@@ -39,12 +41,13 @@ pub const PIT_IOAPIC_GSI: u8 = 2;
 /// IOAPIC pins that must beat PIT pin 2. Sequential peek 0..23 would
 /// always take virtual-wire GSI 2 and starve ATA/virtio/UART.
 /// IOAPIC I/O over PIT. firmware virtual-wire GSI 14. Not `ISO-INSTALL-OK`.
-const IOAPIC_IO_PINS: [u8; 5] = [
+const IOAPIC_IO_PINS: [u8; 6] = [
     ATA_GSI,
     VIRTIO_GSI,
     VIRTIO_ISO_GSI,
     VIRTIO_PIC_IRQ,
     UART_GSI,
+    KBC_GSI,
 ];
 
 const RTE_MASK: u64 = 1 << 16;
@@ -437,6 +440,14 @@ pub fn raise_gsi(gsi: u8) {
         }
     });
     poke_ioapic_target(target);
+}
+
+pub fn raise_kbd() {
+    raise_gsi(KBC_GSI);
+}
+
+pub fn lower_kbd() {
+    lower_gsi(KBC_GSI);
 }
 
 pub fn lower_gsi(gsi: u8) {
@@ -892,6 +903,7 @@ fn ioapic_pin_is_io(pin: u8) -> bool {
         || pin == VIRTIO_ISO_GSI
         || pin == VIRTIO_PIC_IRQ
         || pin == UART_GSI
+        || pin == KBC_GSI
 }
 
 /// Prefer ATA/virtio over PIT pin 2. Hold/once beats UART only (apk jiffies

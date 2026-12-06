@@ -131,16 +131,30 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         0x00, 0x5B, 0x82, 0x15, b'P', b'W', b'R', b'B', 0x08, 0x5F, 0x48, 0x49, 0x44, 0x0C, 0x41,
         0xD0, 0x0C, 0x0C, 0x08, 0x5F, 0x55, 0x49, 0x44, 0x00,
     ];
+    const PS2K: &[u8] = &[
+        0x5B, 0x82, 0x2D, b'P', b'S', b'2', b'K',
+        0x08, b'_', b'H', b'I', b'D', 0x0C, 0x41, 0xD0, 0x03, 0x03,
+        0x08, b'_', b'C', b'R', b'S',
+        0x11, 0x18, 0x0A, 0x15,
+        0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01,
+        0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01, 0x01,
+        0x22, 0x02, 0x00,
+        0x79, 0x00,
+    ];
     let Some(scope) = pci_scope_irq11() else {
         return 0;
     };
-    let len = 36 + BUTTON.len() + scope.len();
-    if buf.len() < len {
+    let len = 36 + BUTTON.len() + PS2K.len() + scope.len();
+    if buf.len() < len || DSDT_OFF + len > FACS_OFF {
         return 0;
     }
     sdt_header(buf, b"DSDT", len as u32, 2);
-    buf[36..36 + BUTTON.len()].copy_from_slice(BUTTON);
-    buf[36 + BUTTON.len()..len].copy_from_slice(&scope);
+    let mut at = 36;
+    buf[at..at + BUTTON.len()].copy_from_slice(BUTTON);
+    at += BUTTON.len();
+    buf[at..at + PS2K.len()].copy_from_slice(PS2K);
+    at += PS2K.len();
+    buf[at..len].copy_from_slice(&scope);
     fix_checksum(&mut buf[..len], 9);
     len
 }
@@ -188,6 +202,8 @@ fn write_facp(buf: &mut [u8], facs: u64, dsdt: u64) {
     buf[88] = 4;
     buf[89] = 2;
     buf[91] = 4;
+    // LEGACY_DEVICES | 8042. Windows looks here before it binds a PS/2 keyboard.
+    put_u16(buf, 109, 0x0003);
     // WBINVD and RESET_REG_SUP.
     put_u32(buf, 112, (1 << 0) | (1 << 10));
     buf[116] = 1;
@@ -275,9 +291,19 @@ mod acpi_publish_test {
         assert_eq!(&page[DSDT_OFF..DSDT_OFF + 4], b"DSDT");
         assert_eq!(&page[FACS_OFF..FACS_OFF + 4], b"FACS");
         let dsdt_len = u32::from_le_bytes(page[DSDT_OFF + 4..DSDT_OFF + 8].try_into().unwrap()) as usize;
+        assert_eq!(dsdt_len, 333);
         assert!(DSDT_OFF + dsdt_len <= FACS_OFF);
+        assert_eq!(
+            u16::from_le_bytes(page[FACP_OFF + 109..FACP_OFF + 111].try_into().unwrap()),
+            0x0003
+        );
         let dsdt = &page[DSDT_OFF..DSDT_OFF + dsdt_len];
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0C, 0x0C]));
+        assert!(dsdt.windows(4).any(|w| w == *b"PS2K"));
+        assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x03, 0x03]));
+        assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01]));
+        assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01, 0x01]));
+        assert!(dsdt.windows(3).any(|w| w == [0x22, 0x02, 0x00]));
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0A, 0x03]));
         assert!(dsdt.windows(9).any(|w| w == [0xFF, 0xFF, 0x02, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x12]));
         assert!(dsdt.windows(8).any(|w| w == [0xFF, 0xFF, 0x05, 0x00, 0x00, 0x00, 0x0A, 0x0B]));

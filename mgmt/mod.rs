@@ -317,6 +317,7 @@ pub mod auth;
 pub mod bcm5720;
 pub mod bcm5720_mmio;
 pub mod console;
+pub mod fb_console;
 pub mod datastore;
 pub mod disk_store;
 pub mod disk_persist;

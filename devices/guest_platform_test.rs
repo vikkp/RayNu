@@ -900,3 +900,48 @@ fn pit_channel0_periods_stay_on_the_tsc_grid() {
     reset();
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }
+
+#[test]
+fn i8042_queue_raises_irq1_and_answers_keyboard_commands() {
+    use crate::guest::slot;
+    use std::sync::{Mutex, MutexGuard};
+    fn lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let _g = lock();
+    slot::with_slot(3, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..64 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        let burst: [u8; 64] = core::array::from_fn(|i| i as u8);
+        assert_eq!(super::push_kbd_scancodes(3, &burst), 64);
+        assert_eq!(super::push_kbd_scancodes(3, &[0xFF]), 0);
+        assert_ne!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        for expect in 0u8..63 {
+            crate::devices::guest_irq::lower_kbd();
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, expect);
+            assert_ne!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 63);
+        assert_eq!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        super::io(0x64, false, 1, 0xA9);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
+        for cmd in [0xF4u64, 0xF5, 0xF6] {
+            super::io(0x60, false, 1, cmd);
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        }
+        super::io(0x64, false, 1, 0xAD);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        super::io(0x64, false, 1, 0xAE);
+        super::io(0x64, false, 1, 0xA7);
+        super::io(0x64, false, 1, 0xA8);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+    });
+}
