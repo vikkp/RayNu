@@ -25,6 +25,8 @@ pub const MOCK_REDFISH: &str = include_str!("../assets/idrac/mock_redfish.json")
 /// Embedded mock SMBIOS/ACPI topology for host/CI.
 pub const MOCK_TOPOLOGY: &str = include_str!("../assets/idrac/mock_topology.txt");
 
+pub mod hw_topo;
+
 /// Max DIMM / CPU / NUMA / SLIT rows in one topology snapshot.
 pub const TOPO_DIMM_CAP: usize = 16;
 pub const TOPO_CPU_CAP: usize = 64;
