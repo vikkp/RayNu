@@ -17,7 +17,6 @@
 //! Host tests do not print an iron marker and do not mark the row lived.
 
 use crate::mgmt::api::RestMethod;
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass};
 use rsa::pkcs8::DecodePrivateKey;
 use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
@@ -38,7 +37,7 @@ const RSA2048: usize = 256;
 /// operator account. `None` for anything that is not the spare, and
 /// never LBA 0.
 pub fn cert_lba(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let op = crate::mgmt::operator::operator_lba(spare_bytes)?;
@@ -590,7 +589,7 @@ mod tests {
         let op = crate::mgmt::operator::operator_lba(spare).unwrap();
         assert_eq!(lba, op - WINDOW);
         assert_ne!(lba, 0);
-        assert!(cert_lba(400 * 1024 * 1024 * 1024).is_none());
+        assert!(cert_lba(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         assert!(prop_host_cert());
     }
 

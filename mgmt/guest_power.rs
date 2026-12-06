@@ -111,10 +111,18 @@ pub fn drop_sci(pm1_en: u16) -> bool {
         .is_ok()
 }
 
-/// Guest wrote `SLP_EN` with this `SLP_TYP`. Only type 5, and only while an
-/// ask is open, finishes the button.
+/// Guest wrote `SLP_EN` with this `SLP_TYP`. Only type 5 finishes.
+///
+/// An open page ask keeps its kind (shutdown or reboot). An S5 with no
+/// ask open is the guest's own `poweroff`: record shutdown as done so
+/// the exit loop stops the slot. Any other type is ignored.
 pub fn note_s5(slp_typ: u16) {
-    if slp_typ != SLP_TYP_S5 || pending().is_none() {
+    if slp_typ != SLP_TYP_S5 {
+        return;
+    }
+    if pending().is_none() {
+        ASK.store(SHUTDOWN, Ordering::Release);
+        PHASE.store(DONE, Ordering::Release);
         return;
     }
     let phase = PHASE.load(Ordering::Acquire);
@@ -230,6 +238,21 @@ mod guest_power_test {
         assert!(arm_sci(PM1_EN_PWRBTN));
         assert!(drop_sci(0));
         assert!(arm_sci(PM1_EN_PWRBTN));
+        drop(_g);
+        reset_for_test();
+    }
+
+    #[test]
+    fn an_unsolicited_s5_is_a_shutdown() {
+        reset_for_test();
+        let _g = test_lock();
+        note_s5(0);
+        assert!(take_s5().is_none(), "a non-S5 write is ignored");
+        note_s5(4);
+        assert!(take_s5().is_none());
+        note_s5(SLP_TYP_S5);
+        assert_eq!(take_s5(), Some(PowerAsk::Shutdown));
+        assert!(pending().is_none());
         drop(_g);
         reset_for_test();
     }

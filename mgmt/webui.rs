@@ -203,6 +203,11 @@ pub fn spa_operator_surface_present() -> bool {
         && s.contains("g-keys")
         && s.contains("not VNC")
         && s.contains("/logs/guest")
+        && s.contains("/logs/serial")
+        && s.contains("id=\"guest-log\"")
+        && s.contains("id=\"serial-log\"")
+        && !s.contains("=== guest COM1 ===")
+        && !s.contains("=== host UART ===")
         && s.contains("Install media")
         && webui_len().saturating_add(256) <= crate::mgmt::http::HTTP_RESPONSE_CAP
 }

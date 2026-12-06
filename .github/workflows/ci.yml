@@ -37,6 +37,8 @@ jobs:
         run: ./tools/check-d11-docs.sh
       - name: H8 support policy
         run: ./tools/check-h8-docs.sh
+      - name: A8 support matrix
+        run: ./tools/check-a8-docs.sh
 
   test-host:
     name: host tests
@@ -104,7 +106,11 @@ jobs:
           # Actions runners often have /dev/kvm root-only; open it for the job.
           if [[ -e /dev/kvm ]]; then
             sudo chmod a+rw /dev/kvm || true
-            echo 1 | sudo tee /sys/module/kvm_intel/parameters/nested 2>/dev/null || true
+            # Shadow VMCS makes nested VMWRITE fail with insn error 12.
+            # The param is applied at module load, so reload when it is on.
+            if [[ -d /sys/module/kvm_intel ]]; then
+              sudo ./tools/enable-nested-kvm.sh
+            fi
             echo 1 | sudo tee /sys/module/kvm_amd/parameters/nested 2>/dev/null || true
           fi
           ls -l /dev/kvm 2>&1 || true
@@ -137,6 +143,18 @@ jobs:
               echo "QEMU boot gate failed attempt ${attempt} — retrying nested-KVM Linux #DF flake"
             done
             [[ "$ok" -eq 1 ]]
+            # ADR-024 WP11: four host cores, same skip when this runner has
+            # no VMX. The line is `boot: B21 host cores online=4 of 4`.
+            ok4=0
+            for attempt in 1 2 3 4 5 6 7; do
+              if HOST_SMP=4 RAYNU_F=1 REQUIRE_VMX=1 QEMU_ACCEL=kvm ./tools/qemu-boot-test.sh \
+                && grep -q "B21 host cores online=4" target/m0-serial.log; then
+                ok4=1
+                break
+              fi
+              echo "HOST_SMP=4 boot gate failed attempt ${attempt}"
+            done
+            [[ "$ok4" -eq 1 ]]
           elif [[ -r /dev/kvm && -w /dev/kvm ]]; then
             # No nested VT-x on this runner: the guest-UEFI leg (and RayNu-F)
             # cannot run. RAYNU_F=1 is still staged for consistency.

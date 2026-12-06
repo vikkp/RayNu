@@ -75,6 +75,7 @@ pub const EFI_RUNTIME_SERVICES_DATA: u32 = 6;
 pub const EFI_CONVENTIONAL_MEMORY: u32 = 7;
 pub const EFI_ACPI_RECLAIM_MEMORY: u32 = 9;
 pub const EFI_ACPI_MEMORY_NVS: u32 = 10;
+pub const EFI_MEMORY_MAPPED_IO: u32 = 11;
 pub const EFI_MAX_MEMORY_TYPE: u32 = 15;
 
 /// `EFI_ALLOCATE_TYPE`.
@@ -87,6 +88,11 @@ pub const MEMORY_DESCRIPTOR_SIZE: u64 = 40;
 pub const MEMORY_DESCRIPTOR_VERSION: u32 = 1;
 /// `EFI_MEMORY_WB` attribute for RAM.
 pub const EFI_MEMORY_WB: u64 = 0x8;
+/// `EFI_MEMORY_UC` for the framebuffer window.
+pub const EFI_MEMORY_UC: u64 = 0x1;
+/// Guest GOP window. Outside conventional memory.
+pub const FB_MMIO_BASE: u64 = 0xE000_0000;
+pub const FB_MMIO_PAGES: u64 = 1024;
 /// `EFI_MEMORY_RUNTIME`: the OS must keep this region mapped (and, for code,
 /// executable) after `ExitBootServices`. Our trampolines live in the
 /// firmware image; nested `0ab0f9d`: Linux `efi_set_virtual_address_map`
@@ -97,7 +103,9 @@ pub const EFI_MEMORY_RUNTIME: u64 = 1 << 63;
 
 /// Attribute word for a descriptor of `typ`.
 pub fn attributes_for(typ: u32) -> u64 {
-    if typ == EFI_RUNTIME_SERVICES_CODE || typ == EFI_RUNTIME_SERVICES_DATA {
+    if typ == EFI_MEMORY_MAPPED_IO {
+        EFI_MEMORY_UC
+    } else if typ == EFI_RUNTIME_SERVICES_CODE || typ == EFI_RUNTIME_SERVICES_DATA {
         EFI_MEMORY_WB | EFI_MEMORY_RUNTIME
     } else {
         EFI_MEMORY_WB
@@ -836,6 +844,17 @@ impl PagePool {
         }
         if self.tail_pages != 0 {
             self.emit_tail(&mut push);
+        }
+        if n > 0 && n < MAX_DESCRIPTORS {
+            let end = out[n - 1].start + out[n - 1].pages * 4096;
+            if end <= FB_MMIO_BASE {
+                out[n] = MemRun {
+                    typ: EFI_MEMORY_MAPPED_IO,
+                    start: FB_MMIO_BASE,
+                    pages: FB_MMIO_PAGES,
+                };
+                n += 1;
+            }
         }
         n
     }

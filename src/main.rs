@@ -87,6 +87,10 @@ fn main() -> Status {
         boot_note("boot: no PE/ESP bzImage — will use embedded minimal");
     }
 
+    // ADR-025: the UEFI RTC is the wall anchor until D10 SNTP answers.
+    // TSC calibration above (inside the asset probe) has already run.
+    r640_hypervisor::mgmt::host_clock::capture_rtc_pre_ebs();
+
     // M7.6 / ADR-012: PRE-EBS Tcp4 mgmt HTTP window (soft-fail → guest path).
     // Tcp4/SNP die at ExitBootServices — concurrent post-EBS listen is a residual.
     // E5 lab: ESP isoinstall.txt arms 1MiB install disk; isoreboot.txt = second boot.
@@ -96,6 +100,10 @@ fn main() -> Status {
     r640_hypervisor::mgmt::probe_product_linux_iso();
     r640_hypervisor::mgmt::probe_durable_lun();
     r640_hypervisor::mgmt::probe_host_nic_lab_flag();
+    // ADR-024: MP Services topology and per-core blocks. No core is started.
+    unsafe {
+        r640_hypervisor::arch::host_smp::probe_pre_ebs();
+    }
     let _ = r640_hypervisor::mgmt::run_pre_ebs_mgmt_listen();
 
     boot_note("boot: calling ExitBootServices — ConOut/video ends after this line");
@@ -189,6 +197,10 @@ fn run_m1_vmx(alloc: &mut memory::FrameAllocator) {
         Ok(()) => {
             boot::serial::write_line(vmx::M1_VMXON_OK_MARKER);
             audit::integrity::record_event(audit::AuditEvent::VmxEnabled { vcpu_id: 0 });
+            // ADR-024: other host cores, one at a time, then they sleep.
+            unsafe {
+                r640_hypervisor::arch::host_smp::start_cores();
+            }
             run_m2_ept_launch(alloc, &mut life);
         }
         Err(e) => {

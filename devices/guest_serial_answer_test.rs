@@ -660,6 +660,7 @@ fn library_cd_does_not_type_root_or_setup_disk() {
         arm_cd_boot, begin_library, clear_library_for_test, answerer_quiet,
     };
     use crate::mgmt::megaraid::{IRON_LD1_BYTES, PERC_IMAGE_BYTES};
+    let _iso = crate::mgmt::iso_library::iso_test_lock();
     clear_library_for_test();
     let ten = 10_240u64 * 1024 * 1024;
     let iso = 2u64 * 1024 * 1024 * 1024;

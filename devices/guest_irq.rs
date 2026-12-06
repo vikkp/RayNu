@@ -32,6 +32,8 @@ pub const VIRTIO_ISO_GSI: u8 = 18;
 pub const VIRTIO_PIC_IRQ: u8 = 11;
 /// ISA COM1. PIC already prefers IRQ 4 over PIT; IOAPIC must match.
 pub const UART_GSI: u8 = 4;
+/// ISA i8042 keyboard. Edge IRQ 1. PIC and IOAPIC both see it.
+pub const KBC_GSI: u8 = 1;
 /// ISA PIT. Linux `noapic` uses PIC IRQ 0 for jiffies / HLT wakeup.
 pub const PIT_IRQ: u8 = 0;
 /// MADT IRQ0 ISO GSI 2 (8259 cascade pin). Do not raise PIC IRQ 2.
@@ -39,12 +41,13 @@ pub const PIT_IOAPIC_GSI: u8 = 2;
 /// IOAPIC pins that must beat PIT pin 2. Sequential peek 0..23 would
 /// always take virtual-wire GSI 2 and starve ATA/virtio/UART.
 /// IOAPIC I/O over PIT. firmware virtual-wire GSI 14. Not `ISO-INSTALL-OK`.
-const IOAPIC_IO_PINS: [u8; 5] = [
+const IOAPIC_IO_PINS: [u8; 6] = [
     ATA_GSI,
     VIRTIO_GSI,
     VIRTIO_ISO_GSI,
     VIRTIO_PIC_IRQ,
     UART_GSI,
+    KBC_GSI,
 ];
 
 const RTE_MASK: u64 = 1 << 16;
@@ -52,6 +55,8 @@ const RTE_MASK: u64 = 1 << 16;
 const RTE_TRIG_LEVEL: u64 = 1 << 15;
 /// IOAPIC RTE bit 14: remote IRR (in-service, wait for LAPIC EOI).
 const RTE_REMOTE_IRR: u64 = 1 << 14;
+/// IOAPIC RTE bit 11: 1 = logical destination, 0 = physical.
+const RTE_DEST_LOGICAL: u64 = 1 << 11;
 const PIC_SLAVE_IRQ: u8 = 2;
 
 struct Pic {
@@ -355,10 +360,25 @@ pub fn lower_virtio_iso() {
 /// after Linux masked the PIC (ACPI `rest_init`). PIT skips IOAPIC pin 0.
 /// MADT IRQ0 ISO GSI 2. Not `ISO-INSTALL-OK`.
 pub fn raise_pit() {
-    PIT_RAISES.fetch_add(1, Ordering::AcqRel);
     crate::devices::guest_platform::pit_tick();
+    raise_pit_line();
+}
+
+/// PIT IRQ 0 without stepping the counter. The live clock computes the
+/// count from the TSC, so a raise must not also subtract `0x40`.
+pub fn raise_pit_line() {
+    PIT_RAISES.fetch_add(1, Ordering::AcqRel);
     raise_pic_irq(PIT_IRQ);
     raise_ioapic_gsi(PIT_IOAPIC_GSI);
+}
+
+/// PIC IRQ 0 or IOAPIC GSI 2 can deliver. A masked line stays quiet.
+pub fn pit_line_unmasked() -> bool {
+    if !product_live() {
+        return false;
+    }
+    let pic = with_irq(|c| c.master.imr & 1 == 0);
+    pic || ioapic_pin_unmasked(PIT_IOAPIC_GSI)
 }
 
 /// Latch 8259 IRR only. PIT uses this so IOAPIC pin 0 stays clear.
@@ -369,30 +389,65 @@ fn raise_pic_irq(irq: u8) {
     with_irq(|c| raise_pic_locked(c, irq));
 }
 
+/// A kick is due only when this raise is the 0→1 edge. Repeating the raise
+/// while the pin is already latched was one IPI per VM exit.
+pub fn kick_if_new(was_pending: bool) -> bool {
+    !was_pending
+}
+
 /// Latch an IOAPIC pin without touching the 8259 (GSI 2 is the cascade).
 pub fn raise_ioapic_gsi(gsi: u8) {
     if !product_live() {
         return;
     }
-    with_irq(|c| {
+    let target = with_irq(|c| {
         if (gsi as usize) < IOAPIC_PINS {
-            c.ioapic.irr |= 1 << gsi;
+            let bit = 1u32 << gsi;
+            let fresh = kick_if_new(c.ioapic.irr & bit != 0);
+            c.ioapic.irr |= bit;
+            if fresh {
+                ioapic_poke_target(c, gsi)
+            } else {
+                None
+            }
+        } else {
+            None
         }
     });
+    poke_ioapic_target(target);
 }
 
 pub fn raise_gsi(gsi: u8) {
     if !product_live() {
         return;
     }
-    with_irq(|c| {
-        if (gsi as usize) < IOAPIC_PINS {
-            c.ioapic.irr |= 1 << gsi;
-        }
+    let target = with_irq(|c| {
+        let fresh = if (gsi as usize) < IOAPIC_PINS {
+            let bit = 1u32 << gsi;
+            let fresh = kick_if_new(c.ioapic.irr & bit != 0);
+            c.ioapic.irr |= bit;
+            fresh
+        } else {
+            false
+        };
         if gsi < 16 {
             raise_pic_locked(c, gsi);
         }
+        if fresh {
+            ioapic_poke_target(c, gsi)
+        } else {
+            None
+        }
     });
+    poke_ioapic_target(target);
+}
+
+pub fn raise_kbd() {
+    raise_gsi(KBC_GSI);
+}
+
+pub fn lower_kbd() {
+    lower_gsi(KBC_GSI);
 }
 
 pub fn lower_gsi(gsi: u8) {
@@ -780,6 +835,34 @@ pub fn ioapic_eoi(vec: u8) {
     });
 }
 
+/// vCPU the pin's redirection entry names, when that vCPU is not current.
+fn ioapic_poke_target(c: &IrqChip, gsi: u8) -> Option<usize> {
+    if (gsi as usize) >= IOAPIC_PINS {
+        return None;
+    }
+    let rte = c.ioapic.redir[gsi as usize];
+    if rte & RTE_MASK != 0 {
+        return None;
+    }
+    let v = crate::devices::lapic_virt::pick_target(
+        (rte >> 56) as u8,
+        rte & RTE_DEST_LOGICAL != 0,
+    );
+    if v == crate::guest::slot::current_vcpu() {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+fn poke_ioapic_target(v: Option<usize>) {
+    let Some(v) = v else {
+        return;
+    };
+    let u = crate::guest::slot::unit(crate::guest::slot::current(), v);
+    crate::arch::host_smp::poke_unit(u);
+}
+
 fn ioapic_peek(c: &IrqChip) -> Option<u8> {
     ioapic_peek_pin(c).map(|(_, v)| v)
 }
@@ -803,6 +886,14 @@ fn ioapic_pin_ready(c: &IrqChip, pin: u8) -> Option<u8> {
     if vec < 16 {
         return None;
     }
+    if crate::guest::slot::vcpus() > 1
+        && crate::devices::lapic_virt::pick_target(
+            (rte >> 56) as u8,
+            rte & RTE_DEST_LOGICAL != 0,
+        ) != crate::guest::slot::current_vcpu()
+    {
+        return None;
+    }
     Some(vec)
 }
 
@@ -812,6 +903,7 @@ fn ioapic_pin_is_io(pin: u8) -> bool {
         || pin == VIRTIO_ISO_GSI
         || pin == VIRTIO_PIC_IRQ
         || pin == UART_GSI
+        || pin == KBC_GSI
 }
 
 /// Prefer ATA/virtio over PIT pin 2. Hold/once beats UART only (apk jiffies

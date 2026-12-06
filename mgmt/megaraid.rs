@@ -366,6 +366,12 @@ pub const PERC_SPARE_MIN_BYTES: u64 = 5 * TIB / 2;
 pub const PERC_SPARE_MAX_BYTES: u64 = 31 * TIB / 10;
 
 pub const LAB_UBUNTU0_BYTES: u64 = 400 * GIB;
+/// Smallest VD the datastore will attach. Anything smaller is refused.
+pub const DATASTORE_MIN_BYTES: u64 = 16 * GIB;
+/// High-end metadata reserve. Guest disks and the ISO stay below it.
+pub const HIGH_META_RESERVE: u64 = 64 * 1024;
+/// A size used by tests that must be refused. It is under [`DATASTORE_MIN_BYTES`].
+pub const DATASTORE_TOO_SMALL_BYTES: u64 = 8 * GIB;
 /// Iron `7577f934` LD 0. 400 GiB minus 256 KiB. Classifies as UBUNTU0.
 pub const IRON_LD0_BYTES: u64 = 429_496_467_456;
 /// Iron `7577f934` LD 1. ~2.882 TiB. Classifies as RAYNU-SPARE. `pick=1`.
@@ -775,7 +781,7 @@ pub fn place_in_free_tail(
     if disk_bytes <= window_bytes || disk_bytes % 512 != 0 || window_bytes % 512 != 0 {
         return None;
     }
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !vd_size_usable(spare_bytes) {
         return None;
     }
     let spare_off = window_bytes;
@@ -920,10 +926,10 @@ pub fn pack_ld_write16_tail(
     spare_off: u64,
     disk_bytes: u64,
 ) -> Option<[u8; MFI_FRAME_BYTES]> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !vd_size_usable(spare_bytes) {
         return None;
     }
-    if spare_off < PERC_IMAGE_BYTES || spare_off % 512 != 0 || disk_bytes % 512 != 0 {
+    if spare_off < 512 || spare_off % 512 != 0 || disk_bytes % 512 != 0 {
         return None;
     }
     if blocks != 1 && blocks != PERC_IMAGE_CHUNK_SECTORS && blocks != LIBRARY_WRITE_SECTORS {
@@ -1232,6 +1238,133 @@ pub fn memory_bar64(bar0: u32, bar1: u32) -> Option<u64> {
 /// A false result means skip the load. It does not mean "reset the adapter".
 pub fn fwstate_may_load(count: u32, bar: Option<u64>) -> bool {
     bar.is_some() && h740p_mini_singleton(PCI_VENDOR_LSI, PCI_DEVICE_H740P_HARPOON, count)
+}
+
+/// A VD the datastore may attach. Size only. No signature is required.
+pub fn vd_size_usable(bytes: u64) -> bool {
+    bytes >= DATASTORE_MIN_BYTES && bytes % 512 == 0
+}
+
+/// Last LBA of an eligible VD. Never LBA 0.
+pub fn datastore_last_lba(size_bytes: u64) -> Option<u64> {
+    if !vd_size_usable(size_bytes) {
+        return None;
+    }
+    let lba = size_bytes / 512 - 1;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// Datastore disk table. One sector under the vCPU-count sector.
+pub fn disk_table_lba(size_bytes: u64) -> Option<u64> {
+    let cpu = crate::mgmt::guest_cpu::cpu_lba(size_bytes)?;
+    let lba = cpu.checked_sub(1)?;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// ISO upload checkpoint. One sector under the disk table.
+pub fn iso_meta_lba(size_bytes: u64) -> Option<u64> {
+    let disk = disk_table_lba(size_bytes)?;
+    let lba = disk.checked_sub(1)?;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// First byte past guest disks. Aligned down to 1 MiB, at the A7 slot.
+pub fn datastore_ceiling(vd_bytes: u64) -> Option<u64> {
+    let map = crate::mgmt::fw_update::fw_map(vd_bytes)?;
+    let off = map.slot_lba[0].checked_mul(512)?;
+    Some(off & !(1024 * 1024 - 1))
+}
+
+pub const DISCOVERED_MAX: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoveredVd {
+    pub target_id: u8,
+    pub size_bytes: u64,
+    pub has_disk_table: bool,
+    pub has_write_sig: bool,
+    pub has_foreign_gpt: bool,
+    pub attached: bool,
+}
+
+impl DiscoveredVd {
+    pub const fn empty() -> Self {
+        Self {
+            target_id: 0,
+            size_bytes: 0,
+            has_disk_table: false,
+            has_write_sig: false,
+            has_foreign_gpt: false,
+            attached: false,
+        }
+    }
+}
+
+static DISC_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut DISCOVERED: [DiscoveredVd; DISCOVERED_MAX] = [DiscoveredVd::empty(); DISCOVERED_MAX];
+static DISCOVERED_N: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn with_discovered<R>(f: impl FnOnce(&mut [DiscoveredVd; DISCOVERED_MAX], &mut u8) -> R) -> R {
+    while DISC_LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: lock held.
+    let out = unsafe {
+        let n = DISCOVERED_N.load(core::sync::atomic::Ordering::Relaxed);
+        let mut count = n;
+        let r = f(&mut DISCOVERED, &mut count);
+        DISCOVERED_N.store(count, core::sync::atomic::Ordering::Release);
+        r
+    };
+    DISC_LOCK.store(false, core::sync::atomic::Ordering::Release);
+    out
+}
+
+pub fn store_discovered(vds: &[DiscoveredVd]) {
+    with_discovered(|slot, n| {
+        let take = vds.len().min(DISCOVERED_MAX);
+        slot[..take].copy_from_slice(&vds[..take]);
+        *n = take as u8;
+    });
+}
+
+pub fn clear_discovered_for_test() {
+    store_discovered(&[]);
+}
+
+pub fn note_attached_target(id: u8) {
+    with_discovered(|slot, n| {
+        for v in slot.iter_mut().take(*n as usize) {
+            v.attached = v.target_id == id;
+        }
+    });
+}
+
+pub fn discovered_snapshot() -> [DiscoveredVd; DISCOVERED_MAX] {
+    let mut out = [DiscoveredVd::empty(); DISCOVERED_MAX];
+    with_discovered(|slot, n| {
+        let take = *n as usize;
+        out[..take].copy_from_slice(&slot[..take]);
+    });
+    // Callers use target_id 0 and size 0 as empty. The snapshot keeps holes
+    // only past `discovered_len`.
+    out
+}
+
+pub fn discovered_len() -> usize {
+    DISCOVERED_N.load(core::sync::atomic::Ordering::Acquire) as usize
 }
 
 pub fn classify_ld_bytes(size_bytes: u64) -> LdClass {
@@ -2127,6 +2260,9 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     serial::write_str(" to=");
     serial::write_byte(if lto { b'1' } else { b'0' });
     if !lto && lst == MFI_STAT_OK {
+        // DMA pages stay armed with BYTES still 0 so a later SPA attach
+        // can write without another boot. A picked VD sets BYTES below.
+        perc_note_dma(bar, dcmd_phys, base + DMA_OFF_LD as u64);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         // SAFETY: firmware wrote at most LD_LIST_FW_BYTES into this page.
         let buf =
@@ -2159,6 +2295,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
                     Err(PickError::NoSpare) => serial::write_str(" pick=none"),
                     Err(PickError::ManySpares) => serial::write_str(" pick=many"),
                 }
+                spare = c4_choose_vd(bar, &list, dcmd_phys, base + DMA_OFF_LD as u64);
             }
             Err(_) => serial::write_str(" parse=0"),
         }
@@ -2248,6 +2385,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     perc_load_fw_update(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_host_addr(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_operator(bar, target, bytes, dcmd_phys, data_phys);
+    perc_load_guest_cpu(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_host_cert(bar, target, bytes, dcmd_phys, data_phys);
 
     // The read chain already lived. A write miss still arms read-only virtio.
@@ -2256,6 +2394,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     perc_image_copy(bar, target, bytes, dcmd_phys, data_phys);
 
     perc_spare_arm(bar, target, bytes, data_phys, dcmd_phys);
+    perc_bind_disk_store(bar, target, bytes, dcmd_phys, data_phys);
     if perc_image_boot_latched() {
         serial::write_line(
             "boot: perc virtio ro hidden (vda is the 8 GiB image; not PERC-BOOT-OK)",
@@ -2874,6 +3013,95 @@ fn perc_load_operator(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_ph
     }
 }
 
+/// Read the vCPU-count sector. A miss leaves every row at 1.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_guest_cpu(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
+    use crate::boot::serial;
+    let Some(lba) = crate::mgmt::guest_cpu::cpu_lba(bytes) else {
+        serial::write_line("boot: B7 cpu skip lba");
+        return;
+    };
+    let Some((st, timed_out)) = issue_ld_read16(bar, target, lba, frame_phys, data_phys) else {
+        serial::write_line("boot: B7 cpu rd skip frame");
+        return;
+    };
+    if timed_out || st != MFI_STAT_OK {
+        serial::write_line("boot: B7 cpu rd skip status");
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mut sector = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    // KANI-TARGET: host tests cover the sector, not this load.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data_phys as *const u8, sector.as_mut_ptr(), 512);
+    }
+    crate::mgmt::guest_cpu::restore(&sector);
+    serial::write_str("boot: B7 cpu rd lba=");
+    write_dec64(lba);
+    serial::write_line(" set");
+}
+
+/// Write a staged vCPU-count sector. One WRITE(16), then a READ.
+/// Same shape as the operator sector. No doorbell.
+pub fn flush_guest_cpu() {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_guest_cpu_uefi();
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_guest_cpu_uefi() {
+    use crate::boot::serial;
+    let Some((gen, sector)) = crate::mgmt::guest_cpu::copy_dirty() else {
+        return;
+    };
+    let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+    let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+    let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+    let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+    let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+    let Some(lba) = crate::mgmt::guest_cpu::cpu_lba(bytes) else {
+        return;
+    };
+    if bar == 0 || frame == 0 || data == 0 {
+        return;
+    }
+    serial::write_str_nowait("boot: B7 cpu wr lba=");
+    write_dec64_nowait(lba);
+    let Some((st, timed_out)) = issue_ld_write16_sector(bar, target, lba, frame, data, &sector)
+    else {
+        serial::write_line_nowait(" skip frame");
+        return;
+    };
+    if timed_out || st != MFI_STAT_OK {
+        serial::write_line_nowait(" status (staged, not acked)");
+        return;
+    }
+    let Some((rst, rto)) = issue_ld_read16(bar, target, lba, frame, data) else {
+        serial::write_line_nowait(" rd skip");
+        return;
+    };
+    if rto || rst != MFI_STAT_OK {
+        serial::write_line_nowait(" rd status (staged, not acked)");
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mut back = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    // KANI-TARGET: host tests cover the sector bytes, not this load.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data as *const u8, back.as_mut_ptr(), 512);
+    }
+    if back == sector {
+        crate::mgmt::guest_cpu::ack_dirty(gen);
+        serial::write_line_nowait(" match");
+    } else {
+        serial::write_line_nowait(" mismatch (staged, not acked)");
+    }
+}
+
 /// Write a staged operator sector. One WRITE(16), then a READ.
 /// The host-address sector is the next LBA up. LBA 0 is not encoded.
 /// No doorbell. The password is not printed.
@@ -3201,6 +3429,80 @@ fn issue_ld_write16_last(
         );
     }
     Some(poll_mfi_status(frame_phys as *mut u8))
+}
+
+/// Read-only signature probe. Zero writes. One signed VD attaches.
+/// Zero or several stay unattached so the operator picks in the SPA.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn c4_choose_vd(
+    bar: u64,
+    list: &LdList,
+    frame: u64,
+    data: u64,
+) -> Option<SparePick> {
+    use crate::boot::serial;
+    let mut found = [DiscoveredVd::empty(); DISCOVERED_MAX];
+    let mut n = 0usize;
+    for e in &list.entries[..list.count] {
+        if !vd_size_usable(e.size_bytes) || n >= DISCOVERED_MAX {
+            continue;
+        }
+        let mut vd = DiscoveredVd::empty();
+        vd.target_id = e.target_id;
+        vd.size_bytes = e.size_bytes;
+        if let Some((st, to)) = issue_ld_read16(bar, e.target_id, 1, frame, data) {
+            core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+            if !to && st == MFI_STAT_OK {
+                // SAFETY: READ(16) of LBA 1 completed into the payload page.
+                // The GPT signature is the first 8 bytes. No write was posted.
+                let buf = unsafe { core::slice::from_raw_parts(data as *const u8, 8) };
+                vd.has_foreign_gpt = buf == b"EFI PART";
+            }
+        }
+        if let Some(lba) = disk_table_lba(e.size_bytes) {
+            if let Some((st, to)) = issue_ld_read16(bar, e.target_id, lba, frame, data) {
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                if !to && st == MFI_STAT_OK {
+                    let mut sector = [0u8; 512];
+                    // SAFETY: READ(16) of the disk-table LBA completed. The
+                    // whole sector is checked, not the 8-byte magic alone.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(data as *const u8, sector.as_mut_ptr(), 512);
+                    }
+                    vd.has_disk_table = crate::mgmt::disk_store::decode_table(&sector).is_some();
+                }
+            }
+        }
+        if let Some(lba) = datastore_last_lba(e.size_bytes) {
+            if let Some((st, to)) = issue_ld_read16(bar, e.target_id, lba, frame, data) {
+                core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+                if !to && st == MFI_STAT_OK {
+                    // SAFETY: READ(16) of the last LBA completed. The lab
+                    // signature is the first 16 bytes. No write was posted.
+                    let buf = unsafe { core::slice::from_raw_parts(data as *const u8, 16) };
+                    vd.has_write_sig = perc_write_readback_matches(buf);
+                }
+            }
+        }
+        found[n] = vd;
+        n += 1;
+    }
+    store_discovered(&found[..n]);
+    let signed = crate::mgmt::disk_store::signed_count(&found[..n]);
+    if signed == 1 {
+        let id = crate::mgmt::disk_store::decide_attach(&found[..n])?;
+        let bytes = found.iter().find(|v| v.target_id == id)?.size_bytes;
+        // Do not set data_start here. The image copy and spare arm run
+        // first. perc_bind_disk_store loads or adopts the table after that.
+        return Some(SparePick {
+            target_id: id,
+            size_bytes: bytes,
+        });
+    }
+    serial::write_str("boot: C4 datastore unattached (");
+    write_dec(n as u32);
+    serial::write_line(" VDs found; select one in SPA)");
+    None
 }
 
 /// One polled READ(16). Returns `(cmd_status, timed_out)`.
@@ -3892,6 +4194,320 @@ fn perc_image_io_fail(lba: u64) {
     serial::write_str_nowait("boot: perc image io fail lba=");
     write_dec64_nowait(lba);
     serial::write_line_nowait(" (not PERC-BOOT-OK)");
+}
+
+/// Remember the Mini BAR and DMA pages once the LD list succeeds.
+/// `PERC_SPARE_BYTES` stays 0 until a virtual disk is attached.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_note_dma(bar: u64, frame_phys: u64, data_phys: u64) {
+    PERC_SPARE_BAR.store(bar, core::sync::atomic::Ordering::Release);
+    PERC_SPARE_FRAME.store(frame_phys, core::sync::atomic::Ordering::Release);
+    PERC_SPARE_DATA.store(data_phys, core::sync::atomic::Ordering::Release);
+}
+
+/// `(bar, target, frame, data, bytes)` when the armed VD is the datastore.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn datastore_dma() -> Option<(u64, u8, u64, u64, u64)> {
+    let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+    let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+    let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+    let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+    let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+    if bar == 0 || frame == 0 || data == 0 || bytes == 0 {
+        return None;
+    }
+    let (id, vd) = crate::mgmt::disk_store::attached_target()?;
+    if id != target || vd != bytes {
+        return None;
+    }
+    Some((bar, target, frame, data, bytes))
+}
+
+/// One WRITE(16) plus a READ that must match. LBA 0 is refused by the packer.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn write_sector_readback(
+    bar: u64,
+    target: u8,
+    lba: u64,
+    frame: u64,
+    data: u64,
+    sector: &[u8; 512],
+) -> bool {
+    if lba == 0 {
+        return false;
+    }
+    let Some((st, timed_out)) = issue_ld_write16_sector(bar, target, lba, frame, data, sector)
+    else {
+        return false;
+    };
+    if timed_out || st != MFI_STAT_OK {
+        return false;
+    }
+    let Some((rst, rto)) = issue_ld_read16(bar, target, lba, frame, data) else {
+        return false;
+    };
+    if rto || rst != MFI_STAT_OK {
+        return false;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mut back = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data as *const u8, back.as_mut_ptr(), 512);
+    }
+    back == *sector
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn read_ld_sector(bar: u64, target: u8, lba: u64, frame: u64, data: u64) -> Option<[u8; 512]> {
+    let (st, timed_out) = issue_ld_read16(bar, target, lba, frame, data)?;
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    if timed_out || st != MFI_STAT_OK {
+        return None;
+    }
+    let mut sector = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data as *const u8, sector.as_mut_ptr(), 512);
+    }
+    Some(sector)
+}
+
+/// Load a saved disk table, or adopt GPT tails without writing the sector.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_bind_disk_store(bar: u64, target: u8, bytes: u64, frame: u64, data: u64) {
+    use crate::boot::serial;
+    crate::mgmt::disk_store::mark_attached(target, bytes);
+    note_attached_target(target);
+    let Some(lba) = disk_table_lba(bytes) else {
+        serial::write_line("boot: C4 disk table skip lba");
+        return;
+    };
+    let start = if perc_image_boot_latched() {
+        PERC_IMAGE_BYTES
+    } else {
+        1024 * 1024
+    };
+    match read_ld_sector(bar, target, lba, frame, data) {
+        Some(sector) => {
+            if let Some(table) = crate::mgmt::disk_store::decode_table(&sector) {
+                let n = table.count;
+                let start_off = table.data_start_off;
+                crate::mgmt::disk_store::restore_table(table);
+                serial::write_str("boot: C4 disk table rd lba=");
+                write_dec64(lba);
+                serial::write_str(" n=");
+                write_dec(u32::from(n));
+                serial::write_str(" start=");
+                write_dec64(start_off);
+                serial::write_line("");
+            } else {
+                perc_adopt_gpt_disks(bar, target, bytes, frame, data, start);
+            }
+        }
+        None => {
+            crate::mgmt::disk_store::adopt_found_with_start(start, &[]);
+            serial::write_line("boot: C4 disk table rd skip");
+        }
+    }
+    perc_load_iso_meta(bar, target, bytes, frame, data);
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_adopt_gpt_disks(bar: u64, target: u8, bytes: u64, frame: u64, data: u64, start: u64) {
+    use crate::boot::serial;
+    let cap = datastore_ceiling(bytes).unwrap_or(start);
+    let (found, n) = crate::mgmt::guest_catalog::walk_gpt_disks(start, cap, |cursor, sector| {
+        let lba = cursor / 512 + 1;
+        if lba <= 1 {
+            return false;
+        }
+        let Some(got) = read_ld_sector(bar, target, lba, frame, data) else {
+            return false;
+        };
+        *sector = got;
+        true
+    });
+    let mut pairs = [(0u64, 0u64); crate::mgmt::guest_catalog::GUEST_DISK_MAX];
+    for i in 0..n {
+        pairs[i] = (found[i].spare_off, found[i].disk_bytes);
+    }
+    crate::mgmt::disk_store::adopt_found_with_start(start, &pairs[..n]);
+    serial::write_str("boot: C4 disk table adopted start=");
+    write_dec64(start);
+    serial::write_str(" n=");
+    write_dec(n as u32);
+    serial::write_line("");
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_iso_meta(bar: u64, target: u8, bytes: u64, frame: u64, data: u64) {
+    let Some(lba) = iso_meta_lba(bytes) else {
+        return;
+    };
+    let occupied = crate::mgmt::guest_catalog::occupied_guest_end();
+    let Some(sector) = read_ld_sector(bar, target, lba, frame, data) else {
+        let _ = crate::mgmt::iso_library::adopt_stored_ubuntu(bytes, occupied);
+        return;
+    };
+    if let Some(meta) = crate::mgmt::iso_library::decode_iso_meta(&sector) {
+        let _ = crate::mgmt::iso_library::restore_iso_meta(&meta);
+        return;
+    }
+    let _ = crate::mgmt::iso_library::adopt_stored_ubuntu(bytes, occupied);
+}
+
+/// Write the disk table when this VD is the armed datastore.
+/// An unarmed Mini (`BYTES == 0`) returns true so SPA attach can persist
+/// through [`perc_attach_vd_live`] after the in-memory commit.
+pub fn perc_write_disk_table(sector: &[u8; 512]) -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {
+            return true;
+        }
+        let Some((bar, target, frame, data, bytes)) = datastore_dma() else {
+            return false;
+        };
+        let Some(lba) = disk_table_lba(bytes) else {
+            return false;
+        };
+        write_sector_readback(bar, target, lba, frame, data, sector)
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = sector;
+        true
+    }
+}
+
+/// Zero guest LBA 0 and LBA 1 of a carved extent. Never VD LBA 0.
+pub fn perc_zero_extent_header(spare_off: u64) -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if spare_off < 1024 * 1024 || spare_off % 512 != 0 {
+            return false;
+        }
+        let Some((bar, target, frame, data, bytes)) = datastore_dma() else {
+            return false;
+        };
+        let lba = spare_off / 512;
+        if lba == 0 {
+            return false;
+        }
+        let zeros = [0u8; 512];
+        for add in 0..2u64 {
+            let posted = issue_ld_write16_tail(
+                bar,
+                target,
+                bytes,
+                lba + add,
+                frame,
+                data,
+                &zeros,
+                spare_off,
+                1024,
+            );
+            let Some((st, timed_out)) = posted else {
+                return false;
+            };
+            if timed_out || st != MFI_STAT_OK {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = spare_off;
+        true
+    }
+}
+
+/// Write the signature and a fresh disk table, then arm the VD live.
+pub fn perc_attach_vd_live(target_id: u8, bytes: u64, sector: &[u8; 512]) -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+        let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+        let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+        if bar == 0 || frame == 0 || data == 0 {
+            return false;
+        }
+        let cur_b = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+        let cur_t = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+        if cur_b != 0 && (cur_t != target_id || cur_b != bytes) {
+            return false;
+        }
+        let Some(last) = datastore_last_lba(bytes) else {
+            return false;
+        };
+        let Some(table_lba) = disk_table_lba(bytes) else {
+            return false;
+        };
+        if last == 0 || table_lba == 0 {
+            return false;
+        }
+        let sig = perc_write_sector();
+        if !write_sector_readback(bar, target_id, last, frame, data, &sig) {
+            return false;
+        }
+        if !write_sector_readback(bar, target_id, table_lba, frame, data, sector) {
+            return false;
+        }
+        PERC_SPARE_TARGET.store(target_id, core::sync::atomic::Ordering::Release);
+        PERC_SPARE_BYTES.store(bytes, core::sync::atomic::Ordering::Release);
+        true
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = (target_id, bytes, sector);
+        true
+    }
+}
+
+/// Persist the ISO checkpoint. Unarmed returns true so host tests stay local.
+pub fn perc_flush_iso_meta() -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {
+            return true;
+        }
+        let Some((bar, target, frame, data, bytes)) = datastore_dma() else {
+            return false;
+        };
+        let Some(lba) = iso_meta_lba(bytes) else {
+            return false;
+        };
+        let sector = crate::mgmt::iso_library::capture_iso_meta();
+        write_sector_readback(bar, target, lba, frame, data, &sector)
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        true
+    }
+}
+
+/// Zero the ISO checkpoint sector. Unarmed returns true.
+pub fn perc_wipe_iso_meta() -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {
+            return true;
+        }
+        let Some((bar, target, frame, data, bytes)) = datastore_dma() else {
+            return false;
+        };
+        let Some(lba) = iso_meta_lba(bytes) else {
+            return false;
+        };
+        let zeros = [0u8; 512];
+        write_sector_readback(bar, target, lba, frame, data, &zeros)
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        true
+    }
 }
 
 /// Remember the Mini BAR and the spare DMA pages for later guest reads.

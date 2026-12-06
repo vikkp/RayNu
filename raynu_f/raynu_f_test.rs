@@ -778,6 +778,12 @@ fn raynu_f_memory_events_timer_services() {
         let typ = u32::from_le_bytes(t);
         let start = guest.u64_at(d0 + 8);
         let pages = guest.u64_at(d0 + 24);
+        if start == super::memory::FB_MMIO_BASE {
+            assert_eq!(typ, super::memory::EFI_MEMORY_MAPPED_IO);
+            assert_eq!(pages, super::memory::FB_MMIO_PAGES);
+            assert_eq!(guest.u64_at(d0 + 32), super::memory::EFI_MEMORY_UC);
+            continue;
+        }
         assert_eq!(start, cursor, "descriptor {i} not contiguous");
         let attr = guest.u64_at(d0 + 32);
         if i == 0 {
@@ -2089,6 +2095,9 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let n = pool.memory_map(SLAB, &mut runs);
     let mut cursor = 0;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor);
         cursor = r.start + r.pages * 4096;
         if r.typ == EFI_CONVENTIONAL_MEMORY {
@@ -2127,6 +2136,9 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let mut cursor = 0;
     let mut high_conv = 0u64;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor, "gap before {r:?}");
         cursor = r.start + r.pages * 4096;
         if r.typ == EFI_CONVENTIONAL_MEMORY && r.start >= HIGH_BASE {
@@ -2198,6 +2210,9 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let mut cursor = 0;
     let mut loader_pages = 0u64;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor);
         cursor = r.start + r.pages * 4096;
         if r.typ == EFI_LOADER_DATA {
@@ -2275,6 +2290,9 @@ fn raynu_f_premapped_tail_is_allocatable() {
     let mut cursor = 0u64;
     let mut high_conv = 0u64;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor, "gap before {r:?}");
         cursor = r.start + r.pages * 4096;
         if r.typ == EFI_CONVENTIONAL_MEMORY && r.start >= HIGH_BASE {
@@ -2302,6 +2320,9 @@ fn raynu_f_premapped_tail_is_allocatable() {
     let mut loader = 0u64;
     let mut conv = 0u64;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor);
         cursor = r.start + r.pages * 4096;
         if r.start >= HIGH_BASE && r.typ == EFI_LOADER_CODE {
@@ -2336,6 +2357,9 @@ fn raynu_f_below_1m_trampoline_window() {
     let mut cursor = 0u64;
     let mut below = None;
     for r in &runs[..n] {
+        if r.start == 0xE000_0000 {
+            continue;
+        }
         assert_eq!(r.start, cursor);
         cursor = r.start + r.pages * 4096;
         if r.typ == EFI_CONVENTIONAL_MEMORY && r.start < 0x10_0000 {
@@ -3967,4 +3991,133 @@ fn smbios_type11_credential_rides_the_configuration_table() {
         super::launch_plan::plan_f2(SLAB).unwrap().tables_base + IMAGE_BYTES as u64,
         base + IMAGE_BYTES as u64
     );
+}
+
+#[test]
+fn gop_is_on_conout_and_blt_crosses_the_framebuffer_split() {
+    let _fb = crate::mgmt::fb_console::test_lock();
+    struct ClearPlanes;
+    impl Drop for ClearPlanes {
+        fn drop(&mut self) {
+            crate::mgmt::fb_console::set_test_planes(core::ptr::null_mut(), core::ptr::null_mut());
+        }
+    }
+    let _clear = ClearPlanes;
+    use super::memory::{
+        encode_descriptor, attributes_for, MemRun, PagePool, EFI_MEMORY_MAPPED_IO, EFI_MEMORY_UC,
+        FB_MMIO_BASE, FB_MMIO_PAGES, MAX_DESCRIPTORS, POOL_BASE, POOL_HEADER_BYTES,
+    };
+    use super::protocol::{GUID_CONSOLE_OUT_DEVICE, GUID_GOP};
+    use super::services::{FirmwareState, ServiceArgs};
+    use super::tables::{IMAGE_BYTES, IMAGE_GOP_INFO_OFF, IMAGE_GOP_MODE_OFF, IMAGE_GOP_OFF};
+
+    assert_eq!(
+        GUID_GOP,
+        [0xDE, 0xA9, 0x42, 0x90, 0xDC, 0x23, 0x38, 0x4A, 0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]
+    );
+    assert_eq!(
+        GUID_CONSOLE_OUT_DEVICE,
+        [0x2C, 0x6F, 0xB3, 0xD3, 0x51, 0xD5, 0xD4, 0x11, 0x9A, 0x46, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]
+    );
+    let mut image = vec![0u8; IMAGE_BYTES];
+    let layout = build_firmware_image(0x80_0000, &mut image).unwrap();
+    assert_eq!(layout.gop, 0x80_0000 + IMAGE_GOP_OFF as u64);
+    assert_eq!(u32::from_le_bytes(image[IMAGE_GOP_MODE_OFF..IMAGE_GOP_MODE_OFF + 4].try_into().unwrap()), 1);
+    assert_eq!(u64::from_le_bytes(image[IMAGE_GOP_MODE_OFF + 24..IMAGE_GOP_MODE_OFF + 32].try_into().unwrap()), 0xE000_0000);
+    assert_eq!(u64::from_le_bytes(image[IMAGE_GOP_MODE_OFF + 32..IMAGE_GOP_MODE_OFF + 40].try_into().unwrap()), 3_145_728);
+    assert_eq!(u32::from_le_bytes(image[IMAGE_GOP_INFO_OFF + 4..IMAGE_GOP_INFO_OFF + 8].try_into().unwrap()), 1024);
+    assert_eq!(u32::from_le_bytes(image[IMAGE_GOP_INFO_OFF + 8..IMAGE_GOP_INFO_OFF + 12].try_into().unwrap()), 768);
+    assert_eq!(u32::from_le_bytes(image[IMAGE_GOP_INFO_OFF + 12..IMAGE_GOP_INFO_OFF + 16].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(image[IMAGE_GOP_INFO_OFF + 32..IMAGE_GOP_INFO_OFF + 36].try_into().unwrap()), 1024);
+    let mut st = FirmwareState::new();
+    assert!(st.protocols.install_gop(layout.gop, layout.con_out));
+    assert_eq!(st.protocols.interface_for(HANDLE_CONOUT, &GUID_GOP), Some(layout.gop));
+    assert_eq!(
+        st.protocols.interface_for(HANDLE_CONOUT, &GUID_CONSOLE_OUT_DEVICE),
+        Some(layout.con_out)
+    );
+    assert_eq!(st.protocols.first_interface(&GUID_GOP), Some(layout.gop));
+
+    let mut runs = [MemRun { typ: 0, start: 0, pages: 0 }; MAX_DESCRIPTORS];
+    let n = PagePool::new().memory_map(SLAB, &mut runs);
+    let mmio = runs[..n].iter().find(|r| r.start == FB_MMIO_BASE).expect("fb window");
+    assert_eq!(mmio.typ, EFI_MEMORY_MAPPED_IO);
+    assert_eq!(mmio.pages, FB_MMIO_PAGES);
+    assert_eq!(attributes_for(mmio.typ), EFI_MEMORY_UC);
+    let mut desc = [0u8; 40];
+    encode_descriptor(mmio, &mut desc);
+    assert_eq!(u32::from_le_bytes(desc[0..4].try_into().unwrap()), EFI_MEMORY_MAPPED_IO);
+    assert_eq!(u64::from_le_bytes(desc[8..16].try_into().unwrap()), FB_MMIO_BASE);
+    assert_eq!(u64::from_le_bytes(desc[24..32].try_into().unwrap()), FB_MMIO_PAGES);
+    assert_eq!(u64::from_le_bytes(desc[32..40].try_into().unwrap()), 1);
+    assert!(runs[..n].iter().all(|r| r.typ != super::memory::EFI_CONVENTIONAL_MEMORY || r.start != FB_MMIO_BASE));
+
+    let _planes = {
+        let mut a = vec![0xABu8; 2 * 1024 * 1024];
+        let mut b = vec![0xCDu8; 2 * 1024 * 1024];
+        crate::mgmt::fb_console::set_test_planes(a.as_mut_ptr(), b.as_mut_ptr());
+        (a, b)
+    };
+    let guest = MockGuest::new(POOL_BASE, vec![0u8; 0x2000]);
+    let mut sink = CaptureSink::default();
+    let clk = ManualClock { now: Cell::new(1), step: 1 };
+    let size_ptr = POOL_BASE + 0x1000;
+    let info_ptr = POOL_BASE + 0x1008;
+    let d = dispatch(
+        ServiceId::GopQueryMode,
+        ServiceArgs::regs(layout.gop, 1, size_ptr, info_ptr),
+        &guest, &mut sink, &mut st, &clk, SLAB,
+    );
+    assert_eq!(d.status, EFI_INVALID_PARAMETER);
+    let d = dispatch(
+        ServiceId::GopQueryMode,
+        ServiceArgs::regs(layout.gop, 0, size_ptr, info_ptr),
+        &guest, &mut sink, &mut st, &clk, SLAB,
+    );
+    assert_eq!(d.status, EFI_SUCCESS);
+    assert_eq!(guest.u64_at(size_ptr), 36);
+    let info = guest.u64_at(info_ptr);
+    assert_eq!(info, POOL_BASE + POOL_HEADER_BYTES);
+    let mut mode = [0u8; 36];
+    assert_eq!(guest.read(info, &mut mode), 36);
+    assert_eq!(u32::from_le_bytes(mode[4..8].try_into().unwrap()), 1024);
+    assert_eq!(u32::from_le_bytes(mode[8..12].try_into().unwrap()), 768);
+    let d = dispatch(
+        ServiceId::GopSetMode,
+        ServiceArgs::regs(layout.gop, 1, 0, 0),
+        &guest, &mut sink, &mut st, &clk, SLAB,
+    );
+    assert_eq!(d.status, EFI_UNSUPPORTED);
+    let d = dispatch(
+        ServiceId::GopSetMode,
+        ServiceArgs::regs(layout.gop, 0, 0, 0),
+        &guest, &mut sink, &mut st, &clk, SLAB,
+    );
+    assert_eq!(d.status, EFI_SUCCESS);
+    let row511 = crate::mgmt::fb_console::row_bytes(crate::guest::slot::current(), 511).unwrap();
+    let row512 = crate::mgmt::fb_console::row_bytes(crate::guest::slot::current(), 512).unwrap();
+    unsafe {
+        assert_eq!(*row511, 0);
+        assert_eq!(*row512, 0);
+    }
+    let blt = POOL_BASE + 0x1400;
+    let rsp = POOL_BASE + 0x1600;
+    assert_eq!(guest.write(blt, &[0x11, 0x22, 0x33, 0x44]), 4);
+    for (i, v) in [0u64, 0, 511, 2, 2, 0].into_iter().enumerate() {
+        guest.put_u64(rsp + 0x28 + (i as u64) * 8, v);
+    }
+    let args = ServiceArgs { a1: layout.gop, a2: blt, a3: 0, a4: 0, rsp };
+    let d = dispatch(ServiceId::GopBlt, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_SUCCESS);
+    unsafe {
+        assert_eq!(core::ptr::read(row511), 0x11);
+        assert_eq!(core::ptr::read(row512), 0x11);
+    }
+    for (i, v) in [0u64, 1020, 0, 8, 1, 0].into_iter().enumerate() {
+        guest.put_u64(rsp + 0x28 + (i as u64) * 8, v);
+    }
+    let args = ServiceArgs { a1: layout.gop, a2: blt, a3: 0, a4: 0, rsp };
+    let d = dispatch(ServiceId::GopBlt, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_INVALID_PARAMETER);
+    crate::mgmt::fb_console::set_test_planes(core::ptr::null_mut(), core::ptr::null_mut());
 }

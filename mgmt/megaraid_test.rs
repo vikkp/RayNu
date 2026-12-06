@@ -364,7 +364,7 @@ fn fwstate_load_is_one_harpoon_and_does_not_bus_master() {
             .is_none()
     );
     assert!(super::place_in_free_tail(
-        super::LAB_UBUNTU0_BYTES,
+        super::DATASTORE_TOO_SMALL_BYTES,
         super::PERC_IMAGE_BYTES,
         true,
         ten
@@ -468,7 +468,7 @@ fn fwstate_load_is_one_harpoon_and_does_not_bus_master() {
         tail_lba
     );
     assert!(super::pack_ld_write16_tail(
-        super::LAB_UBUNTU0_BYTES,
+        super::DATASTORE_TOO_SMALL_BYTES,
         1,
         tail_lba,
         1,

@@ -447,6 +447,17 @@ pub fn handle_http_request(
         return format_http_response(200, "text/html; charset=utf-8", body, out);
     }
     // E4: host serial log tail (Bearer). Not a guest console.
+    if parsed.path == "/perc/library/status" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        let mut body = [0u8; 512];
+        let n = crate::mgmt::iso_library::library_status_json(&mut body);
+        return format_http_response(200, "application/json", &body[..n], out);
+    }
     if parsed.path == "/logs/serial" {
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
@@ -501,7 +512,28 @@ pub fn handle_http_request(
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut log = [0u8; crate::boot::serial::GUEST_TX_CAP];
-        let n = crate::boot::serial::spa_guest_log_snapshot(&mut log);
+        let n = crate::boot::serial::spa_guest_log_snapshot_of(
+            crate::guest::slot::console_owner(),
+            &mut log,
+        );
+        return format_http_response(200, "text/plain; charset=utf-8", &log[..n], out);
+    }
+    // GET /logs/guest/{slot} — one guest's console, not the host ring.
+    if let Some(rest) = parsed.path.strip_prefix("/logs/guest/") {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        let Ok(slot) = rest.parse::<usize>() else {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        };
+        if slot >= crate::guest::slot::MAX_GUESTS {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        let mut log = [0u8; crate::boot::serial::GUEST_TX_CAP];
+        let n = crate::boot::serial::spa_guest_log_snapshot_of(slot, &mut log);
         return format_http_response(200, "text/plain; charset=utf-8", &log[..n], out);
     }
     // Spare image is latched: Overview chooses boot-as-is or a clean
@@ -546,6 +578,27 @@ pub fn handle_http_request(
     // ADR-019: Guests lists the latched spare image and posts the same
     // choice. A disk past the free tail is refused. The 8 GiB window is not
     // the tail disk. Not an iron marker.
+    match crate::mgmt::disk_store::disk_store_rest(
+        parsed.method,
+        parsed.path,
+        auth_allows(parsed.auth_token),
+    ) {
+        crate::mgmt::disk_store::StoreHttp::NotMine => {}
+        crate::mgmt::disk_store::StoreHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::disk_store::StoreHttp::Json { status, len, body } => {
+            if status == 200 && parsed.path.contains("/attach") {
+                if let Some((id, bytes)) = crate::mgmt::disk_store::attached_target() {
+                    crate::audit_log!(crate::audit::AuditEvent::DatastoreAttached {
+                        target_id: id,
+                        size_bytes: bytes,
+                    });
+                }
+            }
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::guest_catalog::guest_catalog_rest(
         parsed.method,
         parsed.path,
@@ -706,6 +759,55 @@ pub fn handle_http_request(
             b"{\"ok\":true,\"power\":\"off\"}",
             out,
         );
+    }
+    // E11 framebuffer and PS/2. Serial keys stay on POST /console/keys.
+    // GET /console/fb
+    // GET /console/fb/{slot}/{y}/{hash}
+    // POST /console/kbd
+    // POST /console/kbd/{slot}
+    if let Some(kind) = crate::mgmt::fb_console::classify_console(parsed.path) {
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        match kind {
+            crate::mgmt::fb_console::ConsolePath::Bad => {
+                return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+            }
+            crate::mgmt::fb_console::ConsolePath::Fb { slot, y, hash } => {
+                if !matches!(parsed.method, RestMethod::Get) {
+                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                }
+                return match crate::mgmt::fb_console::with_frame(slot, y, hash, |body| {
+                    format_http_response(200, "application/octet-stream", body, out)
+                }) {
+                    Some(n) => n,
+                    None => format_http_response(
+                        404,
+                        "application/json",
+                        b"{\"ok\":false,\"reason\":\"nofb\"}",
+                        out,
+                    ),
+                };
+            }
+            crate::mgmt::fb_console::ConsolePath::Kbd { slot } => {
+                if !matches!(parsed.method, RestMethod::Post) {
+                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                }
+                return match crate::mgmt::fb_console::take_scancodes(slot, http_body(raw).as_bytes()) {
+                    crate::mgmt::fb_console::KbdResult::Bad => {
+                        format_http_response(400, "text/plain; charset=utf-8", b"bad hex", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Idle => {
+                        format_http_response(409, "text/plain; charset=utf-8", b"idle", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Pushed(n) => {
+                        let mut body = [0u8; 32];
+                        let len = crate::mgmt::fb_console::pushed_json(n, &mut body);
+                        format_http_response(200, "application/json", &body[..len], out)
+                    }
+                };
+            }
+        }
     }
     // M8.3: SPA keyboard → guest COM1. GET /logs/serial stays HV UART.
     if parsed.path == "/console/keys" {

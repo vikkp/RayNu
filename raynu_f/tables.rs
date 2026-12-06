@@ -136,6 +136,12 @@ pub const IMAGE_FILE_PROTO_STRIDE: usize = 0x60;
 /// initrd it loaded; nested `166377a` died on `EFI_UNSUPPORTED` there). We
 /// will later publish ACPI here (F6a).
 pub const IMAGE_CONFIG_TABLE_OFF: usize = 0x2000;
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL` in the gap after the configuration table.
+pub const IMAGE_GOP_OFF: usize = 0x2200;
+/// `EFI_GRAPHICS_OUTPUT_MODE` (40 bytes).
+pub const IMAGE_GOP_MODE_OFF: usize = 0x2220;
+/// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` (36 bytes, BGRA 1024x768).
+pub const IMAGE_GOP_INFO_OFF: usize = 0x2250;
 pub const CONFIG_TABLE_ENTRY_BYTES: usize = 24;
 pub const CONFIG_TABLE_MAX_ENTRIES: usize = 16;
 /// M8.9.5 / ADR-021 D7: one page for the SMBIOS 3.0 entry point and its
@@ -163,6 +169,13 @@ const _: () = assert!(IMAGE_FILE_PROTO_OFF + 16 * IMAGE_FILE_PROTO_STRIDE <= IMA
 const _: () = assert!(
     IMAGE_CONFIG_TABLE_OFF + CONFIG_TABLE_MAX_ENTRIES * CONFIG_TABLE_ENTRY_BYTES <= IMAGE_BYTES
 );
+const _: () = assert!(
+    IMAGE_CONFIG_TABLE_OFF + CONFIG_TABLE_MAX_ENTRIES * CONFIG_TABLE_ENTRY_BYTES <= IMAGE_GOP_OFF
+);
+const _: () = assert!(IMAGE_GOP_OFF + 32 == IMAGE_GOP_MODE_OFF);
+const _: () = assert!(IMAGE_GOP_MODE_OFF + 40 <= IMAGE_GOP_INFO_OFF);
+const _: () = assert!(IMAGE_GOP_INFO_OFF + 36 <= 0x2280);
+const _: () = assert!(0x2280 <= IMAGE_SMBIOS_OFF);
 
 /// Handles are opaque non-null values the guest hands back to us. We use
 /// small tagged constants rather than real memory so a stray dereference
@@ -201,6 +214,12 @@ pub struct FirmwareImageLayout {
     pub smbios: u64,
     /// GPA of the ACPI page (RSDP at offset 0). Published by [`publish_acpi`].
     pub acpi: u64,
+    /// GPA of `EFI_GRAPHICS_OUTPUT_PROTOCOL`.
+    pub gop: u64,
+    /// GPA of `EFI_GRAPHICS_OUTPUT_MODE`.
+    pub gop_mode: u64,
+    /// GPA of `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`.
+    pub gop_info: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,6 +344,9 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         config_table: base + IMAGE_CONFIG_TABLE_OFF as u64,
         smbios: base + IMAGE_SMBIOS_OFF as u64,
         acpi: base + IMAGE_ACPI_OFF as u64,
+        gop: base + IMAGE_GOP_OFF as u64,
+        gop_mode: base + IMAGE_GOP_MODE_OFF as u64,
+        gop_info: base + IMAGE_GOP_INFO_OFF as u64,
     };
 
     // Trampoline page: one stub per service slot.
@@ -374,6 +396,31 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         put_u64(buf, co + i * 8, trampoline_slot_gpa(layout.trampolines, *id));
     }
     put_u64(buf, co + SIMPLE_TEXT_OUTPUT_MODE_PTR_OFF, layout.con_out_mode);
+
+    // EFI_GRAPHICS_OUTPUT_PROTOCOL. One mode: 1024x768 BGRA at 0xE0000000.
+    let gop_ids = [
+        ServiceId::GopQueryMode,
+        ServiceId::GopSetMode,
+        ServiceId::GopBlt,
+    ];
+    for (i, id) in gop_ids.iter().enumerate() {
+        put_u64(
+            buf,
+            IMAGE_GOP_OFF + i * 8,
+            trampoline_slot_gpa(layout.trampolines, *id),
+        );
+    }
+    put_u64(buf, IMAGE_GOP_OFF + 24, layout.gop_mode);
+    put_u32(buf, IMAGE_GOP_MODE_OFF, 1);
+    put_u32(buf, IMAGE_GOP_MODE_OFF + 4, 0);
+    put_u64(buf, IMAGE_GOP_MODE_OFF + 8, layout.gop_info);
+    put_u64(buf, IMAGE_GOP_MODE_OFF + 16, 36);
+    put_u64(buf, IMAGE_GOP_MODE_OFF + 24, 0xE000_0000);
+    put_u64(buf, IMAGE_GOP_MODE_OFF + 32, 3_145_728);
+    put_u32(buf, IMAGE_GOP_INFO_OFF + 4, 1024);
+    put_u32(buf, IMAGE_GOP_INFO_OFF + 8, 768);
+    put_u32(buf, IMAGE_GOP_INFO_OFF + 12, 1);
+    put_u32(buf, IMAGE_GOP_INFO_OFF + 32, 1024);
 
     // SIMPLE_TEXT_INPUT_PROTOCOL. WaitForKey is a real (opaque, tagged)
     // event handle: slot 0, pre-created in `FirmwareState::new()`, signaled

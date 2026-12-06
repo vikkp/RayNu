@@ -739,3 +739,260 @@ fn raynu_f_pit2_waits_one_grub_second_scale() {
     assert_eq!(raynu_f_pit2_io(0x3F8, true, 1, 0, 0, hz), None);
     raynu_f_pit2_reset();
 }
+
+#[test]
+fn pm_timer_is_monotonic_across_the_24_bit_wrap_for_72h() {
+    use super::{pm_ticks_from_tsc, pm_timer_from_tsc, ACPI_PM_HZ};
+    let hz = 2_100_000_000u64;
+    let hour = 3_600u128;
+    let ticks_72h = pm_ticks_from_tsc(72 * 3_600 * hz, hz);
+    assert_eq!(ticks_72h, 72 * hour * u128::from(ACPI_PM_HZ));
+    // A sample just under the 24-bit modulus, then 100 ms later (past the wrap).
+    let want = 0x00FF_FFF0u128;
+    let now = ((want * u128::from(hz)) / u128::from(ACPI_PM_HZ)) as u64;
+    let a = pm_timer_from_tsc(now, 0, hz);
+    let later = now.saturating_add(hz / 10);
+    let b = pm_timer_from_tsc(later, 0, hz);
+    assert!(a > 0x00F0_0000, "a={a:#x}");
+    assert!(b < a, "wrapped b={b:#x} a={a:#x}");
+    let inc = b.wrapping_sub(a) & 0x00FF_FFFF;
+    let direct = pm_timer_from_tsc(later, now, hz);
+    assert!(inc.abs_diff(direct) <= 1, "inc={inc:#x} direct={direct:#x}");
+    // Unarmed host path still steps. Live backing stays off at tsc_hz 0.
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    assert!(!super::linux_clock_live() || crate::boot::raynu_f_flag::tsc_hz() > 0);
+    assert!(super::linux_clock_live());
+    // A read with base 0 and a real rdtsc is some 24-bit value, not the step.
+    let live = io(0, true, 4, 0) as u32;
+    assert_eq!(live & 0xFF00_0000, 0);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+    assert!(!super::linux_clock_live());
+    let stepped = io(0, true, 4, 0) as u32;
+    assert_eq!(stepped, 0);
+    assert_eq!(io(0, true, 4, 0) as u32, ACPI_PM_STEP);
+    reset();
+}
+
+#[test]
+fn hpet_scales_at_100_mhz_and_does_not_step_backward() {
+    use super::{hpet_from_tsc, hpet_live_main};
+    let hz = 2_100_000_000u64;
+    assert_eq!(hpet_from_tsc(hz, 0, hz), 100_000_000);
+    assert_eq!(hpet_from_tsc(hz / 2, 0, hz), 50_000_000);
+    assert_eq!(hpet_live_main(80_000_000, hz / 2, 0, hz), 80_000_000);
+    assert_eq!(hpet_live_main(10, hz, 0, hz), 100_000_000);
+    let mut sink = vec![0u8; super::HPET_SINK_OFF + 0x100];
+    assert!(hpet_init_sink(&mut sink));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    let v = super::hpet_live_sink(&mut sink, hz, hz);
+    assert_eq!(v, 100_000_000);
+    let again = super::hpet_live_sink(&mut sink, hz / 2, hz);
+    assert_eq!(again, 100_000_000, "a later vCPU with an older sample stays put");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn hpet_main_starts_at_zero_after_a_reboot() {
+    let hz = 2_100_000_000u64;
+    let mut sink = vec![0u8; super::HPET_SINK_OFF + 0x100];
+    assert!(hpet_init_sink(&mut sink));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(0);
+    let off = super::HPET_SINK_OFF + 0xF0;
+    sink[off..off + 8].copy_from_slice(&50_000_000_000u64.to_le_bytes());
+    assert!(super::hpet_reset_main_sink(&mut sink));
+    let fresh = super::hpet_live_sink(&mut sink, hz, hz);
+    assert_eq!(fresh, 100_000_000, "one second from a zeroed main counter");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn cmos_bcd_encodes_utc_and_clears_uip() {
+    use super::{cmos_bcd_from_unix, cmos_live_byte, to_bcd};
+    assert_eq!(to_bcd(0), 0x00);
+    assert_eq!(to_bcd(9), 0x09);
+    assert_eq!(to_bcd(26), 0x26);
+    assert_eq!(to_bcd(59), 0x59);
+    let unix = crate::mgmt::host_clock::unix_from_civil(2024, 2, 29, 15, 7, 8, Some(0)).unwrap();
+    let c = cmos_bcd_from_unix(unix);
+    assert_eq!(c.sec, 0x08);
+    assert_eq!(c.min, 0x07);
+    assert_eq!(c.hour, 0x15);
+    assert_eq!(c.day, 0x29);
+    assert_eq!(c.month, 0x02);
+    assert_eq!(c.year, 0x24);
+    assert_eq!(c.century, 0x20);
+    // 2024-02-29 was Thursday. CMOS Sunday = 1, so Thursday = 5.
+    assert_eq!(c.dow, 0x05);
+    assert_eq!(cmos_live_byte(unix, 0x09, 0xA6), 0x24);
+    assert_eq!(cmos_live_byte(unix, 0x0A, 0xA6), 0x26, "UIP clear, rate kept");
+    // No wall clock: the stored byte is what the port returns.
+    crate::mgmt::host_clock::clear_for_test();
+    reset();
+    let _ = io(0x70, false, 1, 0x09);
+    assert_eq!(io(0x71, true, 1, 0) as u8, 0x26);
+    let _ = io(0x70, false, 1, 0x0A);
+    assert_eq!(io(0x71, true, 1, 0) as u8, 0x26);
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    crate::mgmt::host_clock::note_rtc_boot(unix, crate::arch::cpu::rdtsc());
+    let _ = io(0x70, false, 1, 0x09);
+    let year = io(0x71, true, 1, 0) as u8;
+    assert_eq!(year, 0x24);
+    let _ = io(0x70, false, 1, 0x0A);
+    assert_eq!(io(0x71, true, 1, 0) as u8 & 0x80, 0);
+    crate::mgmt::host_clock::clear_for_test();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+    reset();
+}
+
+#[test]
+fn pit_channel0_periods_stay_on_the_tsc_grid() {
+    let tsc = 2_100_000_000u64;
+    for hz in [100u64, 250, 1000] {
+        let reload = (super::PIT_HZ / hz) as u16;
+        let period = super::pit_period_tsc(reload, tsc);
+        let ideal = tsc / hz;
+        let err = period.abs_diff(ideal);
+        assert!(
+            err * hz < tsc / 20,
+            "hz={hz} period={period} ideal={ideal}"
+        );
+        assert_eq!(super::pit_counter_from_tsc(0, reload, tsc), reload);
+        let mid = super::pit_counter_from_tsc(period / 2, reload, tsc);
+        assert!(mid < reload && mid > 0, "mid={mid} reload={reload}");
+    }
+    let reload = (super::PIT_HZ / 1000) as u16;
+    let period = super::pit_period_tsc(reload, tsc);
+    let mut next = period;
+    for i in 0..1000u64 {
+        let jitter = (i * 13) % (period / 2).max(1);
+        let advanced = super::advance_deadline(next, next + jitter, period);
+        assert_eq!(advanced, next + period, "edge {i}");
+        next = advanced;
+    }
+    assert_eq!(next, period + 1000 * period);
+    assert_eq!(super::advance_deadline(5_000, 7_500, 1_000), 8_000);
+    assert!(!super::pit_irq_due_raises(true, false, false));
+    assert!(super::pit_irq_due_raises(true, true, false));
+    assert!(super::pit_irq_due_raises(true, false, true));
+    assert!(!super::pit_irq_due_raises(false, true, true));
+
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(tsc);
+    let start = 1_000_000u64;
+    super::arm_linux_clock(start);
+    let period = super::pit_period_tsc(0xFFFF, tsc);
+    assert_eq!(super::linux_pit_edge(start + period), Some(false));
+    assert_eq!(crate::devices::guest_irq::pic_snap().pit_raises, 0);
+    crate::devices::guest_irq::note_linux_dev_irq();
+    crate::devices::guest_irq::arm_firmware_virtual_wire();
+    assert!(crate::devices::guest_irq::pit_line_unmasked());
+    assert_eq!(super::linux_pit_edge(start + period * 2), Some(true));
+    assert!(crate::devices::guest_irq::pic_snap().pit_raises >= 1);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn i8042_queue_raises_irq1_and_answers_keyboard_commands() {
+    use crate::guest::slot;
+    use std::sync::{Mutex, MutexGuard};
+    fn lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let _g = lock();
+    slot::with_slot(3, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..64 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        let burst: [u8; 64] = core::array::from_fn(|i| i as u8);
+        assert_eq!(super::push_kbd_scancodes(3, &burst), 64);
+        assert_eq!(super::push_kbd_scancodes(3, &[0xFF]), 0);
+        assert_ne!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        for expect in 0u8..63 {
+            crate::devices::guest_irq::lower_kbd();
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, expect);
+            assert_ne!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 63);
+        assert_eq!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
+        super::io(0x64, false, 1, 0xA9);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFF);
+        for cmd in [0xF4u64, 0xF5, 0xF6] {
+            super::io(0x60, false, 1, cmd);
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        }
+        super::io(0x64, false, 1, 0xAD);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        super::io(0x64, false, 1, 0xAE);
+        super::io(0x64, false, 1, 0xA7);
+        super::io(0x64, false, 1, 0xA8);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+    });
+}
+
+#[test]
+fn i8042_identify_scancode_set_and_aux_do_not_share_the_keyboard_queue() {
+    use crate::guest::slot;
+    use std::sync::{Mutex, MutexGuard};
+    fn lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let _g = lock();
+    fn irr() -> u8 {
+        crate::devices::guest_irq::pic_master_snap().irr
+    }
+    slot::with_slot(3, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..64 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x60, false, 1, 0xF2);
+        assert_ne!(irr() & 0x02, 0);
+        for (i, expect) in [0xFAu8, 0xAB, 0x83].into_iter().enumerate() {
+            crate::devices::guest_irq::lower_kbd();
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, expect);
+            if i < 2 {
+                assert_ne!(irr() & 0x02, 0);
+            } else {
+                assert_eq!(irr() & 0x02, 0);
+            }
+        }
+        super::io(0x60, false, 1, 0xF0);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        super::io(0x60, false, 1, 0x00);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x41);
+        assert_eq!(irr() & 0x02, 0);
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xFF);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        assert_eq!(irr() & 0x02, 0);
+    });
+}

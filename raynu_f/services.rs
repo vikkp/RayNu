@@ -45,7 +45,7 @@ pub const RAYNU_F_SERVICE_PORT: u16 = 0x5246;
 /// Each trampoline slot is 16 bytes (14 used + 2 NOP pad).
 pub const TRAMPOLINE_SLOT_BYTES: usize = 16;
 /// Number of service slots we lay out (11 console + 44 boot + 14 runtime + 4 BlockIo).
-pub const TRAMPOLINE_SLOT_COUNT: usize = 84;
+pub const TRAMPOLINE_SLOT_COUNT: usize = 87;
 /// Exact stub length before padding.
 pub const TRAMPOLINE_STUB_BYTES: usize = 14;
 
@@ -161,6 +161,11 @@ impl ServiceId {
     pub const FileSetInfo: ServiceId = ServiceId(0x518);
     pub const FileFlush: ServiceId = ServiceId(0x519);
 
+    pub const GOP_BASE: u32 = 0x600;
+    pub const GopQueryMode: ServiceId = ServiceId(0x600);
+    pub const GopSetMode: ServiceId = ServiceId(0x601);
+    pub const GopBlt: ServiceId = ServiceId(0x602);
+
     /// Boot service `i` in `EFI_BOOT_SERVICES` spec order (0 = RaiseTPL).
     pub const fn boot_service(i: usize) -> ServiceId {
         ServiceId(Self::BOOT_BASE + i as u32)
@@ -195,6 +200,8 @@ impl ServiceId {
             Some(73)
         } else if v >= Self::FILE_BASE && v < Self::FILE_BASE + 10 {
             Some(74 + (v - Self::FILE_BASE) as usize)
+        } else if v >= Self::GOP_BASE && v < Self::GOP_BASE + 3 {
+            Some(84 + (v - Self::GOP_BASE) as usize)
         } else {
             None
         }
@@ -214,8 +221,10 @@ impl ServiceId {
             Some(ServiceId(Self::BLOCKIO_BASE + (slot - 69) as u32))
         } else if slot == 73 {
             Some(ServiceId(Self::SFS_BASE))
-        } else if slot < TRAMPOLINE_SLOT_COUNT {
+        } else if slot < 84 {
             Some(ServiceId(Self::FILE_BASE + (slot - 74) as u32))
+        } else if slot < TRAMPOLINE_SLOT_COUNT {
+            Some(ServiceId(Self::GOP_BASE + (slot - 84) as u32))
         } else {
             None
         }
@@ -288,6 +297,9 @@ impl ServiceId {
             ServiceId::FileGetInfo => "File.GetInfo",
             ServiceId::FileSetInfo => "File.SetInfo",
             ServiceId::FileFlush => "File.Flush",
+            ServiceId::GopQueryMode => "Gop.QueryMode",
+            ServiceId::GopSetMode => "Gop.SetMode",
+            ServiceId::GopBlt => "Gop.Blt",
             ServiceId::SetVirtualAddressMap => "RT.SetVirtualAddressMap",
             ServiceId::GetVariable => "RT.GetVariable",
             ServiceId::GetNextVariableName => "RT.GetNextVariableName",
@@ -2302,6 +2314,16 @@ pub fn dispatch(
         ServiceId::GetNextVariableName => get_next_variable_name(st, mem, a),
         ServiceId::SetVariable => set_variable(st, mem, a),
         ServiceId::QueryVariableInfo => query_variable_info(st, mem, a),
+        ServiceId::GopQueryMode => gop_query_mode(st, mem, a),
+        ServiceId::GopSetMode => {
+            if a.a2 != 0 {
+                EFI_UNSUPPORTED
+            } else {
+                crate::mgmt::fb_console::clear_fb(crate::guest::slot::current());
+                EFI_SUCCESS
+            }
+        }
+        ServiceId::GopBlt => gop_blt(mem, a),
         ServiceId::Exit => {
             // (ImageHandle, ExitStatus, ExitDataSize, *ExitData). The Linux
             // EFI stub calls this when efi_stub_entry() fails (nested
@@ -2327,6 +2349,75 @@ pub fn dispatch(
     // source of truth for tests.
     let _ = (EVT_TIMER, EVT_NOTIFY_WAIT, EVT_NOTIFY_SIGNAL, TPL_HIGH_LEVEL, EFI_DEVICE_ERROR, EFI_NOT_FOUND);
     out
+}
+
+fn gop_query_mode(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
+    if a.a2 != 0 || a.a3 == 0 || a.a4 == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let pages = PagePool::pool_pages_for(36);
+    let (status, base) = st.pool.allocate_pages(
+        super::memory::ALLOCATE_ANY_PAGES,
+        super::memory::EFI_LOADER_DATA,
+        pages,
+        0,
+    );
+    if status != EFI_SUCCESS {
+        return status;
+    }
+    let ptr = base + POOL_HEADER_BYTES;
+    let mut info = [0u8; 36];
+    info[4..8].copy_from_slice(&1024u32.to_le_bytes());
+    info[8..12].copy_from_slice(&768u32.to_le_bytes());
+    info[12..16].copy_from_slice(&1u32.to_le_bytes());
+    info[32..36].copy_from_slice(&1024u32.to_le_bytes());
+    let ok = write_u64(mem, base, POOL_MAGIC)
+        && write_u64(mem, base + 8, pages)
+        && mem.write(ptr, &info) == 36
+        && write_u64(mem, a.a3, 36)
+        && write_u64(mem, a.a4, ptr);
+    if ok {
+        EFI_SUCCESS
+    } else {
+        let _ = st.pool.free_pages_at(base, pages);
+        EFI_INVALID_PARAMETER
+    }
+}
+
+fn gop_blt(mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
+    let Some(src_y) = stack_arg(mem, a.rsp, 5) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some(dst_x) = stack_arg(mem, a.rsp, 6) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some(dst_y) = stack_arg(mem, a.rsp, 7) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some(width) = stack_arg(mem, a.rsp, 8) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some(height) = stack_arg(mem, a.rsp, 9) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some(delta) = stack_arg(mem, a.rsp, 10) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let slot = crate::guest::slot::current();
+    crate::mgmt::fb_console::gop_blt(
+        slot,
+        a.a3 as u32,
+        a.a2,
+        a.a4,
+        src_y,
+        dst_x,
+        dst_y,
+        width,
+        height,
+        delta,
+        &mut |addr, buf| mem.read(addr, buf) == buf.len(),
+        &mut |addr, buf| mem.write(addr, buf) == buf.len(),
+    )
 }
 
 fn finish(mut out: Dispatched, status: u64) -> Dispatched {

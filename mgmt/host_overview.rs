@@ -18,7 +18,7 @@ pub const HOST_OVERVIEW_PATH: &str = "/host/overview";
 
 /// Guests list (2048) plus address (512), operator (256), certificate
 /// (128), clock (64), update (160), and the framing.
-pub const OVERVIEW_BODY_CAP: usize = 3_360;
+pub const OVERVIEW_BODY_CAP: usize = 5408;
 
 const KEYS: [&str; 6] = [
     "{\"ok\":true,\"guests\":",

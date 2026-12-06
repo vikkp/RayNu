@@ -478,12 +478,16 @@ const KBC_STAT_OBF: u8 = 0x01;
 const KBC_STAT_SYS: u8 = 0x04;
 /// 8042 status: keyboard unlocked (not IBF; unhandled `IN` was `0xFF`).
 const KBC_STAT_UNLOCK: u8 = 0x10;
-const KBC_QCAP: usize = 4;
+const KBC_QCAP: usize = 64;
 const KBC_EXPECT_NONE: u8 = 0;
 const KBC_EXPECT_CCB: u8 = 1;
 const KBC_EXPECT_OUT: u8 = 2;
 const KBC_EXPECT_LED: u8 = 3;
 const KBC_EXPECT_EXTRA: u8 = 4;
+/// Next data byte is for the aux port (`0xD4`). No mouse is attached.
+const KBC_EXPECT_AUX: u8 = 5;
+/// Next data byte is the `0xF0` scancode-set argument.
+const KBC_EXPECT_SCANCODE: u8 = 6;
 /// Command-byte default: translate + enable + system flag (QEMU 8042).
 const KBC_CCB_DEFAULT: u8 = 0x47;
 
@@ -513,6 +517,9 @@ fn kbc_pop(p: &mut Platform) -> u8 {
         p.kbc_q[i - 1] = p.kbc_q[i];
     }
     p.kbc_n -= 1;
+    if p.kbc_n > 0 && p.kbc_ccb & 0x01 != 0 {
+        crate::devices::guest_irq::raise_kbd();
+    }
     b
 }
 
@@ -527,12 +534,17 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
         0x20 => kbc_push(p, p.kbc_ccb),
         0x60 => p.kbc_expect = KBC_EXPECT_CCB,
         0xD1 => p.kbc_expect = KBC_EXPECT_OUT,
-        0xD4 => p.kbc_expect = KBC_EXPECT_EXTRA,
+        0xD4 => p.kbc_expect = KBC_EXPECT_AUX,
+        // No aux port. Linux `i8042_check_aux` stops on `0xFF`.
+        0xA9 => kbc_push(p, 0xFF),
+        0xAD | 0xAE | 0xA7 | 0xA8 => {}
         _ => {}
     }
 }
 
 fn kbc_write_data(p: &mut Platform, data: u8) {
+    let before = p.kbc_n;
+    let prev_irq = p.kbc_ccb & 0x01;
     match p.kbc_expect {
         KBC_EXPECT_CCB => {
             p.kbc_ccb = data;
@@ -540,6 +552,19 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
         }
         KBC_EXPECT_OUT => {
             p.kbc_expect = KBC_EXPECT_NONE;
+        }
+        KBC_EXPECT_AUX => {
+            // The byte was for a mouse that is not attached. Do not put a
+            // keyboard ACK on the queue.
+            p.kbc_expect = KBC_EXPECT_NONE;
+        }
+        KBC_EXPECT_SCANCODE => {
+            p.kbc_expect = KBC_EXPECT_NONE;
+            kbc_push(p, 0xFA);
+            if data == 0x00 {
+                // Translated Set 1 reports `0x41`. Raw Set 2 reports `0x02`.
+                kbc_push(p, if p.kbc_ccb & 0x40 != 0 { 0x41 } else { 0x02 });
+            }
         }
         KBC_EXPECT_LED | KBC_EXPECT_EXTRA => {
             p.kbc_expect = KBC_EXPECT_NONE;
@@ -560,12 +585,22 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_LED;
             }
-            0xF0 | 0xF3 => {
+            0xF0 => {
+                kbc_push(p, 0xFA);
+                p.kbc_expect = KBC_EXPECT_SCANCODE;
+            }
+            0xF3 => {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_EXTRA;
             }
+            0xF4 | 0xF5 | 0xF6 => kbc_push(p, 0xFA),
             _ => kbc_push(p, 0xFA),
         },
+    }
+    if (p.kbc_n > before && p.kbc_ccb & 0x01 != 0)
+        || (prev_irq == 0 && p.kbc_ccb & 0x01 != 0 && p.kbc_n > 0)
+    {
+        crate::devices::guest_irq::raise_kbd();
     }
 }
 
@@ -1037,6 +1072,16 @@ static PM1_SCI: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static HOST_ENUM: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static ACPI_PM: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static LAST_CMOS: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
+/// TSC sample at Linux handoff. ACPI PM reads are `(now - base) * PM_HZ / tsc_hz`.
+static PM_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// TSC sample at Linux handoff. HPET main is `(now - base) * 100 MHz / tsc_hz`.
+static HPET_BASE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Set once at Linux handoff, cleared on slot reset (ADR-025).
+static LINUX_CLOCK_LIVE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// TSC when channel 0 was loaded (or at handoff, until Linux programs it).
+static PIT_START_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Next channel-0 IRQ, as a host TSC. 0 means "not scheduled yet".
+static PIT_NEXT_IRQ_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
 fn with_plat<R>(f: impl FnOnce(&mut Platform) -> R) -> R {
     while PLAT_LOCK.swap(true, Ordering::Acquire) {
@@ -1230,6 +1275,11 @@ pub fn reset() {
     HOST_ENUM.store(false, Ordering::Release);
     ACPI_PM.store(0, Ordering::Release);
     LAST_CMOS.store(0, Ordering::Release);
+    PM_BASE_TSC.store(0, Ordering::Release);
+    HPET_BASE_TSC.store(0, Ordering::Release);
+    LINUX_CLOCK_LIVE.store(false, Ordering::Release);
+    PIT_START_TSC.store(0, Ordering::Release);
+    PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
     crate::mgmt::guest_power::clear();
     crate::devices::guest_irq::reset();
     crate::devices::guest_uart::reset();
@@ -1261,7 +1311,7 @@ fn pit_write_cmd(p: &mut Platform, val: u8) {
     }
     let access = (val >> 4) & 3;
     if access == 0 {
-        p.pit_latch = p.pit;
+        p.pit_latch = pit_count_now(p);
         p.pit_latch_n = 2;
         return;
     }
@@ -1275,20 +1325,12 @@ fn pit_write_cmd(p: &mut Platform, val: u8) {
 fn pit_write_data(p: &mut Platform, val: u8) {
     if p.pit_access == 1 {
         p.pit_reload = (p.pit_reload & 0xFF00) | u16::from(val);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         return;
     }
     if p.pit_access == 2 {
         p.pit_reload = (p.pit_reload & 0x00FF) | (u16::from(val) << 8);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         return;
     }
     if !p.pit_hi {
@@ -1296,13 +1338,31 @@ fn pit_write_data(p: &mut Platform, val: u8) {
         p.pit_hi = true;
     } else {
         p.pit_reload = (p.pit_reload & 0x00FF) | (u16::from(val) << 8);
-        p.pit = if p.pit_reload == 0 {
-            0xFFFF
-        } else {
-            p.pit_reload
-        };
+        pit_commit_count(p);
         p.pit_hi = false;
     }
+}
+
+fn pit_commit_count(p: &mut Platform) {
+    p.pit = if p.pit_reload == 0 {
+        0xFFFF
+    } else {
+        p.pit_reload
+    };
+    if linux_clock_live() {
+        PIT_START_TSC.store(crate::arch::cpu::rdtsc(), Ordering::Release);
+        PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
+    }
+}
+
+fn pit_count_now(p: &Platform) -> u16 {
+    if linux_clock_live() {
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        let start = PIT_START_TSC.load(Ordering::Acquire);
+        let now = crate::arch::cpu::rdtsc();
+        return pit_counter_from_tsc(now.wrapping_sub(start), p.pit_reload, hz);
+    }
+    p.pit
 }
 
 fn pit_read_data(p: &mut Platform) -> u8 {
@@ -1314,18 +1374,23 @@ fn pit_read_data(p: &mut Platform) -> u8 {
         p.pit_latch_n = 0;
         return (p.pit_latch >> 8) as u8;
     }
+    let count = pit_count_now(p);
     if p.pit_access == 3 {
         if !p.pit_rd_hi {
             p.pit_rd_hi = true;
-            return p.pit as u8;
+            return count as u8;
         }
         p.pit_rd_hi = false;
-        let v = (p.pit >> 8) as u8;
-        pit_tick_locked(p);
+        let v = (count >> 8) as u8;
+        if !linux_clock_live() {
+            pit_tick_locked(p);
+        }
         return v;
     }
-    let v = p.pit as u8;
-    pit_tick_locked(p);
+    let v = count as u8;
+    if !linux_clock_live() {
+        pit_tick_locked(p);
+    }
     v
 }
 
@@ -1333,6 +1398,9 @@ fn pit_read_data(p: &mut Platform) -> u8 {
 pub fn acpi_pm_timer_reads() -> u32 {
     ACPI_PM.load(Ordering::Acquire)
 }
+
+/// ACPI power-management timer, 3.579545 MHz (ACPI spec). 24-bit.
+pub const ACPI_PM_HZ: u64 = 3_579_545;
 
 /// ~1.17 s of ACPI PM time (3.579545 MHz, 24-bit). Nested VT-x `2674629`:
 /// BOTH-OK then n=32768 `ataio=0` `acpi=16612` `port=0` `hpet=10`
@@ -1422,8 +1490,236 @@ pub fn raynu_f_pit2_io(
     Some((rax & !mask) | (u64::from(v) & mask))
 }
 
+/// 24-bit PM ticks for `delta_tsc` at `tsc_hz`. The multiply is `u128`
+/// so 72 h at 2.1 GHz does not wrap a 64-bit product (ADR-025).
+pub fn pm_ticks_from_tsc(delta_tsc: u64, tsc_hz: u64) -> u128 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    (delta_tsc as u128) * u128::from(ACPI_PM_HZ) / u128::from(tsc_hz)
+}
+
+/// 24-bit ACPI PM counter at `now`, counting from `base`.
+pub fn pm_timer_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u32 {
+    (pm_ticks_from_tsc(now.wrapping_sub(base), tsc_hz) as u32) & 0x00FF_FFFF
+}
+
+/// Arm the real-time guest clock once. A second call keeps the first base.
+/// Linux handoff is the caller (`RAYNU_F_LINUX_HANDOFF && !RAYNU_F_MODE`).
+pub fn arm_linux_clock(now: u64) {
+    if LINUX_CLOCK_LIVE.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    PM_BASE_TSC.store(now, Ordering::Release);
+    HPET_BASE_TSC.store(now, Ordering::Release);
+    PIT_START_TSC.store(now, Ordering::Release);
+    PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
+}
+
+/// Counts in one channel-0 period. A reload of 0 is 65536 counts.
+pub fn pit_counts(reload: u16) -> u64 {
+    if reload == 0 {
+        65536
+    } else {
+        u64::from(reload)
+    }
+}
+
+/// Host TSC ticks for one channel-0 period at `tsc_hz` (0 → 2.1 GHz).
+pub fn pit_period_tsc(reload: u16, tsc_hz: u64) -> u64 {
+    let hz = if tsc_hz == 0 { 2_100_000_000 } else { tsc_hz };
+    let p = u128::from(pit_counts(reload)) * u128::from(hz) / u128::from(PIT_HZ);
+    p.max(1) as u64
+}
+
+/// Channel-0 count after `elapsed_tsc`, counting down from `reload`.
+pub fn pit_counter_from_tsc(elapsed_tsc: u64, reload: u16, tsc_hz: u64) -> u16 {
+    if tsc_hz == 0 {
+        return reload;
+    }
+    let counts = u128::from(pit_counts(reload));
+    let ticks = (elapsed_tsc as u128) * u128::from(PIT_HZ) / u128::from(tsc_hz);
+    let phase = ticks % counts;
+    let left = counts - phase;
+    if left == 65536 {
+        0
+    } else {
+        left as u16
+    }
+}
+
+/// Next deadline strictly after `now`, on the grid `deadline + k * period`.
+pub fn advance_deadline(deadline: u64, now: u64, period: u64) -> u64 {
+    let period = period.max(1);
+    if now < deadline {
+        return deadline;
+    }
+    let late = now.wrapping_sub(deadline) as u128;
+    let k = late / u128::from(period) + 1;
+    deadline.wrapping_add((k * u128::from(period)) as u64)
+}
+
+/// One channel-0 edge is due. The next deadline moves by exact multiples
+/// of `period_tsc`, so a late exit does not accumulate phase error.
+/// False when the Linux clock is not live.
+pub fn pit_poll_irq_due(now: u64, tsc_hz: u64) -> bool {
+    if !linux_clock_live() || tsc_hz == 0 {
+        return false;
+    }
+    let reload = with_plat(|p| p.pit_reload);
+    let period = pit_period_tsc(reload, tsc_hz);
+    let mut next = PIT_NEXT_IRQ_TSC.load(Ordering::Acquire);
+    if next == 0 {
+        let start = PIT_START_TSC.load(Ordering::Acquire);
+        next = start.wrapping_add(period);
+    }
+    if now < next {
+        PIT_NEXT_IRQ_TSC.store(next, Ordering::Release);
+        return false;
+    }
+    PIT_NEXT_IRQ_TSC.store(advance_deadline(next, now, period), Ordering::Release);
+    true
+}
+
+/// Live clock owns the raise decision. `None` means the caller uses the
+/// stepped `raise_pit`. `Some` is whether an unmasked edge was raised.
+pub fn linux_pit_edge(now: u64) -> Option<bool> {
+    if !linux_clock_live() {
+        return None;
+    }
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
+    let due = pit_poll_irq_due(now, hz);
+    let raised = due && crate::devices::guest_irq::pit_line_unmasked();
+    if raised {
+        crate::devices::guest_irq::raise_pit_line();
+    }
+    Some(raised)
+}
+
+/// IRQ 0 is delivered only when the edge is due and the PIC or the
+/// IOAPIC pin is unmasked (ADR-025).
+pub fn pit_irq_due_raises(due: bool, pic_unmasked: bool, gsi2_unmasked: bool) -> bool {
+    due && (pic_unmasked || gsi2_unmasked)
+}
+
+/// True after [`arm_linux_clock`] when the TSC rate is known.
+pub fn linux_clock_live() -> bool {
+    LINUX_CLOCK_LIVE.load(Ordering::Acquire) && crate::boot::raynu_f_flag::tsc_hz() > 0
+}
+
+/// HPET main-counter ticks (100 MHz, 10 ns) from a TSC delta.
+pub fn hpet_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u64 {
+    if tsc_hz == 0 {
+        return 0;
+    }
+    let delta = now.wrapping_sub(base) as u128;
+    ((delta * 100_000_000u128) / u128::from(tsc_hz)) as u64
+}
+
+/// Monotonic HPET main: never moves backward when another vCPU exits later
+/// with an older sample already written.
+pub fn hpet_live_main(cur: u64, now: u64, base: u64, tsc_hz: u64) -> u64 {
+    cur.max(hpet_from_tsc(now, base, tsc_hz))
+}
+
+/// Zero the HPET main counter. `SINK_HPA` is kept across a guest reboot,
+/// and [`hpet_live_sink`] will not step backward, so a second boot would
+/// otherwise sit on the previous boot's count until uptime catches up.
+pub fn hpet_reset_main_sink(sink: &mut [u8]) -> bool {
+    if sink.len() < HPET_SINK_OFF + 0xF8 {
+        return false;
+    }
+    let off = HPET_SINK_OFF + 0xF0;
+    sink[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
+    true
+}
+
+/// Write the live HPET main counter. Returns the value stored.
+pub fn hpet_live_sink(sink: &mut [u8], now: u64, tsc_hz: u64) -> u64 {
+    if sink.len() < HPET_SINK_OFF + 0xF8 || !linux_clock_live() {
+        return 0;
+    }
+    let off = HPET_SINK_OFF + 0xF0;
+    let mut cur = [0u8; 8];
+    cur.copy_from_slice(&sink[off..off + 8]);
+    let base = HPET_BASE_TSC.load(Ordering::Acquire);
+    let v = hpet_live_main(u64::from_le_bytes(cur), now, base, tsc_hz);
+    sink[off..off + 8].copy_from_slice(&v.to_le_bytes());
+    v
+}
+
+/// BCD byte. `26` → `0x26`.
+pub fn to_bcd(v: u32) -> u8 {
+    let v = v % 100;
+    ((v / 10) << 4 | (v % 10)) as u8
+}
+
+/// CMOS clock bytes from a unix second. Weekday is 1 = Sunday.
+pub struct CmosBcd {
+    pub sec: u8,
+    pub min: u8,
+    pub hour: u8,
+    pub dow: u8,
+    pub day: u8,
+    pub month: u8,
+    pub year: u8,
+    pub century: u8,
+}
+
+pub fn cmos_bcd_from_unix(unix: u64) -> CmosBcd {
+    let (y, m, d, h, min, s) = crate::mgmt::host_clock::civil_from_unix(unix);
+    let days = unix / 86_400;
+    // 1970-01-01 was Thursday. Sunday = 0, CMOS Sunday = 1.
+    let wday = ((days + 4) % 7) as u32;
+    CmosBcd {
+        sec: to_bcd(s),
+        min: to_bcd(min),
+        hour: to_bcd(h),
+        dow: to_bcd(wday + 1),
+        day: to_bcd(d),
+        month: to_bcd(m),
+        year: to_bcd((y.rem_euclid(100)) as u32),
+        century: to_bcd((y.div_euclid(100)) as u32),
+    }
+}
+
+/// Live CMOS data-port byte. `0x0A` keeps the stored rate bits and clears UIP.
+pub fn cmos_live_byte(unix: u64, idx: u8, status_a: u8) -> u8 {
+    let c = cmos_bcd_from_unix(unix);
+    match idx {
+        0x00 => c.sec,
+        0x02 => c.min,
+        0x04 => c.hour,
+        0x06 => c.dow,
+        0x07 => c.day,
+        0x08 => c.month,
+        0x09 => c.year,
+        0x32 => c.century,
+        0x0A => status_a & 0x7F,
+        _ => status_a,
+    }
+}
+
+fn cmos_data_byte(p: &Platform, idx: u8) -> u8 {
+    if matches!(
+        idx,
+        0x00 | 0x02 | 0x04 | 0x06 | 0x07 | 0x08 | 0x09 | 0x32 | 0x0A
+    ) {
+        if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
+            return cmos_live_byte(unix, idx, p.cmos[0x0A]);
+        }
+    }
+    p.cmos[idx as usize]
+}
+
 fn tick_pm_timer(p: &mut Platform) -> u32 {
     ACPI_PM.fetch_add(1, Ordering::AcqRel);
+    if linux_clock_live() {
+        let now = crate::arch::cpu::rdtsc();
+        let base = PM_BASE_TSC.load(Ordering::Acquire);
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        return pm_timer_from_tsc(now, base, hz);
+    }
     let v = p.pm_timer & 0x00FF_FFFF;
     p.pm_timer = p.pm_timer.wrapping_add(ACPI_PM_STEP);
     v
@@ -1637,7 +1933,7 @@ pub fn io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
             LAST_CMOS.store(idx, Ordering::Release);
             if is_in {
                 note_cmos_mem(idx);
-                let v = p.cmos[idx as usize] as u64;
+                let v = u64::from(cmos_data_byte(p, idx));
                 return (rax & !mask) | (v & mask);
             }
             p.cmos[idx as usize] = rax as u8;
@@ -1805,6 +2101,30 @@ impl ResetSrc {
             ResetSrc::Acpi => "acpi",
         }
     }
+}
+
+/// Queue PS/2 Set-1 scancodes for `slot` and raise IRQ 1 when the controller
+/// has keyboard interrupts enabled. Returns how many bytes fit.
+pub fn push_kbd_scancodes(slot: usize, bytes: &[u8]) -> usize {
+    if slot >= crate::guest::slot::MAX_GUESTS || bytes.is_empty() {
+        return 0;
+    }
+    crate::guest::slot::with_slot(slot, || {
+        with_plat(|p| {
+            let mut n = 0usize;
+            for &b in bytes {
+                if p.kbc_n as usize >= KBC_QCAP {
+                    break;
+                }
+                kbc_push(p, b);
+                n += 1;
+            }
+            if n > 0 && p.kbc_ccb & 0x01 != 0 {
+                crate::devices::guest_irq::raise_kbd();
+            }
+            n
+        })
+    })
 }
 
 /// Classify a guest I/O as a reset request. Pure; host-tested.

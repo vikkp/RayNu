@@ -253,12 +253,26 @@ pub fn apply_spa_choice(image_latched: bool, choice: u8) -> PercChoiceApply {
 /// `spare_off ==` the 8 GiB window is the first tail. A larger `spare_off`
 /// is the next disk, after tails already on the spare. The window itself
 /// is never this disk.
+fn arm_tail_choice(choice: u8, spare_off: u64, disk_bytes: u64) -> PercChoiceApply {
+    match CHOICE.compare_exchange(CHOICE_PENDING, choice, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => {
+            TAIL_OFF.store(spare_off, Ordering::Release);
+            TAIL_BYTES.store(disk_bytes, Ordering::Release);
+            PercChoiceApply::Accepted
+        }
+        Err(_) => PercChoiceApply::AlreadyChosen,
+    }
+}
+
 pub fn apply_tail_choice(
     image_latched: bool,
     spare_bytes: u64,
     spare_off: u64,
     disk_bytes: u64,
 ) -> PercChoiceApply {
+    if crate::mgmt::disk_store::fits_attached(spare_off, disk_bytes) {
+        return arm_tail_choice(CHOICE_TAIL, spare_off, disk_bytes);
+    }
     if !image_latched {
         return PercChoiceApply::NoImage;
     }
@@ -309,6 +323,9 @@ pub fn apply_tail_boot_at(
 ) -> PercChoiceApply {
     if guest_stopped() {
         return PercChoiceApply::AlreadyChosen;
+    }
+    if crate::mgmt::disk_store::fits_attached(spare_off, disk_bytes) {
+        return arm_tail_choice(CHOICE_TAIL_BOOT, spare_off, disk_bytes);
     }
     if !image_latched {
         return PercChoiceApply::NoImage;
@@ -549,6 +566,26 @@ pub fn wait_perc_spa_choice_if_latched() {
     firmware_wait();
 }
 
+#[cfg(feature = "uefi-bin")]
+fn write_u8_dec(v: u8) {
+    let mut buf = [0u8; 3];
+    let mut n = 0usize;
+    let mut x = v;
+    if x >= 100 {
+        buf[n] = b'0' + x / 100;
+        n += 1;
+        x %= 100;
+    }
+    if n > 0 || x >= 10 {
+        buf[n] = b'0' + x / 10;
+        n += 1;
+        x %= 10;
+    }
+    buf[n] = b'0' + x;
+    n += 1;
+    crate::boot::serial::write_str(core::str::from_utf8(&buf[..n]).unwrap_or("0"));
+}
+
 /// Start the first saved guest once its delay has elapsed. An empty list
 /// returns without touching the choice.
 #[cfg(feature = "uefi-bin")]
@@ -559,8 +596,18 @@ fn try_autostart(elapsed_secs: u32) {
     };
     let installed = crate::mgmt::megaraid::perc_image_boot_latched();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
+    if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(e.spare_off) {
+        serial::write_str("boot: B21 autostart skipped: guest needs ");
+        write_u8_dec(need);
+        serial::write_str(" host cores, ");
+        write_u8_dec(online);
+        serial::write_line(" online (ADR-024)");
+        return;
+    }
+    let disk_bytes =
+        crate::mgmt::disk_store::disk_bytes_of(e.spare_off).unwrap_or(e.disk_bytes);
     let applied = if e.kind == CHOICE_TAIL_BOOT {
-        apply_tail_boot_at(installed, spare, e.spare_off, e.disk_bytes)
+        apply_tail_boot_at(installed, spare, e.spare_off, disk_bytes)
     } else {
         apply_spa_choice(installed, CHOICE_BOOT)
     };
@@ -571,6 +618,7 @@ fn try_autostart(elapsed_secs: u32) {
     // A Guests click calls this before the guest starts. Without it the
     // disk comes up and the saved address does not (no virtio-net).
     crate::mgmt::guest_nic_start::on_accepted_start(e.spare_off);
+    crate::mgmt::guest_cpu::on_accepted_start(e.spare_off);
     if crate::mgmt::guest_nic_start::armed_start().is_some() {
         serial::write_line("boot: B5 autostart nic");
     } else {
@@ -623,6 +671,7 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_autostart();
         crate::mgmt::megaraid::flush_host_addr();
         crate::mgmt::megaraid::flush_operator();
+        crate::mgmt::megaraid::flush_guest_cpu();
         crate::mgmt::megaraid::flush_host_cert();
         let now = crate::arch::cpu::rdtsc();
         let elapsed = (now.wrapping_sub(wait_start) / hz) as u32;

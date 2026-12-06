@@ -402,6 +402,28 @@ pub fn event_from_disc(disc: u64) -> Option<AuditEvent> {
             source: 0,
             cert_len: 0,
         },
+        82 => AuditEvent::GuestCpuSaved {
+            spare_off: 0,
+            prev: 0,
+            n: 0,
+        },
+        83 => AuditEvent::GuestRestarted {
+            guest_id: 0,
+            reason: 0,
+        },
+        84 => AuditEvent::DatastoreAttached {
+            target_id: 0,
+            size_bytes: 0,
+        },
+        85 => AuditEvent::DiskCarved {
+            spare_off: 0,
+            disk_bytes: 0,
+        },
+        86 => AuditEvent::DiskGrown {
+            spare_off: 0,
+            disk_bytes: 0,
+        },
+        87 => AuditEvent::DiskDeleted { spare_off: 0 },
         _ => return None,
     })
 }
@@ -444,6 +466,78 @@ mod persist_test {
         assert_eq!(boot2.get(0).unwrap().prev_hash, AUDIT_GENESIS_HASH);
         assert_eq!(boot2.get(2).unwrap().prev_hash, tip);
         assert_eq!(boot2.get(1).unwrap().hash, tip);
+    }
+
+    #[test]
+    fn guest_cpu_saved_survives_the_image_and_tag_82_decodes() {
+        let mut boot1 = AuditRing::new();
+        boot1
+            .append(AuditEvent::GuestCpuSaved {
+                spare_off: 42,
+                prev: 1,
+                n: 2,
+            })
+            .unwrap();
+        let tip = boot1.tip_hash();
+        let mut image = [0u8; IMAGE_BYTES];
+        assert!(encode_ring(&boot1, &mut image));
+        let mut boot2 = AuditRing::new();
+        assert!(boot2.adopt_image(&image));
+        assert!(boot2.verify_chain());
+        assert_eq!(boot2.get(0).unwrap().hash, tip);
+        assert!(matches!(
+            event_from_disc(82),
+            Some(AuditEvent::GuestCpuSaved { .. })
+        ));
+    }
+
+    #[test]
+    fn datastore_events_round_trip_tags_84_through_87() {
+        let mut boot1 = AuditRing::new();
+        boot1
+            .append(AuditEvent::DatastoreAttached {
+                target_id: 1,
+                size_bytes: 16,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskCarved {
+                spare_off: 1024,
+                disk_bytes: 2048,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskGrown {
+                spare_off: 1024,
+                disk_bytes: 4096,
+            })
+            .unwrap();
+        boot1
+            .append(AuditEvent::DiskDeleted { spare_off: 1024 })
+            .unwrap();
+        let mut image = [0u8; IMAGE_BYTES];
+        assert!(encode_ring(&boot1, &mut image));
+        let boot2 = decode_ring(&image).unwrap();
+        assert!(boot2.verify_chain());
+        assert_eq!(boot2.len(), 4);
+        assert!(matches!(
+            event_from_disc(84),
+            Some(AuditEvent::DatastoreAttached { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(85),
+            Some(AuditEvent::DiskCarved { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(86),
+            Some(AuditEvent::DiskGrown { .. })
+        ));
+        assert!(matches!(
+            event_from_disc(87),
+            Some(AuditEvent::DiskDeleted { .. })
+        ));
+        assert!(matches!(boot2.get(0).unwrap().event, AuditEvent::DatastoreAttached { .. }));
+        assert!(matches!(boot2.get(3).unwrap().event, AuditEvent::DiskDeleted { .. }));
     }
 
     #[test]

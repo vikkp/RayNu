@@ -59,19 +59,58 @@ paths:
       summary: Host serial log
   /logs/guest:
     get:
-      summary: Guest console log
+      summary: Guest console log of the console owner
+  /logs/guest/{slot}:
+    get:
+      summary: Guest console log of one slot
   /console/keys:
     post:
       summary: Send keys to the guest console
+  /console/fb:
+    get:
+      summary: Framebuffer band for the console owner
+  /console/fb/{slot}/{y}/{hash}:
+    get:
+      summary: Framebuffer band for one guest slot, or owner
+  /console/kbd:
+    post:
+      summary: PS/2 scancodes for the console owner
+  /console/kbd/{slot}:
+    post:
+      summary: PS/2 scancodes for one guest
   /vms:
     get:
       summary: List guests
   /images:
     get:
       summary: List images
+  /perc/vds:
+    get:
+      summary: List discovered PERC virtual disks
+  /perc/vds/{id}/attach:
+    post:
+      summary: Attach one virtual disk as the datastore
+  /perc/vds/{id}/attach/force:
+    post:
+      summary: Attach a virtual disk that has a foreign GPT
+  /perc/disks:
+    get:
+      summary: List carved guest disks
+  /perc/disks/create/{mib}:
+    post:
+      summary: Carve a guest disk
+  /perc/disks/{off}/grow/{mib}:
+    post:
+      summary: Grow a carved guest disk
+  /perc/disks/{off}/delete:
+    post:
+      summary: Delete a carved guest disk
+  /perc/disks/{off}/install:
+    post:
+      summary: Install the held ISO onto a carved disk
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online.
   /perc/guests/1/start:
     post:
       summary: Start the installed guest
@@ -90,6 +129,9 @@ paths:
   /perc/boot/reinstall:
     post:
       summary: Reinstall into the window
+  /perc/library/status:
+    get:
+      summary: ISO upload progress, resume point, and SHA-256
   /perc/library/:
     post:
       summary: Upload a library ISO by offset
@@ -99,6 +141,9 @@ paths:
   /perc/nic/:
     post:
       summary: Save or clear a guest NIC
+  /perc/cpu/:
+    post:
+      summary: Save a guest vCPU count for the next Start. Refused when it is above host_cores, unless one core is online.
   /iso/install:
     post:
       summary: Start an install

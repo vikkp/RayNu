@@ -7,6 +7,7 @@
 //! [`API_V1_PATHS`] is the stable SKU surface. Each entry is a path the
 //! firmware matches. `docs/openapi/v1.yaml` is the same list at version 1.
 //! The `/fw/*` stage probes are not this contract.
+//! `GET /perc/guests` includes `host_cores`, the cores online.
 
 /// Published contract version. Bump the yaml `info.version` with this.
 pub const API_VERSION: &str = "1";
@@ -29,10 +30,23 @@ pub const API_V1_PATHS: &[&str] = &[
     "/host/panic",
     "/logs/serial",
     "/logs/guest",
+    "/logs/guest/{slot}",
     "/console/keys",
+    "/console/fb",
+    "/console/fb/{slot}/{y}/{hash}",
+    "/console/kbd",
+    "/console/kbd/{slot}",
     "/vms",
     "/images",
     "/perc/guests",
+    "/perc/vds",
+    "/perc/vds/{id}/attach",
+    "/perc/vds/{id}/attach/force",
+    "/perc/disks",
+    "/perc/disks/create/{mib}",
+    "/perc/disks/{off}/grow/{mib}",
+    "/perc/disks/{off}/delete",
+    "/perc/disks/{off}/install",
     "/perc/guests/1/start",
     "/perc/guests/2/start",
     "/perc/guests/stop",
@@ -40,8 +54,10 @@ pub const API_V1_PATHS: &[&str] = &[
     "/perc/boot/installed",
     "/perc/boot/reinstall",
     "/perc/library/",
+    "/perc/library/status",
     "/perc/library/clear",
     "/perc/nic/",
+    "/perc/cpu/",
     "/iso/install",
     "/iso/deploy",
     "/iso/attach",
@@ -91,6 +107,7 @@ pub fn openapi_v1_matches_routes() -> bool {
         include_str!("iso.rs"),
         include_str!("iso_install.rs"),
         include_str!("datastore.rs"),
+        include_str!("disk_store.rs"),
         include_str!("guest_catalog.rs"),
         include_str!("operator.rs"),
         include_str!("perc_boot_choice.rs"),

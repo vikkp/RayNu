@@ -207,16 +207,12 @@ fn side_flush_line() {
     }
     for &b in &[b'[', b'g', b'0' + (slot as u8 % 10), b']', b' '] {
         side_q_push(b);
-        log_push(b);
     }
     for &b in &line.buf[..n] {
         side_q_push(b);
-        log_push(b);
     }
     side_q_push(b'\r');
     side_q_push(b'\n');
-    log_push(b'\r');
-    log_push(b'\n');
 }
 
 /// One console byte of a guest that does not own COM2.
@@ -395,7 +391,6 @@ pub fn serial_log_clear() {
 
 fn guest_tx_push(byte: u8) {
     guest_tx_ring_put(byte);
-    spa_guest_log_push(byte);
 }
 
 /// Queue one byte for COM2. Drops the oldest byte when the ring is full.
@@ -427,17 +422,26 @@ fn spa_guest_log_push(byte: u8) {
     }
 }
 
-/// Copy the SPA guest COM1 log (oldest → newest). Survives SOL drain.
-/// Not iDRAC `console com2`.
-pub fn spa_guest_log_snapshot(out: &mut [u8]) -> usize {
-    // SAFETY: single-threaded boot / HV; ring only touched from serial writers.
+/// Copy one guest's COM1 log (oldest → newest). Out of range returns 0.
+/// Survives SOL drain. Not iDRAC `console com2`.
+pub fn spa_guest_log_snapshot_of(slot_idx: usize, out: &mut [u8]) -> usize {
+    if slot_idx >= crate::guest::slot::MAX_GUESTS {
+        return 0;
+    }
+    // SAFETY: the index is inside the per-guest bank. One writer at a time.
     unsafe {
-        let n = (*SPA_GUEST_LOG_LEN.p()).min(out.len());
+        let n = (*SPA_GUEST_LOG_LEN.p_of(slot_idx)).min(out.len());
         for i in 0..n {
-            out[i] = (*SPA_GUEST_LOG.p())[((*SPA_GUEST_LOG_HEAD.p()) + i) % GUEST_TX_CAP];
+            out[i] = (*SPA_GUEST_LOG.p_of(slot_idx))
+                [((*SPA_GUEST_LOG_HEAD.p_of(slot_idx)) + i) % GUEST_TX_CAP];
         }
         n
     }
+}
+
+/// Copy the current slot's SPA guest COM1 log (oldest → newest).
+pub fn spa_guest_log_snapshot(out: &mut [u8]) -> usize {
+    spa_guest_log_snapshot_of(crate::guest::slot::current(), out)
 }
 
 /// Drop the SPA guest log (tests / guest-UEFI reset).
@@ -456,6 +460,26 @@ pub fn spa_guest_log_push_for_test(byte: u8) {
 /// Bytes waiting in the guest UART TX ring.
 pub fn guest_tx_len() -> usize {
     unsafe { GUEST_TX_LEN }
+}
+
+/// Copy `out.len()` bytes of the guest TX ring starting `skip` bytes from
+/// the oldest, without removing them. The watchdog uses this when core 0
+/// has stopped taking exits.
+pub fn guest_tx_copy_at(skip: usize, out: &mut [u8]) -> usize {
+    // SAFETY: the ring is only written on the core that holds the monitor.
+    // The watchdog calls this when that core has stopped.
+    unsafe {
+        let len = GUEST_TX_LEN;
+        if skip >= len || out.is_empty() {
+            return 0;
+        }
+        let n = (len - skip).min(out.len());
+        let head = GUEST_TX_HEAD;
+        for i in 0..n {
+            out[i] = GUEST_TX[(head + skip + i) % GUEST_TX_CAP];
+        }
+        n
+    }
 }
 
 /// Free bytes in the guest UART TX ring.
@@ -780,16 +804,16 @@ pub fn write_byte(byte: u8) {
     if linux_earlycon_share() {
         return;
     }
-    if side_console() {
-        side_push(byte);
-        return;
-    }
-    // While guests share the host, the ring can hold another guest's
-    // finished lines. They go out first, so this line is not written into
-    // the middle of one (nested two-guest run: a `[g0]` line ended inside
-    // the other guest's `RayNu-F svc=` line). One guest: unchanged.
-    if crate::guest::slot::shared() && guest_tx_len() != 0 {
-        let _ = flush_guest_tx();
+    // While guests share the host, a finished side line goes out before
+    // this byte, so a host line is not written into the middle of one
+    // (nested two-guest run: a `[g0]` line ended inside the other guest's
+    // `RayNu-F svc=` line). One guest: unchanged. The side line stays out
+    // of the host serial ring.
+    if crate::guest::slot::shared() {
+        let _ = drain_guest_tx(GUEST_TX_CAP);
+        if guest_tx_len() != 0 {
+            let _ = flush_guest_tx();
+        }
     }
     // Translate `\n` → `\r\n` for typical serial terminals.
     if byte == b'\n' {
@@ -800,27 +824,103 @@ pub fn write_byte(byte: u8) {
     log_push(byte);
 }
 
-/// Guest firmware/Linux THR tee. Enqueue, then drain while THRE is set.
+/// Hypervisor diagnostic byte (`boot:` / `RAYNU-V-*`).
 ///
-/// Always records the byte in the host serial ring. Never waits
-/// [`THR_WAIT_SPINS`] and never clears COM1/COM2 liveness.
+/// Always records the byte in the host serial ring (`GET /logs/serial`)
+/// and drains it to COM2. Never enters a guest's SPA console log.
+/// Never waits [`THR_WAIT_SPINS`] and never clears COM1/COM2 liveness.
 /// Iron `115e5ee`: blocking guest `out` after a tick line left SOL on PAT.
 /// Iron `f423d03`: one LSR poll *dropped* Linux printk (`0ce20ps` / PAT
 /// fragments) while HV `write_byte` ticks held THRE. Guest UART TX ring
 /// drain retries on later exits. Not `ISO-INSTALL-OK`.
 pub fn write_byte_nowait(byte: u8) {
+    if crate::guest::slot::shared() {
+        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+    }
+    if byte == b'\n' {
+        guest_tx_ring_put(b'\r');
+        log_push(b'\r');
+    }
+    guest_tx_ring_put(byte);
+    log_push(byte);
+    let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+}
+
+/// Guest COM1 / RayNu-F ConOut byte. Never the host serial ring.
+///
+/// A guest that does not own COM2 is queued as `[gN]` on the side path
+/// and kept in that slot's SPA log. The console owner goes to COM2 and
+/// to its own SPA log. `GET /logs/guest` reads that log.
+pub fn write_guest_byte_nowait(byte: u8) {
     if side_console() {
         side_push(byte);
         let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
         return;
     }
     if byte == b'\n' {
-        guest_tx_push(b'\r');
-        log_push(b'\r');
+        guest_tx_ring_put(b'\r');
     }
-    guest_tx_push(byte);
-    log_push(byte);
+    guest_tx_ring_put(byte);
+    spa_guest_log_push(byte);
     let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+}
+
+/// How long one direct COM2 byte waits for THRE. A 16-byte FIFO at 115200
+/// 8N1 empties in about 1.4 ms. 20 ms covers that and still returns.
+const COM2_DIRECT_WAIT_US: u64 = 20_000;
+
+static COM2_DIRECT_DROPPED: AtomicU32 = AtomicU32::new(0);
+
+/// Bytes [`com2_bytes_direct`] did not write because THRE stayed clear.
+pub fn com2_direct_dropped() -> u32 {
+    COM2_DIRECT_DROPPED.load(Ordering::Acquire)
+}
+
+/// Bytes straight to COM2 from a core that does not hold the monitor.
+///
+/// Does not touch the guest TX ring. Each byte waits at most
+/// [`COM2_DIRECT_WAIT_US`] for THRE. Returns how many bytes were not written.
+pub fn com2_bytes_direct(bytes: &[u8]) -> usize {
+    #[cfg(target_os = "uefi")]
+    {
+        let mut dropped = 0usize;
+        for &byte in bytes {
+            // SAFETY: bounded LSR poll and at most one THR store on COM2.
+            // KANI-TARGET: host COM2 direct pulse (outside Proven Core).
+            if unsafe { !com2_byte_direct(byte) } {
+                dropped += 1;
+            }
+        }
+        if dropped != 0 {
+            COM2_DIRECT_DROPPED.fetch_add(dropped as u32, Ordering::Release);
+        }
+        dropped
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = bytes;
+        0
+    }
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn com2_byte_direct(byte: u8) -> bool {
+    if !COM2_LIVE {
+        return false;
+    }
+    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
+    let wait = hz.saturating_mul(COM2_DIRECT_WAIT_US) / 1_000_000;
+    let start = crate::arch::cpu::rdtsc();
+    loop {
+        if inb(COM2 + 5) & 0x20 != 0 {
+            outb(COM2, byte);
+            return true;
+        }
+        if crate::arch::cpu::rdtsc().wrapping_sub(start) >= wait {
+            return false;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 fn write_raw(byte: u8) {
@@ -1024,16 +1124,21 @@ mod serial_test {
     #[test]
     fn spa_guest_log_survives_sol_drain() {
         guest_tx_clear();
-        guest_tx_push(b'A');
-        guest_tx_push(b'B');
+        serial_log_clear();
+        write_guest_byte_nowait(b'A');
+        write_guest_byte_nowait(b'B');
         let _ = drain_guest_tx(GUEST_TX_CAP);
         assert_eq!(guest_tx_len(), 0);
         let mut buf = [0u8; 8];
         let n = spa_guest_log_snapshot(&mut buf);
         assert_eq!(n, 2);
         assert_eq!(&buf[..2], b"AB");
+        let mut host = [0u8; 8];
+        let hn = serial_log_snapshot(&mut host);
+        assert!(!host[..hn].contains(&b'A'));
         guest_tx_clear();
         assert_eq!(spa_guest_log_snapshot(&mut buf), 0);
+        serial_log_clear();
     }
 
     #[test]
@@ -1100,6 +1205,24 @@ mod serial_test {
     }
 
     #[test]
+    fn guest_tx_copy_at_keeps_the_ring() {
+        guest_tx_clear();
+        set_guest_tx_test_sol_not_ready(true);
+        for b in b"Spectre" {
+            guest_tx_push(*b);
+        }
+        let mut buf = [0u8; 4];
+        assert_eq!(guest_tx_copy_at(0, &mut buf), 4);
+        assert_eq!(&buf, b"Spec");
+        assert_eq!(guest_tx_len(), 7);
+        let mut rest = [0u8; 8];
+        assert_eq!(guest_tx_copy_at(4, &mut rest), 3);
+        assert_eq!(&rest[..3], b"tre");
+        set_guest_tx_test_sol_not_ready(false);
+        guest_tx_clear();
+    }
+
+    #[test]
     fn write_byte_nowait_logs_without_clearing_live() {
         serial_log_clear();
         guest_tx_clear();
@@ -1110,8 +1233,14 @@ mod serial_test {
         assert!(n >= 2);
         assert_eq!(buf[0], b'G');
         assert_eq!(guest_tx_len(), 0);
+        let mut guest = [0u8; 8];
+        assert_eq!(spa_guest_log_snapshot(&mut guest), 0);
         let s = include_str!("serial.rs");
         assert!(s.contains("fn write_byte_nowait"));
+        let direct = s.find("fn com2_bytes_direct").expect("direct");
+        let direct_body = &s[direct..direct + 500];
+        assert!(direct_body.contains("com2_byte_direct"));
+        assert!(!direct_body.contains("guest_tx_push"));
         assert!(s.contains("fn drain_guest_tx"));
         assert!(s.contains("Keep the port live"));
         assert!(s.contains("guest UART nowait; do not clear COM2_LIVE"));
@@ -1153,6 +1282,81 @@ mod serial_test {
         set_linux_earlycon_share(false);
         serial_log_clear();
         guest_tx_clear();
+    }
+
+    #[test]
+    fn host_lines_stay_out_of_the_guest_log() {
+        crate::guest::slot::set_current(0);
+        crate::guest::slot::set_console_owner(0);
+        serial_log_clear();
+        guest_tx_clear();
+        write_line_nowait("boot: host-only");
+        let mut host = [0u8; 64];
+        let hn = serial_log_snapshot(&mut host);
+        let text = core::str::from_utf8(&host[..hn]).unwrap_or("");
+        assert!(text.contains("boot: host-only"), "{text}");
+        let mut guest = [0u8; 64];
+        let gn = spa_guest_log_snapshot(&mut guest);
+        let gtext = core::str::from_utf8(&guest[..gn]).unwrap_or("");
+        assert!(!gtext.contains("boot:"), "{gtext}");
+        write_guest_byte_nowait(b'Q');
+        let gn = spa_guest_log_snapshot(&mut guest);
+        assert_eq!(&guest[..gn], b"Q");
+        let hn = serial_log_snapshot(&mut host);
+        assert!(!host[..hn].contains(&b'Q'));
+        serial_log_clear();
+        guest_tx_clear();
+    }
+
+    #[test]
+    fn side_console_host_writes_stay_in_the_host_log() {
+        crate::guest::slot::set_on(0, true);
+        crate::guest::slot::set_on(1, true);
+        crate::guest::slot::set_console_owner(0);
+        crate::guest::slot::set_current(1);
+        assert!(side_console());
+        serial_log_clear();
+        guest_tx_clear();
+        write_byte_nowait(b'H');
+        let mut host = [0u8; 16];
+        let hn = serial_log_snapshot(&mut host);
+        assert_eq!(&host[..hn], b"H");
+        let mut guest = [0u8; 16];
+        assert_eq!(spa_guest_log_snapshot_of(1, &mut guest), 0);
+        write_guest_byte_nowait(b'Z');
+        write_guest_byte_nowait(b'\n');
+        let gn = spa_guest_log_snapshot_of(1, &mut guest);
+        assert!(guest[..gn].contains(&b'Z'), "{gn}");
+        let hn = serial_log_snapshot(&mut host);
+        assert!(!host[..hn].contains(&b'Z'));
+        crate::guest::slot::set_current(0);
+        crate::guest::slot::set_on(0, false);
+        crate::guest::slot::set_on(1, false);
+        crate::guest::slot::set_console_owner(0);
+        serial_log_clear();
+        guest_tx_clear();
+        crate::guest::slot::with_slot(1, || spa_guest_log_clear());
+    }
+
+    #[test]
+    fn spa_guest_log_snapshot_of_isolates_slots() {
+        crate::guest::slot::set_current(0);
+        guest_tx_clear();
+        crate::guest::slot::with_slot(1, || spa_guest_log_clear());
+        write_guest_byte_nowait(b'A');
+        crate::guest::slot::with_slot(1, || write_guest_byte_nowait(b'B'));
+        let mut a = [0u8; 4];
+        let mut b = [0u8; 4];
+        assert_eq!(spa_guest_log_snapshot_of(0, &mut a), 1);
+        assert_eq!(a[0], b'A');
+        assert_eq!(spa_guest_log_snapshot_of(1, &mut b), 1);
+        assert_eq!(b[0], b'B');
+        assert_eq!(
+            spa_guest_log_snapshot_of(crate::guest::slot::MAX_GUESTS, &mut a),
+            0
+        );
+        guest_tx_clear();
+        crate::guest::slot::with_slot(1, || spa_guest_log_clear());
     }
 
     #[test]
@@ -1214,6 +1418,17 @@ mod serial_test {
         }
     }
 
+    fn side_q_text() -> std::string::String {
+        let mut s = std::string::String::new();
+        // SAFETY: the test is the only writer.
+        unsafe {
+            for i in 0..SIDE_Q_LEN {
+                s.push(SIDE_Q[(SIDE_Q_HEAD + i) % SIDE_QUEUE_CAP] as char);
+            }
+        }
+        s
+    }
+
     fn log_text() -> std::string::String {
         let mut buf = [0u8; 1024];
         let n = serial_log_snapshot(&mut buf);
@@ -1239,21 +1454,33 @@ mod serial_test {
         slot::set_current(0);
         assert!(side_console());
         // A guest switch in the middle of a line does not end it.
-        write_str_nowait("[    0.000000] Linux vers");
+        for &b in b"[    0.000000] Linux vers" {
+            side_push(b);
+        }
         side_break_stale(crate::arch::cpu::rdtsc());
         assert_eq!(side_queue_len(), 0, "a line still being written stays whole");
         assert_eq!(guest_tx_len(), 0);
-        write_str_nowait("ion 6.12\x1b[0m\r\n");
+        for &b in b"ion 6.12\x1b[0m\r\n" {
+            side_push(b);
+        }
+        let queued = side_q_text();
+        assert!(
+            queued.contains("[g0] [    0.000000] Linux version 6.12\r\n"),
+            "side line is whole, prefixed and stripped of escapes: {queued:?}"
+        );
+        assert!(!queued.contains('\u{1b}'));
+        let mut spa = [0u8; 64];
+        let n = spa_guest_log_snapshot_of(0, &mut spa);
+        let guest = std::string::String::from_utf8_lossy(&spa[..n]);
+        assert!(guest.contains("Linux version 6.12"), "{guest}");
+        assert!(!log_text().contains("Linux version"), "{}", log_text());
         slot::set_current(1);
         assert!(!side_console());
         write_str_nowait("owner\n");
         let _ = flush_guest_tx();
         let text = log_text();
-        assert!(
-            text.contains("[g0] [    0.000000] Linux version 6.12\r\n"),
-            "side line is whole, prefixed and stripped of escapes: {text:?}"
-        );
-        assert!(text.contains("owner\r\n"));
+        assert!(text.contains("owner\r\n"), "{text}");
+        assert!(!text.contains("Linux version"), "{text}");
         assert_eq!(side_dropped(), 0);
     }
 
@@ -1262,7 +1489,10 @@ mod serial_test {
         use crate::guest::slot;
         let _g = TwoGuests::new();
         slot::set_current(0);
-        write_str_nowait("localhost login: ");
+        for &b in b"localhost login: " {
+            write_guest_byte_nowait(b);
+        }
+        assert!(!log_text().contains("localhost"), "{}", log_text());
         let now = crate::arch::cpu::rdtsc();
         side_break_stale(now);
         assert_eq!(side_queue_len(), 0);
@@ -1278,17 +1508,24 @@ mod serial_test {
         use crate::guest::slot;
         let _g = TwoGuests::new();
         slot::set_current(0);
-        write_str_nowait("side line one\n");
+        for &b in b"side line one\n" {
+            side_push(b);
+        }
+        assert!(side_queue_len() > 0, "side line whole");
+        assert!(side_q_text().contains("[g0] side line one\r\n"));
+        assert!(!log_text().contains("side line one"), "{}", log_text());
+        let mut spa = [0u8; 32];
+        let n = spa_guest_log_snapshot_of(0, &mut spa);
+        assert!(std::str::from_utf8(&spa[..n]).unwrap_or("").contains("side line one"));
         slot::set_current(1);
         // The owner is in its firmware phase: the hypervisor writes its
         // lines straight to the port. The queued side line goes out whole
-        // first.
+        // first, and stays out of the host serial ring.
         write_str("boot: RayNu-F svc=OpenProtocol\n");
         assert_eq!(guest_tx_len(), 0);
         assert_eq!(side_queue_len(), 0);
         let text = log_text();
-        let side = text.find("[g0] side line one\r\n").expect("side line whole");
-        let direct = text.find("boot: RayNu-F svc=OpenProtocol").expect("direct line");
-        assert!(side < direct, "queued side line is written before the direct line");
+        assert!(text.contains("boot: RayNu-F svc=OpenProtocol"), "{text}");
+        assert!(!text.contains("side line one"), "{text}");
     }
 }

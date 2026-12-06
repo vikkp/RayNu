@@ -6,12 +6,12 @@
     <title>RayNu-V — Single-binary hypervisor, designed for proof</title>
     <meta
       name="description"
-      content="RayNu-V is a single-binary Type-1 hypervisor. Wave 6 is closed on a PowerEdge R640: a signed EFI, a page at 10.99.99.201, and an update that leaves the guest running. GitHub Latest is v0.1.7-b6."
+      content="RayNu-V is a single-binary Type-1 hypervisor. Wave 6 is closed on a PowerEdge R640: a signed EFI, a page at 10.99.99.201, and an update that leaves the guest running. GitHub Latest is v0.1.7-wave7-closed."
     />
     <meta property="og:title" content="RayNu-V — Wave 6 is closed" />
     <meta
       property="og:description"
-      content="A signed EFI on a PowerEdge R640. The page shows the build and the guest. An update can be staged while the guest keeps running. GitHub Latest is v0.1.7-b6."
+      content="A signed EFI on a PowerEdge R640. The page shows the build and the guest. An update can be staged while the guest keeps running. GitHub Latest is v0.1.7-wave7-closed."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://raynuv.com/" />
@@ -33,7 +33,7 @@
     />
     <meta
       name="twitter:description"
-      content="Wave 6 is closed on a real R640. Two guests now run side by side. Latest release v0.1.7-b6."
+      content="Wave 7 is closed on a real R640. Latest release v0.1.7-wave7-closed."
     />
     <meta name="twitter:image" content="https://raynuv.com/assets/hero.jpg" />
     <link rel="canonical" href="https://raynuv.com/" />
@@ -44,7 +44,7 @@
         "name": "RayNu-V",
         "applicationCategory": "SystemsApplication",
         "operatingSystem": "UEFI bare-metal; Dell PowerEdge R640",
-        "description": "Single-binary Type-1 hypervisor. Wave 6 is closed on a PowerEdge R640: signed EFI, a page, and an update that leaves the guest running. GitHub Latest is v0.1.7-b6.",
+        "description": "Single-binary Type-1 hypervisor. Wave 6 is closed on a PowerEdge R640: signed EFI, a page, and an update that leaves the guest running. GitHub Latest is v0.1.7-wave7-closed.",
         "url": "https://raynuv.com/",
         "codeRepository": "https://github.com/vikkp/RayNu",
         "license": "https://github.com/vikkp/RayNu/blob/main/LICENSE",
@@ -131,9 +131,9 @@
         </div>
         <p class="hero__proof reveal reveal--delay-3">
           Latest
-          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>
-          · build <code>4f581a4dcd93</code>
-          · two guests
+          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>
+          · build <code>4a5e0013e7ee</code>
+          · Wave 7 closed
         </p>
       </div>
     </header>
@@ -165,26 +165,36 @@
             Install, cabling, port roles, and a twelve-month support term
             are written down. That release is
             <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed"><code>v0.1.6-wave6-closed</code></a>.
+            The previous release is
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>.
             The current release is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>,
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>,
             GitHub Latest and the current rollback.
             Track the product progress in the
             <a href="sku.html">SKU details</a>.
           </p>
           <p class="section__lede">
-            Wave 7 is open. The guest interrupt controller lived: Linux uses
+            Wave 7 closed on 5 December 2026. E11 lived on
+            <code>4a5e0013e7ee</code> (CI
+            <a href="https://github.com/vikkp/RayNu/actions/runs/47597904659"><code>47597904659</code></a>):
+            the browser canvas showed a Ubuntu login and a shell typed from the page.
+            Wave 8 is current. The guest interrupt controller lived: Linux uses
             the I/O APIC, the disk completes on MSI-X, and
             <code>ssh</code> to <code>10.99.99.200</code> reaches a shell.
-            Two guests now run side by side on the R640: Ubuntu and Alpine,
-            each a full copy of the same machine with its own memory, disk,
-            and devices, and one scheduler that shares the CPU between
-            them. Both reached their own login, <code>ssh</code> to Ubuntu
-            answered while both ran, and Stop of one left the other up.
+            Two guests run side by side on the R640. A guest can be given a
+            second CPU, and on
+            <code>caf9ad37a9c4</code> (CI
+            <a href="https://github.com/vikkp/RayNu/actions/runs/47529115220"><code>47529115220</code></a>)
+            those vCPUs run on real host cores. Ubuntu reported
+            <code>nproc</code> 2 with its second vCPU on another core.
+            A power-cycle brought that guest back by itself at 2 vCPUs, and
+            Alpine ran beside it while the same SSH session still printed 2.
             Two guest network cards at once have not run there yet.
-            The operator started Alpine again and it reached its login, and
-            Shut down of that guest completed. A second CPU is not published
-            yet, so each guest still boots with one. The rollback is
+            The previous rollback is
             <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>.
+            GitHub Latest is
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>.
+            A rebuild of that tag does not stamp <code>4a5e0013e7ee</code>.
           </p>
           <p class="section__lede">
             Ubuntu on the spare, the guest LAN, and the September install
@@ -226,7 +236,9 @@ v0.1.6-wave6-closed</code></pre>
             <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-07-4e327820e039-wave-6-a4-saved-while-guest-up.md">update while the guest stayed up</a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-07-4e327820e039-wave-6-f10-idrac-nic-ok.md">iDRAC Dedicated and LOM3</a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-17-4f581a4d-wave-7-b6-two-guests-ok.md">two guests side by side</a>
-            · <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6">GitHub Latest <code>v0.1.7-b6</code></a>
+            · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md">vCPUs on host cores</a>
+            · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md">browser canvas login</a>
+            · <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed">GitHub Latest <code>v0.1.7-wave7-closed</code></a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/customer/support-policy.md">the year of support</a>
             · <a href="stories.html">earlier stories</a>.
           </p>
