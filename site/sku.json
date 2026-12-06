@@ -868,7 +868,7 @@
           "status": "in flight",
           "ships": "S1",
           "ref": "M8.3",
-          "note": "Typed into Alpine once; Ubuntu via COM2",
+          "note": "Host GOP and PS/2 on `cursor/wave-7-e11-framebuffer` (`35a75857`). Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
