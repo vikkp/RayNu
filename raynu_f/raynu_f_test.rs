@@ -778,6 +778,12 @@ fn raynu_f_memory_events_timer_services() {
         let typ = u32::from_le_bytes(t);
         let start = guest.u64_at(d0 + 8);
         let pages = guest.u64_at(d0 + 24);
+        if start == super::memory::FB_MMIO_BASE {
+            assert_eq!(typ, super::memory::EFI_MEMORY_MAPPED_IO);
+            assert_eq!(pages, super::memory::FB_MMIO_PAGES);
+            assert_eq!(guest.u64_at(d0 + 32), super::memory::EFI_MEMORY_UC);
+            continue;
+        }
         assert_eq!(start, cursor, "descriptor {i} not contiguous");
         let attr = guest.u64_at(d0 + 32);
         if i == 0 {
