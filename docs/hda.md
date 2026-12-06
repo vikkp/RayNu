@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: 9245fb18f75ee0b44651cdd4e22dcf2e445ef44d
-last_commit_short: 9245fb18
+last_commit: 425d68550c2106d6829f16507ba7b186b67c5fea
+last_commit_short: 425d6855
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,10 +354,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `9245fb18` (parent; this commit records E17 lived) |
-| Summary | **E17 lived on `9245fb18f75e` / run `47580127064`.** Guest console was Ubuntu only. Host log was `boot:` lines only. E11 stays in flight. Wave 7 stays open. Not a tag. Months **0.0 held**. Overall **99 held**. |
+| Commit | `425d6855` (parent; this commit records C4 and C6 in flight) |
+| Summary | **C4 and C6 are in flight on `cursor/wave-7-c4-c6`.** A datastore VD attaches by signature. Upload can resume and shows SHA-256. Not lived. Wave 7 stays open. Not a tag. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | E17 lived, S1, wave 7. A8, B6, B7, B8, B9, and B21 stay lived. E11 stays in flight. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | C4 and C6 in flight, S1, wave 7. A8, B6, B7, B8, B9, B21, and E17 stay lived. E11 stays in flight. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-c4-c6 | 0.0 | 99 | **C4 and C6 are in flight on `cursor/wave-7-c4-c6`.** A PERC VD of at least 16 GiB attaches when it already has a RayNu signature. Carve, grow, and delete stay inside that VD. An ISO upload can resume and shows SHA-256 before install. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e17-lived | 0.0 | 99 | **E17 lived on iron `9245fb18f75e` / push run `47580127064`.** Activity guest console was Ubuntu `ttyS0` through `raynusrv2 login:`, with no `boot:` line. Host log was `boot: B21 cores` and `RAYNU-V-M8-CONSOLE-OK`, with no guest `[ OK ]` line. E11 stays in flight. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e17-logs | 0.0 | 99 | **E17 in flight on `cursor/wave-7-a8-e17`.** `GET /logs/guest` and `GET /logs/guest/{slot}` are the guest console. `GET /logs/serial` is the host ring. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-a8-matrix | 0.0 | 99 | **A8 lived.** The support matrix names the lab R640, BCM5720, and H740P Mini, and keeps R650, R660, BCM57416, X710, H750, and NVMe under Not in this shipment. CI runs `./tools/check-a8-docs.sh` in `site-chrome`. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |

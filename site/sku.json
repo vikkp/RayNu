@@ -20,14 +20,14 @@
   "counts": {
     "S1": {
       "lived": 61,
-      "in flight": 1,
-      "planned": 6,
+      "in flight": 3,
+      "planned": 4,
       "total": 68
     },
     "Final": {
       "lived": 61,
-      "in flight": 1,
-      "planned": 69,
+      "in flight": 3,
+      "planned": 67,
       "total": 131
     }
   },
@@ -400,10 +400,10 @@
         {
           "id": "C4",
           "capability": "Datastore: carve, grow, delete guest disks across the whole VD from the SPA",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Fixed 10 GiB tail today; 2.9 TB hidden",
+          "note": "Branch `cursor/wave-7-c4-c6`. Any VD `>= 16 GiB` can attach. Not lived",
           "wave": "7"
         },
         {
@@ -418,10 +418,10 @@
         {
           "id": "C6",
           "capability": "Upload progress, resume, checksum shown before use",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Chunked upload lived; no resume",
+          "note": "Branch `cursor/wave-7-c4-c6`. `GET /perc/library/status` and a SHA-256 before install. Not lived",
           "wave": "7"
         },
         {
@@ -527,14 +527,14 @@
       "counts": {
         "S1": {
           "lived": 7,
-          "in flight": 0,
-          "planned": 2,
+          "in flight": 2,
+          "planned": 0,
           "total": 9
         },
         "Final": {
           "lived": 7,
-          "in flight": 0,
-          "planned": 10,
+          "in flight": 2,
+          "planned": 8,
           "total": 17
         }
       }
@@ -1631,8 +1631,8 @@
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
         "lived": 7,
-        "in flight": 1,
-        "planned": 2,
+        "in flight": 3,
+        "planned": 0,
         "total": 10
       },
       "closed": false
@@ -1875,13 +1875,13 @@
     {
       "id": "C4",
       "capability": "Datastore: carve, grow, delete guest disks across the whole VD from the SPA",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
       "id": "C6",
       "capability": "Upload progress, resume, checksum shown before use",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
