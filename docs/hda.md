@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-05
-last_commit: fe3b6222c31668e7cf7fae9253f0bd16f772c1c8
-last_commit_short: fe3b6222
+last_commit: 05f3ab9fedb0c7f325e8e3703e46fc7100d43471
+last_commit_short: 05f3ab9f
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -354,10 +354,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `fe3b6222` (parent; this commit wires C4 and C6 persistence) |
-| Summary | **C4 and C6 stay in flight.** The disk table and the ISO checkpoint now write through the PERC after the image copy. Not lived. Not an F11. Months **0.0 held**. Overall **99 held**. |
+| Commit | `05f3ab9f` (parent; this commit records C4 and C6 lived) |
+| Summary | **C4 and C6 lived on iron `05f3ab9fedb0` / push run `47588567845`.** The spare adopted two disks. Carve, grow, and delete of a new disk left Alpine and Ubuntu in place. A paused ISO survived a reload and the page showed its SHA-256 before use. E11 stays in flight. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | C4 and C6 in flight, S1, wave 7. A8, B6, B7, B8, B9, B21, and E17 stay lived. E11 stays in flight. Wave 7 open. No doorbell. No format of UBUNTU0. |
+| Gates touched | C4 lived, C6 lived, S1, wave 7. A8, B6, B7, B8, B9, B21, and E17 stay lived. E11 stays in flight. Wave 7 open. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-05 | wave-7-c4-c6-lived | 0.0 | 99 | **C4 and C6 lived on iron `05f3ab9fedb0` / push run `47588567845`.** COM2 `boot: C4 disk table adopted start=8589934592 n=2`. SPA carved 2048 MiB, grew it to 4096 MiB, and deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. `c6-test.iso` paused at 524288 bytes, survived a reload, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. E11 stays in flight. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-c4-c6-persist | 0.0 | 99 | **C4 and C6 stay in flight.** Disk-table and ISO-checkpoint writes wait until the image copy has armed the virtual disk. A partial upload restores its SHA-256 and its name. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-c4-c6 | 0.0 | 99 | **C4 and C6 are in flight on `cursor/wave-7-c4-c6`.** A PERC VD of at least 16 GiB attaches when it already has a RayNu signature. Carve, grow, and delete stay inside that VD. An ISO upload can resume and shows SHA-256 before install. Not lived. Not an F11. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-05 | wave-7-e17-lived | 0.0 | 99 | **E17 lived on iron `9245fb18f75e` / push run `47580127064`.** Activity guest console was Ubuntu `ttyS0` through `raynusrv2 login:`, with no `boot:` line. Host log was `boot: B21 cores` and `RAYNU-V-M8-CONSOLE-OK`, with no guest `[ OK ]` line. E11 stays in flight. GitHub Latest stays `v0.1.7-b6`. Wave 7 stays open. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |

@@ -19,14 +19,14 @@
   },
   "counts": {
     "S1": {
-      "lived": 61,
-      "in flight": 3,
+      "lived": 63,
+      "in flight": 1,
       "planned": 4,
       "total": 68
     },
     "Final": {
-      "lived": 61,
-      "in flight": 3,
+      "lived": 63,
+      "in flight": 1,
       "planned": 67,
       "total": 131
     }
@@ -400,10 +400,10 @@
         {
           "id": "C4",
           "capability": "Datastore: carve, grow, delete guest disks across the whole VD from the SPA",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Branch `cursor/wave-7-c4-c6`. Any VD `>= 16 GiB` can attach. Not lived",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. COM2 `boot: C4 disk table adopted start=8589934592 n=2` after `boot: perc copy skip present alt=16777215`. LD 1 `3169417691136` attached. LD 0 `429496467456` untouched. SPA carved 2048 MiB at 28672 MiB, grew it to 4096 MiB, then deleted it. Alpine at 8192 MiB and Ubuntu at 18432 MiB stayed. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. E11 stays in flight. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -418,10 +418,10 @@
         {
           "id": "C6",
           "capability": "Upload progress, resume, checksum shown before use",
-          "status": "in flight",
+          "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Branch `cursor/wave-7-c4-c6`. `GET /perc/library/status` and a SHA-256 before install. Not lived",
+          "note": "Iron `05f3ab9fedb0` / push run `47588567845`. A 20971520-byte `c6-test.iso` paused at 524288 bytes, survived a browser reload, resumed, and the page showed SHA-256 `1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9` while the ISO stayed waiting. Evidence `docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md`. E11 stays in flight. Wave 7 stays open. GitHub Latest stays `v0.1.7-b6`",
           "wave": "7"
         },
         {
@@ -526,14 +526,14 @@
       ],
       "counts": {
         "S1": {
-          "lived": 7,
-          "in flight": 2,
+          "lived": 9,
+          "in flight": 0,
           "planned": 0,
           "total": 9
         },
         "Final": {
-          "lived": 7,
-          "in flight": 2,
+          "lived": 9,
+          "in flight": 0,
           "planned": 8,
           "total": 17
         }
@@ -1630,8 +1630,8 @@
       "iron": "B8",
       "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17).",
       "counts": {
-        "lived": 7,
-        "in flight": 3,
+        "lived": 9,
+        "in flight": 1,
         "planned": 0,
         "total": 10
       },
@@ -1872,18 +1872,6 @@
   ],
   "current_wave": "7",
   "next_up": [
-    {
-      "id": "C4",
-      "capability": "Datastore: carve, grow, delete guest disks across the whole VD from the SPA",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
-      "id": "C6",
-      "capability": "Upload progress, resume, checksum shown before use",
-      "status": "in flight",
-      "role": "host-first"
-    },
     {
       "id": "E11",
       "capability": "Guest console in the browser (serial and framebuffer), keyboard works",
