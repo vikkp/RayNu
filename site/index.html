@@ -6,9 +6,9 @@
     <title>RayNu-V — Single-binary hypervisor, designed for proof</title>
     <meta
       name="description"
-      content="RayNu-V is a single-binary Type-1 hypervisor. Wave 8 is closed on a PowerEdge R640: the page shows DIMMs, NUMA, and live iDRAC temperatures, fans, and power. GitHub Latest is v0.1.8-wave8-closed."
+      content="Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is closed on real R640 hardware — 67 of 68 Shipment 1 capabilities live: multi-core guests, PERC RAID storage, browser console, and live iDRAC hardware health from one signed EFI."
     />
-    <meta property="og:title" content="RayNu-V — Wave 6 is closed" />
+    <meta property="og:title" content="RayNu-V — Wave 8 is closed" />
     <meta
       property="og:description"
       content="A signed EFI on a PowerEdge R640. The page shows the build, the guest, and the hardware. GitHub Latest is v0.1.8-wave8-closed."
@@ -29,7 +29,7 @@
     <meta name="twitter:card" content="summary_large_image" />
     <meta
       name="twitter:title"
-      content="RayNu-V — Wave 6 is closed"
+      content="RayNu-V — Wave 8 is closed"
     />
     <meta
       name="twitter:description"
@@ -44,7 +44,7 @@
         "name": "RayNu-V",
         "applicationCategory": "SystemsApplication",
         "operatingSystem": "UEFI bare-metal; Dell PowerEdge R640",
-        "description": "Single-binary Type-1 hypervisor. Wave 8 is closed on a PowerEdge R640. The page shows DIMMs, NUMA, and live iDRAC health. GitHub Latest is v0.1.8-wave8-closed.",
+        "description": "Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is closed on real R640 hardware. 67 of 68 Shipment 1 capabilities lived from one signed EFI.",
         "url": "https://raynuv.com/",
         "codeRepository": "https://github.com/vikkp/RayNu",
         "license": "https://github.com/vikkp/RayNu/blob/main/LICENSE",
@@ -115,9 +115,10 @@
           Memory isolation isn’t tested. It’s proved.
         </h1>
         <p class="lede reveal reveal--delay-2">
-          Single-binary Type-1 hypervisor. Wave 6 is closed on a
-          PowerEdge R640: one signed EFI, one page, and an update that
-          leaves the guest running.
+          Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is
+          closed on real R640 hardware — 67 of 68 Shipment 1 capabilities
+          live: multi-core guests, PERC RAID storage, a browser console,
+          and live iDRAC hardware health from one signed EFI.
         </p>
         <div class="cta reveal reveal--delay-3">
           <a class="cta__primary" href="https://github.com/vikkp/RayNu"
@@ -133,7 +134,7 @@
           Latest
           <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>
           · build <code>3eb66d164c5e</code>
-          · Wave 8 closed
+          · Wave 8 closed · S1 67/68
         </p>
       </div>
     </header>
@@ -141,75 +142,38 @@
     <main>
       <section class="section section--status" id="status">
         <div class="section__inner">
-          <p class="milestone-kicker" data-reveal>Milestones · November 2026</p>
-          <h2 class="section__title">The page runs the machine.</h2>
+          <p class="milestone-kicker" data-reveal>Latest closed wave · December 2026</p>
+          <h2 class="section__title">Wave 8 closed: the hypervisor sees the hardware.</h2>
           <p class="section__lede">
-            Wave 6 closed on 7 November 2026. One signed EFI boots a
-            PowerEdge R640 with Secure Boot on. The operator opens
-            <code>https://10.99.99.201:8443/</code> and reloads until the
-            page answers. A serial console is not required.
+            On a real PowerEdge R640,
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>
+            (CI
+            <a href="https://github.com/vikkp/RayNu/actions/runs/47646315215"><code>47646315215</code></a>)
+            read the machine while the guest kept running. The page showed
+            the DIMM inventory and NUMA layout: 4 of 24 DIMMs, 64 GiB, two
+            NUMA nodes. A freestanding TLS 1.2 client asked iDRAC Redfish
+            for thermal, fan, and power-supply readings: 4 temperatures,
+            16 fans, 2 of 2 power supplies, 177 W. Those readings, and the
+            DIMM count, landed in the tamper-evident audit log.
           </p>
           <p class="section__lede">
-            The page shows the build, the guest, and the update. Image
-            <code>4e327820e039</code> (CI
-            <a href="https://github.com/vikkp/RayNu/actions/runs/42384654720"><code>42384654720</code></a>)
-            staged a new hypervisor while Guest 3 kept running. The line
-            moved from <code>saving</code> to
-            <code>durable yes · saved</code>. The stick was already that
-            image, so Keep was not pressed.
-          </p>
-          <p class="section__lede">
-            iDRAC at <code>10.99.99.24</code> answered on its own jack, and
-            then on LOM port 3 beside the page, with no cable moved. Port 4
-            stayed the guest. The setting was put back to Dedicated.
-            Install, cabling, port roles, and a twelve-month support term
-            are written down. That release is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed"><code>v0.1.6-wave6-closed</code></a>.
-            An older release is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>.
-            The previous release is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>.
-            The current release is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>,
-            GitHub Latest and the current rollback.
-            Track the product progress in the
-            <a href="sku.html">SKU details</a>.
-          </p>
-          <p class="section__lede">
-            Wave 7 closed on 5 December 2026. E11 lived on
-            <code>4a5e0013e7ee</code> (CI
-            <a href="https://github.com/vikkp/RayNu/actions/runs/47597904659"><code>47597904659</code></a>):
-            the browser canvas showed a Ubuntu login and a shell typed from the page.
-            Wave 8 closed on 6 December 2026. F3, F4, and F5 lived on
-            <code>3eb66d164c5e</code> (CI
-            <a href="https://github.com/vikkp/RayNu/actions/runs/47646315215"><code>47646315215</code></a>):
-            the page showed 4 of 24 DIMMs, 64 GiB, 2 NUMA nodes, and live
-            iDRAC temperatures, fans, and power supplies. S1 is 67 of 68
-            lived. Wave 9 is current. GitHub Latest is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>.
-            A rebuild of that tag does not stamp <code>3eb66d164c5e</code>.
-            The guest interrupt controller lived: Linux uses
-            the I/O APIC, the disk completes on MSI-X, and
-            <code>ssh</code> to <code>10.99.99.200</code> reaches a shell.
-            Two guests run side by side on the R640. A guest can be given a
-            second CPU, and on
-            <code>caf9ad37a9c4</code> (CI
-            <a href="https://github.com/vikkp/RayNu/actions/runs/47529115220"><code>47529115220</code></a>)
-            those vCPUs run on real host cores. Ubuntu reported
-            <code>nproc</code> 2 with its second vCPU on another core.
-            A power-cycle brought that guest back by itself at 2 vCPUs, and
-            Alpine ran beside it while the same SSH session still printed 2.
-            Two guest network cards at once have not run there yet.
-            The previous rollback is
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>
-            (<code>4a5e0013e7ee</code>).
-            Older
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6"><code>v0.1.7-b6</code></a>.
-          </p>
-          <p class="section__lede">
-            Ubuntu on the spare, the guest LAN, and the September install
-            loop are earlier chapters. They stay closed. The 2.9 TB virtual
-            disk is not the guest disk.
+            Wave 7,
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>,
+            put more than one guest on the box properly. Guests use real
+            host cores, up to the 16 cores this R640 brings online. The
+            guest clock holds. Disks are carved, grown, and deleted on the
+            PERC array from the page. An ISO upload can pause and resume,
+            and the page shows its SHA-256 before the file is used. The
+            browser shows the guest framebuffer, and a PS/2 keyboard types
+            into it. 67 of 68 Shipment 1 capabilities have now lived on
+            real iron. The one that remains is the Wave 9 72-hour soak.
+            Read the
+            <a href="sku.html">SKU catalog</a>,
+            the <a href="ciospeak.html">CIO view</a>,
+            the <a href="paper.html">verification paper</a>,
+            and the
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>
+            release.
           </p>
           <figure class="milestone-shot" data-reveal>
             <picture>

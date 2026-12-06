@@ -559,6 +559,8 @@
         <a href="index.html#status" data-hide-sm>Status</a>
         <a href="index.html#console" data-hide-sm>Console</a>
         <a href="index.html#journey" data-hide-sm>Journey</a>
+        <a href="sku.html">SKU</a>
+        <a href="loi.html">LOI</a>
         <a href="stories.html">Stories</a>
         <a href="hda.html">Everest</a>
         <a href="paper.html">Paper</a>
@@ -581,11 +583,11 @@
           from the first line to be machine-checked, not merely re-tested every release.
         </p>
         <p class="cio-status-strip">
-          <strong>Early · Evidence-first</strong>
+          <strong>Waves 0–8 closed on R640 iron</strong>
           <span aria-hidden="true">·</span>
-          <span>Design partnerships open</span>
+          <span>67 / 68 Shipment 1 lived</span>
           <span aria-hidden="true">·</span>
-          <span>R640 iron markers closed</span>
+          <span>Wave 9 72-hour soak next</span>
         </p>
         <div class="cio-cta">
           <a class="cta__primary" href="mailto:namaskaar@raynuv.com"
@@ -671,54 +673,30 @@
       <section class="cio-section">
         <h2>Where the work stands</h2>
         <p>
-          Early does not mean opaque. Lab gates through M6 are closed on Latitude +
-          QEMU. Real PowerEdge R640 closed Mount Everest on 11 September 2026:
-          network SPA installed Alpine to virtio disk and rebooted into it
-          (<code>RAYNU-V-M7-ISO-INSTALL-OK</code> /
-          <code>RAYNU-V-RAYNU-F-DISK-BOOT-OK</code>). Next work is explicit:
-          M8 operator hardening (TLS, leftover persist, console UI) — not a
-          reopened Everest.
+          Waves 0 through 8 have closed on a real PowerEdge R640. The
+          catalog is public. The next iron gate is Wave 9, a 72-hour soak
+          with a guest under load. That soak is the remaining Shipment 1 row.
         </p>
         <div class="cio-milestones">
           <div class="cio-ms">
-            <span class="cio-ms__gate">M1–M6</span>
-            <span class="cio-ms__text">Lab production bar closed (Latitude + QEMU nested KVM)</span>
+            <span class="cio-ms__gate">Waves 0–6</span>
+            <span class="cio-ms__text">Secure Boot, TLS 1.3, PERC persist, and a headless update that can roll back. Closed on R640 iron.</span>
             <span class="cio-ms__badge">Closed</span>
           </div>
           <div class="cio-ms">
-            <span class="cio-ms__gate">R640 E2</span>
-            <span class="cio-ms__text">Real iron boot — <code>RAYNU-V-R640-BOOT-OK</code></span>
+            <span class="cio-ms__gate">Wave 7</span>
+            <span class="cio-ms__text">Multi-core guests, a PERC datastore, resumable ISO uploads, and a browser framebuffer console. Closed on R640 iron.</span>
             <span class="cio-ms__badge">Closed</span>
           </div>
           <div class="cio-ms">
-            <span class="cio-ms__gate">R640 E3</span>
-            <span class="cio-ms__text">UEFI-HTTP management on host NIC — <code>RAYNU-V-M7-UEFI-HTTP-OK</code></span>
+            <span class="cio-ms__gate">Wave 8</span>
+            <span class="cio-ms__text">Live SMBIOS and NUMA, iDRAC Redfish telemetry, and hardware audit events. Closed on R640 iron.</span>
             <span class="cio-ms__badge">Closed</span>
           </div>
           <div class="cio-ms">
-            <span class="cio-ms__gate">R640 E3b</span>
-            <span class="cio-ms__text">Host-owned BCM5720 HTTP beside VMX — <code>RAYNU-V-M7-HOST-NIC-HTTP-OK</code></span>
-            <span class="cio-ms__badge">Closed</span>
-          </div>
-          <div class="cio-ms">
-            <span class="cio-ms__gate">R640 E4</span>
-            <span class="cio-ms__text">SPA private-EPT VMLAUNCH (SHELL stub) — <code>RAYNU-V-M7-E4-SPA-LAUNCH-OK</code></span>
-            <span class="cio-ms__badge">Closed</span>
-          </div>
-          <div class="cio-ms">
-            <span class="cio-ms__gate">R640 E5</span>
-            <span class="cio-ms__text">Linux ISO install + reboot to disk — <code>RAYNU-V-M7-ISO-INSTALL-OK</code></span>
-            <span class="cio-ms__badge">Closed</span>
-          </div>
-          <div class="cio-ms">
-            <span class="cio-ms__gate">Everest</span>
-            <span class="cio-ms__text">SPA Start of RayNu-F on coexist HTTP — M7 closed 2026-09-11</span>
-            <span class="cio-ms__badge">Closed</span>
-          </div>
-          <div class="cio-ms">
-            <span class="cio-ms__gate">M8</span>
-            <span class="cio-ms__text">Operator hardening: persist / TLS / auth / console</span>
-            <span class="cio-ms__badge cio-ms__badge--open">Open</span>
+            <span class="cio-ms__gate">Wave 9</span>
+            <span class="cio-ms__text">H3, the 72-hour iron soak. The remaining Shipment 1 gate.</span>
+            <span class="cio-ms__badge cio-ms__badge--open">Next</span>
           </div>
         </div>
         <p class="cio-ms-note">
@@ -734,6 +712,45 @@
           />
           <figcaption>Real PowerEdge R640 · iDRAC SOL · RAYNU-V-R640-BOOT-OK</figcaption>
         </figure>
+      </section>
+
+      <section class="cio-section">
+        <h2>Where RayNu-V helps your fleet first</h2>
+        <div class="cio-grid">
+          <div class="cio-card">
+            <p class="cio-card__label">Non-production</p>
+            <p class="cio-card__title">Dev, test, and staging fleets</p>
+            <p>
+              Reclaim per-core virtualization licensing on PowerEdge hosts
+              that are already paid off, without putting a Tier-0 production
+              workload on the new hypervisor on day one.
+            </p>
+          </div>
+          <div class="cio-card">
+            <p class="cio-card__label">Lab and edge</p>
+            <p class="cio-card__title">CI, build, and branch hosts</p>
+            <p>
+              One signed EFI, Secure Boot, a built-in HTTPS console, a
+              browser display, and the PERC array the host already has. No
+              host operating system to patch, and no extra management
+              appliance for each site.
+            </p>
+          </div>
+          <div class="cio-card">
+            <p class="cio-card__label">Regulated enclaves</p>
+            <p class="cio-card__title">DMZ, jump hosts, and compliance workloads</p>
+            <p>
+              A smaller hypervisor, and a hash-chained record of hardware
+              and virtual-machine events kept on disk, is a narrower thing
+              for an auditor to examine than a general-purpose host stack.
+            </p>
+          </div>
+        </div>
+        <p>
+          Shipment 1 is a standalone PowerEdge host. Multi-host clustering
+          and live migration are later, planned waves. Non-production, lab,
+          and edge hosts are the clean starting set.
+        </p>
       </section>
 
       <!-- Value props -->
@@ -779,9 +796,21 @@
       <section class="cio-section">
         <h2>The isolation property we are building toward</h2>
         <p>
-          Most hypervisors ask you to trust testing, process, and historical track
-          record. That is necessary — and incomplete. RayNu-V treats the isolation
-          boundary as something that should ultimately be machine-checked.
+          A hypervisor that already contains millions of lines of C and C++,
+          with device drivers, the management stack, and the virtualization
+          core in one body, is not a practical target for a whole-program
+          proof after the fact. The proof would have to cover code that was
+          never written to be proved.
+        </p>
+        <p>
+          RayNu-V keeps the code that must be proved in a fenced Proven Core:
+          a budget of about 12,000 lines for VMX, the VMCS, EPT, the physical
+          frame allocator, vCPU state, the MSR and control-register firewalls,
+          and the audit chain. Device emulation and the management plane stay
+          outside that fence. Waves 0 through 8 added multi-core guests on 16
+          host cores, PERC RAID storage, a TLS 1.3 page, a TLS 1.2 Redfish
+          client, a framebuffer, and the web UI. None of that device or
+          management code was promoted into the Proven Core.
         </p>
         <div class="cio-callout">
           <p>
@@ -791,13 +820,11 @@
           </p>
         </div>
         <p>
-          That property is pursued with Verus and Kani on a deliberately small
-          Proven Core. Full formal verification will take time; we do not claim it
-          is finished. What is true today: the architecture is designed from the
-          first line for this standard, maturity is published in a living paper that
-          tracks proved versus open work, and this is already closer to a
-          machine-checked isolation story than commercial hypervisors currently
-          running on the same PowerEdge R640-class iron.
+          Verus and Kani specs, and the L3 proof gates, are running on that
+          core. A full end-to-end proof of the shipped binary is not done, and
+          this page does not claim it. If a roadmap needs a hypervisor that
+          can be formally verified, the credible start is an architecture
+          that kept the proof target small from the first line.
         </p>
       </section>
 
