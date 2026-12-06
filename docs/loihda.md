@@ -1,8 +1,8 @@
 ---
 loihda_version: 1
 last_updated: 2026-12-05
-last_commit: 35a758576d0e5222e808f1c56b239e5c6e191fbf
-last_commit_short: 35a75857
+last_commit: 59f3f59eca6e46a3f43987d125dcc4c11fe0f2d7
+last_commit_short: 59f3f59e
 updated_by: cursor
 loi_target: "Non-prod Letter of Intent. Bar A = dedicated-box lab. Bar B = RAID-fleet replacement. HDA 99% is Everest, not an LOI."
 months_to_loi_a: 0.25
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `35a75857` (parent; this commit records E11 in flight) |
-| Summary | **E11 is in flight on `cursor/wave-7-e11-framebuffer`.** Not lived. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | `59f3f59e` (parent; this commit keeps E11 in flight) |
+| Summary | **E11 stays in flight.** Keyboard IRQ 1 and the framebuffer survive Stop. Not lived. Console piece stays 82. SKU stays 94. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | E11 in flight, S1, wave 7. A8, B6, B7, B8, B9, B21, C4, C6, and E17 stay lived. Wave 7 open. No doorbell. No format of UBUNTU0. |
@@ -219,6 +219,7 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
+| 2026-12-05 | wave-7-e11-preflash | 94 | 72 | **E11 stays in flight.** Keyboard replies raise IRQ 1. Stop keeps the framebuffer. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-e11-framebuffer | 94 | 72 | **E11 is in flight on `cursor/wave-7-e11-framebuffer`.** Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-c4-c6-lived | 94 | 72 | **C4 and C6 lived on `05f3ab9fedb0` / run `47588567845`.** Carve, grow, and delete of a new disk left Alpine and Ubuntu in place. A paused ISO survived a reload and matched its SHA-256 before use. E11 stays in flight. Console piece stays 82. SKU stays 94. No piece score moves. Wave 7 stays open. Not a tag. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-05 | wave-7-c4-c6-persist | 94 | 72 | **C4 and C6 stay in flight.** The disk table and the ISO checkpoint write after the image copy. Not lived. Console piece stays 82. SKU stays 94. No piece score moves. Bar A 94. Bar B 72. Overall 80. |

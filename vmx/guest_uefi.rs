@@ -9007,6 +9007,7 @@ unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.system_table = layout.system_table;
         st.config_table = layout.config_table;
+        crate::mgmt::fb_console::clear_fb(slot::current());
         let _ = st.protocols.install_gop(layout.gop, layout.con_out);
     }
     // M8.9.5 / ADR-021 D7: the saved address rides to the guest as a systemd
@@ -10677,7 +10678,7 @@ unsafe fn raynu_f_stop(why: &str) -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
-    crate::mgmt::fb_console::set_slot_hpas(slot::current(), 0, 0);
+    crate::mgmt::fb_console::clear_fb(slot::current());
     RAYNU_F_MODE.store(false, Ordering::Release);
     note_firmware_phase(slot::current(), false);
     crate::mgmt::guest_stop::note_raynu_f(

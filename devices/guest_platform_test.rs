@@ -932,7 +932,7 @@ fn i8042_queue_raises_irq1_and_answers_keyboard_commands() {
         assert_eq!(super::io(0x60, true, 1, 0) as u8, 63);
         assert_eq!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
         super::io(0x64, false, 1, 0xA9);
-        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFF);
         for cmd in [0xF4u64, 0xF5, 0xF6] {
             super::io(0x60, false, 1, cmd);
             assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
@@ -943,5 +943,55 @@ fn i8042_queue_raises_irq1_and_answers_keyboard_commands() {
         super::io(0x64, false, 1, 0xA7);
         super::io(0x64, false, 1, 0xA8);
         assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+    });
+}
+
+#[test]
+fn i8042_identify_scancode_set_and_aux_do_not_share_the_keyboard_queue() {
+    use crate::guest::slot;
+    use std::sync::{Mutex, MutexGuard};
+    fn lock() -> MutexGuard<'static, ()> {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    let _g = lock();
+    fn irr() -> u8 {
+        crate::devices::guest_irq::pic_master_snap().irr
+    }
+    slot::with_slot(3, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..64 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        crate::devices::guest_irq::lower_kbd();
+        super::io(0x60, false, 1, 0xF2);
+        assert_ne!(irr() & 0x02, 0);
+        for (i, expect) in [0xFAu8, 0xAB, 0x83].into_iter().enumerate() {
+            crate::devices::guest_irq::lower_kbd();
+            assert_eq!(super::io(0x60, true, 1, 0) as u8, expect);
+            if i < 2 {
+                assert_ne!(irr() & 0x02, 0);
+            } else {
+                assert_eq!(irr() & 0x02, 0);
+            }
+        }
+        super::io(0x60, false, 1, 0xF0);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        assert_eq!(irr() & 0x02, 0);
+        super::io(0x60, false, 1, 0x00);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert_ne!(irr() & 0x02, 0);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x41);
+        assert_eq!(irr() & 0x02, 0);
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xFF);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        assert_eq!(irr() & 0x02, 0);
     });
 }

@@ -71,7 +71,7 @@ paths:
       summary: Framebuffer band for the console owner
   /console/fb/{slot}/{y}/{hash}:
     get:
-      summary: Framebuffer band for one guest
+      summary: Framebuffer band for one guest slot, or owner
   /console/kbd:
     post:
       summary: PS/2 scancodes for the console owner

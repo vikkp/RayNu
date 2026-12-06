@@ -495,8 +495,25 @@ pub fn encode_frame(slot: usize, y: u16, prev_hash: u64, out: &mut [u8]) -> Opti
 }
 
 /// Render one band and hand the bytes to `f` while the frame lock is held.
+fn test_planes_live() -> bool {
+    #[cfg(test)]
+    {
+        TEST_PLANE0.load(Ordering::Acquire) != 0 && TEST_PLANE1.load(Ordering::Acquire) != 0
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
 pub fn with_frame<R>(slot: usize, y: u16, prev_hash: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
     if !fb_ready(slot) {
+        return None;
+    }
+    // A stopped guest keeps its frames for the next Start. The page asks
+    // again only while that guest is running. Host tests that paint a
+    // stand-in plane are not that path.
+    if !test_planes_live() && !crate::guest::slot::is_on(slot) {
         return None;
     }
     lock_frame();
@@ -560,8 +577,13 @@ fn parse_fb(rest: &str) -> ConsolePath {
     if parts.next().is_some() || hash_s.is_empty() || hash_s.len() > 16 {
         return ConsolePath::Bad;
     }
-    let Ok(slot) = slot_s.parse::<usize>() else {
-        return ConsolePath::Bad;
+    let slot = if slot_s == "owner" {
+        crate::guest::slot::console_owner()
+    } else {
+        match slot_s.parse::<usize>() {
+            Ok(slot) => slot,
+            Err(_) => return ConsolePath::Bad,
+        }
     };
     let Ok(y) = y_s.parse::<u16>() else {
         return ConsolePath::Bad;
@@ -937,5 +959,22 @@ mod tests {
         let missing = core::str::from_utf8(&out[..n]).unwrap_or("");
         assert!(missing.contains("404"), "{missing}");
         assert!(missing.contains("nofb"), "{missing}");
+    }
+
+    #[test]
+    fn framebuffer_owner_path_uses_the_console_owner() {
+        let _g = guard();
+        let prev = crate::guest::slot::console_owner();
+        crate::guest::slot::set_console_owner(2);
+        match classify_console("/console/fb/owner/0/0") {
+            Some(ConsolePath::Fb { slot, y, hash }) => {
+                assert_eq!(slot, 2);
+                assert_eq!(y, 0);
+                assert_eq!(hash, 0);
+            }
+            _ => panic!("owner path was not a framebuffer"),
+        }
+        assert!(matches!(classify_console("/console/fb/owner/z/0"), Some(ConsolePath::Bad)));
+        crate::guest::slot::set_console_owner(prev);
     }
 }

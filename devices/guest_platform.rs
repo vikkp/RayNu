@@ -484,6 +484,10 @@ const KBC_EXPECT_CCB: u8 = 1;
 const KBC_EXPECT_OUT: u8 = 2;
 const KBC_EXPECT_LED: u8 = 3;
 const KBC_EXPECT_EXTRA: u8 = 4;
+/// Next data byte is for the aux port (`0xD4`). No mouse is attached.
+const KBC_EXPECT_AUX: u8 = 5;
+/// Next data byte is the `0xF0` scancode-set argument.
+const KBC_EXPECT_SCANCODE: u8 = 6;
 /// Command-byte default: translate + enable + system flag (QEMU 8042).
 const KBC_CCB_DEFAULT: u8 = 0x47;
 
@@ -530,14 +534,17 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
         0x20 => kbc_push(p, p.kbc_ccb),
         0x60 => p.kbc_expect = KBC_EXPECT_CCB,
         0xD1 => p.kbc_expect = KBC_EXPECT_OUT,
-        0xD4 => p.kbc_expect = KBC_EXPECT_EXTRA,
-        0xA9 => kbc_push(p, 0x00),
+        0xD4 => p.kbc_expect = KBC_EXPECT_AUX,
+        // No aux port. Linux `i8042_check_aux` stops on `0xFF`.
+        0xA9 => kbc_push(p, 0xFF),
         0xAD | 0xAE | 0xA7 | 0xA8 => {}
         _ => {}
     }
 }
 
 fn kbc_write_data(p: &mut Platform, data: u8) {
+    let before = p.kbc_n;
+    let prev_irq = p.kbc_ccb & 0x01;
     match p.kbc_expect {
         KBC_EXPECT_CCB => {
             p.kbc_ccb = data;
@@ -545,6 +552,19 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
         }
         KBC_EXPECT_OUT => {
             p.kbc_expect = KBC_EXPECT_NONE;
+        }
+        KBC_EXPECT_AUX => {
+            // The byte was for a mouse that is not attached. Do not put a
+            // keyboard ACK on the queue.
+            p.kbc_expect = KBC_EXPECT_NONE;
+        }
+        KBC_EXPECT_SCANCODE => {
+            p.kbc_expect = KBC_EXPECT_NONE;
+            kbc_push(p, 0xFA);
+            if data == 0x00 {
+                // Translated Set 1 reports `0x41`. Raw Set 2 reports `0x02`.
+                kbc_push(p, if p.kbc_ccb & 0x40 != 0 { 0x41 } else { 0x02 });
+            }
         }
         KBC_EXPECT_LED | KBC_EXPECT_EXTRA => {
             p.kbc_expect = KBC_EXPECT_NONE;
@@ -565,13 +585,19 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_LED;
             }
-            0xF0 | 0xF3 => {
+            0xF0 => p.kbc_expect = KBC_EXPECT_SCANCODE,
+            0xF3 => {
                 kbc_push(p, 0xFA);
                 p.kbc_expect = KBC_EXPECT_EXTRA;
             }
             0xF4 | 0xF5 | 0xF6 => kbc_push(p, 0xFA),
             _ => kbc_push(p, 0xFA),
         },
+    }
+    if (p.kbc_n > before && p.kbc_ccb & 0x01 != 0)
+        || (prev_irq == 0 && p.kbc_ccb & 0x01 != 0 && p.kbc_n > 0)
+    {
+        crate::devices::guest_irq::raise_kbd();
     }
 }
 
