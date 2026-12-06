@@ -71,6 +71,7 @@ static mut COEXIST_UDP_HANDLE: Option<SocketHandle> = None;
 static mut F3_RX: [u8; 16 * 1024] = [0; 16 * 1024];
 static mut F3_TX: [u8; 4 * 1024] = [0; 4 * 1024];
 static mut F3_HTTP: [u8; 64 * 1024] = [0; 64 * 1024];
+static mut F3_BODY: [u8; 64 * 1024] = [0; 64 * 1024];
 static mut F3_HANDLE: Option<SocketHandle> = None;
 static mut F3_TLS: MaybeUninit<crate::mgmt::tls12_client::Tls12Client> = MaybeUninit::uninit();
 static mut F3_TLS_LIVE: bool = false;
@@ -680,8 +681,7 @@ fn d10_ntp_tick(sockets: &mut SocketSet) {
 
 /// One Redfish Tier 1 poll: Thermal, then Power. Idle when iDRAC is not set.
 fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
-    use crate::idrac::redfish_live::{self, http_complete, parse_power_json, parse_thermal_json};
-    use crate::idrac::HealthState;
+    use crate::idrac::redfish_live::{self, http_complete_eof, parse_power_json, parse_thermal_json};
     let cfg = redfish_live::config();
     if !cfg.configured {
         return;
@@ -694,30 +694,29 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
         };
         let now = crate::arch::cpu::rdtsc();
         let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
-        let now_ms = now / hz.max(1) * 1000;
+        let now_ms = now / (hz / 1000).max(1);
         if F3_PHASE == 0 {
             let due = redfish_live::poll_due(now_ms, F3_LAST_MS, 60_000);
             if !redfish_live::take_poll_request() && !due {
                 return;
             }
             if !f3_begin(iface, sockets, handle, now, true) {
-                redfish_live::set_error(b"connect");
-                F3_PHASE = 0;
+                f3_fail(sockets, handle, now_ms, b"connect");
             }
             return;
         }
         if now.wrapping_sub(F3_START) > hz.saturating_mul(10) {
-            f3_abort(sockets, handle);
-            redfish_live::set_error(b"timeout");
-            F3_PHASE = 0;
+            f3_fail(sockets, handle, now_ms, b"timeout");
             return;
         }
-        let sock = sockets.get_mut::<tcp::Socket>(handle);
-        if sock.can_recv() {
-            let mut buf = [0u8; 1460];
-            if let Ok(n) = sock.recv_slice(&mut buf) {
-                if F3_TLS_LIVE && n > 0 {
-                    F3_TLS.assume_init_mut().feed_tcp(&buf[..n]);
+        {
+            let sock = sockets.get_mut::<tcp::Socket>(handle);
+            if sock.can_recv() {
+                let mut buf = [0u8; 1460];
+                if let Ok(n) = sock.recv_slice(&mut buf) {
+                    if F3_TLS_LIVE && n > 0 {
+                        F3_TLS.assume_init_mut().feed_tcp(&buf[..n]);
+                    }
                 }
             }
         }
@@ -735,7 +734,7 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                     F3_SENT = true;
                 }
             }
-            let mut chunk = [0u8; 1024];
+            let mut chunk = [0u8; 2048];
             loop {
                 let n = tls.recv_app(&mut chunk);
                 if n == 0 {
@@ -746,45 +745,80 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                     F3_HTTP_LEN += n;
                 }
             }
+        }
+        if F3_TLS_LIVE && sockets.get::<tcp::Socket>(handle).can_send() {
             let mut out = [0u8; 1460];
-            let n = tls.drain_tcp(&mut out);
+            let n = {
+                let pending = F3_TLS.assume_init_ref().peek_tcp();
+                let n = pending.len().min(out.len());
+                out[..n].copy_from_slice(&pending[..n]);
+                n
+            };
             if n > 0 {
                 let sock = sockets.get_mut::<tcp::Socket>(handle);
-                if sock.may_send() {
-                    let _ = sock.send_slice(&out[..n]);
+                if sock.can_send() {
+                    if let Ok(sent) = sock.send_slice(&out[..n]) {
+                        F3_TLS.assume_init_mut().consume_tcp(sent);
+                    }
                 }
             }
         }
-        let mut body = [0u8; 8192];
-        if let Some((status, n)) = http_complete(&F3_HTTP[..F3_HTTP_LEN], &mut body) {
-            if status != 200 {
-                f3_abort(sockets, handle);
-                redfish_live::set_error(b"http");
-                F3_PHASE = 0;
-                return;
-            }
-            let text = core::str::from_utf8(&body[..n]).unwrap_or("");
-            if F3_PHASE == 1 {
-                if let Ok(thermal) = parse_thermal_json(text) {
-                    F3_THERMAL = thermal;
-                    f3_abort(sockets, handle);
-                    if !f3_begin(iface, sockets, handle, crate::arch::cpu::rdtsc(), false) {
-                        redfish_live::set_error(b"connect");
-                        F3_PHASE = 0;
+        let peer_closed = {
+            let tls_closed = F3_TLS_LIVE && F3_TLS.assume_init_ref().is_closed();
+            let down = !sockets.get::<tcp::Socket>(handle).is_active();
+            tls_closed || down
+        };
+        if F3_HTTP_LEN > 0 {
+            if let Some((status, n)) =
+                http_complete_eof(&F3_HTTP[..F3_HTTP_LEN], peer_closed, &mut F3_BODY)
+            {
+                if status != 200 {
+                    f3_fail(sockets, handle, now_ms, b"http");
+                    return;
+                }
+                let text = core::str::from_utf8(&F3_BODY[..n]).unwrap_or("");
+                if F3_PHASE == 1 {
+                    match parse_thermal_json(text) {
+                        Ok(thermal) => {
+                            F3_THERMAL = thermal;
+                            f3_abort(sockets, handle);
+                            if !f3_begin(iface, sockets, handle, crate::arch::cpu::rdtsc(), false)
+                            {
+                                f3_fail(sockets, handle, now_ms, b"connect");
+                            }
+                            return;
+                        }
+                        Err(_) => {
+                            f3_fail(sockets, handle, now_ms, b"parse");
+                            return;
+                        }
+                    }
+                } else {
+                    match parse_power_json(text) {
+                        Ok(power) => {
+                            let thermal = F3_THERMAL;
+                            let cert = if F3_TLS_LIVE {
+                                F3_TLS.assume_init_ref().leaf_cert_sha256()
+                            } else {
+                                None
+                            };
+                            f3_abort(sockets, handle);
+                            f3_publish(&thermal, &power, cert);
+                            F3_LAST_MS = now_ms;
+                            F3_PHASE = 0;
+                            return;
+                        }
+                        Err(_) => {
+                            f3_fail(sockets, handle, now_ms, b"parse");
+                            return;
+                        }
                     }
                 }
-            } else if let Ok(power) = parse_power_json(text) {
-                let thermal = F3_THERMAL;
-                let cert = if F3_TLS_LIVE {
-                    F3_TLS.assume_init_mut().leaf_cert_sha256()
-                } else {
-                    None
-                };
-                f3_abort(sockets, handle);
-                f3_publish(&thermal, &power, cert);
-                F3_LAST_MS = now_ms;
-                F3_PHASE = 0;
             }
+        }
+        if peer_closed {
+            let reason: &[u8] = if F3_SENT { b"eof" } else { b"tls" };
+            f3_fail(sockets, handle, now_ms, reason);
         }
     }
 }
@@ -809,7 +843,8 @@ fn f3_begin(
         if sock.connect(iface.context(), remote, port).is_err() {
             return false;
         }
-        let tls = F3_TLS.write(crate::mgmt::tls12_client::Tls12Client::new());
+        crate::mgmt::tls12_client::Tls12Client::init_in(F3_TLS.as_mut_ptr());
+        let tls = F3_TLS.assume_init_mut();
         if cfg.pin_active() {
             tls.set_cert_pin(cfg.cert_pin);
         }
@@ -820,6 +855,19 @@ fn f3_begin(
         F3_START = now;
         true
     }
+}
+
+fn f3_fail(sockets: &mut SocketSet, handle: SocketHandle, now_ms: u64, reason: &[u8]) {
+    f3_abort(sockets, handle);
+    crate::idrac::redfish_live::set_error(reason);
+    // SAFETY: BSP-only phase word. The next automatic poll waits 60 s.
+    unsafe {
+        F3_LAST_MS = now_ms;
+        F3_PHASE = 0;
+    }
+    crate::boot::serial::write_str_nowait("boot: F3 redfish err=");
+    crate::boot::serial::write_str_nowait(core::str::from_utf8(reason).unwrap_or("err"));
+    crate::boot::serial::write_line_nowait("");
 }
 
 fn f3_abort(sockets: &mut SocketSet, handle: SocketHandle) {
@@ -911,37 +959,42 @@ fn f3_publish(
 ) {
     use crate::idrac::redfish_live::RedfishSnapshot;
     use crate::idrac::HealthState;
-    let mut max_c = 0i16;
-    let mut worst = 0u8;
-    let mut rank = |h: HealthState| {
-        let v = match h {
-            HealthState::Critical => 2,
-            HealthState::Warning => 1,
-            _ => 0,
-        };
-        if v > worst {
-            worst = v;
-        }
+    let rank = |h: HealthState| match h {
+        HealthState::Critical => 2,
+        HealthState::Warning => 1,
+        _ => 0,
     };
+    let mut max_c = 0i16;
+    let mut thermal_worst = 0u8;
     for i in 0..thermal.temp_n as usize {
         if thermal.temps[i].reading_celsius > max_c {
             max_c = thermal.temps[i].reading_celsius;
         }
-        rank(thermal.temps[i].health);
+        let v = rank(thermal.temps[i].health);
+        if v > thermal_worst {
+            thermal_worst = v;
+        }
     }
     let mut max_rpm = 0u32;
     for i in 0..thermal.fan_n as usize {
         if thermal.fans[i].reading_rpm > max_rpm {
             max_rpm = thermal.fans[i].reading_rpm;
         }
-        rank(thermal.fans[i].health);
+        let v = rank(thermal.fans[i].health);
+        if v > thermal_worst {
+            thermal_worst = v;
+        }
     }
     let mut ok = 0u8;
+    let mut psu_worst = 0u8;
     for i in 0..power.psu_n as usize {
         if power.psus[i].present && power.psus[i].health == HealthState::Ok {
             ok = ok.saturating_add(1);
         }
-        rank(power.psus[i].health);
+        let v = rank(power.psus[i].health);
+        if v > psu_worst {
+            psu_worst = v;
+        }
     }
     let mut snap = RedfishSnapshot::empty();
     snap.ok = true;
@@ -953,9 +1006,18 @@ fn f3_publish(
         snap.have_cert = true;
     }
     crate::idrac::redfish_live::publish_snapshot(snap);
-    crate::idrac::hw_events::note_redfish_snapshot(max_c.max(0) as u16, worst, ok, power.psu_n);
+    crate::idrac::hw_events::note_redfish_snapshot(
+        max_c.max(0) as u16,
+        thermal_worst,
+        psu_worst,
+        ok,
+        power.psu_n,
+    );
     // SAFETY: last printed health word. BSP only.
-    let word = (u64::from(worst) << 32) | u64::from(ok) << 16 | u64::from(power.psu_n);
+    let word = (u64::from(thermal_worst) << 40)
+        | (u64::from(psu_worst) << 32)
+        | u64::from(ok) << 16
+        | u64::from(power.psu_n);
     let first = unsafe { F3_PRINTED == 0 || F3_PRINTED != word };
     if first {
         unsafe {

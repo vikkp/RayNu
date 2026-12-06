@@ -25,7 +25,7 @@ type HmacSha256 = Hmac<Sha256>;
 const RX_N: usize = 20 * 1024;
 const HS_N: usize = 16 * 1024;
 const TX_N: usize = 8 * 1024;
-const APP_N: usize = 12 * 1024;
+const APP_N: usize = 20 * 1024;
 const SCRATCH_N: usize = 18 * 1024;
 const PLAIN_N: usize = 16 * 1024;
 
@@ -211,12 +211,39 @@ impl Tls12Client {
             return 0;
         }
         out[..n].copy_from_slice(&self.tx[self.tx_rd..self.tx_rd + n]);
-        self.tx_rd += n;
+        self.consume_tcp(n);
+        n
+    }
+
+    /// Bytes waiting to be written. Does not remove them.
+    pub fn peek_tcp(&self) -> &[u8] {
+        &self.tx[self.tx_rd..self.tx_wr]
+    }
+
+    /// Drop `n` bytes previously returned by [`peek_tcp`].
+    pub fn consume_tcp(&mut self, n: usize) {
+        let avail = self.tx_wr.saturating_sub(self.tx_rd);
+        self.tx_rd += n.min(avail);
         if self.tx_rd == self.tx_wr {
             self.tx_rd = 0;
             self.tx_wr = 0;
         }
-        n
+    }
+
+    /// Build the client in `slot` without a temporary on the stack.
+    ///
+    /// # Safety
+    /// `slot` is unaliased and not currently a live `Tls12Client`. The
+    /// previous bytes are not dropped.
+    pub unsafe fn init_in(slot: *mut Self) {
+        core::ptr::write_bytes(slot, 0, 1);
+        // SAFETY: the slot was just zeroed. `ptr::write` does not drop the
+        // destination, so the zeroed `Sha256` and `Option` are overwritten
+        // before any read.
+        core::ptr::write(core::ptr::addr_of_mut!((*slot).state), ST_HS);
+        core::ptr::write(core::ptr::addr_of_mut!((*slot).hs), Sha256::new());
+        core::ptr::write(core::ptr::addr_of_mut!((*slot).ecdhe), None);
+        (*slot).start();
     }
 
     pub fn send_app(&mut self, plain: &[u8]) -> bool {
@@ -386,6 +413,12 @@ impl Tls12Client {
     }
 
     fn push_app(&mut self, len: usize) {
+        if self.app_rd > 0 {
+            let keep = self.app_len - self.app_rd;
+            self.app.copy_within(self.app_rd..self.app_len, 0);
+            self.app_len = keep;
+            self.app_rd = 0;
+        }
         if self.app_len + len > self.app.len() {
             self.fail();
             return;

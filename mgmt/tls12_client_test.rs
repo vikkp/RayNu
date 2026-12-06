@@ -43,8 +43,11 @@ fn exchange(cli: &mut Tls12Client, srv: &mut ServerConnection) {
     while srv.wants_write() {
         srv.write_tls(&mut out).expect("server write");
     }
-    if !out.is_empty() {
-        cli.feed_tcp(&out);
+    let mut off = 0;
+    while off < out.len() {
+        let end = (off + 1024).min(out.len());
+        cli.feed_tcp(&out[off..end]);
+        off = end;
     }
 }
 
@@ -95,4 +98,36 @@ fn client_decrypts_chunked_redfish_from_rustls() {
     assert!(plain.contains("chunked"), "{plain}");
     assert!(plain.contains("{\"ReadingCelsius\":41}"), "{plain}");
     assert!(plain.contains("\r\n0\r\n\r\n"), "{plain}");
+}
+
+#[test]
+fn client_receives_a_20kib_appdata_response() {
+    let (mut srv, _) = rsa_server();
+    let mut cli = Box::new(Tls12Client::new());
+    for _ in 0..12 {
+        exchange(&mut cli, &mut srv);
+        if cli.is_ready() || cli.is_closed() {
+            break;
+        }
+    }
+    assert!(cli.is_ready(), "handshake");
+    let mut payload = vec![0u8; 20 * 1024];
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    srv.writer().write_all(&payload).expect("write");
+    for _ in 0..8 {
+        exchange(&mut cli, &mut srv);
+    }
+    let mut got = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let n = cli.recv_app(&mut chunk);
+        if n == 0 {
+            break;
+        }
+        got.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(got.len(), payload.len());
+    assert_eq!(got, payload);
 }

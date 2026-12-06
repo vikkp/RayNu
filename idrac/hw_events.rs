@@ -8,7 +8,7 @@ use crate::audit::integrity::{record_event, AuditEvent};
 use crate::idrac::hw_topo::{self, HwTopology};
 use crate::idrac::redfish_live::{self, IdracConfig, RedfishSnapshot};
 use crate::idrac::HealthState;
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const NOTES: usize = 16;
 
@@ -56,7 +56,6 @@ unsafe impl Sync for Cell {}
 
 static RING: Cell = Cell(core::cell::UnsafeCell::new(Ring::empty()));
 static LOCK: AtomicBool = AtomicBool::new(false);
-static DIMM_HEALTH: AtomicU8 = AtomicU8::new(0);
 
 fn with_ring<R>(f: impl FnOnce(&mut Ring) -> R) -> R {
     while LOCK.swap(true, Ordering::Acquire) {
@@ -107,34 +106,35 @@ pub fn note_boot_topology() {
     with_ring(|r| r.dimm_once = true);
 }
 
-/// First poll, and later only when thermal health, PSU health, or the
-/// count of healthy supplies changes.
-pub fn note_redfish_snapshot(max_c: u16, thermal_health: u8, psu_ok: u8, psu_total: u8) {
+/// First poll records both. Later, a thermal change does not emit a PSU
+/// event, and a PSU change does not emit a thermal event.
+pub fn note_redfish_snapshot(
+    max_c: u16,
+    thermal_health: u8,
+    psu_health: u8,
+    psu_ok: u8,
+    psu_total: u8,
+) {
     let (emit_t, emit_p) = with_ring(|r| {
         if !r.seen_poll {
             r.seen_poll = true;
             r.last_thermal = thermal_health;
-            r.last_psu_health = thermal_health;
+            r.last_psu_health = psu_health;
             r.last_ok = psu_ok;
             (true, true)
         } else {
             let t = r.last_thermal != thermal_health;
-            let p = r.last_ok != psu_ok || r.last_psu_health != thermal_health;
+            let p = r.last_psu_health != psu_health || r.last_ok != psu_ok;
             if t {
                 r.last_thermal = thermal_health;
             }
-            if psu_ok != r.last_ok {
+            if p {
+                r.last_psu_health = psu_health;
                 r.last_ok = psu_ok;
             }
-            (t, p || r.last_psu_health != thermal_health)
+            (t, p)
         }
     });
-    // PSU health is the same chassis word the poller passes as `thermal_health`
-    // only when that word covers both. The poller passes one worst-case byte
-    // for the chassis and a separate ok count. Record thermal on thermal
-    // change and PSU when the ok count changes. The first poll records both.
-    let psu_health = DIMM_HEALTH.load(Ordering::Acquire);
-    let _ = psu_health;
     if emit_t {
         record_event(AuditEvent::HardwareThermal {
             max_celsius: max_c,
@@ -146,11 +146,15 @@ pub fn note_redfish_snapshot(max_c: u16, thermal_health: u8, psu_ok: u8, psu_tot
         record_event(AuditEvent::HardwarePsu {
             ok_count: psu_ok,
             total: psu_total,
-            health: thermal_health,
+            health: psu_health,
         });
-        push(3, u16::from(psu_ok), u16::from(psu_total), u16::from(thermal_health));
-        with_ring(|r| r.last_psu_health = thermal_health);
+        push(3, u16::from(psu_ok), u16::from(psu_total), u16::from(psu_health));
     }
+}
+
+#[cfg(test)]
+fn reset_notes_for_test() {
+    with_ring(|r| *r = Ring::empty());
 }
 
 pub fn hardware_json(out: &mut [u8]) -> usize {
@@ -187,13 +191,13 @@ pub fn idrac_json(out: &mut [u8]) -> usize {
     put(out, &mut n, b"\",\"port\":");
     put_u64(out, &mut n, u64::from(cfg.port));
     put(out, &mut n, b",\"user\":\"");
-    put(out, &mut n, &cfg.user[..cfg.user_len as usize]);
+    put_json_str(out, &mut n, &cfg.user[..cfg.user_len as usize]);
     put(out, &mut n, b"\",\"cert_sha256\":\"");
     if snap.have_cert {
         put_hex(out, &mut n, &snap.cert);
     }
     put(out, &mut n, b"\",\"err\":\"");
-    put(out, &mut n, &snap.err[..snap.err_len as usize]);
+    put_json_str(out, &mut n, &snap.err[..snap.err_len as usize]);
     put(out, &mut n, b"\"}");
     n
 }
@@ -266,7 +270,7 @@ fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
 
 fn write_topo(out: &mut [u8], n: &mut usize, t: &HwTopology) {
     put(out, n, b"{\"product\":\"");
-    put(out, n, &t.system_product[..t.system_product_len as usize]);
+    put_json_str(out, n, &t.system_product[..t.system_product_len as usize]);
     put(out, n, b"\",\"populated\":");
     put_u64(out, n, u64::from(t.populated_slots));
     put(out, n, b",\"slots\":");
@@ -276,13 +280,13 @@ fn write_topo(out: &mut [u8], n: &mut usize, t: &HwTopology) {
     put(out, n, b",\"numa\":");
     put_u64(out, n, t.numa_count as u64);
     put(out, n, b",\"dimms\":[");
-    for i in 0..t.dimm_count.min(8) {
+    for i in 0..t.dimm_count {
         if i > 0 {
             put(out, n, b",");
         }
         let d = &t.dimms[i];
         put(out, n, b"{\"loc\":\"");
-        put(out, n, &d.locator[..d.locator_len as usize]);
+        put_json_str(out, n, &d.locator[..d.locator_len as usize]);
         put(out, n, b"\",\"mib\":");
         put_u64(out, n, u64::from(d.size_mib));
         put(out, n, b",\"mts\":");
@@ -320,7 +324,7 @@ fn write_redfish(out: &mut [u8], n: &mut usize, s: &RedfishSnapshot) {
     put(out, n, b"{\"ok\":");
     put(out, n, if s.ok { b"true" } else { b"false" });
     put(out, n, b",\"err\":\"");
-    put(out, n, &s.err[..s.err_len as usize]);
+    put_json_str(out, n, &s.err[..s.err_len as usize]);
     put(out, n, b"\",\"unix\":");
     put_u64(out, n, s.last_poll_unix);
     put(out, n, b",\"watts\":");
@@ -332,7 +336,7 @@ fn write_redfish(out: &mut [u8], n: &mut usize, s: &RedfishSnapshot) {
         }
         let t = &s.thermal.temps[i];
         put(out, n, b"{\"name\":\"");
-        put(out, n, &t.name[..t.name_len as usize]);
+        put_json_str(out, n, &t.name[..t.name_len as usize]);
         put(out, n, b"\",\"c\":");
         put_i16(out, n, t.reading_celsius);
         put(out, n, b",\"crit\":");
@@ -348,7 +352,7 @@ fn write_redfish(out: &mut [u8], n: &mut usize, s: &RedfishSnapshot) {
         }
         let f = &s.thermal.fans[i];
         put(out, n, b"{\"name\":\"");
-        put(out, n, &f.name[..f.name_len as usize]);
+        put_json_str(out, n, &f.name[..f.name_len as usize]);
         put(out, n, b"\",\"rpm\":");
         put_u64(out, n, u64::from(f.reading_rpm));
         put(out, n, b",\"health\":\"");
@@ -362,7 +366,7 @@ fn write_redfish(out: &mut [u8], n: &mut usize, s: &RedfishSnapshot) {
         }
         let p = &s.power.psus[i];
         put(out, n, b"{\"name\":\"");
-        put(out, n, &p.name[..p.name_len as usize]);
+        put_json_str(out, n, &p.name[..p.name_len as usize]);
         put(out, n, b"\",\"w\":");
         put_u64(out, n, u64::from(p.watts));
         put(out, n, b",\"v\":");
@@ -416,6 +420,21 @@ fn fmt_ip(host: &[u8; 4], port: u16, out: &mut [u8]) -> usize {
     let _ = put(out, &mut n, b":");
     let _ = put_u64(out, &mut n, u64::from(port));
     n
+}
+
+fn put_json_str(out: &mut [u8], n: &mut usize, bytes: &[u8]) {
+    for &b in bytes {
+        if b < 0x20 {
+            continue;
+        }
+        if b == b'"' || b == b'\\' {
+            put(out, n, b"\\");
+        }
+        if *n < out.len() {
+            out[*n] = b;
+            *n += 1;
+        }
+    }
 }
 
 fn put(out: &mut [u8], n: &mut usize, s: &[u8]) -> bool {
@@ -508,5 +527,38 @@ mod tests {
         assert!(save_idrac_body("not-an-ip\n443\nroot\nx").is_err());
         let _ = parse_srat;
         let _ = parse_slit;
+    }
+
+    #[test]
+    fn thermal_change_does_not_emit_a_psu_event() {
+        reset_notes_for_test();
+        note_redfish_snapshot(40, 1, 0, 1, 2);
+        note_redfish_snapshot(40, 1, 0, 1, 2);
+        note_redfish_snapshot(41, 2, 0, 1, 2);
+        note_redfish_snapshot(41, 2, 2, 0, 2);
+        let mut body = [0u8; 2048];
+        let n = hardware_json(&mut body);
+        let s = core::str::from_utf8(&body[..n]).unwrap();
+        assert_eq!(s.matches("\"k\":\"thermal\"").count(), 2);
+        assert_eq!(s.matches("\"k\":\"psu\"").count(), 2);
+        assert!(s.contains("\"k\":\"thermal\",\"a\":40,\"b\":1,\"c\":0"));
+        assert!(s.contains("\"k\":\"psu\",\"a\":1,\"b\":2,\"c\":0"));
+        assert!(s.contains("\"k\":\"thermal\",\"a\":41,\"b\":2,\"c\":0"));
+        assert!(s.contains("\"k\":\"psu\",\"a\":0,\"b\":2,\"c\":2"));
+    }
+
+    #[test]
+    fn json_escapes_quotes_and_skips_controls() {
+        reset_notes_for_test();
+        let mut topo = HwTopology::empty();
+        let raw = b"A\"B\\C\nD";
+        topo.system_product[..raw.len()].copy_from_slice(raw);
+        topo.system_product_len = raw.len() as u8;
+        hw_topo::install_for_test(topo);
+        let mut body = [0u8; 1024];
+        let n = hardware_json(&mut body);
+        let s = core::str::from_utf8(&body[..n]).unwrap();
+        assert!(s.contains(r#""product":"A\"B\\CD""#), "{s}");
+        assert!(!s.contains('\n'));
     }
 }

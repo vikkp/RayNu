@@ -697,7 +697,7 @@ pub fn handle_http_request(
             if !matches!(parsed.method, RestMethod::Get) {
                 return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
             }
-            let mut body = [0u8; 8192];
+            let mut body = [0u8; 16384];
             let n = crate::idrac::hw_events::hardware_json(&mut body);
             return format_http_response(200, "application/json", &body[..n], out);
         }

@@ -370,6 +370,13 @@ fn b64(src: &[u8], out: &mut [u8]) -> Option<usize> {
 
 /// Split an HTTP/1.1 response. Handles `Content-Length` and chunked bodies.
 pub fn http_complete(raw: &[u8], body_out: &mut [u8]) -> Option<(u16, usize)> {
+    http_complete_eof(raw, false, body_out)
+}
+
+/// Like [`http_complete`]. When `eof` is set and the header names neither
+/// chunked encoding nor a content length, the bytes after the header are
+/// the body (`Connection: close`).
+pub fn http_complete_eof(raw: &[u8], eof: bool, body_out: &mut [u8]) -> Option<(u16, usize)> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = core::str::from_utf8(&raw[..split]).ok()?;
     let rest = &raw[split + 4..];
@@ -385,6 +392,11 @@ pub fn http_complete(raw: &[u8], body_out: &mut [u8]) -> Option<(u16, usize)> {
         }
         body_out[..len].copy_from_slice(&rest[..len]);
         return Some((status, len));
+    }
+    if eof {
+        let n = rest.len().min(body_out.len());
+        body_out[..n].copy_from_slice(&rest[..n]);
+        return Some((status, n));
     }
     None
 }
@@ -422,7 +434,8 @@ fn dechunk(src: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut o = 0usize;
     loop {
         let nl = src[i..].windows(2).position(|w| w == b"\r\n")?;
-        let hex = core::str::from_utf8(&src[i..i + nl]).ok()?.trim();
+        let line = core::str::from_utf8(&src[i..i + nl]).ok()?;
+        let hex = line.split(';').next().unwrap_or("").trim();
         let size = usize::from_str_radix(hex, 16).ok()?;
         i += nl + 2;
         if size == 0 {
@@ -573,7 +586,23 @@ fn bracket(s: &str) -> Option<&str> {
         return None;
     }
     let mut d = 0i32;
+    let mut in_str = false;
+    let mut escape = false;
     for (i, c) in b.iter().enumerate() {
+        if in_str {
+            if escape {
+                escape = false;
+            } else if *c == b'\\' {
+                escape = true;
+            } else if *c == b'"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if *c == b'"' {
+            in_str = true;
+            continue;
+        }
         if *c == b'[' {
             d += 1;
         } else if *c == b']' {
@@ -599,14 +628,52 @@ impl<'a> Iterator for ObjIter<'a> {
     type Item = &'a str;
     fn next(&mut self) -> Option<Self::Item> {
         let b = self.s.as_bytes();
+        let mut in_str = false;
+        let mut escape = false;
         while self.i < b.len() {
-            if b[self.i] == b'{' {
+            let c = b[self.i];
+            if in_str {
+                if escape {
+                    escape = false;
+                } else if c == b'\\' {
+                    escape = true;
+                } else if c == b'"' {
+                    in_str = false;
+                }
+                self.i += 1;
+                continue;
+            }
+            if c == b'"' {
+                in_str = true;
+                self.i += 1;
+                continue;
+            }
+            if c == b'{' {
                 let start = self.i;
                 let mut d = 0i32;
+                let mut ins = false;
+                let mut esc = false;
                 while self.i < b.len() {
-                    if b[self.i] == b'{' {
+                    let c = b[self.i];
+                    if ins {
+                        if esc {
+                            esc = false;
+                        } else if c == b'\\' {
+                            esc = true;
+                        } else if c == b'"' {
+                            ins = false;
+                        }
+                        self.i += 1;
+                        continue;
+                    }
+                    if c == b'"' {
+                        ins = true;
+                        self.i += 1;
+                        continue;
+                    }
+                    if c == b'{' {
                         d += 1;
-                    } else if b[self.i] == b'}' {
+                    } else if c == b'}' {
                         d -= 1;
                         if d == 0 {
                             self.i += 1;
@@ -775,5 +842,46 @@ mod tests {
         assert_eq!(&back.pass[..6], b"calvin");
         sector[20] ^= 1;
         assert!(decode_config(&sector).is_none());
+    }
+
+    #[test]
+    fn chunk_extensions_and_eof_without_content_length() {
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n0;done\r\n\r\n";
+        let mut body = [0u8; 64];
+        let (st, n) = http_complete(raw, &mut body).unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(&body[..n], b"hello");
+
+        let close = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true}";
+        assert!(http_complete(close, &mut body).is_none());
+        let (st, n) = http_complete_eof(close, true, &mut body).unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(&body[..n], b"{\"ok\":true}");
+    }
+
+    #[test]
+    fn large_thermal_json_keeps_braces_inside_names() {
+        let mut s = String::from(
+            r#"{"Temperatures":[{"Name":"CPU]1 {x}","ReadingCelsius":40,"UpperThresholdCritical":90,"Status":{"State":"Enabled","Health":"OK"}}],"Fans":["#,
+        );
+        for i in 0..16 {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!(
+                r#"{{"FanName":"Fan{{{i}}}","Reading":{rpm},"Status":{{"State":"Enabled","Health":"OK"}}}}"#,
+                rpm = 1000 + i
+            ));
+        }
+        s.push_str(r#"],"pad":""#);
+        s.push_str(&" ".repeat(20 * 1024));
+        s.push_str(r#""}"#);
+        assert!(s.len() >= 20 * 1024);
+        let t = parse_thermal_json(&s).unwrap();
+        assert_eq!(t.temp_n, 1);
+        assert_eq!(&t.temps[0].name[..t.temps[0].name_len as usize], b"CPU]1 {x}");
+        assert_eq!(t.fan_n, 16);
+        assert_eq!(&t.fans[15].name[..t.fans[15].name_len as usize], b"Fan{15}");
+        assert_eq!(t.fans[15].reading_rpm, 1015);
     }
 }
