@@ -5,9 +5,9 @@
 **ORCID:** [https://orcid.org/0009-0001-2160-6357](https://orcid.org/0009-0001-2160-6357)  
 **Affiliation:** RayNu Technologies  
 
-**Living Draft** — Version `v0.2.1-r640-boot-confirm`  
-**Last updated:** 2026-08-15  
-**Corresponding hypervisor commit:** `d7cc603` (kit `v0.1.0-xsavesfix`; evidence close + confirming retest on later docs commits)  
+**Living Draft** — Version `v0.1.8-wave8-closed` (S1 67/68 lived)  
+**Last updated:** 2026-12-06  
+**Corresponding hypervisor commit:** tag `4bb80ecc` on `main`. Lived iron stamp `3eb66d164c5e`, CI run `47646315215`. A rebuild of the tag does not stamp that line.  
 **Proof toolchain:** Verus (pinned) + Kani (pinned) — see ADR-008  
 **Governing ADR:** ADR-010  
 **Iron evidence:** [`docs/evidence/r640/logs/`](../evidence/r640/logs/) · claim [`STATUS=closed`](../evidence/r640/STATUS)
@@ -21,9 +21,7 @@
 
 ## Abstract
 
-*[To be written at M3/M4 checkpoint. Placeholder only.]*
-
-RayNu-V is a clean-slate Type-1 bare-metal hypervisor written in Rust and optimized for Dell PowerEdge servers. Its security-critical path (VMX, EPT, physical frame allocator, and related control planes) is designed for formal verification with Verus and Kani. This paper reports the progressive verification of the Proven Core, culminating in a machine-checked proof of the EPT Isolation Theorem: every valid guest-physical to host-physical mapping is exclusively owned by a single guest and belongs to neither the hypervisor nor any other guest.
+RayNu-V is a single-binary Type-1 hypervisor written in Rust for Dell PowerEdge servers. The code that must be proved sits in a fenced Proven Core of about 12,000 lines (ADR-002): VMX, the VMCS, EPT, the physical frame allocator, vCPU state, the MSR and control-register firewalls, and the audit chain. Device emulation and the management plane stay outside that fence. Verification is progressive. Verus and Kani specifications and L3 proof gates run on the core. A machine-checked proof of the whole shipped binary is not claimed. What this draft reports is the empirical record through December 2026: Waves 0 through 8 closed on a real PowerEdge R640, 67 of 68 Shipment 1 capabilities lived, and none of the added device or management code was promoted into the Proven Core. GitHub Latest is `v0.1.8-wave8-closed`.
 
 **Keywords:** formal verification, Type-1 hypervisor, EPT, Verus, Kani, bare-metal, Dell PowerEdge
 
@@ -239,6 +237,33 @@ UI, ISO deploy, soak) is **not** claimed here — see HDA E3–E5.
 
 *(Additional iron evidence blocks added only when those gates pass on R640.)*
 
+### 6.7 Mount Everest (M7) and operator hardening (M8)
+
+**Status:** Mount Everest closed on iron 2026-09-11 (`v0.1.0-everest-closed`, EFI `f72b4276`, CI `34552377351`). The page started a Linux ISO, the guest installed, and a later boot reached a login from that disk. Operator hardening after that close — persist, TLS, the console, and the hardware page — stayed outside the Proven Core.
+
+**Evidence (2026-09-11, `f72b4276`, run `34552377351`)**
+- Maturity level claimed: L1 (iron product path, not an L3 proof)
+- Artifact type: serial log
+- Link: [`docs/evidence/r640/2026-09-11-f72b4276-phase-b-spa-iso-install-disk-boot-ok.md`](../evidence/r640/2026-09-11-f72b4276-phase-b-spa-iso-install-disk-boot-ok.md)
+- Observation: coexist HTTP, SPA Start, `RAYNU-V-M7-ISO-INSTALL-OK`, `RAYNU-V-RAYNU-F-DISK-BOOT-OK`, then `login:`.
+
+### 6.8 Shipment 1 iron waves (Waves 0–8, 67 of 68 lived)
+
+**Status:** Waves 0 through 8 closed on one PowerEdge R640. Shipment 1 is 67 of 68 capabilities lived. Wave 9, the 72-hour soak, is the remaining row. A rebuild of a tag does not reprint the iron build line of the file that was flashed.
+
+| Pin | What lived on the R640 |
+|-----|------------------------|
+| `v0.1.0-everest-closed` | Install a Linux ISO from the page and boot the installed disk (`f72b4276`). |
+| `v0.1.6-wave6-closed` | Secure Boot, TLS 1.3, PERC persist, and a headless update that can roll back (`4e327820e039`). |
+| `v0.1.7-wave7-closed` | Multi-core guests on 16 host cores, a PERC datastore, resumable SHA-256 ISO uploads, and a browser framebuffer with a PS/2 keyboard (`4a5e0013e7ee`). |
+| `v0.1.8-wave8-closed` | SMBIOS DIMMs and NUMA, iDRAC Redfish thermal, fans, and power supplies, and hardware audit events. COM2 `build: sha=3eb66d164c5e run=47646315215`. |
+
+**Evidence (2026-12-06, source `5c3b0cb80170`, run `47646315215`)**
+- Maturity level claimed: L1 (iron product path, not an L3 proof)
+- Artifact type: serial log and page
+- Link: [`docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`](../evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md)
+- Observation: multi-core SMP, a drift-checked guest clock, PERC RAID datastore management, a UEFI GOP framebuffer and PS/2 keyboard, freestanding TLS 1.3 and TLS 1.2, and Redfish and SMBIOS telemetry were added without promoting device or management code into the Proven Core.
+
 ---
 
 ## 7. Related Work
@@ -255,7 +280,10 @@ Existing formally verified or heavily verified hypervisors / kernels (seL4, Cert
 - Live-migration **page-transfer** L3 is closed on Latitude (M6.3); live vCenter product migrate remains polish.
 - Device emulation, scheduler algorithms, and the VMware migration engine are deliberately outside the Proven Core and are not claimed to be formally verified.
 - Verus / Rust toolchain evolution can break existing proofs (see ADR-008); a quarterly maintenance budget is allocated.
-- **Mount Everest residual (not paper L3 claims):** TLS/console, real distro installer, live Redfish, R640 soak. E2+E3+E3b+E5+P0-14 closed on iron through 2026-08-21 (`RAYNU-V-M7-E4-SPA-LAUNCH-OK` — SHELL stub, not a distro). Firmware SNP hung then RSOD after EBS; WARN-only idle later closed with no RSOD; Tcp4 is a platform limit. LBA stamps ≠ guest rootfs. PRE-EBS SNP remains the bring-up mgmt UI.
+- **Mount Everest** closed on iron 2026-09-11 (`f72b4276` / `34552377351`). The pin remains `v0.1.0-everest-closed`. Firmware SNP and Tcp4 stay dead after ExitBootServices.
+- Current rollback is GitHub Latest `v0.1.8-wave8-closed` (COM2 `build: sha=3eb66d164c5e run=47646315215`). The previous rollback is `v0.1.7-wave7-closed`. A rebuild of the current tag does not stamp `3eb66d164c5e`.
+- Shipment 1 has one row left: Wave 9, `H3`, a 72-hour soak on the R640 with a guest under load. Clustering and live migration are planned Final waves, not this close.
+- Open proof work: the Verus model proofs are not yet a proof of the shipped EFI binary. Bridging those proofs to full firmware coverage is unfinished. Device emulation and the management plane remain outside the Proven Core on purpose.
 
 Any L2-only modules at the time of a public snapshot will be listed here with an explicit statement of the residual risk and the runtime-enforcement measures that remain in place.
 
@@ -263,7 +291,7 @@ Any L2-only modules at the time of a public snapshot will be listed here with an
 
 ## 9. Conclusion
 
-*[Written only when the work has reached a stable, externally reviewable state.]*
+This is a living draft, not a finished proof. Through 6 December 2026 the same R640 has closed Waves 0 through 8. One signed EFI installs a guest, runs more than one guest on real host cores, stores disks on the PERC array, serves a TLS page, shows a framebuffer, and reads DIMMs, NUMA, temperatures, fans, and power supplies from the machine. Those features stayed outside the Proven Core. The EPT isolation property is specified and checked in stages. It is not a machine-checked proof of the binary that was flashed. The remaining Shipment 1 gate is the 72-hour soak. The current rollback is `v0.1.8-wave8-closed`.
 
 ---
 
@@ -292,6 +320,7 @@ Place an empty file named `paperverbose.txt` (or `/EFI/RayNu/paperverbose.txt`) 
 
 | Version          | Date       | Hypervisor commit | Notes                          |
 |------------------|------------|-------------------|--------------------------------|
+| v0.1.8-wave8-closed | 2026-12-06 | `4bb80ecc` (iron stamp `3eb66d164c5e`) | Waves 0–8 on the R640. S1 67/68. §6.7–§6.8. Abstract and conclusion filled as a living draft. |
 | v0.2.2-r640-boot-marker | 2026-08-15 | `r640-boot-ok-marker` | Literal `RAYNU-V-R640-BOOT-OK` on COM2 + screenshot; site hero |
 | v0.2.1-r640-boot-confirm | 2026-08-15 | same EFI SHA | Confirming COM2 rebuild archive + Stories/site publish |
 | v0.2.0-r640-boot | 2026-08-15 | `d7cc603` (xsavesfix) | Iron COM2 archives + §6 M0–M4 evidence; `RAYNU-V-R640-BOOT-OK` |
