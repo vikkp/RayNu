@@ -20,14 +20,14 @@
   "counts": {
     "S1": {
       "lived": 67,
-      "in flight": 0,
-      "planned": 1,
+      "in flight": 1,
+      "planned": 0,
       "total": 68
     },
     "Final": {
       "lived": 67,
-      "in flight": 0,
-      "planned": 64,
+      "in flight": 1,
+      "planned": 63,
       "total": 131
     }
   },
@@ -1166,10 +1166,10 @@
         {
           "id": "H3",
           "capability": "72-hour soak on the R640 with a guest under load",
-          "status": "planned",
+          "status": "in flight",
           "ships": "S1",
           "ref": "M6 bar",
-          "note": "M6 soak was QEMU",
+          "note": "In flight on `cursor/wave-9-soak-prep`. Monitor `tools/wave9-soak-monitor.sh`. Runbook `docs/runbooks/wave9_soak.md`. Not lived. Not an F11. GitHub Latest stays `v0.1.8-wave8-closed`. M6 soak was QEMU",
           "wave": "9"
         },
         {
@@ -1221,14 +1221,14 @@
       "counts": {
         "S1": {
           "lived": 5,
-          "in flight": 0,
-          "planned": 1,
+          "in flight": 1,
+          "planned": 0,
           "total": 6
         },
         "Final": {
           "lived": 5,
-          "in flight": 0,
-          "planned": 3,
+          "in flight": 1,
+          "planned": 2,
           "total": 8
         }
       }
@@ -1662,11 +1662,11 @@
         "H3"
       ],
       "iron": "H3",
-      "why": "72 hours on the R640 with a guest under load, then rerun wave 0. The S1 release.",
+      "why": "72 hours on the R640 with a guest under load, then rerun wave 0. The S1 release. H3 is in flight on `cursor/wave-9-soak-prep`. Not lived. Not an F11. GitHub Latest stays `v0.1.8-wave8-closed`.",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 1,
+        "in flight": 1,
+        "planned": 0,
         "total": 1
       },
       "closed": false
@@ -1875,7 +1875,7 @@
     {
       "id": "H3",
       "capability": "72-hour soak on the R640 with a guest under load",
-      "status": "planned",
+      "status": "in flight",
       "role": "iron thread"
     }
   ],
