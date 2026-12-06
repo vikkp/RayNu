@@ -258,7 +258,7 @@ fn mib_to_bytes(disk_mib: u32) -> Option<u64> {
 
 /// List JSON, including `cap` and `note`. Captions live here so the SPA
 /// shell stays inside `HTTP_RESPONSE_CAP`.
-const CATALOG_BODY_CAP: usize = 2048;
+const CATALOG_BODY_CAP: usize = 4096;
 
 /// REST outcome. `Ready` carries a JSON body the HTTP layer writes as-is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

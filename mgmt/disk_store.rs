@@ -1,0 +1,1044 @@
+//! C4 datastore: attach one PERC VD, then carve, grow, and delete disks.
+//!
+//! Pillar: [Z] [D]
+//! Proven Core: **outside** (ADR-002).
+//! VERIFICATION: L1 host tests. Host/CI never print an iron marker.
+//!
+//! Discovery is read-only. The disk table is not written until the operator
+//! carves, grows, or deletes. LBA 0 of the VD is never written.
+
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+
+use crate::mgmt::api::RestMethod;
+use crate::mgmt::megaraid::{
+    datastore_ceiling, disk_table_lba, vd_size_usable, DiscoveredVd, DISCOVERED_MAX,
+    PERC_IMAGE_BYTES,
+};
+
+pub const DATASTORE_DISK_MAX: usize = 16;
+pub const DISK_MIN_MIB: u64 = 64;
+const MIB: u64 = 1024 * 1024;
+const ALIGN: u64 = MIB;
+pub const RAYNUDSK: &[u8; 8] = b"RAYNUDSK";
+const VERSION: u8 = 1;
+const ENTRY: usize = 24;
+const COUNT_OFF: usize = 10;
+const GEN_OFF: usize = 12;
+const START_OFF: usize = 16;
+const TABLE_OFF: usize = 24;
+const SUM_OFF: usize = 508;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskEnt {
+    pub spare_off: u64,
+    pub disk_bytes: u64,
+    pub flags: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskTable {
+    pub gen: u32,
+    pub data_start_off: u64,
+    pub count: u8,
+    pub ents: [DiskEnt; DATASTORE_DISK_MAX],
+}
+
+impl DiskTable {
+    pub const fn empty(start: u64) -> Self {
+        Self {
+            gen: 1,
+            data_start_off: start,
+            count: 0,
+            ents: [DiskEnt {
+                spare_off: 0,
+                disk_bytes: 0,
+                flags: 0,
+            }; DATASTORE_DISK_MAX],
+        }
+    }
+}
+
+static ATTACHED: AtomicBool = AtomicBool::new(false);
+static TARGET: AtomicU8 = AtomicU8::new(0);
+static VD_BYTES: AtomicU64 = AtomicU64::new(0);
+static LOCK: AtomicBool = AtomicBool::new(false);
+static mut TABLE: DiskTable = DiskTable::empty(MIB);
+
+fn with_table<R>(f: impl FnOnce(&mut DiskTable) -> R) -> R {
+    while LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: the lock is held. One writer.
+    let out = unsafe { f(&mut TABLE) };
+    LOCK.store(false, Ordering::Release);
+    out
+}
+
+pub fn attached() -> bool {
+    ATTACHED.load(Ordering::Acquire)
+}
+
+pub fn attached_target() -> Option<(u8, u64)> {
+    if !attached() {
+        None
+    } else {
+        Some((
+            TARGET.load(Ordering::Acquire),
+            VD_BYTES.load(Ordering::Acquire),
+        ))
+    }
+}
+
+pub fn reset_for_test() {
+    ATTACHED.store(false, Ordering::Release);
+    TARGET.store(0, Ordering::Release);
+    VD_BYTES.store(0, Ordering::Release);
+    with_table(|t| *t = DiskTable::empty(MIB));
+    crate::mgmt::megaraid::clear_discovered_for_test();
+}
+
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes.iter().fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
+}
+
+pub fn encode_table(table: &DiskTable, buf: &mut [u8; 512]) -> bool {
+    if table.count as usize > DATASTORE_DISK_MAX {
+        return false;
+    }
+    buf.fill(0);
+    buf[..8].copy_from_slice(RAYNUDSK);
+    buf[8] = VERSION;
+    buf[COUNT_OFF] = table.count;
+    buf[GEN_OFF..GEN_OFF + 4].copy_from_slice(&table.gen.to_le_bytes());
+    buf[START_OFF..START_OFF + 8].copy_from_slice(&table.data_start_off.to_le_bytes());
+    for i in 0..table.count as usize {
+        let at = TABLE_OFF + i * ENTRY;
+        let e = table.ents[i];
+        buf[at..at + 8].copy_from_slice(&e.spare_off.to_le_bytes());
+        buf[at + 8..at + 16].copy_from_slice(&e.disk_bytes.to_le_bytes());
+        buf[at + 16..at + 20].copy_from_slice(&e.flags.to_le_bytes());
+    }
+    let sum = checksum(&buf[..SUM_OFF]);
+    buf[SUM_OFF..SUM_OFF + 4].copy_from_slice(&sum.to_le_bytes());
+    true
+}
+
+pub fn decode_table(buf: &[u8]) -> Option<DiskTable> {
+    if buf.len() < 512 || &buf[..8] != RAYNUDSK || buf[8] != VERSION {
+        return None;
+    }
+    let sum = u32::from_le_bytes(buf[SUM_OFF..SUM_OFF + 4].try_into().ok()?);
+    if sum != checksum(&buf[..SUM_OFF]) {
+        return None;
+    }
+    let count = buf[COUNT_OFF];
+    if count as usize > DATASTORE_DISK_MAX {
+        return None;
+    }
+    let mut table = DiskTable::empty(0);
+    table.count = count;
+    table.gen = u32::from_le_bytes(buf[GEN_OFF..GEN_OFF + 4].try_into().ok()?);
+    table.data_start_off = u64::from_le_bytes(buf[START_OFF..START_OFF + 8].try_into().ok()?);
+    for i in 0..count as usize {
+        let at = TABLE_OFF + i * ENTRY;
+        table.ents[i] = DiskEnt {
+            spare_off: u64::from_le_bytes(buf[at..at + 8].try_into().ok()?),
+            disk_bytes: u64::from_le_bytes(buf[at + 8..at + 16].try_into().ok()?),
+            flags: u32::from_le_bytes(buf[at + 16..at + 20].try_into().ok()?),
+        };
+    }
+    Some(table)
+}
+
+/// One signed VD attaches. Zero or several stay unattached.
+pub fn decide_attach(vds: &[DiscoveredVd]) -> Option<u8> {
+    let mut found: [u8; DISCOVERED_MAX] = [0; DISCOVERED_MAX];
+    let mut n = 0usize;
+    for v in vds {
+        if v.has_disk_table || v.has_write_sig {
+            if n >= DISCOVERED_MAX {
+                return None;
+            }
+            found[n] = v.target_id;
+            n += 1;
+        }
+    }
+    if n == 1 {
+        Some(found[0])
+    } else {
+        None
+    }
+}
+
+pub fn signed_count(vds: &[DiscoveredVd]) -> usize {
+    vds.iter()
+        .filter(|v| v.has_disk_table || v.has_write_sig)
+        .count()
+}
+
+fn commit(table: &DiskTable) -> bool {
+    let mut sector = [0u8; 512];
+    if !encode_table(table, &mut sector) {
+        return false;
+    }
+    decode_table(&sector).is_some_and(|back| back.count == table.count && back.gen == table.gen)
+}
+
+/// Attach in memory. Refuses a second attach, a small VD, and a foreign GPT
+/// unless `force` is set. Does not write VD LBA 0.
+pub fn attach_vd(id: u8, bytes: u64, foreign: bool, raynu_sig: bool, force: bool) -> Result<(), &'static str> {
+    if attached() {
+        return Err("already_attached");
+    }
+    if !vd_size_usable(bytes) {
+        return Err("too_small");
+    }
+    if foreign && !raynu_sig && !force {
+        return Err("foreign_os");
+    }
+    let start = if crate::mgmt::megaraid::perc_image_boot_latched() {
+        PERC_IMAGE_BYTES
+    } else {
+        MIB
+    };
+    let table = DiskTable::empty(start);
+    if !commit(&table) {
+        return Err("commit");
+    }
+    TARGET.store(id, Ordering::Release);
+    VD_BYTES.store(bytes, Ordering::Release);
+    with_table(|t| *t = table);
+    ATTACHED.store(true, Ordering::Release);
+    Ok(())
+}
+
+pub fn disk_known(off: u64) -> bool {
+    with_table(|t| t.ents[..t.count as usize].iter().any(|e| e.spare_off == off))
+}
+
+pub fn disk_bytes_of(off: u64) -> Option<u64> {
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.spare_off == off)
+            .map(|e| e.disk_bytes)
+    })
+}
+
+pub fn data_start() -> u64 {
+    with_table(|t| t.data_start_off)
+}
+
+fn ceiling() -> Option<u64> {
+    datastore_ceiling(VD_BYTES.load(Ordering::Acquire))
+}
+
+fn busy(off: u64) -> bool {
+    for slot in 0..crate::guest::slot::MAX_GUESTS {
+        if !crate::guest::slot::is_on(slot) {
+            continue;
+        }
+        let hit = crate::guest::slot::with_slot(slot, || {
+            crate::mgmt::perc_boot_choice::armed_tail()
+                .is_some_and(|(o, _)| o == off)
+        });
+        if hit {
+            return true;
+        }
+    }
+    false
+}
+
+fn autostarted(off: u64) -> bool {
+    crate::mgmt::guest_autostart::holds_offset(off)
+}
+
+/// Guest LBA 0 of a carved extent. Must be at least 2048 so VD LBA 0 is untouched.
+pub fn extent_lba0(spare_off: u64) -> Option<u64> {
+    if spare_off < 2048 * 512 || spare_off % 512 != 0 {
+        return None;
+    }
+    Some(spare_off / 512)
+}
+
+fn first_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
+    let mut cursor = table.data_start_off;
+    if cursor % ALIGN != 0 {
+        cursor = cursor.checked_add(ALIGN - 1)? & !(ALIGN - 1);
+    }
+    for e in &table.ents[..table.count as usize] {
+        if cursor.saturating_add(need) <= e.spare_off {
+            return Some(cursor);
+        }
+        let end = e.spare_off.saturating_add(e.disk_bytes);
+        if end > cursor {
+            cursor = end;
+            if cursor % ALIGN != 0 {
+                cursor = cursor.saturating_add(ALIGN - 1) & !(ALIGN - 1);
+            }
+        }
+    }
+    if cursor.saturating_add(need) <= ceiling {
+        Some(cursor)
+    } else {
+        None
+    }
+}
+
+pub fn largest_gap(table: &DiskTable, ceiling: u64) -> u64 {
+    let mut best = 0u64;
+    let mut cursor = table.data_start_off;
+    for e in &table.ents[..table.count as usize] {
+        if e.spare_off > cursor {
+            best = best.max(e.spare_off - cursor);
+        }
+        let end = e.spare_off.saturating_add(e.disk_bytes);
+        if end > cursor {
+            cursor = end;
+        }
+    }
+    if ceiling > cursor {
+        best = best.max(ceiling - cursor);
+    }
+    best
+}
+
+pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if mib < DISK_MIN_MIB {
+        return Err("small");
+    }
+    let need = mib.checked_mul(MIB).ok_or("small")?;
+    if need % ALIGN != 0 {
+        return Err("align");
+    }
+    let cap = ceiling().ok_or("ceiling")?;
+    let made = with_table(|t| {
+        if t.count as usize >= DATASTORE_DISK_MAX {
+            return Err("full");
+        }
+        let Some(off) = first_fit(t, need, cap) else {
+            return Err("full");
+        };
+        let Some(lba) = extent_lba0(off) else {
+            return Err("lba0");
+        };
+        if lba < 2048 {
+            return Err("lba0");
+        }
+        let ent = DiskEnt {
+            spare_off: off,
+            disk_bytes: need,
+            flags: 0,
+        };
+        let n = t.count as usize;
+        t.ents[n] = ent;
+        t.count += 1;
+        t.gen = t.gen.wrapping_add(1);
+        sort_table(t);
+        if !commit(t) {
+            t.count -= 1;
+            return Err("commit");
+        }
+        Ok(ent)
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskCarved {
+        spare_off: made.spare_off,
+        disk_bytes: made.disk_bytes,
+    });
+    Ok(made)
+}
+
+fn sort_table(t: &mut DiskTable) {
+    let n = t.count as usize;
+    for i in 1..n {
+        let mut j = i;
+        while j > 0 && t.ents[j].spare_off < t.ents[j - 1].spare_off {
+            t.ents.swap(j, j - 1);
+            j -= 1;
+        }
+    }
+}
+
+pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if off == 0 {
+        return Err("protected");
+    }
+    if busy(off) {
+        return Err("running");
+    }
+    let need = mib.checked_mul(MIB).ok_or("small")?;
+    let cap = ceiling().ok_or("ceiling")?;
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if need < t.ents[i].disk_bytes {
+            return Err("shrink");
+        }
+        let next = if i + 1 < n {
+            t.ents[i + 1].spare_off
+        } else {
+            cap
+        };
+        if off.saturating_add(need) > next {
+            return Err("nospace");
+        }
+        t.ents[i].disk_bytes = need;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            return Err("commit");
+        }
+        crate::audit_log!(crate::audit::AuditEvent::DiskGrown {
+            spare_off: off,
+            disk_bytes: need,
+        });
+        Ok(need)
+    })
+}
+
+pub fn delete_disk(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if off == 0 {
+        return Err("protected");
+    }
+    if busy(off) {
+        return Err("running");
+    }
+    if autostarted(off) {
+        return Err("autostart");
+    }
+    let Some(lba) = extent_lba0(off) else {
+        return Err("lba0");
+    };
+    if lba < 2048 {
+        return Err("lba0");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        for j in i + 1..n {
+            t.ents[j - 1] = t.ents[j];
+        }
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            return Err("commit");
+        }
+        crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+        Ok(())
+    })
+}
+
+pub fn adopt_found(found: &[(u64, u64)]) {
+    with_table(|t| {
+        t.count = 0;
+        for (off, bytes) in found.iter().take(DATASTORE_DISK_MAX) {
+            if *off == 0 || *bytes == 0 {
+                continue;
+            }
+            let n = t.count as usize;
+            t.ents[n] = DiskEnt {
+                spare_off: *off,
+                disk_bytes: *bytes,
+                flags: 0,
+            };
+            t.count += 1;
+        }
+        sort_table(t);
+    });
+}
+
+fn put(buf: &mut [u8], n: &mut usize, s: &[u8]) -> bool {
+    if *n + s.len() > buf.len() {
+        return false;
+    }
+    buf[*n..*n + s.len()].copy_from_slice(s);
+    *n += s.len();
+    true
+}
+
+fn put_u64(buf: &mut [u8], n: &mut usize, mut v: u64) -> bool {
+    let mut tmp = [0u8; 20];
+    let mut i = 20;
+    if v == 0 {
+        return put(buf, n, b"0");
+    }
+    while v > 0 {
+        i -= 1;
+        tmp[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+    }
+    put(buf, n, &tmp[i..])
+}
+
+pub fn disks_json(buf: &mut [u8]) -> usize {
+    let mut n = 0usize;
+    let (target, bytes, start, cap, table) = with_table(|t| {
+        (
+            TARGET.load(Ordering::Acquire),
+            VD_BYTES.load(Ordering::Acquire),
+            t.data_start_off,
+            ceiling().unwrap_or(0),
+            *t,
+        )
+    });
+    let used = table.ents[..table.count as usize]
+        .iter()
+        .fold(0u64, |a, e| a.saturating_add(e.disk_bytes));
+    let free = cap.saturating_sub(start).saturating_sub(used);
+    let gap = largest_gap(&table, cap);
+    if !put(buf, &mut n, b"{\"ok\":true,\"attached\":") {
+        return 0;
+    }
+    if !put(buf, &mut n, if attached() { b"true" } else { b"false" }) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"target_id\":") || !put_u64(buf, &mut n, u64::from(target)) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"vd_bytes\":") || !put_u64(buf, &mut n, bytes) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"data_start_off\":") || !put_u64(buf, &mut n, start) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"datastore_ceiling\":") || !put_u64(buf, &mut n, cap) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"used_bytes\":") || !put_u64(buf, &mut n, used) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"free_bytes\":") || !put_u64(buf, &mut n, free) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"largest_gap_bytes\":") || !put_u64(buf, &mut n, gap) {
+        return 0;
+    }
+    if !put(buf, &mut n, b",\"disks\":[") {
+        return 0;
+    }
+    for (i, e) in table.ents[..table.count as usize].iter().enumerate() {
+        if i > 0 && !put(buf, &mut n, b",") {
+            return 0;
+        }
+        let max_grow = {
+            let next = table.ents.get(i + 1).map(|x| x.spare_off).unwrap_or(cap);
+            next.saturating_sub(e.spare_off) / MIB
+        };
+        if !put(buf, &mut n, b"{\"off\":") || !put_u64(buf, &mut n, e.spare_off) {
+            return 0;
+        }
+        if !put(buf, &mut n, b",\"bytes\":") || !put_u64(buf, &mut n, e.disk_bytes) {
+            return 0;
+        }
+        if !put(buf, &mut n, b",\"mib\":") || !put_u64(buf, &mut n, e.disk_bytes / MIB) {
+            return 0;
+        }
+        if !put(buf, &mut n, b",\"max_grow_mib\":") || !put_u64(buf, &mut n, max_grow) {
+            return 0;
+        }
+        let run = busy(e.spare_off);
+        let auto = autostarted(e.spare_off);
+        if !put(
+            buf,
+            &mut n,
+            if run {
+                b",\"running\":true"
+            } else {
+                b",\"running\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if auto {
+                b",\"autostart\":true}"
+            } else {
+                b",\"autostart\":false}"
+            },
+        ) {
+            return 0;
+        }
+    }
+    if !put(buf, &mut n, b"]}") {
+        return 0;
+    }
+    n
+}
+
+pub fn vds_json(buf: &mut [u8]) -> usize {
+    let nfound = crate::mgmt::megaraid::discovered_len();
+    let vds = crate::mgmt::megaraid::discovered_snapshot();
+    let mut n = 0usize;
+    let att = attached_target().map(|(id, _)| id);
+    if !put(buf, &mut n, b"{\"ok\":true,\"attached_target\":") {
+        return 0;
+    }
+    match att {
+        Some(id) => {
+            if !put_u64(buf, &mut n, u64::from(id)) {
+                return 0;
+            }
+        }
+        None => {
+            if !put(buf, &mut n, b"null") {
+                return 0;
+            }
+        }
+    }
+    if !put(buf, &mut n, b",\"vds\":[") {
+        return 0;
+    }
+    for (i, v) in vds.iter().take(nfound).enumerate() {
+        if i > 0 && !put(buf, &mut n, b",") {
+            return 0;
+        }
+        let raynu = v.has_disk_table || v.has_write_sig;
+        let eligible = vd_size_usable(v.size_bytes);
+        if !put(buf, &mut n, b"{\"target_id\":") || !put_u64(buf, &mut n, u64::from(v.target_id)) {
+            return 0;
+        }
+        if !put(buf, &mut n, b",\"bytes\":") || !put_u64(buf, &mut n, v.size_bytes) {
+            return 0;
+        }
+        if !put(buf, &mut n, b",\"gib\":") || !put_u64(buf, &mut n, v.size_bytes / (1024 * 1024 * 1024))
+        {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if raynu {
+                b",\"has_raynu_sig\":true"
+            } else {
+                b",\"has_raynu_sig\":false"
+            },
+        ) || !put(
+            buf,
+            &mut n,
+            if v.has_foreign_gpt {
+                b",\"has_foreign_gpt\":true"
+            } else {
+                b",\"has_foreign_gpt\":false"
+            },
+        ) || !put(
+            buf,
+            &mut n,
+            if v.attached {
+                b",\"attached\":true"
+            } else {
+                b",\"attached\":false"
+            },
+        ) || !put(
+            buf,
+            &mut n,
+            if eligible {
+                b",\"eligible\":true}"
+            } else {
+                b",\"eligible\":false}"
+            },
+        ) {
+            return 0;
+        }
+    }
+    if !put(buf, &mut n, b"]}") {
+        return 0;
+    }
+    n
+}
+
+pub enum StoreHttp {
+    NotMine,
+    Unauthorized,
+    Json { status: u16, len: usize, body: [u8; 4096] },
+}
+
+/// `GET /perc/vds`, `POST /perc/vds/{id}/attach`, `POST /perc/vds/{id}/attach/force`,
+/// `GET /perc/disks`, `POST /perc/disks/create/{mib}`, `POST /perc/disks/{off}/grow/{mib}`,
+/// `POST /perc/disks/{off}/delete`, `POST /perc/disks/{off}/install`.
+pub fn disk_store_rest(method: RestMethod, path: &str, auth: bool) -> StoreHttp {
+    let mine = path == "/perc/vds"
+        || path.starts_with("/perc/vds/")
+        || path == "/perc/disks"
+        || path.starts_with("/perc/disks/");
+    if !mine {
+        return StoreHttp::NotMine;
+    }
+    if !auth {
+        return StoreHttp::Unauthorized;
+    }
+    let mut body = [0u8; 4096];
+    if method == RestMethod::Get && path == "/perc/vds" {
+        let len = vds_json(&mut body);
+        return StoreHttp::Json {
+            status: 200,
+            len,
+            body,
+        };
+    }
+    if method == RestMethod::Get && path == "/perc/disks" {
+        let len = disks_json(&mut body);
+        return StoreHttp::Json {
+            status: 200,
+            len,
+            body,
+        };
+    }
+    if method != RestMethod::Post {
+        return json_reason(400, "method", &mut body);
+    }
+    if let Some(rest) = path.strip_prefix("/perc/vds/") {
+        return attach_http(rest, &mut body);
+    }
+    if let Some(mib) = path
+        .strip_prefix("/perc/disks/create/")
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        return match carve(mib) {
+            Ok(e) => {
+                let len = carved_json(&mut body, &e);
+                StoreHttp::Json {
+                    status: 200,
+                    len,
+                    body,
+                }
+            }
+            Err("unattached") => json_reason(409, "unattached", &mut body),
+            Err("full") => json_reason(409, "full", &mut body),
+            Err(_) => json_reason(400, "bad", &mut body),
+        };
+    }
+    if let Some(rest) = path.strip_prefix("/perc/disks/") {
+        return disk_post(rest, &mut body);
+    }
+    json_reason(404, "unknown", &mut body)
+}
+
+fn attach_http(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
+    let force = rest.ends_with("/attach/force");
+    let id_s = rest
+        .trim_end_matches("/attach/force")
+        .trim_end_matches("/attach");
+    if !(rest.ends_with("/attach") || force) {
+        return json_reason(404, "unknown", body);
+    }
+    let Ok(id) = id_s.parse::<u8>() else {
+        return json_reason(404, "unknown", body);
+    };
+    let Some(vd) = crate::mgmt::megaraid::discovered_snapshot()
+        .into_iter()
+        .find(|v| v.target_id == id)
+    else {
+        return json_reason(404, "unknown", body);
+    };
+    let raynu = vd.has_disk_table || vd.has_write_sig;
+    match attach_vd(id, vd.size_bytes, vd.has_foreign_gpt, raynu, force) {
+        Ok(()) => {
+            crate::mgmt::megaraid::note_attached_target(id);
+            json_reason(200, "attached", body)
+        }
+        Err("already_attached") => json_reason(409, "already_attached", body),
+        Err("too_small") => json_reason(409, "too_small", body),
+        Err("foreign_os") => json_reason(409, "foreign_os", body),
+        Err(_) => json_reason(409, "refused", body),
+    }
+}
+
+fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
+    let Some((off_s, action)) = rest.split_once('/') else {
+        return json_reason(404, "unknown", body);
+    };
+    let Ok(off) = off_s.parse::<u64>() else {
+        return json_reason(404, "unknown", body);
+    };
+    if action == "delete" {
+        return match delete_disk(off) {
+            Ok(()) => json_reason(200, "deleted", body),
+            Err("protected") => json_reason(409, "protected", body),
+            Err("running") => json_reason(409, "running", body),
+            Err("autostart") => json_reason(409, "autostart", body),
+            Err("missing") => json_reason(404, "missing", body),
+            Err(_) => json_reason(409, "refused", body),
+        };
+    }
+    if action == "install" {
+        if !disk_known(off) {
+            return json_reason(404, "missing", body);
+        }
+        if busy(off) {
+            return json_reason(409, "running", body);
+        }
+        let bytes = disk_bytes_of(off).unwrap_or(0);
+        let spare = VD_BYTES.load(Ordering::Acquire);
+        return match crate::mgmt::perc_boot_choice::apply_tail_boot_at(true, spare, off, bytes) {
+            crate::mgmt::perc_boot_choice::PercChoiceApply::Accepted => {
+                json_reason(200, "install", body)
+            }
+            _ => json_reason(409, "install", body),
+        };
+    }
+    if let Some(mib_s) = action.strip_prefix("grow/") {
+        let Ok(mib) = mib_s.parse::<u64>() else {
+            return json_reason(400, "bad", body);
+        };
+        return match grow(off, mib) {
+            Ok(_) => json_reason(200, "grown", body),
+            Err("missing") => json_reason(404, "missing", body),
+            Err("protected") => json_reason(409, "protected", body),
+            Err("running") => json_reason(409, "running", body),
+            Err("shrink") => json_reason(400, "shrink", body),
+            Err("nospace") => json_reason(409, "nospace", body),
+            Err(_) => json_reason(409, "refused", body),
+        };
+    }
+    json_reason(404, "unknown", body)
+}
+
+fn json_reason(status: u16, reason: &str, body: &mut [u8; 4096]) -> StoreHttp {
+    let mut n = 0usize;
+    let _ = put(body, &mut n, b"{\"ok\":");
+    let _ = put(body, &mut n, if status == 200 { b"true" } else { b"false" });
+    let _ = put(body, &mut n, b",\"reason\":\"");
+    let _ = put(body, &mut n, reason.as_bytes());
+    let _ = put(body, &mut n, b"\"}");
+    StoreHttp::Json {
+        status,
+        len: n,
+        body: *body,
+    }
+}
+
+fn carved_json(body: &mut [u8; 4096], e: &DiskEnt) -> usize {
+    let mut n = 0usize;
+    let _ = put(body, &mut n, b"{\"ok\":true,\"off\":");
+    let _ = put_u64(body, &mut n, e.spare_off);
+    let _ = put(body, &mut n, b",\"bytes\":");
+    let _ = put_u64(body, &mut n, e.disk_bytes);
+    let _ = put(body, &mut n, b"}");
+    n
+}
+
+/// True when `disk_table_lba` is the sector this table uses.
+pub fn table_lba_matches(vd_bytes: u64) -> bool {
+    disk_table_lba(vd_bytes).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    use crate::mgmt::megaraid::{
+        datastore_last_lba, disk_table_lba, iso_meta_lba, vd_size_usable,
+        DiscoveredVd, HIGH_META_RESERVE, IRON_LD1_BYTES,
+    };
+
+    fn gib(n: u64) -> u64 {
+        n * 1024 * 1024 * 1024
+    }
+    fn tib(n: u64) -> u64 {
+        n * 1024 * gib(1)
+    }
+
+    #[test]
+    fn eligible_sizes_and_strict_lba_order() {
+        let sizes = [
+            gib(16),
+            gib(400),
+            gib(1843),
+            IRON_LD1_BYTES,
+            tib(6),
+            tib(16),
+        ];
+        for bytes in sizes {
+            assert!(vd_size_usable(bytes), "{bytes}");
+            let last = datastore_last_lba(bytes).unwrap();
+            let cat = crate::mgmt::guest_nic::catalog_lba(bytes).unwrap();
+            let audit = crate::mgmt::megaraid::audit_image_lba(bytes).unwrap();
+            let auto = crate::mgmt::guest_autostart::autostart_lba(bytes).unwrap();
+            let addr = crate::mgmt::host_addr::addr_lba(bytes).unwrap();
+            let op = crate::mgmt::operator::operator_lba(bytes).unwrap();
+            let cert = crate::mgmt::host_cert::cert_lba(bytes).unwrap();
+            let cpu = crate::mgmt::guest_cpu::cpu_lba(bytes).unwrap();
+            let disk = disk_table_lba(bytes).unwrap();
+            let iso = iso_meta_lba(bytes).unwrap();
+            assert!(iso + 1 == disk, "iso under disk");
+            assert!(disk + 1 == cpu, "disk under cpu");
+            assert!(cpu + 1 == cert, "cpu under cert");
+            assert_eq!(cert + 16, op);
+            assert_eq!(op + 1, addr);
+            assert_eq!(addr + 1, auto);
+            assert_eq!(auto + 1, audit);
+            assert_eq!(audit + 16, cat);
+            assert_eq!(cat + 1, last);
+            let map = crate::mgmt::fw_update::fw_map(bytes).unwrap();
+            assert!(map.slot_lba[0] < map.slot_lba[1]);
+            assert!(map.slot_lba[1] < map.header_lba);
+            assert!(map.header_lba < iso);
+            let floor0 = crate::mgmt::iso_library::library_floor(bytes, 0).unwrap();
+            assert_eq!(floor0, bytes - HIGH_META_RESERVE);
+            assert!(floor0 >= (map.header_lba + 1) * 512);
+        }
+        assert!(!vd_size_usable(gib(8)));
+        assert!(crate::mgmt::guest_nic::catalog_lba(gib(8)).is_none());
+        assert!(datastore_last_lba(gib(8)).is_none());
+    }
+
+    #[test]
+    fn library_floor_respects_reserve_residues() {
+        let base = gib(16);
+        for residue in [0u64, 512, 1024, 64512, 65024] {
+            let bytes = base + residue;
+            let iso = 64 * 1024 * 1024;
+            let off = crate::mgmt::iso_library::library_floor(bytes, iso).unwrap();
+            assert_eq!(off % (64 * 1024), 0);
+            assert!(off + iso <= bytes - HIGH_META_RESERVE);
+            let map = crate::mgmt::fw_update::fw_map(bytes).unwrap();
+            assert!(off >= (map.header_lba + 1) * 512);
+        }
+    }
+
+    #[test]
+    fn auto_attach_one_zero_or_two_signatures() {
+        let one = [DiscoveredVd {
+            target_id: 1,
+            size_bytes: IRON_LD1_BYTES,
+            has_disk_table: false,
+            has_write_sig: true,
+            has_foreign_gpt: false,
+            attached: false,
+        }];
+        assert_eq!(decide_attach(&one), Some(1));
+        let none = [DiscoveredVd {
+            has_write_sig: false,
+            has_disk_table: false,
+            ..one[0]
+        }];
+        assert_eq!(decide_attach(&none), None);
+        assert_eq!(signed_count(&none), 0);
+        let mut two = [one[0], one[0]];
+        two[1].target_id = 2;
+        two[1].has_disk_table = true;
+        assert_eq!(decide_attach(&two), None);
+        assert_eq!(signed_count(&two), 2);
+    }
+
+    #[test]
+    fn attach_refuses_second_small_and_foreign() {
+        let _g = guard();
+        reset_for_test();
+        assert_eq!(
+            attach_vd(1, gib(8), false, false, false).unwrap_err(),
+            "too_small"
+        );
+        assert!(attach_vd(1, gib(16), true, false, false).is_err());
+        assert_eq!(
+            attach_vd(1, gib(16), true, false, false).unwrap_err(),
+            "foreign_os"
+        );
+        assert!(attach_vd(1, gib(16), true, false, true).is_ok());
+        assert_eq!(
+            attach_vd(2, gib(16), false, true, false).unwrap_err(),
+            "already_attached"
+        );
+        reset_for_test();
+    }
+
+    #[test]
+    fn carve_grow_delete_and_gap_reuse() {
+        let _g = guard();
+        reset_for_test();
+        assert_eq!(carve(64).unwrap_err(), "unattached");
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let a = carve(64).unwrap();
+        assert!(extent_lba0(a.spare_off).unwrap() >= 2048);
+        let b = carve(2 * 1024).unwrap();
+        assert!(b.spare_off >= a.spare_off + a.disk_bytes);
+        let big = carve(500 * 1024).unwrap();
+        assert_eq!(big.disk_bytes, 500 * 1024 * MIB);
+        assert!(carve(2 * 1024 * 1024).is_ok());
+        assert!(delete_disk(0).is_err());
+        assert!(grow(0, 128).is_err());
+        delete_disk(b.spare_off).unwrap();
+        let again = carve(2 * 1024).unwrap();
+        assert_eq!(again.spare_off, b.spare_off);
+        assert!(grow(a.spare_off, 32).is_err());
+        let tail = carve(64).unwrap();
+        assert!(grow(tail.spare_off, 128).is_ok());
+        let huge = VD_BYTES.load(Ordering::Acquire) / MIB;
+        assert_eq!(grow(a.spare_off, huge).unwrap_err(), "nospace");
+        let mut sector = [0u8; 512];
+        let table = with_table(|t| *t);
+        assert!(encode_table(&table, &mut sector));
+        assert_eq!(decode_table(&sector).unwrap().count, table.count);
+        reset_for_test();
+    }
+
+    #[test]
+    fn http_lists_vds_and_refuses_a_second_attach() {
+        let _g = guard();
+        reset_for_test();
+        crate::mgmt::megaraid::store_discovered(&[
+            DiscoveredVd {
+                target_id: 0,
+                size_bytes: gib(400),
+                has_disk_table: false,
+                has_write_sig: false,
+                has_foreign_gpt: true,
+                attached: false,
+            },
+            DiscoveredVd {
+                target_id: 1,
+                size_bytes: IRON_LD1_BYTES,
+                has_disk_table: false,
+                has_write_sig: true,
+                has_foreign_gpt: false,
+                attached: false,
+            },
+        ]);
+        let http = disk_store_rest(RestMethod::Get, "/perc/vds", true);
+        let StoreHttp::Json { status, len, body } = http else {
+            panic!("vds");
+        };
+        let text = core::str::from_utf8(&body[..len]).unwrap();
+        assert_eq!(status, 200);
+        assert!(text.contains("\"target_id\":1"), "{text}");
+        assert!(text.contains("has_foreign_gpt\":true"), "{text}");
+        let denied = disk_store_rest(RestMethod::Get, "/perc/vds", false);
+        assert!(matches!(denied, StoreHttp::Unauthorized));
+        let ok = disk_store_rest(RestMethod::Post, "/perc/vds/1/attach", true);
+        let StoreHttp::Json { status, .. } = ok else {
+            panic!("attach");
+        };
+        assert_eq!(status, 200);
+        let again = disk_store_rest(RestMethod::Post, "/perc/vds/0/attach/force", true);
+        let StoreHttp::Json { status, len, body } = again else {
+            panic!("second");
+        };
+        let text = core::str::from_utf8(&body[..len]).unwrap();
+        assert_eq!(status, 409);
+        assert!(text.contains("already_attached"), "{text}");
+        let missing = disk_store_rest(RestMethod::Post, "/perc/vds/9/attach", true);
+        let StoreHttp::Json { status, .. } = missing else {
+            panic!("missing");
+        };
+        assert_eq!(status, 404);
+        reset_for_test();
+    }
+}

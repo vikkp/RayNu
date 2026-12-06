@@ -15,7 +15,6 @@
 //! Host tests do not print an iron marker and do not mark the row lived.
 
 use crate::mgmt::api::RestMethod;
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass};
 use sha2::{Digest, Sha256};
 
 pub const MAGIC: &[u8; 8] = b"RAYNUOPR";
@@ -49,7 +48,7 @@ impl Account {
 /// LBA of the operator sector. One before the host-address sector.
 /// `None` for anything that is not the spare, and never LBA 0.
 pub fn operator_lba(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let addr = crate::mgmt::host_addr::addr_lba(spare_bytes)?;
@@ -575,7 +574,7 @@ mod tests {
         let addr = crate::mgmt::host_addr::addr_lba(spare).unwrap();
         assert_eq!(lba, addr - 1);
         assert_ne!(lba, 0);
-        assert!(operator_lba(400 * 1024 * 1024 * 1024).is_none());
+        assert!(operator_lba(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         assert!(prop_operator());
     }
 

@@ -17,7 +17,7 @@
 use sha2::{Digest, Sha256};
 
 use crate::mgmt::api::RestMethod;
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass, SPARE_HIGH_RESERVE};
+use crate::mgmt::megaraid::SPARE_HIGH_RESERVE;
 
 pub const MAGIC: &[u8; 8] = b"RAYNUFW7";
 const VERSION: u8 = 1;
@@ -70,7 +70,7 @@ impl FwRecord {
 /// Header LBA and the two image bases. `None` when the VD is not the spare
 /// or the images would touch LBA 0.
 pub fn fw_map(spare_bytes: u64) -> Option<FwMap> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let catalog = spare_bytes.checked_sub(SPARE_HIGH_RESERVE)?;
@@ -840,7 +840,7 @@ mod tests {
         assert!(slot_start > tail_end);
         assert!(map.slot_lba[0] < map.slot_lba[1]);
         assert!(map.slot_lba[1] + SLOT_SECTORS == map.header_lba);
-        assert!(fw_map(400 * 1024 * 1024 * 1024).is_none());
+        assert!(fw_map(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         assert!(chunk_lba(map, 0, 0) == Some(map.slot_lba[0]));
         assert!(chunk_lba(map, 0, SLOT_BYTES as u64).is_none());
     }

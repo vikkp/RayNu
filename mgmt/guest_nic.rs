@@ -14,7 +14,7 @@
 
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass, NIC_CATALOG_BYTES, SPARE_HIGH_RESERVE};
+use crate::mgmt::megaraid::{NIC_CATALOG_BYTES, SPARE_HIGH_RESERVE};
 
 /// SPA LOM `01:00.0`. A guest MAC must not be this.
 pub const SPA_MAC: [u8; 6] = [0xb0, 0x26, 0x28, 0x5c, 0x5a, 0x38];
@@ -180,7 +180,7 @@ pub fn catalog_lba(spare_bytes: u64) -> Option<u64> {
 
 /// Spare offset of the catalog sector. `None` when `spare_bytes` is not RAYNU-SPARE.
 pub fn catalog_off(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare || spare_bytes % 512 != 0 {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let off = spare_bytes.checked_sub(SPARE_HIGH_RESERVE)?;
@@ -553,7 +553,7 @@ mod guest_nic_test {
         let lba = catalog_lba(spare).unwrap();
         let last = crate::mgmt::megaraid::spare_write_lba(spare).unwrap();
         assert_eq!(lba + 1, last, "catalog sits in the sector before the probe");
-        assert!(catalog_lba(LAB_UBUNTU0_BYTES).is_none());
+        assert!(catalog_lba(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         let off = PERC_IMAGE_BYTES + 10 * 1024 * 1024 * 1024;
         let saved = panel_save(spare, draft(off, [10, 99, 99, 200])).unwrap();
         let (gen, sector) = copy_dirty().unwrap();
@@ -575,7 +575,7 @@ mod guest_nic_test {
         let spare = IRON_LD1_BYTES;
         let cat = catalog_off(spare).unwrap();
         assert_eq!(cat + NIC_CATALOG_BYTES + 512, spare);
-        assert!(catalog_off(LAB_UBUNTU0_BYTES).is_none());
+        assert!(catalog_off(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         let ubuntu = PERC_IMAGE_BYTES + 10 * 1024 * 1024 * 1024;
         let ubuntu_end = ubuntu + 10 * 1024 * 1024 * 1024;
         assert!(ubuntu_end < cat);
@@ -650,7 +650,10 @@ mod guest_nic_test {
         bad.ipv4 = [10, 1, 1, 1];
         assert_eq!(cat.save(spare, bad), Err(NicError::BadDisk));
         assert_eq!(
-            cat.save(LAB_UBUNTU0_BYTES, draft(0, [10, 1, 1, 1])),
+            cat.save(
+                crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES,
+                draft(0, [10, 1, 1, 1]),
+            ),
             Err(NicError::BadDisk)
         );
     }

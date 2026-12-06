@@ -366,6 +366,12 @@ pub const PERC_SPARE_MIN_BYTES: u64 = 5 * TIB / 2;
 pub const PERC_SPARE_MAX_BYTES: u64 = 31 * TIB / 10;
 
 pub const LAB_UBUNTU0_BYTES: u64 = 400 * GIB;
+/// Smallest VD the datastore will attach. Anything smaller is refused.
+pub const DATASTORE_MIN_BYTES: u64 = 16 * GIB;
+/// High-end metadata reserve. Guest disks and the ISO stay below it.
+pub const HIGH_META_RESERVE: u64 = 64 * 1024;
+/// A size used by tests that must be refused. It is under [`DATASTORE_MIN_BYTES`].
+pub const DATASTORE_TOO_SMALL_BYTES: u64 = 8 * GIB;
 /// Iron `7577f934` LD 0. 400 GiB minus 256 KiB. Classifies as UBUNTU0.
 pub const IRON_LD0_BYTES: u64 = 429_496_467_456;
 /// Iron `7577f934` LD 1. ~2.882 TiB. Classifies as RAYNU-SPARE. `pick=1`.
@@ -775,7 +781,7 @@ pub fn place_in_free_tail(
     if disk_bytes <= window_bytes || disk_bytes % 512 != 0 || window_bytes % 512 != 0 {
         return None;
     }
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !vd_size_usable(spare_bytes) {
         return None;
     }
     let spare_off = window_bytes;
@@ -920,10 +926,10 @@ pub fn pack_ld_write16_tail(
     spare_off: u64,
     disk_bytes: u64,
 ) -> Option<[u8; MFI_FRAME_BYTES]> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !vd_size_usable(spare_bytes) {
         return None;
     }
-    if spare_off < PERC_IMAGE_BYTES || spare_off % 512 != 0 || disk_bytes % 512 != 0 {
+    if spare_off < 512 || spare_off % 512 != 0 || disk_bytes % 512 != 0 {
         return None;
     }
     if blocks != 1 && blocks != PERC_IMAGE_CHUNK_SECTORS && blocks != LIBRARY_WRITE_SECTORS {
@@ -1232,6 +1238,133 @@ pub fn memory_bar64(bar0: u32, bar1: u32) -> Option<u64> {
 /// A false result means skip the load. It does not mean "reset the adapter".
 pub fn fwstate_may_load(count: u32, bar: Option<u64>) -> bool {
     bar.is_some() && h740p_mini_singleton(PCI_VENDOR_LSI, PCI_DEVICE_H740P_HARPOON, count)
+}
+
+/// A VD the datastore may attach. Size only. No signature is required.
+pub fn vd_size_usable(bytes: u64) -> bool {
+    bytes >= DATASTORE_MIN_BYTES && bytes % 512 == 0
+}
+
+/// Last LBA of an eligible VD. Never LBA 0.
+pub fn datastore_last_lba(size_bytes: u64) -> Option<u64> {
+    if !vd_size_usable(size_bytes) {
+        return None;
+    }
+    let lba = size_bytes / 512 - 1;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// Datastore disk table. One sector under the vCPU-count sector.
+pub fn disk_table_lba(size_bytes: u64) -> Option<u64> {
+    let cpu = crate::mgmt::guest_cpu::cpu_lba(size_bytes)?;
+    let lba = cpu.checked_sub(1)?;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// ISO upload checkpoint. One sector under the disk table.
+pub fn iso_meta_lba(size_bytes: u64) -> Option<u64> {
+    let disk = disk_table_lba(size_bytes)?;
+    let lba = disk.checked_sub(1)?;
+    if lba == 0 {
+        None
+    } else {
+        Some(lba)
+    }
+}
+
+/// First byte past guest disks. Aligned down to 1 MiB, at the A7 slot.
+pub fn datastore_ceiling(vd_bytes: u64) -> Option<u64> {
+    let map = crate::mgmt::fw_update::fw_map(vd_bytes)?;
+    let off = map.slot_lba[0].checked_mul(512)?;
+    Some(off & !(1024 * 1024 - 1))
+}
+
+pub const DISCOVERED_MAX: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoveredVd {
+    pub target_id: u8,
+    pub size_bytes: u64,
+    pub has_disk_table: bool,
+    pub has_write_sig: bool,
+    pub has_foreign_gpt: bool,
+    pub attached: bool,
+}
+
+impl DiscoveredVd {
+    pub const fn empty() -> Self {
+        Self {
+            target_id: 0,
+            size_bytes: 0,
+            has_disk_table: false,
+            has_write_sig: false,
+            has_foreign_gpt: false,
+            attached: false,
+        }
+    }
+}
+
+static DISC_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut DISCOVERED: [DiscoveredVd; DISCOVERED_MAX] = [DiscoveredVd::empty(); DISCOVERED_MAX];
+static DISCOVERED_N: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+fn with_discovered<R>(f: impl FnOnce(&mut [DiscoveredVd; DISCOVERED_MAX], &mut u8) -> R) -> R {
+    while DISC_LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: lock held.
+    let out = unsafe {
+        let n = DISCOVERED_N.load(core::sync::atomic::Ordering::Relaxed);
+        let mut count = n;
+        let r = f(&mut DISCOVERED, &mut count);
+        DISCOVERED_N.store(count, core::sync::atomic::Ordering::Release);
+        r
+    };
+    DISC_LOCK.store(false, core::sync::atomic::Ordering::Release);
+    out
+}
+
+pub fn store_discovered(vds: &[DiscoveredVd]) {
+    with_discovered(|slot, n| {
+        let take = vds.len().min(DISCOVERED_MAX);
+        slot[..take].copy_from_slice(&vds[..take]);
+        *n = take as u8;
+    });
+}
+
+pub fn clear_discovered_for_test() {
+    store_discovered(&[]);
+}
+
+pub fn note_attached_target(id: u8) {
+    with_discovered(|slot, n| {
+        for v in slot.iter_mut().take(*n as usize) {
+            v.attached = v.target_id == id;
+        }
+    });
+}
+
+pub fn discovered_snapshot() -> [DiscoveredVd; DISCOVERED_MAX] {
+    let mut out = [DiscoveredVd::empty(); DISCOVERED_MAX];
+    with_discovered(|slot, n| {
+        let take = *n as usize;
+        out[..take].copy_from_slice(&slot[..take]);
+    });
+    // Callers use target_id 0 and size 0 as empty. The snapshot keeps holes
+    // only past `discovered_len`.
+    out
+}
+
+pub fn discovered_len() -> usize {
+    DISCOVERED_N.load(core::sync::atomic::Ordering::Acquire) as usize
 }
 
 pub fn classify_ld_bytes(size_bytes: u64) -> LdClass {
@@ -2159,6 +2292,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
                     Err(PickError::NoSpare) => serial::write_str(" pick=none"),
                     Err(PickError::ManySpares) => serial::write_str(" pick=many"),
                 }
+                spare = c4_choose_vd(bar, &list, dcmd_phys, base + DMA_OFF_LD as u64);
             }
             Err(_) => serial::write_str(" parse=0"),
         }
@@ -3291,6 +3425,68 @@ fn issue_ld_write16_last(
         );
     }
     Some(poll_mfi_status(frame_phys as *mut u8))
+}
+
+/// Read-only signature probe. Zero writes. One signed VD attaches.
+/// Zero or several stay unattached so the operator picks in the SPA.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn c4_choose_vd(
+    bar: u64,
+    list: &LdList,
+    frame: u64,
+    data: u64,
+) -> Option<SparePick> {
+    use crate::boot::serial;
+    let mut found = [DiscoveredVd::empty(); DISCOVERED_MAX];
+    let mut n = 0usize;
+    for e in &list.entries[..list.count] {
+        if !vd_size_usable(e.size_bytes) || n >= DISCOVERED_MAX {
+            continue;
+        }
+        let mut vd = DiscoveredVd::empty();
+        vd.target_id = e.target_id;
+        vd.size_bytes = e.size_bytes;
+        if let Some((st, to)) = issue_ld_read16(bar, e.target_id, 1, frame, data) {
+            if !to && st == MFI_STAT_OK {
+                let buf = unsafe { core::slice::from_raw_parts(data as *const u8, 8) };
+                vd.has_foreign_gpt = buf == b"EFI PART";
+            }
+        }
+        if let Some(lba) = disk_table_lba(e.size_bytes) {
+            if let Some((st, to)) = issue_ld_read16(bar, e.target_id, lba, frame, data) {
+                if !to && st == MFI_STAT_OK {
+                    let buf = unsafe { core::slice::from_raw_parts(data as *const u8, 8) };
+                    vd.has_disk_table = buf == crate::mgmt::disk_store::RAYNUDSK;
+                }
+            }
+        }
+        if let Some(lba) = datastore_last_lba(e.size_bytes) {
+            if let Some((st, to)) = issue_ld_read16(bar, e.target_id, lba, frame, data) {
+                if !to && st == MFI_STAT_OK {
+                    let buf = unsafe { core::slice::from_raw_parts(data as *const u8, 16) };
+                    vd.has_write_sig = perc_write_readback_matches(buf);
+                }
+            }
+        }
+        found[n] = vd;
+        n += 1;
+    }
+    store_discovered(&found[..n]);
+    let signed = crate::mgmt::disk_store::signed_count(&found[..n]);
+    if signed == 1 {
+        let id = crate::mgmt::disk_store::decide_attach(&found[..n])?;
+        let bytes = found.iter().find(|v| v.target_id == id)?.size_bytes;
+        note_attached_target(id);
+        crate::mgmt::disk_store::attach_vd(id, bytes, false, true, false).ok()?;
+        return Some(SparePick {
+            target_id: id,
+            size_bytes: bytes,
+        });
+    }
+    serial::write_str("boot: C4 datastore unattached (");
+    write_dec(n as u32);
+    serial::write_line(" VDs found; select one in SPA)");
+    None
 }
 
 /// One polled READ(16). Returns `(cmd_status, timed_out)`.

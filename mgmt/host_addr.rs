@@ -18,7 +18,6 @@
 //! so the move sticks. Gateway, prefix, DNS, and hostname stay.
 
 use crate::mgmt::api::RestMethod;
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass};
 use crate::mgmt::mgmt_lease::ParkedMgmtLease;
 
 pub const MAGIC: &[u8; 8] = b"RAYNUHST";
@@ -82,7 +81,7 @@ pub enum LeaseChoice {
 /// LBA of the host-address sector. One before autostart. `None` for
 /// anything that is not the spare, and never LBA 0.
 pub fn addr_lba(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let auto = crate::mgmt::guest_autostart::autostart_lba(spare_bytes)?;
@@ -740,7 +739,7 @@ mod host_addr_test {
         let auto = crate::mgmt::guest_autostart::autostart_lba(IRON_LD1_BYTES).unwrap();
         assert_eq!(lba, auto - 1);
         assert_ne!(lba, 0);
-        assert!(addr_lba(400 * 1024 * 1024 * 1024).is_none());
+        assert!(addr_lba(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         let mut buf = [0u8; 512];
         assert!(decode(&buf).is_none());
         assert!(encode(SavedAddr::Dhcp, &mut buf));

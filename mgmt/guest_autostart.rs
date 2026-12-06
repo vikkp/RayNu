@@ -10,7 +10,6 @@
 //!
 //! Guests **Boot next** stages the sector. The next hypervisor boot reads it.
 
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass};
 use crate::mgmt::perc_boot_choice::{CHOICE_BOOT, CHOICE_TAIL_BOOT};
 
 pub const MAGIC: &[u8; 8] = b"RAYNUAUT";
@@ -61,7 +60,7 @@ pub enum BootStep {
 /// LBA of the autostart sector. One before the audit image. `None` for
 /// anything that is not the spare, and never LBA 0.
 pub fn autostart_lba(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let audit = crate::mgmt::megaraid::audit_image_lba(spare_bytes)?;
@@ -345,6 +344,10 @@ pub fn take_due(elapsed_secs: u32) -> Option<AutoEntry> {
     }
 }
 
+pub fn holds_offset(off: u64) -> bool {
+    with_saved(|s| s.entries.iter().flatten().any(|e| e.spare_off == off))
+}
+
 pub fn saved_count() -> u8 {
     with_saved(|s| s.count)
 }
@@ -380,7 +383,7 @@ mod autostart_test {
         let p = decode(&buf).unwrap();
         assert_eq!(step(&p, 0), BootStep::SpaWait);
         assert!(autostart_lba(IRON_LD1_BYTES).is_some());
-        assert!(autostart_lba(400 * 1024 * 1024 * 1024).is_none());
+        assert!(autostart_lba(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         let audit = crate::mgmt::megaraid::audit_image_lba(IRON_LD1_BYTES).unwrap();
         assert_eq!(autostart_lba(IRON_LD1_BYTES), Some(audit - 1));
     }

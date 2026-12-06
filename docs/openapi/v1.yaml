@@ -72,6 +72,30 @@ paths:
   /images:
     get:
       summary: List images
+  /perc/vds:
+    get:
+      summary: List discovered PERC virtual disks
+  /perc/vds/{id}/attach:
+    post:
+      summary: Attach one virtual disk as the datastore
+  /perc/vds/{id}/attach/force:
+    post:
+      summary: Attach a virtual disk that has a foreign GPT
+  /perc/disks:
+    get:
+      summary: List carved guest disks
+  /perc/disks/create/{mib}:
+    post:
+      summary: Carve a guest disk
+  /perc/disks/{off}/grow/{mib}:
+    post:
+      summary: Grow a carved guest disk
+  /perc/disks/{off}/delete:
+    post:
+      summary: Delete a carved guest disk
+  /perc/disks/{off}/install:
+    post:
+      summary: Install the held ISO onto a carved disk
   /perc/guests:
     get:
       summary: Spare boot policy and link rows. The body includes host_cores, the cores online.
@@ -93,6 +117,9 @@ paths:
   /perc/boot/reinstall:
     post:
       summary: Reinstall into the window
+  /perc/library/status:
+    get:
+      summary: ISO upload progress, resume point, and SHA-256
   /perc/library/:
     post:
       summary: Upload a library ISO by offset

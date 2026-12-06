@@ -10,7 +10,6 @@
 //! report `min(MAX_VCPUS, host cores online)`.
 
 use crate::guest::slot::{self, PerGuest};
-use crate::mgmt::megaraid::{classify_ld_bytes, LdClass};
 use crate::per_guest;
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -70,7 +69,7 @@ fn checksum(bytes: &[u8]) -> u32 {
 
 /// LBA of the vCPU-count sector. One below the certificate. Spare only.
 pub fn cpu_lba(spare_bytes: u64) -> Option<u64> {
-    if classify_ld_bytes(spare_bytes) != LdClass::Spare {
+    if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
     let cert = crate::mgmt::host_cert::cert_lba(spare_bytes)?;

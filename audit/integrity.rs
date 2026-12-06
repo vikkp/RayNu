@@ -449,6 +449,25 @@ pub enum AuditEvent {
         guest_id: u64,
         reason: u8,
     },
+    /// SPA attached one PERC virtual disk as the datastore.
+    DatastoreAttached {
+        target_id: u8,
+        size_bytes: u64,
+    },
+    /// SPA carved a guest disk inside the attached VD.
+    DiskCarved {
+        spare_off: u64,
+        disk_bytes: u64,
+    },
+    /// SPA grew one carved disk.
+    DiskGrown {
+        spare_off: u64,
+        disk_bytes: u64,
+    },
+    /// SPA deleted one carved disk.
+    DiskDeleted {
+        spare_off: u64,
+    },
 }
 
 /// One sealed audit record in the hash chain.
@@ -698,6 +717,10 @@ pub(crate) fn event_discriminant(event: AuditEvent) -> u64 {
         AuditEvent::HostCertSaved { .. } => 81,
         AuditEvent::GuestCpuSaved { .. } => 82,
         AuditEvent::GuestRestarted { .. } => 83,
+        AuditEvent::DatastoreAttached { .. } => 84,
+        AuditEvent::DiskCarved { .. } => 85,
+        AuditEvent::DiskGrown { .. } => 86,
+        AuditEvent::DiskDeleted { .. } => 87,
     }
 }
 
@@ -1283,6 +1306,41 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             write_u32_nowait(guest_id as u32);
             serial::write_str_nowait(" reason=");
             write_u32_nowait(u32::from(reason));
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::DatastoreAttached {
+            target_id,
+            size_bytes,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: DatastoreAttached id=");
+            write_u32_nowait(u32::from(target_id));
+            serial::write_str_nowait(" bytes=");
+            write_u64(size_bytes);
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::DiskCarved {
+            spare_off,
+            disk_bytes,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: DiskCarved off=");
+            write_u64(spare_off);
+            serial::write_str_nowait(" bytes=");
+            write_u64(disk_bytes);
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::DiskGrown {
+            spare_off,
+            disk_bytes,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: DiskGrown off=");
+            write_u64(spare_off);
+            serial::write_str_nowait(" bytes=");
+            write_u64(disk_bytes);
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::DiskDeleted { spare_off } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: DiskDeleted off=");
+            write_u64(spare_off);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::GuestCpuSaved { spare_off, prev, n } => {

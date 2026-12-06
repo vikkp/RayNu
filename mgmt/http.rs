@@ -447,6 +447,17 @@ pub fn handle_http_request(
         return format_http_response(200, "text/html; charset=utf-8", body, out);
     }
     // E4: host serial log tail (Bearer). Not a guest console.
+    if parsed.path == "/perc/library/status" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        let mut body = [0u8; 256];
+        let n = crate::mgmt::iso_library::library_status_json(&mut body);
+        return format_http_response(200, "application/json", &body[..n], out);
+    }
     if parsed.path == "/logs/serial" {
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
@@ -567,6 +578,27 @@ pub fn handle_http_request(
     // ADR-019: Guests lists the latched spare image and posts the same
     // choice. A disk past the free tail is refused. The 8 GiB window is not
     // the tail disk. Not an iron marker.
+    match crate::mgmt::disk_store::disk_store_rest(
+        parsed.method,
+        parsed.path,
+        auth_allows(parsed.auth_token),
+    ) {
+        crate::mgmt::disk_store::StoreHttp::NotMine => {}
+        crate::mgmt::disk_store::StoreHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::disk_store::StoreHttp::Json { status, len, body } => {
+            if status == 200 && parsed.path.contains("/attach") {
+                if let Some((id, bytes)) = crate::mgmt::disk_store::attached_target() {
+                    crate::audit_log!(crate::audit::AuditEvent::DatastoreAttached {
+                        target_id: id,
+                        size_bytes: bytes,
+                    });
+                }
+            }
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::guest_catalog::guest_catalog_rest(
         parsed.method,
         parsed.path,

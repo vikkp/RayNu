@@ -155,6 +155,7 @@ input.token{min-width:12rem}
 <button class="ghost" id="btn-refresh" data-action="list">Refresh</button>
 </div>
 <div id="vm-list" class="empty">No guests loaded yet.</div>
+<div id="ds"><h2>Datastore</h2><p id="ds-line" class="empty">No virtual disk attached</p><div id="ds-vds"></div><div class="toolbar"><label>MiB <input id="ds-mib" type="number" min="64" value="10240"/></label><button class="pri" id="btn-carve" type="button">Carve disk</button></div><div id="ds-disks"></div></div>
 </section>
 <section class="pg" data-pg="media">
 <h2>Install media</h2>
@@ -180,6 +181,7 @@ input.token{min-width:12rem}
 <div class="toolbar"><button class="ghost" id="btn-audit-json" type="button">Audit JSON</button><button class="ghost" id="btn-audit-csv" type="button">Audit CSV</button></div>
 </section>
 <div id="iso-bar"><div id="iso-fill"></div></div>
+<p id="iso-sha" class="empty"></p>
 <p id="status"></p>
 <p class="note">UEFI-first. extract-boot is lab. Host attach is not guest UEFI. Firmware arm is not OVMF. RayNu-F. not VNC.</p>
 </main>
@@ -198,7 +200,7 @@ function setS(m){S.textContent=msg(m)}
 function msg(m){return m||""}
 function num(id,f){const v=parseInt(document.getElementById(id).value,10);return isNaN(v)?f:v}
 async function api(m,p){return fetch(p,{method:m,headers:{"Accept":"application/json, text/plain","Authorization":auth()}})}
-async function uploadIso(){if(up)return;const inp=document.getElementById("f-file");const f=inp&&inp.files&&inp.files[0];if(!f){setS("Choose ISO");return}if(f.size%512){setS("ISO align");return}up=1;hold=1;const n=65536;const bar=document.getElementById("iso-fill");try{let off=0;while(off<f.size){const end=Math.min(off+n,f.size);const chunk=await f.slice(off,end).arrayBuffer();const pct=Math.floor(off*100/f.size);setS("ISO "+pct+"%");if(bar)bar.style.width=pct+"%";const res=await fetch("/perc/library/"+off+"/"+f.size,{method:"POST",headers:{"Authorization":auth()},body:chunk});if(!res.ok){setS("ISO refused "+res.status);up=0;return}let got=end;try{const j=await res.json();if(j.received>got)got=j.received}catch(e){}off=got}setS("ISO 100%");if(bar)bar.style.width="100%"}catch(e){setS("ISO dropped")}up=0}
+async function uploadIso(){if(up)return;const inp=document.getElementById("f-file");const f=inp&&inp.files&&inp.files[0];if(!f){setS("Choose ISO");return}if(f.size%512){setS("ISO align");return}let off=0;try{const st=await (await api("GET","/perc/library/status")).json();if(st&&st.state==="partial"){if(st.total!==f.size){setS("Clear ISO");return}off=st.received||0}else if(st&&st.state==="ready"&&st.total!==f.size){setS("Clear ISO");return}}catch(e){}up=1;hold=1;const n=65536;const bar=document.getElementById("iso-fill");const t0=Date.now();try{while(off<f.size){const end=Math.min(off+n,f.size);const chunk=await f.slice(off,end).arrayBuffer();const pct=Math.floor(off*100/f.size);setS("ISO "+pct+"%");if(bar)bar.style.width=pct+"%";const res=await fetch("/perc/library/"+off+"/"+f.size,{method:"POST",headers:{"Authorization":auth()},body:chunk});if(!res.ok){setS("ISO refused "+res.status);up=0;return}let got=end;try{const j=await res.json();if(j.received>got)got=j.received;if(j.sha256){const el=document.getElementById("iso-sha");if(el)el.textContent=j.sha256+" Compare with sha256sum before starting an install"}}catch(e){}off=got}setS("ISO 100%");if(bar)bar.style.width="100%"}catch(e){setS("ISO dropped")}up=0;const _eta=t0}
 function remember(id){if(known.indexOf(id)<0)known.push(id);saveK()}
 function dot(id,c,t){document.getElementById("d-"+id).className="dot"+(c?" "+c:"");document.getElementById("t-"+id).textContent=t}
 function paint(){
@@ -399,6 +401,9 @@ document.getElementById("btn-refresh").onclick=listVms;
 document.getElementById("btn-create").onclick=createVm;
 document.getElementById("btn-lib").onclick=uploadIso;
 document.getElementById("btn-clr").onclick=async function(){if(up||!confirm("Clear ISO?"))return;setS((await api("POST","/perc/library/clear")).ok?"ISO cleared":"Clear refused")};
+document.getElementById("btn-carve").onclick=async function(){if(up)return;const m=num("ds-mib",64);setS("Carving…");const r=await api("POST","/perc/disks/create/"+m);setS(r.ok?"Carved":"Carve refused");loadDs()};
+async function loadDs(){const line=document.getElementById("ds-line"),box=document.getElementById("ds-vds"),list=document.getElementById("ds-disks");let r;try{r=await api("GET","/perc/vds")}catch(e){return}if(!r.ok)return;let j=null;try{j=await r.json()}catch(e){return}const att=j.attached_target;if(att==null){line.textContent="No virtual disk attached";box.textContent="";(j.vds||[]).forEach(function(v){const b=document.createElement("button");b.className="ghost";b.textContent="Initialize "+v.target_id+(v.has_foreign_gpt?" (foreign GPT)":"");b.onclick=async function(){if(v.has_foreign_gpt&&!confirm("Foreign GPT. Attach anyway?"))return;const p=v.has_foreign_gpt?"/perc/vds/"+v.target_id+"/attach/force":"/perc/vds/"+v.target_id+"/attach";setS((await api("POST",p)).ok?"Attached":"Attach refused");loadDs()};box.appendChild(b)});list.textContent="";return}let d;try{d=await (await api("GET","/perc/disks")).json()}catch(e){return}line.textContent="VD "+d.target_id+" used "+d.used_bytes+" free "+d.free_bytes+" gap "+d.largest_gap_bytes;box.textContent="";list.textContent="";(d.disks||[]).forEach(function(k){const row=document.createElement("div");row.className="row";const g=document.createElement("button");g.className="ghost";g.textContent="Grow";g.disabled=!!k.running;g.onclick=async function(){const m=num("ds-mib",k.mib);setS((await api("POST","/perc/disks/"+k.off+"/grow/"+m)).ok?"Grown":"Grow refused");loadDs()};const inst=document.createElement("button");inst.className="pri";inst.textContent="Install ISO";inst.disabled=!!k.running;inst.onclick=async function(){setS((await api("POST","/perc/disks/"+k.off+"/install")).ok?"Install armed":"Install refused")};const del=document.createElement("button");del.className="ghost";del.textContent="Delete";del.disabled=!!(k.running||k.autostart);del.onclick=async function(){if(!confirm("Delete disk?"))return;setS((await api("POST","/perc/disks/"+k.off+"/delete")).ok?"Deleted":"Delete refused");loadDs()};row.textContent=k.mib+" MiB";row.appendChild(g);row.appendChild(inst);row.appendChild(del);list.appendChild(row)})}
+loadDs();
 document.getElementById("btn-images").onclick=listImages;
 document.getElementById("btn-iso-deploy").onclick=deployIso;
 document.getElementById("btn-iso-install").onclick=installIso;
