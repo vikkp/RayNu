@@ -27,8 +27,8 @@
     "Final": {
       "lived": 67,
       "in flight": 0,
-      "planned": 67,
-      "total": 134
+      "planned": 66,
+      "total": 133
     }
   },
   "areas": [
@@ -265,7 +265,7 @@
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-026 / ADR-016",
-          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 11. Not S1",
+          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 12. Not S1",
           "wave": "12"
         },
         {
@@ -540,15 +540,6 @@
           "ref": "ADR-021",
           "note": "Shared file datastore for 3-tier and branch fleets. NFSv4.1 is not this row",
           "wave": "13"
-        },
-        {
-          "id": "C20",
-          "capability": "Fibre Channel HBA initiator (QLogic / Emulex PCIe FC) with MPIO",
-          "status": "planned",
-          "ships": "Final",
-          "ref": "ADR-021",
-          "note": "Enterprise FC SAN path after iSCSI; hardware-dependent",
-          "wave": "16"
         }
       ],
       "counts": {
@@ -561,8 +552,8 @@
         "Final": {
           "lived": 9,
           "in flight": 0,
-          "planned": 11,
-          "total": 20
+          "planned": 10,
+          "total": 19
         }
       }
     },
@@ -1774,7 +1765,7 @@
         "C19"
       ],
       "iron": "C9",
-      "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3. Fibre Channel C20 is wave 16.",
+      "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
         "lived": 0,
         "in flight": 0,
@@ -1845,16 +1836,15 @@
         "F6",
         "F7",
         "F8",
-        "F9",
-        "C20"
+        "F9"
       ],
       "iron": "F8",
-      "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005). C20 Fibre Channel waits here, after iSCSI.",
+      "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005).",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 8,
-        "total": 8
+        "planned": 7,
+        "total": 7
       },
       "closed": false
     },

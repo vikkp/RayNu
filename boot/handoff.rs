@@ -136,16 +136,15 @@ pub struct Handoff {
 #[cfg(target_os = "uefi")]
 fn seed_csprng_from_efi_rng() {
     use uefi::proto::rng::Rng;
-    let Ok(handle) = uefi::boot::get_handle_for_protocol::<Rng>() else {
-        return;
-    };
-    let Ok(mut rng) = uefi::boot::open_protocol_exclusive::<Rng>(handle) else {
-        return;
-    };
     let mut sample = [0u8; 64];
-    if rng.get_rng(None, &mut sample).is_ok() {
-        crate::mgmt::csprng::seed_efi_rng(&sample);
+    if let Ok(handle) = uefi::boot::get_handle_for_protocol::<Rng>() {
+        if let Ok(mut rng) = uefi::boot::open_protocol_exclusive::<Rng>(handle) {
+            if rng.get_rng(None, &mut sample).is_ok() {
+                crate::mgmt::csprng::seed_efi_rng(&sample);
+            }
+        }
     }
+    sample.fill(0);
     let mut discard = [0u8; 1];
     let _ = crate::mgmt::csprng::fill(&mut discard);
 }

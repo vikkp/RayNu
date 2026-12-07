@@ -44,6 +44,8 @@ struct Drbg {
     logged: bool,
     efi_pending: [u8; 64],
     efi_len: u8,
+    /// Counts TCG fallback reseeds so the stream does not repeat.
+    tcg_reseeds: u64,
 }
 
 impl Drbg {
@@ -61,6 +63,7 @@ impl Drbg {
             logged: false,
             efi_pending: [0; 64],
             efi_len: 0,
+            tcg_reseeds: 0,
         }
     }
 }
@@ -181,7 +184,12 @@ fn cpuid_tcg() -> bool {
 fn cpuid_rdseed() -> bool {
     #[cfg(target_arch = "x86_64")]
     {
-        // SAFETY: leaf 7 subleaf 0 EBX[18] is RDSEED. KANI-TARGET: feature bit.
+        // SAFETY: leaf 0 EAX is the maximum standard leaf. Leaf 7 is RDSEED.
+        // KANI-TARGET: feature bit.
+        let max = unsafe { crate::arch::cpu::cpuid(0, 0) };
+        if max.eax < 7 {
+            return false;
+        }
         let r = unsafe { crate::arch::cpu::cpuid(7, 0) };
         return r.ebx & (1 << 18) != 0;
     }
@@ -314,6 +322,7 @@ fn ensure(drbg: &mut Drbg) -> bool {
     {
         return true;
     }
+    let reseeding = drbg.ready;
     let tcg = cpuid_tcg();
     let allow = hw_rng_allowed(tcg);
     let want_seed = allow && cpuid_rdseed();
@@ -321,32 +330,54 @@ fn ensure(drbg: &mut Drbg) -> bool {
     let mut ent = [0u8; 64];
     let mut n = 0usize;
     if drbg.efi_len > 0 {
-        let take = drbg.efi_len as usize;
+        let take = (drbg.efi_len as usize).min(32);
         ent[..take].copy_from_slice(&drbg.efi_pending[..take]);
         n = take;
         drbg.efi_rng = true;
+        drbg.efi_pending.fill(0);
         drbg.efi_len = 0;
     }
-    if allow && n < 32 {
-        let (got, seed, rand) = pull_hw(&mut ent[n..], want_seed, want_rand);
+    let mut hw_got = 0usize;
+    if allow && (want_seed || want_rand) {
+        let room = 32.min(ent.len() - n);
+        let (got, seed, rand) = pull_hw(&mut ent[n..n + room], want_seed, want_rand);
+        hw_got = got;
         n += got;
         drbg.rdseed |= seed;
         drbg.rdrand |= rand;
     }
-    if n >= 32 {
-        if drbg.ready {
+    let hw_wanted = allow && (want_seed || want_rand);
+    if reseeding && hw_wanted && hw_got == 0 {
+        drbg.ready = false;
+    } else if n >= 32 {
+        if reseeding {
             reseed(drbg, &ent[..n]);
         } else {
-            let nonce = &ent[..16.min(n)];
-            instantiate(drbg, &ent[..n], nonce, b"raynu-host");
+            let split = n - 16;
+            let mut nonce = [0u8; 16];
+            nonce.copy_from_slice(&ent[split..n]);
+            instantiate(drbg, &ent[..split], &nonce, b"raynu-host");
+            nonce.fill(0);
         }
         drbg.tcg_fallback = false;
     } else if tcg {
-        instantiate(drbg, TCG_LABEL, b"tcg-nonce", b"raynu-tcg");
+        let ctr = drbg.tcg_reseeds.to_le_bytes();
+        drbg.tcg_reseeds = drbg.tcg_reseeds.wrapping_add(1);
+        if reseeding {
+            let mut mix = [0u8; 40];
+            let lab = TCG_LABEL.len().min(32);
+            mix[..lab].copy_from_slice(&TCG_LABEL[..lab]);
+            mix[lab..lab + 8].copy_from_slice(&ctr);
+            reseed(drbg, &mix[..lab + 8]);
+            mix.fill(0);
+        } else {
+            instantiate(drbg, TCG_LABEL, &ctr, b"raynu-tcg");
+        }
         drbg.tcg_fallback = true;
     } else {
         drbg.ready = false;
     }
+    ent.fill(0);
     if !drbg.logged {
         log_line(drbg);
         drbg.logged = true;
@@ -368,6 +399,9 @@ pub fn seed_efi_rng(sample: &[u8]) {
             let mut ent = [0u8; 64];
             ent[..n].copy_from_slice(&drbg.efi_pending[..n]);
             reseed(drbg, &ent[..n]);
+            ent.fill(0);
+            drbg.efi_pending.fill(0);
+            drbg.efi_len = 0;
         }
     });
 }
@@ -399,16 +433,19 @@ pub struct DrbgRng;
 impl RngCore for DrbgRng {
     fn next_u32(&mut self) -> u32 {
         let mut b = [0u8; 4];
-        let _ = fill(&mut b);
+        self.fill_bytes(&mut b);
         u32::from_le_bytes(b)
     }
     fn next_u64(&mut self) -> u64 {
         let mut b = [0u8; 8];
-        let _ = fill(&mut b);
+        self.fill_bytes(&mut b);
         u64::from_le_bytes(b)
     }
     fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let _ = fill(dest);
+        if !fill(dest) {
+            dest.fill(0);
+            panic!("csprng: generate refused");
+        }
     }
     fn try_fill_bytes(
         &mut self,

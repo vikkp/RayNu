@@ -144,10 +144,8 @@ fn spki_from_seq(spki: &[u8]) -> Option<Spki> {
     let mut a = Cur { s: alg, i: 0 };
     let oid = a.tlv(0x06)?;
     if oid == OID_RSA {
-        if a.i != alg.len() && a.tlv(0x05).is_none() {
-            return None;
-        }
-        if a.i != alg.len() {
+        let null_body = a.tlv(0x05)?;
+        if null_body != b"" || a.i != alg.len() {
             return None;
         }
         let mut k = Cur { s: key, i: 0 };
@@ -318,6 +316,44 @@ mod tests {
         assert!(!suite_matches(&p256, SUITE_ECDHE_RSA));
         assert!(!verify_ske(&rsa, ALG_ECDSA_SHA256, b"m", &[0; 8]));
         assert!(!verify_ske(&p256, ALG_RSA_SHA256, b"m", &[0; 8]));
+    }
+
+    fn tlv(tag: u8, body: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut v = alloc::vec![tag];
+        if body.len() < 0x80 {
+            v.push(body.len() as u8);
+        } else {
+            v.push(0x81);
+            v.push(body.len() as u8);
+        }
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn rsa_spki(null_tlv: &[u8]) -> alloc::vec::Vec<u8> {
+        let mut oid = alloc::vec![0x06, 0x09];
+        oid.extend_from_slice(OID_RSA);
+        oid.extend_from_slice(null_tlv);
+        let alg = tlv(0x30, &oid);
+        let mut mag = alloc::vec![0x41u8];
+        mag.extend(core::iter::repeat(0x11).take(127));
+        let n = tlv(0x02, &mag);
+        let e = tlv(0x02, &[0x01, 0x00, 0x01]);
+        let mut inner = n;
+        inner.extend_from_slice(&e);
+        let key = tlv(0x30, &inner);
+        let mut bits = alloc::vec![0x00];
+        bits.extend_from_slice(&key);
+        let bit_string = tlv(0x03, &bits);
+        let mut body = alg;
+        body.extend_from_slice(&bit_string);
+        body
+    }
+
+    #[test]
+    fn rsa_null_rejects_a_non_empty_body() {
+        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x00])).is_some());
+        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x01, 0x00])).is_none());
     }
 
     #[test]

@@ -224,6 +224,7 @@ impl Tls12Client {
         core::ptr::write(core::ptr::addr_of_mut!((*slot).state), ST_HS);
         core::ptr::write(core::ptr::addr_of_mut!((*slot).hs), Sha256::new());
         core::ptr::write(core::ptr::addr_of_mut!((*slot).ecdhe), None);
+        core::ptr::write(core::ptr::addr_of_mut!((*slot).spki), None);
         (*slot).start();
     }
 

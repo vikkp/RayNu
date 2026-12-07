@@ -17,7 +17,7 @@ Wave 6 closed on 7 November 2026. Wave 7 closed on 5 December 2026. Wave 8 close
 - A new hypervisor can be staged from the page while the guest keeps running. The line ends in `durable yes · saved`. Roll back restores the previous stick file on a later boot.
 - Port 3 carries the page. Port 4 carries the guest. iDRAC at `10.99.99.24` answered on the dedicated jack and on LOM3, then was set back to Dedicated.
 - The guest address on port 4 was reached from another machine. A pulled port 4 cable shows in the guest and on the page. A saved guest starts again after power-on.
-- RAYNU-SPARE is the ~2.9 TB virtual disk. Guest disks are carved on it. The Ubuntu guest is a 10 GiB disk on that virtual disk. **Not a cluster. Not Windows.** Wave 9, the 72-hour soak, is in flight. External 3-tier SAN storage is on the final SKU: native iSCSI and stateless NFSv3 are Wave 13, Fibre Channel is Wave 16. The page is the operator's console. iDRAC stays the out-of-band controller.
+- RAYNU-SPARE is the ~2.9 TB virtual disk. Guest disks are carved on it. The Ubuntu guest is a 10 GiB disk on that virtual disk. **Not a cluster. Not Windows.** Wave 9, the 72-hour soak, is in flight. External 3-tier SAN storage is on the final SKU: native iSCSI and stateless NFSv3 are Wave 13. The page is the operator's console. iDRAC stays the out-of-band controller.
 
 ---
 

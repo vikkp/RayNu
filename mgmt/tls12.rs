@@ -260,6 +260,7 @@ impl Tls12Listen {
         };
         s.apply_identity();
         let Some(mut rng) = csprng::rng() else {
+            s.state = ST_FAIL;
             return s;
         };
         rng.fill_bytes(&mut s.server_random);
@@ -310,9 +311,11 @@ impl Tls12Listen {
 
     pub fn load_lab_material(&mut self) {
         self.apply_identity();
-        if let Some(mut rng) = csprng::rng() {
-            rng.fill_bytes(&mut self.server_random);
-        }
+        let Some(mut rng) = csprng::rng() else {
+            self.state = ST_FAIL;
+            return;
+        };
+        rng.fill_bytes(&mut self.server_random);
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
         self.state = ST_CH;
     }
@@ -386,9 +389,11 @@ impl Tls12Listen {
         if !self.identity_current() {
             self.apply_identity();
         }
-        if let Some(mut rng) = csprng::rng() {
-            rng.fill_bytes(&mut self.server_random);
-        }
+        let Some(mut rng) = csprng::rng() else {
+            self.state = ST_FAIL;
+            return;
+        };
+        rng.fill_bytes(&mut self.server_random);
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
     }
 

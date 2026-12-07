@@ -291,3 +291,79 @@ fn ecdsa_certificate_on_rsa_suite_fails() {
     assert!(!cli.is_ready());
     assert!(cli.is_closed());
 }
+
+fn client_from_init_in() -> Box<Tls12Client> {
+    let mut slot = Box::<Tls12Client>::new_uninit();
+    // SAFETY: the allocation is unaliased and not yet a live client.
+    unsafe {
+        Tls12Client::init_in(slot.as_mut_ptr());
+        slot.assume_init()
+    }
+}
+
+fn flip_ske_point(flight: &mut [u8]) -> bool {
+    let mut i = 0;
+    while i + 5 <= flight.len() {
+        if flight[i] != 22 {
+            return false;
+        }
+        let len = u16::from_be_bytes([flight[i + 3], flight[i + 4]]) as usize;
+        let end = i + 5 + len;
+        if end > flight.len() {
+            return false;
+        }
+        let mut j = i + 5;
+        while j + 4 <= end {
+            let typ = flight[j];
+            let mlen = ((flight[j + 1] as usize) << 16)
+                | ((flight[j + 2] as usize) << 8)
+                | flight[j + 3] as usize;
+            if j + 4 + mlen > end {
+                return false;
+            }
+            if typ == 12 && mlen > 69 {
+                flight[j + 4 + 8] ^= 0xff;
+                return true;
+            }
+            j += 4 + mlen;
+        }
+        i = end;
+    }
+    false
+}
+
+#[test]
+fn init_in_pinned_handshake_passes_and_tampered_ske_fails() {
+    let (mut srv, leaf) = rsa_server();
+    let mut cli = client_from_init_in();
+    cli.set_cert_pin(leaf);
+    for _ in 0..12 {
+        exchange(&mut cli, &mut srv);
+        if cli.is_ready() || cli.is_closed() {
+            break;
+        }
+    }
+    assert!(cli.is_ready(), "init_in closed={}", cli.is_closed());
+    assert_eq!(cli.leaf_cert_sha256(), Some(leaf));
+
+    let (mut srv, leaf) = rsa_server();
+    let mut cli = client_from_init_in();
+    cli.set_cert_pin(leaf);
+    let mut flight = server_flight(&mut cli, &mut srv);
+    assert!(flip_ske_signature(&mut flight), "tampered signature");
+    cli.feed_tcp(&flight);
+    assert!(!cli.is_ready());
+    assert!(cli.is_closed());
+}
+
+#[test]
+fn pinned_leaf_rejects_a_substituted_ephemeral_point() {
+    let (mut srv, leaf) = rsa_server();
+    let mut cli = Tls12Client::new();
+    cli.set_cert_pin(leaf);
+    let mut flight = server_flight(&mut cli, &mut srv);
+    assert!(flip_ske_point(&mut flight), "ephemeral point");
+    cli.feed_tcp(&flight);
+    assert!(!cli.is_ready());
+    assert!(cli.is_closed());
+}
