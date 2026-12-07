@@ -264,8 +264,8 @@
           "capability": "Windows guests (UEFI + virtio drivers)",
           "status": "planned",
           "ships": "Final",
-          "ref": "ADR-014 / M8.6",
-          "note": "Same UEFI+virtio model, no parallel firmware",
+          "ref": "ADR-026 / ADR-016",
+          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 11. Not S1",
           "wave": "11"
         },
         {
