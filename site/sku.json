@@ -265,7 +265,7 @@
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-026 / ADR-016",
-          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 11. Not S1",
+          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows boots only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe is the install disk; read-only AHCI ATAPI carries the ISO; post-install LAN is virtio-net (NetKVM). Proposed. Not built. Wave 11, gated 11a/11b/11c. Not S1",
           "wave": "11"
         },
         {
