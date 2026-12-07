@@ -192,6 +192,18 @@ pub fn idrac_json(out: &mut [u8]) -> usize {
     put_u64(out, &mut n, u64::from(cfg.port));
     put(out, &mut n, b",\"persisted\":");
     put(out, &mut n, if cfg.persist { b"true" } else { b"false" });
+    put(out, &mut n, b",\"pinned\":");
+    put(out, &mut n, if cfg.cert_pin != [0; 32] { b"true" } else { b"false" });
+    put(out, &mut n, b",\"legacy_v1\":");
+    put(
+        out,
+        &mut n,
+        if redfish_live::legacy_v1_loaded() {
+            b"true"
+        } else {
+            b"false"
+        },
+    );
     put(out, &mut n, b",\"user\":\"");
     put_json_str(out, &mut n, &cfg.user[..cfg.user_len as usize]);
     put(out, &mut n, b"\",\"cert_sha256\":\"");
@@ -211,6 +223,7 @@ pub fn save_idrac_body(body: &str) -> Result<(), &'static str> {
     let user = lines.next().unwrap_or("").trim();
     let pass = lines.next().unwrap_or("").trim();
     let persist = lines.next().unwrap_or("").trim() == "1";
+    let pin = parse_pin(lines.next().unwrap_or("")).map_err(|_| "bad pin")?;
     let host = parse_ipv4(host).ok_or("bad host")?;
     let port: u16 = port_s.parse().map_err(|_| "bad port")?;
     if port == 0 || user.is_empty() || pass.is_empty() || user.len() > 48 || pass.len() > 64 {
@@ -224,6 +237,7 @@ pub fn save_idrac_body(body: &str) -> Result<(), &'static str> {
     cfg.user_len = user.len() as u8;
     cfg.pass[..pass.len()].copy_from_slice(pass.as_bytes());
     cfg.pass_len = pass.len() as u8;
+    cfg.cert_pin = pin;
     redfish_live::store_config(cfg, persist);
     Ok(())
 }
@@ -238,6 +252,33 @@ pub fn poll_now() -> bool {
     }
     redfish_live::request_poll();
     true
+}
+
+fn parse_pin(s: &str) -> Result<[u8; 32], ()> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok([0; 32]);
+    }
+    if s.len() != 64 {
+        return Err(());
+    }
+    let b = s.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_nibble(b[i * 2])?;
+        let lo = hex_nibble(b[i * 2 + 1])?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(c: u8) -> Result<u8, ()> {
+    match c {
+        b'0'..=b'9' => Ok(c - b'0'),
+        b'a'..=b'f' => Ok(c - b'a' + 10),
+        b'A'..=b'F' => Ok(c - b'A' + 10),
+        _ => Err(()),
+    }
 }
 
 fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
@@ -528,6 +569,22 @@ mod tests {
         assert!(parse_ipv4("10.1.2.3") == Some([10, 1, 2, 3]));
         assert!(parse_ipv4("10.1.2").is_none());
         assert!(save_idrac_body("not-an-ip\n443\nroot\nx").is_err());
+        let pin = "ab".repeat(32);
+        assert!(save_idrac_body(&format!("10.1.2.3\n443\nroot\nx\n0\n{pin}")).is_ok());
+        let saved = redfish_live::config();
+        assert_eq!(saved.cert_pin, [0xab; 32]);
+        let mut body = [0u8; 512];
+        let n = idrac_json(&mut body);
+        let text = core::str::from_utf8(&body[..n]).unwrap();
+        assert!(text.contains("\"pinned\":true"));
+        assert!(save_idrac_body("10.1.2.3\n443\nroot\nx\n0\n").is_ok());
+        assert_eq!(redfish_live::config().cert_pin, [0; 32]);
+        let n = idrac_json(&mut body);
+        let text = core::str::from_utf8(&body[..n]).unwrap();
+        assert!(text.contains("\"pinned\":false"));
+        assert!(save_idrac_body("10.1.2.3\n443\nroot\nx\n0\nzzzz").is_err());
+        assert!(save_idrac_body(&format!("10.1.2.3\n443\nroot\nx\n0\n{}", "ab".repeat(31))).is_err());
+        clear_idrac();
         let _ = parse_srat;
         let _ = parse_slit;
     }

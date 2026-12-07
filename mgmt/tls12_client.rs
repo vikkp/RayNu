@@ -21,10 +21,9 @@ use aes_gcm::{Aes128Gcm, Key, Nonce};
 use hmac::{Hmac, Mac};
 use crate::mgmt::csprng;
 use crate::mgmt::x509_spki::{self, Spki};
-use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::RngCore;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::PublicKey;
+use p256::SecretKey;
 use sha2::{Digest, Sha256};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -58,13 +57,14 @@ pub struct Tls12Client {
     suite: u16,
     ske_sig: u16,
     /// Test-only. Non-zero offers exactly one signature algorithm.
+    #[cfg(test)]
     sig_only: u16,
     spki: Option<Spki>,
     client_random: [u8; 32],
     server_random: [u8; 32],
     my_point: [u8; 65],
     my_point_len: u8,
-    ecdhe: Option<EphemeralSecret>,
+    ecdhe: Option<SecretKey>,
     premaster: [u8; 32],
     master: [u8; 48],
     client_key: [u8; 16],
@@ -105,6 +105,7 @@ impl Tls12Client {
             have_leaf: false,
             suite: 0,
             ske_sig: 0,
+            #[cfg(test)]
             sig_only: 0,
             spki: None,
             client_random: [0; 32],
@@ -145,6 +146,7 @@ impl Tls12Client {
     }
 
     /// Rebuild ClientHello so the peer sees one signature algorithm.
+    #[cfg(test)]
     pub fn testing_signature_alg(&mut self, alg: u16) {
         self.sig_only = alg;
         self.tx_rd = 0;
@@ -250,13 +252,15 @@ impl Tls12Client {
     }
 
     fn start(&mut self) {
-        let Some(mut rng) = csprng::rng() else {
+        if !csprng::fill(&mut self.client_random) {
+            self.fail();
+            return;
+        }
+        let Some(secret) = csprng::random_p256_secret() else {
             self.fail();
             return;
         };
-        rng.fill_bytes(&mut self.client_random);
-        let secret = EphemeralSecret::random(&mut rng);
-        let public = PublicKey::from(&secret);
+        let public = secret.public_key();
         let enc = public.to_encoded_point(false);
         let bytes = enc.as_bytes();
         if bytes.len() != 65 {
@@ -295,6 +299,7 @@ impl Tls12Client {
         // ec_point_formats
         put_ext(&mut body, &mut n, 0x000B, &[0x01, 0x00]);
         // signature_algorithms. A test can offer one algorithm.
+        #[cfg(test)]
         if self.sig_only != 0 {
             let one = [
                 0x00,
@@ -314,6 +319,16 @@ impl Tls12Client {
                 ],
             );
         }
+        #[cfg(not(test))]
+        put_ext(
+            &mut body,
+            &mut n,
+            0x000D,
+            &[
+                0x00, 0x10, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01, 0x08, 0x04, 0x08, 0x05, 0x08, 0x06,
+                0x04, 0x03, 0x05, 0x03,
+            ],
+        );
         // extended_master_secret
         put_ext(&mut body, &mut n, 0x0017, &[]);
         let elen = (n - ext_at - 2) as u16;
@@ -496,15 +511,23 @@ impl Tls12Client {
             self.fail();
             return;
         }
-        self.server_random.copy_from_slice(&body[2..34]);
-        let sid = body[34] as usize;
-        let mut i = 35 + sid;
-        if i + 3 > body.len() {
+        if body[0] != 0x03 || body[1] != 0x03 {
             self.fail();
             return;
         }
+        self.server_random.copy_from_slice(&body[2..34]);
+        let sid = body[34] as usize;
+        if sid > 32 || 35 + sid + 3 > body.len() {
+            self.fail();
+            return;
+        }
+        let mut i = 35 + sid;
         let cs = u16::from_be_bytes([body[i], body[i + 1]]);
         if cs != x509_spki::SUITE_ECDHE_RSA && cs != x509_spki::SUITE_ECDHE_ECDSA {
+            self.fail();
+            return;
+        }
+        if body[i + 2] != 0 {
             self.fail();
             return;
         }
@@ -611,7 +634,7 @@ impl Tls12Client {
             self.fail();
             return;
         };
-        let shared = secret.diffie_hellman(&peer);
+        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
         let raw = shared.raw_secret_bytes();
         self.premaster.copy_from_slice(raw);
         self.have_ske = true;

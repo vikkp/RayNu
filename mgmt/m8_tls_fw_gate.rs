@@ -38,7 +38,7 @@ pub fn tls_fw_surface_present() -> bool {
         && !coexist.contains(forbidden)
         && tls12.contains("struct Tls12Listen")
         && tls12.contains("ECDHE-RSA-AES128-GCM")
-        && tls12.contains("csprng::rng")
+        && tls12.contains("csprng::fill")
         && !tls12.contains("MixRng")
         && tls12.contains("fn empty(")
         && tls12.contains("fn load_lab_material(")

@@ -163,7 +163,7 @@ fn spki_from_seq(spki: &[u8]) -> Option<Spki> {
         let mut e = [0u8; 8];
         let n_len = integer_mag(n_body, &mut n)?;
         let e_len = integer_mag(e_body, &mut e)?;
-        if n_len < 128 || e_len == 0 {
+        if n_len < 256 || e_len == 0 {
             return None;
         }
         Some(Spki::Rsa {
@@ -322,21 +322,25 @@ mod tests {
         let mut v = alloc::vec![tag];
         if body.len() < 0x80 {
             v.push(body.len() as u8);
-        } else {
+        } else if body.len() < 0x100 {
             v.push(0x81);
+            v.push(body.len() as u8);
+        } else {
+            v.push(0x82);
+            v.push((body.len() >> 8) as u8);
             v.push(body.len() as u8);
         }
         v.extend_from_slice(body);
         v
     }
 
-    fn rsa_spki(null_tlv: &[u8]) -> alloc::vec::Vec<u8> {
+    fn rsa_spki(null_tlv: &[u8], n_len: usize) -> alloc::vec::Vec<u8> {
         let mut oid = alloc::vec![0x06, 0x09];
         oid.extend_from_slice(OID_RSA);
         oid.extend_from_slice(null_tlv);
         let alg = tlv(0x30, &oid);
         let mut mag = alloc::vec![0x41u8];
-        mag.extend(core::iter::repeat(0x11).take(127));
+        mag.extend(core::iter::repeat(0x11).take(n_len - 1));
         let n = tlv(0x02, &mag);
         let e = tlv(0x02, &[0x01, 0x00, 0x01]);
         let mut inner = n;
@@ -352,8 +356,9 @@ mod tests {
 
     #[test]
     fn rsa_null_rejects_a_non_empty_body() {
-        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x00])).is_some());
-        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x01, 0x00])).is_none());
+        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x00], 256)).is_some());
+        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x01, 0x00], 256)).is_none());
+        assert!(spki_from_seq(&rsa_spki(&[0x05, 0x00], 128)).is_none());
     }
 
     #[test]

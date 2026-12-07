@@ -116,7 +116,7 @@ fn update(k: &mut [u8; OUT], v: &mut [u8; OUT], provided: Option<&[u8]>) {
 fn instantiate(drbg: &mut Drbg, entropy: &[u8], nonce: &[u8], personalization: &[u8]) {
     drbg.k = [0; OUT];
     drbg.v = [0x01; OUT];
-    let mut seed = [0u8; 96];
+    let mut seed = [0u8; 128];
     let mut n = 0usize;
     for src in [entropy, nonce, personalization] {
         let take = src.len().min(seed.len() - n);
@@ -127,9 +127,19 @@ fn instantiate(drbg: &mut Drbg, entropy: &[u8], nonce: &[u8], personalization: &
         }
     }
     update(&mut drbg.k, &mut drbg.v, Some(&seed[..n]));
+    volatile_zero(&mut seed);
     drbg.generates = 0;
     drbg.bytes_since = 0;
     drbg.ready = true;
+}
+
+/// Overwrite `buf` so the compiler cannot delete the clear.
+pub fn volatile_zero(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` points at `buf`. The write is the scrub.
+        unsafe { core::ptr::write_volatile(b, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
 }
 
 fn reseed(drbg: &mut Drbg, entropy: &[u8]) {
@@ -264,21 +274,23 @@ fn pull_hw(buf: &mut [u8], rdseed_ok: bool, rdrand_ok: bool) -> (usize, bool, bo
     while n + 8 <= buf.len() {
         let mut word = None;
         if rdseed_ok {
-            for _ in 0..16 {
+            for _ in 0..64 {
                 if let Some(w) = rdseed64_step() {
                     word = Some(w);
                     used_seed = true;
                     break;
                 }
+                core::hint::spin_loop();
             }
         }
         if word.is_none() && rdrand_ok {
-            for _ in 0..16 {
+            for _ in 0..32 {
                 if let Some(w) = rdrand64_step() {
                     word = Some(w);
                     used_rand = true;
                     break;
                 }
+                core::hint::spin_loop();
             }
         }
         let Some(w) = word else {
@@ -327,14 +339,14 @@ fn ensure(drbg: &mut Drbg) -> bool {
     let allow = hw_rng_allowed(tcg);
     let want_seed = allow && cpuid_rdseed();
     let want_rand = allow && crate::arch::cpu::rdrand_supported();
-    let mut ent = [0u8; 64];
+    let mut ent = [0u8; 96];
     let mut n = 0usize;
     if drbg.efi_len > 0 {
-        let take = (drbg.efi_len as usize).min(32);
+        let take = (drbg.efi_len as usize).min(64);
         ent[..take].copy_from_slice(&drbg.efi_pending[..take]);
         n = take;
         drbg.efi_rng = true;
-        drbg.efi_pending.fill(0);
+        volatile_zero(&mut drbg.efi_pending);
         drbg.efi_len = 0;
     }
     let mut hw_got = 0usize;
@@ -347,7 +359,13 @@ fn ensure(drbg: &mut Drbg) -> bool {
         drbg.rdrand |= rand;
     }
     let hw_wanted = allow && (want_seed || want_rand);
-    if reseeding && hw_wanted && hw_got == 0 {
+    if reseeding && !hw_wanted {
+        if n >= 32 {
+            reseed(drbg, &ent[..n]);
+            drbg.tcg_fallback = false;
+        }
+        drbg.ready = true;
+    } else if reseeding && hw_wanted && hw_got == 0 {
         drbg.ready = false;
     } else if n >= 32 {
         if reseeding {
@@ -357,7 +375,7 @@ fn ensure(drbg: &mut Drbg) -> bool {
             let mut nonce = [0u8; 16];
             nonce.copy_from_slice(&ent[split..n]);
             instantiate(drbg, &ent[..split], &nonce, b"raynu-host");
-            nonce.fill(0);
+            volatile_zero(&mut nonce);
         }
         drbg.tcg_fallback = false;
     } else if tcg {
@@ -369,7 +387,7 @@ fn ensure(drbg: &mut Drbg) -> bool {
             mix[..lab].copy_from_slice(&TCG_LABEL[..lab]);
             mix[lab..lab + 8].copy_from_slice(&ctr);
             reseed(drbg, &mix[..lab + 8]);
-            mix.fill(0);
+            volatile_zero(&mut mix);
         } else {
             instantiate(drbg, TCG_LABEL, &ctr, b"raynu-tcg");
         }
@@ -377,7 +395,7 @@ fn ensure(drbg: &mut Drbg) -> bool {
     } else {
         drbg.ready = false;
     }
-    ent.fill(0);
+    volatile_zero(&mut ent);
     if !drbg.logged {
         log_line(drbg);
         drbg.logged = true;
@@ -399,8 +417,8 @@ pub fn seed_efi_rng(sample: &[u8]) {
             let mut ent = [0u8; 64];
             ent[..n].copy_from_slice(&drbg.efi_pending[..n]);
             reseed(drbg, &ent[..n]);
-            ent.fill(0);
-            drbg.efi_pending.fill(0);
+            volatile_zero(&mut ent);
+            volatile_zero(&mut drbg.efi_pending);
             drbg.efi_len = 0;
         }
     });
@@ -444,7 +462,6 @@ impl RngCore for DrbgRng {
     fn fill_bytes(&mut self, dest: &mut [u8]) {
         if !fill(dest) {
             dest.fill(0);
-            panic!("csprng: generate refused");
         }
     }
     fn try_fill_bytes(
@@ -463,14 +480,52 @@ impl RngCore for DrbgRng {
 
 impl CryptoRng for DrbgRng {}
 
-/// `Some` only after the DRBG accepted entropy.
+/// `Some` when the DRBG is ready. Does not generate, so it does not consume
+/// the reseed budget.
 pub fn rng() -> Option<DrbgRng> {
-    let mut probe = [0u8; 1];
-    if fill(&mut probe) {
+    if with_drbg(ensure) {
         Some(DrbgRng)
     } else {
         None
     }
+}
+
+/// Reseed now when the next `bytes` would cross the reseed interval.
+/// Call this before an operation that draws randomness internally.
+pub fn reserve(bytes: usize) -> bool {
+    with_drbg(|drbg| {
+        if !ensure(drbg) {
+            return false;
+        }
+        let need = u32::try_from(bytes).unwrap_or(u32::MAX);
+        let tight = drbg.generates.saturating_add(4) >= RESEED_GENERATES
+            || drbg.bytes_since.saturating_add(need) >= RESEED_BYTES;
+        if tight {
+            drbg.generates = RESEED_GENERATES;
+            ensure(drbg)
+        } else {
+            true
+        }
+    })
+}
+
+/// P-256 scalar from the DRBG. `None` when entropy is refused.
+pub fn random_p256_secret() -> Option<p256::SecretKey> {
+    if !with_drbg(ensure) {
+        return None;
+    }
+    for _ in 0..32 {
+        let mut bytes = [0u8; 32];
+        if !fill(&mut bytes) {
+            return None;
+        }
+        let parsed = p256::SecretKey::from_slice(&bytes).ok();
+        volatile_zero(&mut bytes);
+        if let Some(secret) = parsed {
+            return Some(secret);
+        }
+    }
+    None
 }
 
 /// Instantiate from caller-supplied entropy. Host tests use this for known answers.

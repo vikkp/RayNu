@@ -3081,6 +3081,9 @@ fn perc_load_idrac(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys:
     crate::idrac::redfish_live::restore(&sector);
     serial::write_str("boot: F3 idrac rd lba=");
     write_dec64(lba);
+    if crate::idrac::redfish_live::legacy_v1_loaded() {
+        serial::write_str(" legacy-v1-cleartext");
+    }
     serial::write_line("");
 }
 

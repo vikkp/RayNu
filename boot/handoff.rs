@@ -144,7 +144,7 @@ fn seed_csprng_from_efi_rng() {
             }
         }
     }
-    sample.fill(0);
+    crate::mgmt::csprng::volatile_zero(&mut sample);
     let mut discard = [0u8; 1];
     let _ = crate::mgmt::csprng::fill(&mut discard);
 }

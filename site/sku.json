@@ -27,8 +27,8 @@
     "Final": {
       "lived": 67,
       "in flight": 0,
-      "planned": 66,
-      "total": 133
+      "planned": 67,
+      "total": 134
     }
   },
   "areas": [
@@ -348,6 +348,15 @@
           "ref": "ADR-024",
           "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit. Iron `caf9ad37a9c4` recorded `lock_wait_max_us=10817252` and `hold_max_us=19113626`",
           "wave": "10"
+        },
+        {
+          "id": "B23",
+          "capability": "Decompose `vmx/guest_uefi.rs` monolith into bounded modules",
+          "status": "planned",
+          "ships": "Final",
+          "ref": "ADR-021",
+          "note": "The guest UEFI path is one file. Wave 10 splits it. Not S1",
+          "wave": "10"
         }
       ],
       "counts": {
@@ -360,8 +369,8 @@
         "Final": {
           "lived": 11,
           "in flight": 0,
-          "planned": 11,
-          "total": 22
+          "planned": 12,
+          "total": 23
         }
       }
     },
@@ -1694,17 +1703,18 @@
       "theme": "Foundations after the soak",
       "rows": [
         "B22",
+        "B23",
         "I2",
         "I3",
         "I4"
       ],
       "iron": "B22",
-      "why": "Immediate wave after Wave 9. Break the monitor lock (B22), split `vmx/guest_uefi.rs`, and advance I2, I3, and I4 before Windows B13 and external SAN C18.",
+      "why": "Immediate wave after Wave 9. Break the monitor lock (B22). B23 decomposes `vmx/guest_uefi.rs`. I2, I3, and I4 advance before Windows B13 and external SAN C18.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 4,
-        "total": 4
+        "planned": 5,
+        "total": 5
       },
       "closed": false
     },
@@ -1915,6 +1925,11 @@
     }
   ],
   "filler": [
+    {
+      "id": "B23",
+      "capability": "Decompose `vmx/guest_uefi.rs` monolith into bounded modules",
+      "wave": "10"
+    },
     {
       "id": "I2",
       "capability": "Proven Core specs written (L2) across all ten modules",

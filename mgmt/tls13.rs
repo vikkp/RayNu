@@ -25,7 +25,6 @@ use super::{
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Key, Nonce};
 use hmac::{Hmac, Mac};
-use p256::ecdh::EphemeralSecret;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::PublicKey;
 use rsa::pss::SigningKey;
@@ -389,8 +388,7 @@ impl Tls12Listen {
         {
             self.server_random[31] ^= 0x01;
         }
-        let mut rng = crate::mgmt::csprng::rng()?;
-        let secret = EphemeralSecret::random(&mut rng);
+        let secret = crate::mgmt::csprng::random_p256_secret()?;
         let point = secret.public_key().to_encoded_point(false);
         let pb = point.as_bytes();
         if pb.len() != 65 {
@@ -412,7 +410,7 @@ impl Tls12Listen {
             return Some(false);
         }
         let peer = PublicKey::from_sec1_bytes(&self.peer_point).ok()?;
-        let shared = secret.diffie_hellman(&peer);
+        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
         let mut dh = [0u8; 32];
         dh.copy_from_slice(shared.raw_secret_bytes().as_ref());
         let hs_hash = th_hash(&self.th)?;
@@ -478,6 +476,9 @@ impl Tls12Listen {
         tbs[64 + ctx] = 0;
         tbs[64 + ctx + 1..64 + ctx + 1 + 32].copy_from_slice(transcript);
         let n = 64 + ctx + 1 + 32;
+        if !crate::mgmt::csprng::reserve(128) {
+            return None;
+        }
         let mut rng = crate::mgmt::csprng::rng()?;
         let sig = signing.try_sign_with_rng(&mut rng, &tbs[..n]).ok()?;
         let bytes = sig.to_bytes();

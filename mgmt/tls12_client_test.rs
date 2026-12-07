@@ -292,6 +292,32 @@ fn ecdsa_certificate_on_rsa_suite_fails() {
     assert!(cli.is_closed());
 }
 
+fn server_hello(version: [u8; 2], sid: usize, compression: u8) -> Vec<u8> {
+    let mut body = vec![version[0], version[1]];
+    body.extend(std::iter::repeat(0u8).take(32));
+    body.push(sid as u8);
+    body.extend(std::iter::repeat(0u8).take(sid));
+    body.extend([0xC0, 0x2F, compression]);
+    body
+}
+
+#[test]
+fn server_hello_rejects_downgrade_long_session_and_bad_compression() {
+    let mut cli = Tls12Client::new();
+    cli.parse_sh(&server_hello([0x03, 0x01], 0, 0));
+    assert!(cli.is_closed());
+    let mut cli = Tls12Client::new();
+    cli.parse_sh(&server_hello([0x03, 0x03], 33, 0));
+    assert!(cli.is_closed());
+    let mut cli = Tls12Client::new();
+    cli.parse_sh(&server_hello([0x03, 0x03], 0, 1));
+    assert!(cli.is_closed());
+    let mut cli = Tls12Client::new();
+    cli.parse_sh(&server_hello([0x03, 0x03], 0, 0));
+    assert!(!cli.is_closed());
+    assert_eq!(cli.suite, 0xC02F);
+}
+
 fn client_from_init_in() -> Box<Tls12Client> {
     let mut slot = Box::<Tls12Client>::new_uninit();
     // SAFETY: the allocation is unaliased and not yet a live client.

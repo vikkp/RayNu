@@ -20,9 +20,8 @@ use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Key, Nonce};
 use hmac::{Hmac, Mac};
 use crate::mgmt::csprng;
-use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::RngCore;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::SecretKey;
 use p256::PublicKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pkcs8::DecodePrivateKey;
@@ -152,7 +151,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
 /// Coexist TLS 1.2 session (one TCP slot).
 pub struct Tls12Listen {
     key: Option<RsaPrivateKey>,
-    ecdhe: Option<EphemeralSecret>,
+    ecdhe: Option<SecretKey>,
     rx: [u8; COEXIST_RX_ACC_N],
     rx_len: usize,
     tx: [u8; COEXIST_TLS_TX_N],
@@ -259,11 +258,10 @@ impl Tls12Listen {
             identity_gen: 0,
         };
         s.apply_identity();
-        let Some(mut rng) = csprng::rng() else {
+        if !csprng::fill(&mut s.server_random) {
             s.state = ST_FAIL;
             return s;
-        };
-        rng.fill_bytes(&mut s.server_random);
+        }
         crate::mgmt::host_clock::stamp_server_random(&mut s.server_random);
         s
     }
@@ -311,11 +309,10 @@ impl Tls12Listen {
 
     pub fn load_lab_material(&mut self) {
         self.apply_identity();
-        let Some(mut rng) = csprng::rng() else {
+        if !csprng::fill(&mut self.server_random) {
             self.state = ST_FAIL;
             return;
-        };
-        rng.fill_bytes(&mut self.server_random);
+        }
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
         self.state = ST_CH;
     }
@@ -389,11 +386,10 @@ impl Tls12Listen {
         if !self.identity_current() {
             self.apply_identity();
         }
-        let Some(mut rng) = csprng::rng() else {
+        if !csprng::fill(&mut self.server_random) {
             self.state = ST_FAIL;
             return;
-        };
-        rng.fill_bytes(&mut self.server_random);
+        }
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
     }
 
@@ -744,10 +740,9 @@ impl Tls12Listen {
     }
 
     fn send_server_flight(&mut self) -> bool {
-        let Some(mut rng) = csprng::rng() else {
+        let Some(secret) = csprng::random_p256_secret() else {
             return false;
         };
-        let secret = EphemeralSecret::random(&mut rng);
         let point = secret.public_key().to_encoded_point(false);
         let pb = point.as_bytes();
         if pb.len() != 65 {
@@ -813,7 +808,7 @@ impl Tls12Listen {
         let Some(secret) = self.ecdhe.take() else {
             return false;
         };
-        let shared = secret.diffie_hellman(&peer);
+        let shared = p256::ecdh::diffie_hellman(secret.to_nonzero_scalar(), peer.as_affine());
         let premaster = shared.raw_secret_bytes();
         self.master[..32].copy_from_slice(premaster.as_ref());
         self.master[32..].fill(0);

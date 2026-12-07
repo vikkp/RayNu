@@ -8,9 +8,11 @@
 //! The password is stored on that sector only when the operator opts in, and
 //! it is never returned on the page. The bytes are unencrypted until A6 seals
 //! them with the TPM. Unpinned iDRAC TLS is opportunistic encryption only.
+//! A version-1 sector is still cleartext from an older build. Boot logs
+//! `legacy-v1-cleartext` when that sector is loaded.
 
 use crate::idrac::HealthState;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const MAGIC: &[u8; 8] = b"RAYNUIDR";
 const VERSION: u8 = 1;
@@ -172,31 +174,55 @@ struct SnapCell(core::cell::UnsafeCell<RedfishSnapshot>);
 unsafe impl Sync for CfgCell {}
 unsafe impl Sync for SnapCell {}
 
+struct DiskFlags {
+    dirty: bool,
+    wipe: bool,
+    dirty_gen: u32,
+    legacy_v1: bool,
+}
+
+impl DiskFlags {
+    const fn empty() -> Self {
+        Self {
+            dirty: false,
+            wipe: false,
+            dirty_gen: 0,
+            legacy_v1: false,
+        }
+    }
+}
+
+struct FlagCell(core::cell::UnsafeCell<DiskFlags>);
+// SAFETY: `LOCK` covers this cell together with the config and snapshot.
+unsafe impl Sync for FlagCell {}
+
 static CFG: CfgCell = CfgCell(core::cell::UnsafeCell::new(IdracConfig::empty()));
 static SNAP: SnapCell = SnapCell(core::cell::UnsafeCell::new(RedfishSnapshot::empty()));
+static FLAGS: FlagCell = FlagCell(core::cell::UnsafeCell::new(DiskFlags::empty()));
 static LOCK: AtomicBool = AtomicBool::new(false);
-static DIRTY: AtomicBool = AtomicBool::new(false);
-static WIPE: AtomicBool = AtomicBool::new(false);
-static DIRTY_GEN: AtomicU32 = AtomicU32::new(0);
 static POLL_REQ: AtomicBool = AtomicBool::new(false);
 
-fn with_lock<R>(f: impl FnOnce(&mut IdracConfig, &mut RedfishSnapshot) -> R) -> R {
+fn with_lock<R>(f: impl FnOnce(&mut IdracConfig, &mut RedfishSnapshot, &mut DiskFlags) -> R) -> R {
     while LOCK.swap(true, Ordering::Acquire) {
         core::hint::spin_loop();
     }
     // SAFETY: lock held.
     // KANI-TARGET: F3 config lock (outside Proven Core).
-    let out = unsafe { f(&mut *CFG.0.get(), &mut *SNAP.0.get()) };
+    let out = unsafe { f(&mut *CFG.0.get(), &mut *SNAP.0.get(), &mut *FLAGS.0.get()) };
     LOCK.store(false, Ordering::Release);
     out
 }
 
 pub fn config() -> IdracConfig {
-    with_lock(|c, _| *c)
+    with_lock(|c, _, _| *c)
 }
 
 pub fn snapshot() -> RedfishSnapshot {
-    with_lock(|_, s| *s)
+    with_lock(|_, s, _| *s)
+}
+
+pub fn legacy_v1_loaded() -> bool {
+    with_lock(|_, _, f| f.legacy_v1)
 }
 
 /// `persist` writes the password to `idrac_cfg_lba`. The default is RAM only.
@@ -204,18 +230,24 @@ pub fn snapshot() -> RedfishSnapshot {
 /// come back on the next boot.
 pub fn store_config(mut cfg: IdracConfig, persist: bool) {
     cfg.persist = persist;
-    with_lock(|c, _| *c = cfg);
-    WIPE.store(!persist, Ordering::Release);
-    DIRTY_GEN.fetch_add(1, Ordering::AcqRel);
-    DIRTY.store(true, Ordering::Release);
+    with_lock(|c, _, f| {
+        *c = cfg;
+        f.wipe = !persist;
+        f.dirty_gen = f.dirty_gen.wrapping_add(1);
+        f.dirty = true;
+        f.legacy_v1 = false;
+    });
     POLL_REQ.store(true, Ordering::Release);
 }
 
 pub fn clear_config() {
-    with_lock(|c, _| *c = IdracConfig::empty());
-    WIPE.store(true, Ordering::Release);
-    DIRTY_GEN.fetch_add(1, Ordering::AcqRel);
-    DIRTY.store(true, Ordering::Release);
+    with_lock(|c, _, f| {
+        *c = IdracConfig::empty();
+        f.wipe = true;
+        f.dirty_gen = f.dirty_gen.wrapping_add(1);
+        f.dirty = true;
+        f.legacy_v1 = false;
+    });
     POLL_REQ.store(false, Ordering::Release);
 }
 
@@ -232,11 +264,11 @@ pub fn poll_due(now_ms: u64, last_ms: u64, interval_ms: u64) -> bool {
 }
 
 pub fn publish_snapshot(snap: RedfishSnapshot) {
-    with_lock(|_, s| *s = snap);
+    with_lock(|_, s, _| *s = snap);
 }
 
 pub fn set_error(msg: &[u8]) {
-    with_lock(|_, s| {
+    with_lock(|_, s, _| {
         s.ok = false;
         let n = msg.len().min(s.err.len());
         s.err[..n].copy_from_slice(&msg[..n]);
@@ -248,33 +280,38 @@ pub fn set_error(msg: &[u8]) {
 }
 
 pub fn copy_dirty() -> Option<(u32, [u8; 512])> {
-    if !DIRTY.load(Ordering::Acquire) {
-        return None;
-    }
-    let gen = DIRTY_GEN.load(Ordering::Acquire);
-    let cfg = if WIPE.load(Ordering::Acquire) {
-        IdracConfig::empty()
-    } else {
-        config()
-    };
-    let mut sector = [0u8; 512];
-    if !encode_config(&cfg, &mut sector) {
-        return None;
-    }
-    Some((gen, sector))
+    with_lock(|c, _, f| {
+        if !f.dirty {
+            return None;
+        }
+        let gen = f.dirty_gen;
+        let cfg = if f.wipe { IdracConfig::empty() } else { *c };
+        let mut sector = [0u8; 512];
+        if !encode_config(&cfg, &mut sector) {
+            return None;
+        }
+        Some((gen, sector))
+    })
 }
 
 pub fn ack_dirty(gen: u32) {
-    if DIRTY_GEN.load(Ordering::Acquire) == gen {
-        DIRTY.store(false, Ordering::Release);
-    }
+    with_lock(|_, _, f| {
+        if f.dirty_gen == gen {
+            f.dirty = false;
+        }
+    });
 }
 
 pub fn restore(sector: &[u8]) {
-    if let Some(cfg) = decode_config(sector) {
-        if !cfg.configured || cfg.persist {
-            with_lock(|c, _| *c = cfg);
-        }
+    let Some(cfg) = decode_config(sector) else {
+        return;
+    };
+    let legacy = cfg.configured && sector.get(8) == Some(&VERSION);
+    if !cfg.configured || cfg.persist {
+        with_lock(|c, _, f| {
+            *c = cfg;
+            f.legacy_v1 = legacy;
+        });
     }
 }
 
@@ -876,6 +913,10 @@ mod tests {
         let old = decode_config(&v1).unwrap();
         assert!(old.persist);
         assert_eq!(&old.pass[..6], b"calvin");
+        restore(&v1);
+        assert!(legacy_v1_loaded());
+        clear_config();
+        assert!(!legacy_v1_loaded());
         sector[20] ^= 1;
         assert!(decode_config(&sector).is_none());
     }
