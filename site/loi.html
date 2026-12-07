@@ -11,7 +11,7 @@
     <meta property="og:title" content="RayNu-V · Path to LOI" />
     <meta
       property="og:description"
-              content="Bar A 94%. Bar B 72%. Overall 80%. PERC 86%. Ubuntu 26.04 on a 10 GiB PERC tail reached vikkp@raynusrv2. Unmodified media is 45%. M8.9 closed (0d865c7f): the guest has a LAN on port 4, the SPA-saved address reaches it by itself, SSH from another machine. Wave 3 closed (4b81da7f): the guest flush waited for the spare cache. Wave 2 iron lived (aeb2d79b): cable pull seen in the guest, egress port discovered, link change audited."
+              content="Bar A 94%. Bar B 72%. Overall 80%. PERC 86%. Unmodified media is 45%. Waves 0 through 8 are closed on the R640. S1 is 67 of 68 lived. Wave 9, the 72-hour soak, is in flight. GitHub Latest is v0.1.8-wave8-closed. Scores are unchanged."
     />
     <meta property="og:type" content="website" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -54,11 +54,15 @@
         </h1>
         <p class="hda-mast__lede reveal reveal--delay-2">
           Everest asked whether the loop works on a real PowerEdge. That answer
-          is yes. M8.8 then put an Ubuntu ISO on the PERC spare, installed it,
-          and reached <code>vikkp@raynusrv2:~$</code>. An LOI still asks a
+          is yes. Waves 0 through 8 then hardened that same R640: Ubuntu
+          26.04 on the PERC spare, a LAN address the page saved, TLS 1.3,
+          Secure Boot, more than one guest on real host cores, a browser
+          display, and live iDRAC hardware health. An LOI still asks a
           different question — would a fleet owner put <em>non-production
-          intent</em> in writing? HDA 99% is not that answer. The 2.9 TB
-          virtual disk is not this 10 GiB tail. M8.9 closed on <code>0d865c7f</code>: the guest has a LAN on LOM port 4, the SPA-saved address reaches it with nothing typed in the guest (an SMBIOS Type 11 systemd credential), and it took <code>ssh</code> from a Mac. ADR-021 wave 2 iron (<code>8df4407d</code>, <code>aeb2d79b</code>): the guest sees a pulled cable, the egress port is discovered rather than named, and a link change is an audit line on the Activity page.
+          intent</em> in writing? HDA 99% is not that answer. Bar A stays
+          94%. Bar B stays 72%. Overall stays 80%. The PERC piece stays
+          86%. The Ubuntu guest that logged in is still a 10 GiB disk
+          carved on RAYNU-SPARE. Wave 9, the 72-hour soak, is in flight.
         </p>
         <p
           class="hda-path reveal reveal--delay-3"
@@ -80,7 +84,7 @@
             <div class="hda-tracker__hero">
               <p class="hda-tracker__label" id="loi-tracker-label">Months to Bar A</p>
               <p class="hda-tracker__months" id="loi-months">0.25 mo</p>
-              <p class="hda-tracker__delta" id="loi-delta">Bar A · was 0.5 · Bar B was 1.5 mo</p>
+              <p class="hda-tracker__delta" id="loi-delta">Bar A · was 0.5 · Bar B 1.25 mo</p>
             </div>
             <dl class="hda-tracker__meta">
               <div>
@@ -101,7 +105,7 @@
               </div>
               <div>
                 <dt>Updated</dt>
-                <dd id="loi-updated">2026-09-27</dd>
+                <dd id="loi-updated">2026-12-06</dd>
               </div>
             </dl>
           </div>
@@ -140,9 +144,11 @@
             Bar B is <span data-loi-pct="bars.b">72%</span>. Overall is
             <span data-loi-pct="overall">80%</span>. The PERC piece is
             <span data-loi-pct="pieces.perc">86%</span>.
-            Ubuntu 26.04 on a 10 GiB tail of RAYNU-SPARE reached
-            <code>vikkp@raynusrv2:~$</code>. The 2.9 TB virtual disk is not
-            that disk. Auth is parked. Unmodified media is
+            Ubuntu 26.04 on a 10 GiB disk carved from RAYNU-SPARE reached
+            <code>vikkp@raynusrv2:~$</code>. The spare is the datastore.
+            Auth stays at
+            <span data-loi-pct="pieces.auth">38%</span>.
+            Unmodified media is
             <span data-loi-pct="pieces.unmodified">45%</span>.
           </p>
         </div>
@@ -188,8 +194,10 @@
               <p class="loi-card__effect">
                 <strong>Product effect:</strong> this is the “extend the life
                 of the fleet you already paid for” pitch. Ubuntu 26.04 logged
-                in from a 10 GiB tail of the spare. The 2.9 TB virtual disk
-                is not that disk, so this conversation stays partial.
+                in from a 10 GiB disk carved on the spare. The page can carve
+                more disks on that virtual disk. Bar B stays
+                <span data-loi-pct="bars.b">72%</span>, so this conversation
+                stays partial.
               </p>
             </article>
           </div>
@@ -329,11 +337,12 @@
                 <strong>UBUNTU0</strong> (~400 GB) stays the host OS.
                 <strong>RAYNU-SPARE</strong> holds the guest disks.
                 M8.8 stored an Ubuntu ISO on that spare, installed it onto a
-                10 GiB tail, and <code>c3a70e62</code> reached
-                <code>vikkp@raynusrv2:~$</code>. This piece is
+                10 GiB disk, and <code>c3a70e62</code> reached
+                <code>vikkp@raynusrv2:~$</code>. Later iron carved, grew, and
+                deleted another disk on the same virtual disk and left that
+                Ubuntu disk in place. This piece is
                 <span data-loi-pct="pieces.perc">86%</span>.
                 Bar B is <span data-loi-pct="bars.b">72%</span>.
-                The 2.9 TB VD is not the guest disk.
                 The mailbox probe LBA 0 is not written. The H840 was not
                 mapped. Do not format UBUNTU0.
               </p>
@@ -387,6 +396,9 @@ M8.9.6  close         lived · ssh vikkp@10.99.99.200 from a Mac (0d865c7f: addr
 wave 2  D6 carrier    lived · 8df4407d: port 4 pulled, guest NO-CARRIER then LOWER_UP, SSH resumed
 wave 2  D4 discovery  lived · aeb2d79b: egress discovered pci=01:00.1 (SPA partner; no constant), SSH over it
 wave 2  D5 link audit lived · aeb2d79b: RAYNU-V-AUDIT: HostLinkChanged func=1 up=0 / up=1 mbps=100 on COM2 + Activity
+wave 7  guests + disks lived · two guests, 16 host cores, datastore carve, browser display (v0.1.7-wave7-closed)
+wave 8  hardware     lived · 3eb66d164c5e: dimms=4/24 ram_mib=65536 numa=2, redfish temps=4 fans=16 psus=2/2 watts=177
+wave 9  H3 soak      in flight · 72 hours on the R640. Not lived. S1 stays 67 of 68
 scores  unmodified <span data-loi-pct="pieces.unmodified">45%</span> · Bar A <span data-loi-pct="bars.a">94%</span> · Bar B <span data-loi-pct="bars.b">72%</span> · overall <span data-loi-pct="overall">80%</span> · PERC <span data-loi-pct="pieces.perc">86%</span></code></pre>
           <p class="section__lede section__lede--follow" data-reveal>
             Rollback is GitHub Latest
@@ -433,7 +445,7 @@ scores  unmodified <span data-loi-pct="pieces.unmodified">45%</span> · Bar A <s
             Last commit:
             <code id="loi-commit">PENDING</code>.
             Updated
-            <time id="loi-updated-foot">2026-09-15</time>.
+            <time id="loi-updated-foot">2026-12-06</time>.
           </p>
         </div>
       </section>

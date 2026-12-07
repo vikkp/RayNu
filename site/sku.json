@@ -27,8 +27,8 @@
     "Final": {
       "lived": 67,
       "in flight": 0,
-      "planned": 64,
-      "total": 131
+      "planned": 67,
+      "total": 134
     }
   },
   "areas": [
@@ -522,6 +522,33 @@
           "ref": "ADR-018",
           "note": "`skip PERC` rule; LBA 0 signature stayed 16 zeros on `f0a7aabb`; UBUNTU0 untouched through M8.8",
           "wave": "0"
+        },
+        {
+          "id": "C18",
+          "capability": "External 3-tier SAN storage: native host-side iSCSI initiator (RFC 7143) with CHAP and MPIO",
+          "status": "planned",
+          "ships": "Final",
+          "ref": "ADR-021",
+          "note": "For existing 3-tier SAN arrays (PowerStore, ME4/ME5, Pure, NetApp); avoids forcing HCI / NVMe-only hardware replacement",
+          "wave": "12"
+        },
+        {
+          "id": "C19",
+          "capability": "External NAS datastore: NFSv3 / NFSv4.1 over host TCP/IP",
+          "status": "planned",
+          "ships": "Final",
+          "ref": "ADR-021",
+          "note": "Shared file datastore for 3-tier and branch fleets",
+          "wave": "12"
+        },
+        {
+          "id": "C20",
+          "capability": "Fibre Channel HBA initiator (QLogic / Emulex PCIe FC) with MPIO",
+          "status": "planned",
+          "ships": "Final",
+          "ref": "ADR-021",
+          "note": "Enterprise FC SAN path after iSCSI; hardware-dependent",
+          "wave": "12"
         }
       ],
       "counts": {
@@ -534,8 +561,8 @@
         "Final": {
           "lived": 9,
           "in flight": 0,
-          "planned": 8,
-          "total": 17
+          "planned": 11,
+          "total": 20
         }
       }
     },
@@ -1724,15 +1751,18 @@
         "C13",
         "C14",
         "C15",
-        "C16"
+        "C16",
+        "C18",
+        "C19",
+        "C20"
       ],
       "iron": "C9",
-      "why": "NVMe first; it is TCG-proven already.",
+      "why": "NVMe first; it is TCG-proven already. C18, C19, and C20 are the external 3-tier SAN and NAS paths (iSCSI, NFS, Fibre Channel) after that.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 8,
-        "total": 8
+        "planned": 11,
+        "total": 11
       },
       "closed": false
     },
