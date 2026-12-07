@@ -92,7 +92,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Attestation of what is running",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "A7",
@@ -119,7 +119,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Operators plan maintenance windows around it",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "A10",
@@ -229,7 +229,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-025",
-          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 17 K3. Not a tag. GitHub Latest is `v0.1.8-wave8-closed`. Wave 7 closed 2026-12-05",
+          "note": "Iron `bd75a134e47e` / push run `47567935913`, branch `cursor/wave-7-b9-guest-clock` (ADR-025, evidence). `tsc_hz=2095075380 src=pmtmr`, `stall_hz=2095132140`. D10 `rtt_ms=25`. Linux refined the TSC to 2095.090 MHz, then 2095.075 MHz after reboot. NTP off. Boot 1 lost 41 ms in 10 min. After reboot the guest was +45 ms, then −0.341 s over 63.5 min (−89.5 ppm). IRQ 0 was absent; `LOC` counted. `c349eda0` / run `47546735748` did not close: nominal 2.100 GHz and a stale D10 reply (evidence). kvmclock and CPUID `0x4000_0000` stay Wave 18 K3. Not a tag. GitHub Latest is `v0.1.8-wave8-closed`. Wave 7 closed 2026-12-05",
           "wave": "7"
         },
         {
@@ -239,7 +239,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B11",
@@ -248,7 +248,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B12",
@@ -257,7 +257,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Removes the serial install step",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B13",
@@ -266,7 +266,7 @@
           "ships": "Final",
           "ref": "ADR-026 / ADR-016",
           "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 11. Not S1",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B14",
@@ -275,7 +275,7 @@
           "ships": "Final",
           "ref": "ADR-014",
           "note": "Typed ISO path",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B15",
@@ -284,7 +284,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B16",
@@ -293,7 +293,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B17",
@@ -302,7 +302,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "SRAT/SLIT already parsed (M0)",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B18",
@@ -311,7 +311,7 @@
           "ships": "Final",
           "ref": "[A]",
           "note": "Metered for FinOps rows (G5)",
-          "wave": "11"
+          "wave": "12"
         },
         {
           "id": "B19",
@@ -320,7 +320,7 @@
           "ships": "Final",
           "ref": "M9",
           "note": "Cluster-era",
-          "wave": "17"
+          "wave": "18"
         },
         {
           "id": "B20",
@@ -347,7 +347,7 @@
           "ships": "Final",
           "ref": "ADR-024",
           "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit. Iron `caf9ad37a9c4` recorded `lock_wait_max_us=10817252` and `hold_max_us=19113626`",
-          "wave": "11"
+          "wave": "10"
         }
       ],
       "counts": {
@@ -449,7 +449,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "NVMe Identify/Read/Write TCG-proven, not iron",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C10",
@@ -458,7 +458,7 @@
           "ships": "Final",
           "ref": "ADR-005",
           "note": "",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C11",
@@ -467,7 +467,7 @@
           "ships": "Final",
           "ref": "ADR-018",
           "note": "Explicitly held closed in M8.7",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C12",
@@ -476,7 +476,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C13",
@@ -485,7 +485,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Pairs with B16",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C14",
@@ -494,7 +494,7 @@
           "ships": "Final",
           "ref": "M5.5",
           "note": "VMDK convert is the migration engine",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C15",
@@ -503,7 +503,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C16",
@@ -512,7 +512,7 @@
           "ships": "Final",
           "ref": "ADR-005 Tier 2",
           "note": "Redfish OEM schemas",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C17",
@@ -530,16 +530,16 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "For existing 3-tier SAN arrays (PowerStore, ME4/ME5, Pure, NetApp); avoids forcing HCI / NVMe-only hardware replacement",
-          "wave": "12"
+          "wave": "13"
         },
         {
           "id": "C19",
-          "capability": "External NAS datastore: NFSv3 / NFSv4.1 over host TCP/IP",
+          "capability": "External NAS datastore: stateless NFSv3 over host TCP/IP",
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Shared file datastore for 3-tier and branch fleets",
-          "wave": "12"
+          "note": "Shared file datastore for 3-tier and branch fleets. NFSv4.1 is not this row",
+          "wave": "13"
         },
         {
           "id": "C20",
@@ -548,7 +548,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Enterprise FC SAN path after iSCSI; hardware-dependent",
-          "wave": "12"
+          "wave": "16"
         }
       ],
       "counts": {
@@ -677,7 +677,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Fixed roles in S1",
-          "wave": "10"
+          "wave": "11"
         },
         {
           "id": "D13",
@@ -686,7 +686,7 @@
           "ships": "Final",
           "ref": "ADR-013 App. B",
           "note": "For the one-cable customer",
-          "wave": "10"
+          "wave": "11"
         },
         {
           "id": "D14",
@@ -695,7 +695,7 @@
           "ships": "Final",
           "ref": "ADR-013",
           "note": "Not built; untagged only",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D15",
@@ -704,7 +704,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "One per guest in M8.9",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D16",
@@ -713,7 +713,7 @@
           "ships": "Final",
           "ref": "M4",
           "note": "Lab pair exists; not a product switch",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D17",
@@ -722,7 +722,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D18",
@@ -731,7 +731,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "1536 today",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D19",
@@ -740,7 +740,7 @@
           "ships": "Final",
           "ref": "ADR-005",
           "note": "",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D20",
@@ -749,7 +749,7 @@
           "ships": "Final",
           "ref": "ADR-005",
           "note": "",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D21",
@@ -758,7 +758,7 @@
           "ships": "Final",
           "ref": "[A]",
           "note": "",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D22",
@@ -767,7 +767,7 @@
           "ships": "Final",
           "ref": "ADR-013",
           "note": "Performance",
-          "wave": "14"
+          "wave": "15"
         },
         {
           "id": "D23",
@@ -776,7 +776,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "14"
+          "wave": "15"
         }
       ],
       "counts": {
@@ -860,7 +860,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E8",
@@ -869,7 +869,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E9",
@@ -878,7 +878,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E10",
@@ -887,7 +887,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E11",
@@ -914,7 +914,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Host stays shell-less",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E14",
@@ -923,7 +923,7 @@
           "ships": "Final",
           "ref": "[A]",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E15",
@@ -932,7 +932,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E16",
@@ -941,7 +941,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "COM2 is the log today",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "E17",
@@ -1027,7 +1027,7 @@
           "ships": "Final",
           "ref": "ADR-005 Tier 2",
           "note": "",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "F7",
@@ -1036,7 +1036,7 @@
           "ships": "Final",
           "ref": "ADR-005 Tier 2",
           "note": "",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "F8",
@@ -1045,7 +1045,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Pairs with B5",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "F9",
@@ -1054,7 +1054,7 @@
           "ships": "Final",
           "ref": "ADR-005",
           "note": "",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "F10",
@@ -1131,7 +1131,7 @@
           "ships": "Final",
           "ref": "[A]",
           "note": "",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "G6",
@@ -1140,7 +1140,7 @@
           "ships": "Final",
           "ref": "M5",
           "note": "Generator exists outside Proven Core; templates not shipped",
-          "wave": "15"
+          "wave": "16"
         },
         {
           "id": "G7",
@@ -1149,7 +1149,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "Tamper evidence beyond the box",
-          "wave": "15"
+          "wave": "16"
         }
       ],
       "counts": {
@@ -1206,7 +1206,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "H5",
@@ -1233,7 +1233,7 @@
           "ships": "Final",
           "ref": "ADR-021",
           "note": "",
-          "wave": "13"
+          "wave": "14"
         },
         {
           "id": "H8",
@@ -1283,7 +1283,7 @@
           "ships": "Final",
           "ref": "ADR-006",
           "note": "`80 verified, 0 errors` covers part; not all L2",
-          "wave": "V"
+          "wave": "10"
         },
         {
           "id": "I3",
@@ -1292,7 +1292,7 @@
           "ships": "Final",
           "ref": "ADR-004",
           "note": "Partial; the headline proof",
-          "wave": "V"
+          "wave": "10"
         },
         {
           "id": "I4",
@@ -1301,7 +1301,7 @@
           "ships": "Final",
           "ref": "ADR-001",
           "note": "",
-          "wave": "V"
+          "wave": "10"
         },
         {
           "id": "I5",
@@ -1367,7 +1367,7 @@
           "ships": "Final",
           "ref": "M5.5 / ADR-007",
           "note": "",
-          "wave": "16"
+          "wave": "17"
         },
         {
           "id": "J2",
@@ -1376,7 +1376,7 @@
           "ships": "Final",
           "ref": "M5.5",
           "note": "",
-          "wave": "16"
+          "wave": "17"
         },
         {
           "id": "J3",
@@ -1385,7 +1385,7 @@
           "ships": "Final",
           "ref": "M5.5",
           "note": "",
-          "wave": "16"
+          "wave": "17"
         },
         {
           "id": "J4",
@@ -1394,7 +1394,7 @@
           "ships": "Final",
           "ref": "M5.5",
           "note": "The M5.5 gate",
-          "wave": "16"
+          "wave": "17"
         }
       ],
       "counts": {
@@ -1424,7 +1424,7 @@
           "ships": "Final",
           "ref": "M9",
           "note": "",
-          "wave": "17"
+          "wave": "18"
         },
         {
           "id": "K2",
@@ -1433,7 +1433,7 @@
           "ships": "Final",
           "ref": "M9",
           "note": "",
-          "wave": "17"
+          "wave": "18"
         },
         {
           "id": "K3",
@@ -1442,7 +1442,7 @@
           "ships": "Final",
           "ref": "M9 / ADR-004",
           "note": "",
-          "wave": "17"
+          "wave": "18"
         },
         {
           "id": "K4",
@@ -1451,7 +1451,7 @@
           "ships": "Final",
           "ref": "M9",
           "note": "",
-          "wave": "17"
+          "wave": "18"
         },
         {
           "id": "K5",
@@ -1460,7 +1460,7 @@
           "ships": "Final",
           "ref": "M9",
           "note": "",
-          "wave": "17"
+          "wave": "18"
         }
       ],
       "counts": {
@@ -1700,13 +1700,32 @@
     },
     {
       "id": "10",
+      "theme": "Foundations after the soak",
+      "rows": [
+        "B22",
+        "I2",
+        "I3",
+        "I4"
+      ],
+      "iron": "B22",
+      "why": "Immediate wave after Wave 9. Break the monitor lock (B22), split `vmx/guest_uefi.rs`, and advance I2, I3, and I4 before Windows B13 and external SAN C18.",
+      "counts": {
+        "lived": 0,
+        "in flight": 0,
+        "planned": 4,
+        "total": 4
+      },
+      "closed": false
+    },
+    {
+      "id": "11",
       "theme": "Port roles and the one-cable customer",
       "rows": [
         "D12",
         "D13"
       ],
       "iron": "D13",
-      "why": "First Final wave; the question the lab asked on 2026-10-19.",
+      "why": "First cabling wave after the foundations. The question the lab asked on 2026-10-19.",
       "counts": {
         "lived": 0,
         "in flight": 0,
@@ -1716,7 +1735,7 @@
       "closed": false
     },
     {
-      "id": "11",
+      "id": "12",
       "theme": "Guest features",
       "rows": [
         "B10",
@@ -1727,21 +1746,20 @@
         "B15",
         "B16",
         "B17",
-        "B22",
         "B18"
       ],
       "iron": "B13",
-      "why": "Windows is the iron thread; the rest is host-first. B22 follows B17: the monitor lock's split waits on B21's lock-wait numbers.",
+      "why": "Windows is the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 10,
-        "total": 10
+        "planned": 9,
+        "total": 9
       },
       "closed": false
     },
     {
-      "id": "12",
+      "id": "13",
       "theme": "Storage depth",
       "rows": [
         "C9",
@@ -1753,21 +1771,20 @@
         "C15",
         "C16",
         "C18",
-        "C19",
-        "C20"
+        "C19"
       ],
       "iron": "C9",
-      "why": "NVMe first; it is TCG-proven already. C18, C19, and C20 are the external 3-tier SAN and NAS paths (iSCSI, NFS, Fibre Channel) after that.",
+      "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3. Fibre Channel C20 is wave 16.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 11,
-        "total": 11
+        "planned": 10,
+        "total": 10
       },
       "closed": false
     },
     {
-      "id": "13",
+      "id": "14",
       "theme": "Identity and operations depth",
       "rows": [
         "E7",
@@ -1794,7 +1811,7 @@
       "closed": false
     },
     {
-      "id": "14",
+      "id": "15",
       "theme": "Network depth",
       "rows": [
         "D14",
@@ -1819,7 +1836,7 @@
       "closed": false
     },
     {
-      "id": "15",
+      "id": "16",
       "theme": "Audit and hardware depth",
       "rows": [
         "G5",
@@ -1828,20 +1845,21 @@
         "F6",
         "F7",
         "F8",
-        "F9"
+        "F9",
+        "C20"
       ],
       "iron": "F8",
-      "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005).",
+      "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005). C20 Fibre Channel waits here, after iSCSI.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 7,
-        "total": 7
+        "planned": 8,
+        "total": 8
       },
       "closed": false
     },
     {
-      "id": "16",
+      "id": "17",
       "theme": "Migration from VMware",
       "rows": [
         "J1",
@@ -1860,7 +1878,7 @@
       "closed": false
     },
     {
-      "id": "17",
+      "id": "18",
       "theme": "Cluster (M9)",
       "rows": [
         "K1",
@@ -1884,18 +1902,15 @@
       "id": "V",
       "theme": "Verification, continuous",
       "rows": [
-        "I2",
-        "I3",
-        "I4",
         "I5"
       ],
       "iron": "",
-      "why": "[V] north star. Runs beside every wave; never waits for one.",
+      "why": "[V] north star. I2, I3, and I4 moved to wave 10. I5 still runs beside every wave.",
       "counts": {
         "lived": 0,
         "in flight": 0,
-        "planned": 4,
-        "total": 4
+        "planned": 1,
+        "total": 1
       },
       "closed": false
     }
@@ -1911,8 +1926,18 @@
   ],
   "filler": [
     {
-      "id": "D12",
-      "capability": "Operator chooses which port is management and which is guest uplink",
+      "id": "I2",
+      "capability": "Proven Core specs written (L2) across all ten modules",
+      "wave": "10"
+    },
+    {
+      "id": "I3",
+      "capability": "EPT isolation theorem proved for N guests, 4K and large pages",
+      "wave": "10"
+    },
+    {
+      "id": "I4",
+      "capability": "Kani bounded checks on every `unsafe` block in the Proven Core",
       "wave": "10"
     }
   ]

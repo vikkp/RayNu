@@ -19,8 +19,9 @@ use crate::mgmt::tls_coexist::{request_complete, COEXIST_RX_ACC_N, COEXIST_TLS_T
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Key, Nonce};
 use hmac::{Hmac, Mac};
+use crate::mgmt::csprng;
 use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::{CryptoRng, RngCore};
+use p256::elliptic_curve::rand_core::RngCore;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::PublicKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
@@ -72,70 +73,6 @@ pub(super) const ST_CH2: u8 = 6;
 pub(super) const ST_13FIN: u8 = 7;
 /// `proto` while the record layer is TLS 1.3.
 pub(super) const PROTO13: u8 = 13;
-
-struct MixRng;
-
-impl MixRng {
-    fn word(&mut self) -> u64 {
-        if let Some(x) = rdrand64() {
-            return x;
-        }
-        crate::arch::cpu::rdtsc().wrapping_mul(0x9E37_79B9_7F4A_7C15)
-    }
-}
-
-impl RngCore for MixRng {
-    fn next_u32(&mut self) -> u32 {
-        self.word() as u32
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.word()
-    }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let mut i = 0;
-        while i < dest.len() {
-            let w = self.word().to_le_bytes();
-            let n = (dest.len() - i).min(8);
-            dest[i..i + n].copy_from_slice(&w[..n]);
-            i += n;
-        }
-    }
-    fn try_fill_bytes(
-        &mut self,
-        dest: &mut [u8],
-    ) -> Result<(), p256::elliptic_curve::rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
-}
-
-impl CryptoRng for MixRng {}
-
-fn rdrand64() -> Option<u64> {
-    // Firmware: never emit RDRAND. TCG qemu64 CPUID can advertise the bit
-    // while TCG still #UDs (`1647a8d8` / `06d37b10` HOST-NIC smoke died
-    // after `HOST-NIC e1000 MAC=` inside `Tls12Listen::new`). MixRng falls
-    // back to rdtsc mix. Host tests keep the CPUID-gated intrinsic.
-    #[cfg(all(target_arch = "x86_64", not(feature = "uefi-bin")))]
-    {
-        if !crate::arch::cpu::rdrand_supported() {
-            return None;
-        }
-        let mut v = 0u64;
-        for _ in 0..32 {
-            // SAFETY: CPUID.1:ECX.RDRAND is set; 0 means retry.
-            // KANI-TARGET: host tests use MixRng; uefi-bin never takes this path.
-            if unsafe { core::arch::x86_64::_rdrand64_step(&mut v) } == 1 {
-                return Some(v);
-            }
-        }
-        None
-    }
-    #[cfg(not(all(target_arch = "x86_64", not(feature = "uefi-bin"))))]
-    {
-        None
-    }
-}
 
 fn be16(n: u16) -> [u8; 2] {
     n.to_be_bytes()
@@ -322,7 +259,10 @@ impl Tls12Listen {
             identity_gen: 0,
         };
         s.apply_identity();
-        MixRng.fill_bytes(&mut s.server_random);
+        let Some(mut rng) = csprng::rng() else {
+            return s;
+        };
+        rng.fill_bytes(&mut s.server_random);
         crate::mgmt::host_clock::stamp_server_random(&mut s.server_random);
         s
     }
@@ -370,7 +310,9 @@ impl Tls12Listen {
 
     pub fn load_lab_material(&mut self) {
         self.apply_identity();
-        MixRng.fill_bytes(&mut self.server_random);
+        if let Some(mut rng) = csprng::rng() {
+            rng.fill_bytes(&mut self.server_random);
+        }
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
         self.state = ST_CH;
     }
@@ -444,7 +386,9 @@ impl Tls12Listen {
         if !self.identity_current() {
             self.apply_identity();
         }
-        MixRng.fill_bytes(&mut self.server_random);
+        if let Some(mut rng) = csprng::rng() {
+            rng.fill_bytes(&mut self.server_random);
+        }
         crate::mgmt::host_clock::stamp_server_random(&mut self.server_random);
     }
 
@@ -795,7 +739,9 @@ impl Tls12Listen {
     }
 
     fn send_server_flight(&mut self) -> bool {
-        let mut rng = MixRng;
+        let Some(mut rng) = csprng::rng() else {
+            return false;
+        };
         let secret = EphemeralSecret::random(&mut rng);
         let point = secret.public_key().to_encoded_point(false);
         let pb = point.as_bytes();

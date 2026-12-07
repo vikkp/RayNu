@@ -190,6 +190,8 @@ pub fn idrac_json(out: &mut [u8]) -> usize {
     put(out, &mut n, &ip[..ipn]);
     put(out, &mut n, b"\",\"port\":");
     put_u64(out, &mut n, u64::from(cfg.port));
+    put(out, &mut n, b",\"persisted\":");
+    put(out, &mut n, if cfg.persist { b"true" } else { b"false" });
     put(out, &mut n, b",\"user\":\"");
     put_json_str(out, &mut n, &cfg.user[..cfg.user_len as usize]);
     put(out, &mut n, b"\",\"cert_sha256\":\"");
@@ -208,6 +210,7 @@ pub fn save_idrac_body(body: &str) -> Result<(), &'static str> {
     let port_s = lines.next().unwrap_or("").trim();
     let user = lines.next().unwrap_or("").trim();
     let pass = lines.next().unwrap_or("").trim();
+    let persist = lines.next().unwrap_or("").trim() == "1";
     let host = parse_ipv4(host).ok_or("bad host")?;
     let port: u16 = port_s.parse().map_err(|_| "bad port")?;
     if port == 0 || user.is_empty() || pass.is_empty() || user.len() > 48 || pass.len() > 64 {
@@ -221,7 +224,7 @@ pub fn save_idrac_body(body: &str) -> Result<(), &'static str> {
     cfg.user_len = user.len() as u8;
     cfg.pass[..pass.len()].copy_from_slice(pass.as_bytes());
     cfg.pass_len = pass.len() as u8;
-    redfish_live::store_config(cfg);
+    redfish_live::store_config(cfg, persist);
     Ok(())
 }
 

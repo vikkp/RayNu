@@ -125,11 +125,13 @@ input.token{min-width:12rem}
 <label>Port <input id="idrac-port" value="443" autocomplete="off"/></label>
 <label>User <input id="idrac-user" autocomplete="off"/></label>
 <label>Password <input id="idrac-pass" type="password" autocomplete="off"/></label>
+<label>Persist <input id="idrac-persist" type="checkbox"/></label>
 <button class="pri" id="btn-idrac" type="button">Save iDRAC</button>
 <button class="ghost" id="btn-idrac-poll" type="button">Poll now</button>
 <button class="ghost" id="btn-idrac-clear" type="button">Clear</button>
 </div>
 <p class="note" id="hw-idrac-note"></p>
+<p class="note">Unpinned iDRAC TLS is opportunistic encryption only. Configure a SHA-256 certificate pin to protect against an active network attacker. Leave Persist unchecked to keep the password in RAM. A checked box writes it on the PERC spare unencrypted until A6 TPM sealing. Clear erases that sector.</p>
 <div id="ports" class="empty">Ports: no link sample yet.</div>
 </section>
 <section class="pg" data-pg="guests">
@@ -291,10 +293,10 @@ document.getElementById("hw-mem").textContent=(t.populated||0)+"/"+(t.slots||0)+
 document.getElementById("hw-lists").textContent=[temps,fans,psus].filter(Boolean).join("\n");
 const ev=(h.events||[]).map(function(e){return e.k+" "+e.a+"/"+e.b+"/"+e.c}).join(" · ");
 document.getElementById("hw-ev").textContent=ev?("Events: "+ev):"Events: none yet";
-if(c){document.getElementById("hw-idrac-note").textContent=c.configured?("Saved "+c.host+" user "+c.user+(c.cert_sha256?(" cert "+c.cert_sha256.slice(0,16)):"")+(c.err?(" · "+c.err):"")):"iDRAC not saved"}
+if(c){document.getElementById("hw-idrac-note").textContent=c.configured?("Saved "+c.host+" user "+c.user+(c.persisted?" disk":" RAM")+(c.cert_sha256?(" cert "+c.cert_sha256.slice(0,16)):"")+(c.err?(" · "+c.err):"")):"iDRAC not saved"}
 }
 async function saveIdrac(){
-const body=[document.getElementById("idrac-host").value,document.getElementById("idrac-port").value||"443",document.getElementById("idrac-user").value,document.getElementById("idrac-pass").value].join("\n");
+const body=[document.getElementById("idrac-host").value,document.getElementById("idrac-port").value||"443",document.getElementById("idrac-user").value,document.getElementById("idrac-pass").value,document.getElementById("idrac-persist").checked?"1":"0"].join("\n");
 const res=await fetch("/host/idrac",{method:"POST",headers:{Authorization:auth(),"Content-Type":"text/plain"},body:body});
 setS(res.ok?"iDRAC saved":"iDRAC refused ("+res.status+")");
 if(res.ok)document.getElementById("idrac-pass").value="";

@@ -134,7 +134,25 @@ pub struct Handoff {
 /// After return, do not use `uefi::println!` or boot services. The global
 /// allocator is the post-EBS bump, selected before the spare reads.
 #[cfg(target_os = "uefi")]
+fn seed_csprng_from_efi_rng() {
+    use uefi::proto::rng::Rng;
+    let Ok(handle) = uefi::boot::get_handle_for_protocol::<Rng>() else {
+        return;
+    };
+    let Ok(mut rng) = uefi::boot::open_protocol_exclusive::<Rng>(handle) else {
+        return;
+    };
+    let mut sample = [0u8; 64];
+    if rng.get_rng(None, &mut sample).is_ok() {
+        crate::mgmt::csprng::seed_efi_rng(&sample);
+    }
+    let mut discard = [0u8; 1];
+    let _ = crate::mgmt::csprng::fill(&mut discard);
+}
+
+#[cfg(target_os = "uefi")]
 pub unsafe fn leave_firmware() -> Handoff {
+    seed_csprng_from_efi_rng();
     serial::write_line("boot: ExitBootServices — taking memory map ownership");
 
     // SAFETY: no outstanding boot-services references; COM1 is port I/O only.

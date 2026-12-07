@@ -317,6 +317,7 @@ pub mod auth;
 pub mod bcm5720;
 pub mod bcm5720_mmio;
 pub mod console;
+pub mod csprng;
 pub mod fb_console;
 pub mod datastore;
 pub mod disk_store;
@@ -465,6 +466,7 @@ pub mod tls12_client;
 pub mod tls_coexist;
 pub mod usb_bot;
 pub mod webui;
+pub mod x509_spki;
 pub mod xhci;
 
 pub use api::{

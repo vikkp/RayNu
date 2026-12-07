@@ -19,7 +19,7 @@
 //! §7.1 key schedule.
 
 use super::{
-    be16, read_u16, sha256, MixRng, Tls12Listen, CT_ALERT, CT_APP, CT_CCS, CT_HS, HS_CERT, HS_FIN,
+    be16, read_u16, sha256, Tls12Listen, CT_ALERT, CT_APP, CT_CCS, CT_HS, HS_CERT, HS_FIN,
     HS_SH, PROTO13, ST_13FIN, ST_APP, ST_CH2,
 };
 use aes_gcm::aead::{AeadInPlace, KeyInit};
@@ -389,7 +389,7 @@ impl Tls12Listen {
         {
             self.server_random[31] ^= 0x01;
         }
-        let mut rng = MixRng;
+        let mut rng = crate::mgmt::csprng::rng()?;
         let secret = EphemeralSecret::random(&mut rng);
         let point = secret.public_key().to_encoded_point(false);
         let pb = point.as_bytes();
@@ -478,7 +478,8 @@ impl Tls12Listen {
         tbs[64 + ctx] = 0;
         tbs[64 + ctx + 1..64 + ctx + 1 + 32].copy_from_slice(transcript);
         let n = 64 + ctx + 1 + 32;
-        let sig = signing.try_sign_with_rng(&mut MixRng, &tbs[..n]).ok()?;
+        let mut rng = crate::mgmt::csprng::rng()?;
+        let sig = signing.try_sign_with_rng(&mut rng, &tbs[..n]).ok()?;
         let bytes = sig.to_bytes();
         let bytes = bytes.as_ref();
         if bytes.len() != 256 {

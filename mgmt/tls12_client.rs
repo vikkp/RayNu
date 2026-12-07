@@ -6,16 +6,23 @@
 //! Cipher suites: `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256` (`0xC02F`) and
 //! `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256` (`0xC02B`). Extended Master
 //! Secret is used when the ServerHello carries it, and the standard master
-//! secret when it does not. A self-signed leaf is accepted unless a
-//! SHA-256 pin is set.
+//! secret when it does not.
+//!
+//! The `ServerKeyExchange` signature is checked against the leaf SPKI.
+//! `0xC02F` requires RSA. `0xC02B` requires P-256. A SHA-256 pin is compared
+//! before any ASN.1 parse. Without a pin the handshake is opportunistic
+//! encryption only: it stops a passive reader and does not stop an active
+//! attacker who presents a different certificate.
 
 extern crate alloc;
 
 use aes_gcm::aead::{AeadInPlace, KeyInit};
 use aes_gcm::{Aes128Gcm, Key, Nonce};
 use hmac::{Hmac, Mac};
+use crate::mgmt::csprng;
+use crate::mgmt::x509_spki::{self, Spki};
 use p256::ecdh::EphemeralSecret;
-use p256::elliptic_curve::rand_core::{CryptoRng, RngCore};
+use p256::elliptic_curve::rand_core::RngCore;
 use p256::elliptic_curve::sec1::ToEncodedPoint;
 use p256::PublicKey;
 use sha2::{Digest, Sha256};
@@ -34,54 +41,6 @@ const ST_WAIT: u8 = 2;
 const ST_APP: u8 = 3;
 const ST_FAIL: u8 = 4;
 
-struct MixRng;
-
-impl MixRng {
-    fn word(&mut self) -> u64 {
-        #[cfg(all(target_arch = "x86_64", not(feature = "uefi-bin")))]
-        {
-            if crate::arch::cpu::rdrand_supported() {
-                let mut v = 0u64;
-                for _ in 0..8 {
-                    // SAFETY: CPUID says RDRAND is present. 0 means retry.
-                    // KANI-TARGET: host TLS client RNG (outside Proven Core).
-                    if unsafe { core::arch::x86_64::_rdrand64_step(&mut v) } == 1 {
-                        return v;
-                    }
-                }
-            }
-        }
-        crate::arch::cpu::rdtsc().wrapping_mul(0x9E37_79B9_7F4A_7C15)
-    }
-}
-
-impl RngCore for MixRng {
-    fn next_u32(&mut self) -> u32 {
-        self.word() as u32
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.word()
-    }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        let mut i = 0;
-        while i < dest.len() {
-            let w = self.word().to_le_bytes();
-            let n = (dest.len() - i).min(8);
-            dest[i..i + n].copy_from_slice(&w[..n]);
-            i += n;
-        }
-    }
-    fn try_fill_bytes(
-        &mut self,
-        dest: &mut [u8],
-    ) -> Result<(), p256::elliptic_curve::rand_core::Error> {
-        self.fill_bytes(dest);
-        Ok(())
-    }
-}
-
-impl CryptoRng for MixRng {}
-
 /// One outbound TLS 1.2 session. Keep it off the UEFI stack (about 70 KiB).
 pub struct Tls12Client {
     state: u8,
@@ -96,6 +55,11 @@ pub struct Tls12Client {
     pin: [u8; 32],
     leaf: [u8; 32],
     have_leaf: bool,
+    suite: u16,
+    ske_sig: u16,
+    /// Test-only. Non-zero offers exactly one signature algorithm.
+    sig_only: u16,
+    spki: Option<Spki>,
     client_random: [u8; 32],
     server_random: [u8; 32],
     my_point: [u8; 65],
@@ -139,6 +103,10 @@ impl Tls12Client {
             pin: [0; 32],
             leaf: [0; 32],
             have_leaf: false,
+            suite: 0,
+            ske_sig: 0,
+            sig_only: 0,
+            spki: None,
             client_random: [0; 32],
             server_random: [0; 32],
             my_point: [0; 65],
@@ -174,6 +142,19 @@ impl Tls12Client {
     pub fn set_cert_pin(&mut self, pin: [u8; 32]) {
         self.pin_on = pin != [0; 32];
         self.pin = pin;
+    }
+
+    /// Rebuild ClientHello so the peer sees one signature algorithm.
+    pub fn testing_signature_alg(&mut self, alg: u16) {
+        self.sig_only = alg;
+        self.tx_rd = 0;
+        self.tx_wr = 0;
+        self.hs = Sha256::new();
+        self.queue_client_hello();
+    }
+
+    pub fn ske_signature_alg(&self) -> u16 {
+        self.ske_sig
     }
 
     pub fn is_ready(&self) -> bool {
@@ -268,8 +249,12 @@ impl Tls12Client {
     }
 
     fn start(&mut self) {
-        MixRng.fill_bytes(&mut self.client_random);
-        let secret = EphemeralSecret::random(&mut MixRng);
+        let Some(mut rng) = csprng::rng() else {
+            self.fail();
+            return;
+        };
+        rng.fill_bytes(&mut self.client_random);
+        let secret = EphemeralSecret::random(&mut rng);
         let public = PublicKey::from(&secret);
         let enc = public.to_encoded_point(false);
         let bytes = enc.as_bytes();
@@ -308,15 +293,26 @@ impl Tls12Client {
         put_ext(&mut body, &mut n, 0x000A, &[0x00, 0x02, 0x00, 0x17]);
         // ec_point_formats
         put_ext(&mut body, &mut n, 0x000B, &[0x01, 0x00]);
-        // signature_algorithms: sha256/rsa, sha256/rsa-pss, ecdsa-p256, sha384/rsa, sha512/rsa
-        put_ext(
-            &mut body,
-            &mut n,
-            0x000D,
-            &[
-                0x00, 0x0A, 0x04, 0x01, 0x08, 0x04, 0x04, 0x03, 0x05, 0x01, 0x06, 0x01,
-            ],
-        );
+        // signature_algorithms. A test can offer one algorithm.
+        if self.sig_only != 0 {
+            let one = [
+                0x00,
+                0x02,
+                (self.sig_only >> 8) as u8,
+                self.sig_only as u8,
+            ];
+            put_ext(&mut body, &mut n, 0x000D, &one);
+        } else {
+            put_ext(
+                &mut body,
+                &mut n,
+                0x000D,
+                &[
+                    0x00, 0x10, 0x04, 0x01, 0x05, 0x01, 0x06, 0x01, 0x08, 0x04, 0x08, 0x05, 0x08,
+                    0x06, 0x04, 0x03, 0x05, 0x03,
+                ],
+            );
+        }
         // extended_master_secret
         put_ext(&mut body, &mut n, 0x0017, &[]);
         let elen = (n - ext_at - 2) as u16;
@@ -507,10 +503,11 @@ impl Tls12Client {
             return;
         }
         let cs = u16::from_be_bytes([body[i], body[i + 1]]);
-        if cs != 0xC02F && cs != 0xC02B {
+        if cs != x509_spki::SUITE_ECDHE_RSA && cs != x509_spki::SUITE_ECDHE_ECDSA {
             self.fail();
             return;
         }
+        self.suite = cs;
         i += 3; // cipher + compression
         self.ems = false;
         if i + 2 <= body.len() {
@@ -554,17 +551,27 @@ impl Tls12Client {
             return;
         }
         let der = &body[6..6 + clen];
-        self.leaf = sha256(der);
-        self.have_leaf = true;
-        if self.pin_on && self.leaf != self.pin {
+        let digest = sha256(der);
+        if self.pin_on && digest != self.pin {
             self.fail();
             return;
         }
+        self.leaf = digest;
+        self.have_leaf = true;
+        let Some(spki) = x509_spki::spki_from_cert(der) else {
+            self.fail();
+            return;
+        };
+        if !x509_spki::suite_matches(&spki, self.suite) {
+            self.fail();
+            return;
+        }
+        self.spki = Some(spki);
         self.have_cert = true;
     }
 
     fn parse_ske(&mut self, body: &[u8]) {
-        if body.len() < 4 + 65 || self.have_ske {
+        if body.len() < 69 + 4 || self.have_ske {
             self.fail();
             return;
         }
@@ -573,6 +580,25 @@ impl Tls12Client {
             return;
         }
         if body[4] != 0x04 {
+            self.fail();
+            return;
+        }
+        let sig_alg = u16::from_be_bytes([body[69], body[70]]);
+        self.ske_sig = sig_alg;
+        let sig_len = u16::from_be_bytes([body[71], body[72]]) as usize;
+        if 73 + sig_len != body.len() {
+            self.fail();
+            return;
+        }
+        let Some(spki) = self.spki else {
+            self.fail();
+            return;
+        };
+        let mut msg = [0u8; 32 + 32 + 69];
+        msg[..32].copy_from_slice(&self.client_random);
+        msg[32..64].copy_from_slice(&self.server_random);
+        msg[64..].copy_from_slice(&body[..69]);
+        if !x509_spki::verify_ske(&spki, sig_alg, &msg, &body[73..73 + sig_len]) {
             self.fail();
             return;
         }
