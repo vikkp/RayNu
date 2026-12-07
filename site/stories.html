@@ -297,6 +297,27 @@
             virtio disk, reboot to <code>login:</code>. Closed on iron.
           </p>
         </div>
+        <p class="stories-index__label">After the summit</p>
+        <p>
+          <a href="#wave-8-2026-12-06-hardware"
+            >2026-12-06 — Wave 8: the page reads the machine</a
+          >
+        </p>
+        <p>
+          <a href="#wave-7-2026-12-05-guests"
+            >2026-12-05 — Wave 7: two guests, real cores, a browser display</a
+          >
+        </p>
+        <p>
+          <a href="#waves-4-6-2026-11-07-product"
+            >2026-11-07 — Waves 4–6: sign in, Secure Boot, update, roll back</a
+          >
+        </p>
+        <p>
+          <a href="#m8-7-2026-10-27-perc-lan"
+            >2026-10-27 — M8.7–M8.9: PERC mailbox, Ubuntu, and a LAN</a
+          >
+        </p>
         <p class="stories-index__label">In this volume</p>
         <p>
           <a href="#raynu-f-2026-09-05-stage46"
@@ -364,6 +385,169 @@
           >
         </p>
       </div>
+
+      <article class="story" id="wave-8-2026-12-06-hardware">
+        <p class="story__date">2026-12-06 · Dell PowerEdge R640 · COM2 3eb66d164c5e · v0.1.8-wave8-closed</p>
+        <h2 class="story__title">The page reads the machine</h2>
+        <p>
+          Wave 8 asked whether the hypervisor could see the R640 it was
+          running on. COM2
+          <code>build: sha=3eb66d164c5e run=47646315215</code>
+          printed the SMBIOS and ACPI picture:
+          <code>boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1</code>.
+          Four of twenty-four DIMM slots, 64 GiB, two NUMA nodes, SLIT present.
+        </p>
+        <p>
+          A freestanding TLS 1.2 client then asked iDRAC Redfish, at
+          <code>10.99.99.24</code>, for Tier 1 thermal, fan, and power-supply
+          readings. The line that closed it was
+          <code>boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177</code>.
+          The audit log sealed
+          <code>HardwareThermal max_c=29 health=0</code>
+          and
+          <code>HardwarePsu ok=2/2 health=0</code>.
+          <code>health=0</code> is OK. The same counts were on Overview.
+        </p>
+        <p>
+          GitHub Latest is
+          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>.
+          The iron source is <code>5c3b0cb80170</code>. A rebuild of the tag
+          does not stamp <code>3eb66d164c5e</code>. Shipment 1 is 67 of 68
+          lived. Wave 9, the 72-hour soak, is in flight. It is not lived.
+        </p>
+        <p class="story__aside">
+          Evidence:
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md">2026-12-06-3eb66d16-wave-8-hardware.md</a>
+        </p>
+      </article>
+
+      <article class="story" id="wave-7-2026-12-05-guests">
+        <p class="story__date">2026-12-05 · Dell PowerEdge R640 · v0.1.7-wave7-closed · 4a5e0013e7ee</p>
+        <h2 class="story__title">Two guests, real cores, a browser display</h2>
+        <p>
+          Wave 7 put more than one product guest on the one machine. On
+          <code>4f581a4dcd93</code> Ubuntu was at
+          <code>raynusrv2 login:</code> and Alpine, on its own span of the
+          spare, reached <code>localhost login:</code>. COM2 printed
+          <code>boot: guests on=2</code> with both run counts moving. SSH to
+          <code>10.99.99.200</code> still answered with both on. Stop of
+          Alpine left one guest on.
+        </p>
+        <p>
+          Those vCPUs then sat on real host cores.
+          <code>caf9ad37a9c4</code> printed
+          <code>boot: B21 host cores online=16 of 16</code>.
+          A 2-vCPU Ubuntu guest came up as
+          <code>smp: Brought up 1 node, 2 CPUs</code>.
+          The PERC spare became a datastore:
+          <code>05f3ab9fedb0</code> carved, grew, and deleted a disk and left
+          Alpine and Ubuntu in place. The same boot paused a 20 MiB ISO,
+          resumed it after a reload, and showed SHA-256
+          <code>1ce5891c5814ba0a6ea9610c21153af694325fc1726b3853875135bebc80a6b9</code>
+          before the file was used.
+        </p>
+        <p>
+          The close was the display.
+          <code>4a5e0013e7ee</code> / run <code>47597904659</code> drew the
+          guest GOP framebuffer in the browser and took a PS/2 keyboard
+          through to <code>vikkp@raynusrv2</code> on <code>tty1</code>.
+          The tag is
+          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>.
+          A rebuild of that tag does not stamp <code>4a5e0013e7ee</code>.
+        </p>
+        <p class="story__aside">
+          Evidence:
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-17-4f581a4d-wave-7-b6-two-guests-ok.md">two guests</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md">host cores</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-05f3ab9fedb0-wave-7-c4-c6-ok.md">datastore and ISO resume</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md">browser canvas</a>
+        </p>
+      </article>
+
+      <article class="story" id="waves-4-6-2026-11-07-product">
+        <p class="story__date">2026-11-07 · Dell PowerEdge R640 · v0.1.6-wave6-closed · 4e327820e039</p>
+        <h2 class="story__title">Sign in, Secure Boot, update, roll back</h2>
+        <p>
+          Waves 4 through 6 turned the standing page into something an
+          operator can leave running. The guest comes back after a power-on
+          when that is saved. The host address is the one the page stored.
+          The operator account replaced the bring-up latch for the page:
+          a lab-token GET was refused, and sign-in opened it.
+        </p>
+        <p>
+          TLS 1.3 with the operator certificate lived on
+          <code>9c3e660259de</code>. Firefox loaded the page, reloaded it,
+          and signed in. Secure Boot lived on
+          <code>097f3c612c06</code>: the operator certificate was in
+          <code>db</code>, Secure Boot was enabled, and F11 still reached
+          <code>RAYNU-V-M0-BOOT-OK</code> and <code>raynusrv2 login:</code>.
+          The guest Linux line
+          <code>secureboot: Secure boot disabled</code>
+          remains, because RayNu-F does not publish the host Secure Boot
+          variable. A Microsoft-signed shim is not built.
+        </p>
+        <p>
+          The close tag is
+          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed"><code>v0.1.6-wave6-closed</code></a>,
+          COM2 <code>4e327820e039</code> / run <code>42384654720</code>.
+          Staging that signed file reached
+          <code>pending 0 · durable yes · saved</code> while the guest
+          stayed up. An earlier boot,
+          <code>fa3f4860c6a7</code>, had already restored
+          <code>BOOTX64.OLD</code> and come back as the previous image.
+        </p>
+        <p class="story__aside">
+          Evidence:
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-04-9c3e6602-e4-tls13-ok.md">TLS 1.3</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-05-097f3c612c06-wave-6-a5-secure-boot-ok.md">Secure Boot</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-07-4e327820e039-wave-6-a4-saved-while-guest-up.md">update while the guest stayed up</a>
+          ·
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-05-fa3f4860c6a7-wave-6-a7-rollback-ok.md">rollback</a>
+        </p>
+      </article>
+
+      <article class="story" id="m8-7-2026-10-27-perc-lan">
+        <p class="story__date">2026-10-27 · Dell PowerEdge R640 · H740P Mini · 0d865c7f</p>
+        <h2 class="story__title">The PERC mailbox, then Ubuntu on the LAN</h2>
+        <p>
+          M8.7 talked to the lab H740P Mini and left the H840 alone.
+          Iron <code>22ce3728</code> read scratch pad 0 as
+          <code>0xb73c0fed</code>, READY, mapped. Later boots posted one
+          IOC init and one logical-drive list.
+          <code>RAYNU-V-M8-PERC-LUN-OK</code> and
+          <code>RAYNU-V-M8-PERC-WRITE-OK</code> are the mailbox markers.
+          LBA 0 of the spare stayed zeros. UBUNTU0, the 400 GB Ubuntu
+          virtual disk, was not the target.
+        </p>
+        <p>
+          M8.8 put an Ubuntu 26.04 ISO at the high end of RAYNU-SPARE and
+          installed it onto a 10 GiB tail.
+          <code>c3a70e62</code> reached
+          <code>vikkp@raynusrv2:~$</code>, then Clear ISO wiped the
+          signature sector and left the disks. M8.9,
+          <code>0d865c7f</code>, gave that guest a NIC on LOM port 4.
+          The address saved on the page arrived as an SMBIOS Type 11
+          systemd credential. Nothing was typed in the guest.
+          <code>enp0s5</code> was <code>10.99.99.200/24</code>, and SSH
+          from another machine reached <code>raynusrv2</code>.
+        </p>
+        <p>
+          The rollback for that LAN close is
+          <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.0-m8-9-lan"><code>v0.1.0-m8-9-lan</code></a>.
+          It is not GitHub Latest.
+        </p>
+        <p class="story__aside">
+          Evidence:
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-10-27-0d865c7f-guest-address-from-spa-d7-ok.md">SPA-saved address on the guest</a>
+          · Lab map:
+          <a href="https://github.com/vikkp/RayNu/blob/main/docs/runbooks/r640_perc_lab.md">r640_perc_lab.md</a>
+        </p>
+      </article>
 
       <article class="story" id="r640-2026-09-11-everest">
         <p class="story__date">2026-09-11 · Dell PowerEdge R640 · UDisk front USB 2 · EFI f72b4276</p>
