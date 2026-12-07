@@ -8,7 +8,7 @@ Two shipments, one catalog. Every capability a professional operator expects fro
 
 ---
 
-## Today's box, after Wave 6
+## Today's box, after Wave 8
 
 Wave 6 closed on 7 November 2026. Wave 7 closed on 5 December 2026. Wave 8 closed on 6 December 2026. `F3`, `F4`, and `F5` lived on source `5c3b0cb80170` / CI `47646315215`, COM2 `3eb66d164c5e`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. S1 is 67 of 68 lived. Wave 9 is current. Next is `H3`, the 72-hour iron soak. GitHub Latest is `v0.1.8-wave8-closed`. The previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / CI `47597904659`).
 
@@ -17,7 +17,7 @@ Wave 6 closed on 7 November 2026. Wave 7 closed on 5 December 2026. Wave 8 close
 - A new hypervisor can be staged from the page while the guest keeps running. The line ends in `durable yes · saved`. Roll back restores the previous stick file on a later boot.
 - Port 3 carries the page. Port 4 carries the guest. iDRAC at `10.99.99.24` answered on the dedicated jack and on LOM3, then was set back to Dedicated.
 - The guest address on port 4 was reached from another machine. A pulled port 4 cable shows in the guest and on the page. A saved guest starts again after power-on.
-- The rest of the 2.9 TB virtual disk is not the guest disk. **Not a cluster. Not Windows.** The page is the operator's console. iDRAC stays the out-of-band controller.
+- RAYNU-SPARE is the ~2.9 TB virtual disk. Guest disks are carved on it. The Ubuntu guest is a 10 GiB disk on that virtual disk. **Not a cluster. Not Windows.** Wave 9, the 72-hour soak, is in flight. External 3-tier SAN storage is Wave 12 of the final SKU. The page is the operator's console. iDRAC stays the out-of-band controller.
 
 ---
 
