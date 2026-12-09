@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Wave 9 (H3) soak monitor. Polls the page and one guest.
+# Wave 9 (H3) soak monitor. Runs on the Mac. It does not run on the R640.
 #
 # Credentials stay in the environment. This script never writes
 # RAYNU_PASS or RAYNU_TOKEN into the JSONL file or the summary.
 #
 #   RAYNU_HOST     host:port of the page, if --host is omitted
-#   RAYNU_GUEST    user@guest, if --guest is omitted
+#   RAYNU_GUEST    Ubuntu user@ip, if --guest is omitted
+#   RAYNU_GUEST2   Alpine user@ip, if --guest2 is omitted
 #   RAYNU_TOKEN    bearer from a previous login, optional
 #   RAYNU_USER     operator name, with RAYNU_PASS
 #   RAYNU_PASS     operator password, with RAYNU_USER
@@ -18,6 +19,8 @@ INTERVAL="300"
 OUT=""
 HOST="${RAYNU_HOST:-}"
 GUEST="${RAYNU_GUEST:-}"
+GUEST2="${RAYNU_GUEST2:-}"
+COM2_LOG=""
 CACERT=""
 SELF_TEST=0
 
@@ -25,13 +28,15 @@ usage() {
   cat <<'EOF'
 usage: wave9-soak-monitor.sh [options]
 
-  --host ip:port     page (or RAYNU_HOST), for example 10.99.99.201:8443
-  --guest user@ip    SSH target (or RAYNU_GUEST)
-  --hours N          duration, default 72
-  --interval secs    pause between samples, default 300
-  --out path         JSONL log, default soak-wave9-<UTC>.jsonl
-  --cacert path      TLS CA file. Without it, curl uses -k
-  --self-test        check the parser and exit. No network.
+  --host ip:port       page (or RAYNU_HOST), for example 10.99.99.201:8443
+  --guest user@ip      Ubuntu SSH target (or RAYNU_GUEST)
+  --guest2 user@ip     Alpine SSH target (or RAYNU_GUEST2)
+  --com2-log path      soak-wave9-com2.txt from capture-idrac-serial.sh tee
+  --hours N            duration, default 72
+  --interval secs      pause between samples, default 300
+  --out path           JSONL log, default soak-wave9-<UTC>.jsonl
+  --cacert path        TLS CA file. Without it, curl uses -k
+  --self-test          check the parser and exit. No network.
 EOF
 }
 
@@ -39,6 +44,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --host) HOST="${2:-}"; shift 2 ;;
     --guest) GUEST="${2:-}"; shift 2 ;;
+    --guest2) GUEST2="${2:-}"; shift 2 ;;
+    --com2-log) COM2_LOG="${2:-}"; shift 2 ;;
     --hours) HOURS="${2:-}"; shift 2 ;;
     --interval) INTERVAL="${2:-}"; shift 2 ;;
     --out) OUT="${2:-}"; shift 2 ;;
@@ -56,94 +63,140 @@ fi
 
 py() {
   python3 - "$@" <<'PY'
-import json, sys
+import json, re, sys
 cmd = sys.argv[1]
-if cmd == "elapsed_done":
-    start = int(sys.argv[2])
-    now = int(sys.argv[3])
-    hours = float(sys.argv[4])
-    sys.exit(0 if (now - start) >= hours * 3600.0 else 1)
-if cmd == "hours":
-    start = int(sys.argv[2])
-    now = int(sys.argv[3])
-    print("%.1f" % ((now - start) / 3600.0))
+
+DMESG_RE = re.compile(
+    r"rcu_.*stall|soft lockup|hard LOCKUP|blocked for more than|hung_task|"
+    r"clocksource.*unstable|Switching to clocksource|watchdog: BUG|"
+    r"virtio.*timeout|I/O error"
+)
+B21_RE = re.compile(r"lock_wait_max_us=(\d+).*hold_max_us=(\d+)")
+
+def b21_last(text):
+    found = None
+    for line in text.splitlines():
+        if "boot: B21 cores" not in line:
+            continue
+        m = B21_RE.search(line)
+        if m:
+            found = (int(m.group(1)), int(m.group(2)))
+    return found
+
+def com2_bad(text):
+    hits = []
+    for line in text.splitlines():
+        if "F3 redfish err=tls" in line:
+            hits.append("tls")
+        if "VM-entry/fetch failed" in line:
+            hits.append("vm-entry")
+        if "home-leave" in line:
+            hits.append("home-leave")
+        if "panic" in line and "drm panic" not in line:
+            hits.append("panic")
+    return hits
+
+def judge(row):
+    reasons = []
+    for key in (
+        "http_overview", "http_hardware", "http_guests",
+        "http_audit", "http_fb", "http_poll",
+    ):
+        if int(row.get(key) or 0) != 200:
+            reasons.append(key)
+    if not row.get("audit_nonempty"):
+        reasons.append("audit_empty")
+    if not row.get("fb_nonempty"):
+        reasons.append("fb_empty")
+    if not row.get("redfish_ok"):
+        reasons.append("redfish_ok")
+    if int(row.get("psu_n") or 0) <= 0 or int(row.get("psu_ok") or 0) != int(row.get("psu_n") or 0):
+        reasons.append("psu")
+    if int(row.get("max_c") or 0) >= 85:
+        reasons.append("max_c")
+    if int(row.get("guests_on") or 0) != 2:
+        reasons.append("guests_on")
+    for g in ("g1", "g2"):
+        if not row.get(g + "_ssh"):
+            reasons.append(g + "_ssh")
+        if row.get(g + "_disk") != "ok":
+            reasons.append(g + "_disk")
+        if row.get(g + "_load") != "ok":
+            reasons.append(g + "_load")
+        if row.get(g + "_reboot"):
+            reasons.append(g + "_reboot")
+        if int(row.get(g + "_dmesg_errs") or 0) != 0:
+            reasons.append(g + "_dmesg")
+        if int(row.get(g + "_jitter_ms") or 999999) > 2000:
+            reasons.append(g + "_jitter")
+        if int(row.get(g + "_stalls") or 0) != 0:
+            reasons.append(g + "_stalls")
+        if not row.get(g + "_ntp_off"):
+            reasons.append(g + "_ntp")
+        if row.get(g + "_clocksource") != "tsc":
+            reasons.append(g + "_tsc")
+    if not row.get("net_ok"):
+        reasons.append("net")
+    if not row.get("com2_ok"):
+        reasons.append("com2")
+    return (len(reasons) == 0, reasons)
+
+if cmd == "judge":
+    row = json.loads(sys.argv[2])
+    ok, reasons = judge(row)
+    print("sample_ok=%d" % (1 if ok else 0))
+    print("reasons=%s" % ",".join(reasons))
     sys.exit(0)
-if cmd == "self":
-    overview = json.loads(sys.argv[2])
-    hardware = json.loads(sys.argv[3])
-    guests = json.loads(sys.argv[4])
-    clock = overview.get("clock") or {}
-    rf = hardware.get("redfish") or {}
-    temps = [t.get("c") or 0 for t in (rf.get("temps") or [])]
-    psus = rf.get("psus") or []
-    ok = sum(1 for p in psus if p.get("present") and p.get("health") == "ok")
-    events = hardware.get("events") or []
-    running = 0
-    blob = json.dumps(guests)
-    running = blob.count('"state": "running"') + blob.count('"state":"running"')
-    assert clock.get("unix") == 1796560157
-    assert rf.get("ok") is True
-    assert max(temps) == 29
-    assert len(rf.get("fans") or []) == 16
-    assert ok == 2 and len(psus) == 2
-    assert rf.get("watts") == 177
-    assert len(events) == 3
-    assert running == 1
-    print("self-test ok")
+if cmd == "com2":
+    path = sys.argv[2]
+    offset = int(sys.argv[3])
+    t0_lock = sys.argv[4]
+    t0_hold = sys.argv[5]
+    data = open(path, "rb").read()
+    new = data[offset:].decode("utf-8", "replace")
+    whole = data.decode("utf-8", "replace")
+    last = b21_last(new) or b21_last(whole)
+    lock = last[0] if last else 0
+    hold = last[1] if last else 0
+    if t0_lock == "-":
+        t0_lock_i = lock
+        t0_hold_i = hold
+        baseline = True
+    else:
+        t0_lock_i = int(t0_lock)
+        t0_hold_i = int(t0_hold)
+        baseline = False
+    bad = [] if baseline else com2_bad(new)
+    ceiling = max(t0_lock_i, 2000000)
+    ok = True
+    if not last:
+        ok = False
+        bad.append("no-b21")
+    if not baseline:
+        if hold > t0_hold_i:
+            ok = False
+            bad.append("hold")
+        if lock > ceiling:
+            ok = False
+            bad.append("lock")
+        if bad:
+            ok = False
+    print("lock_wait_max_us=%d" % lock)
+    print("hold_max_us=%d" % hold)
+    print("lock_wait_max_us_t0=%d" % t0_lock_i)
+    print("hold_max_us_t0=%d" % t0_hold_i)
+    print("com2_ok=%d" % (1 if ok else 0))
+    print("com2_bad=%s" % ",".join(bad))
+    print("com2_off=%d" % len(data))
     sys.exit(0)
-if cmd == "sample":
-    def load(path):
-        try:
-            with open(path, "r", encoding="utf-8", errors="replace") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    overview = load(sys.argv[2])
-    hardware = load(sys.argv[3])
-    guests = load(sys.argv[4])
-    clock = overview.get("clock") if isinstance(overview, dict) else {}
-    if not isinstance(clock, dict):
-        clock = {}
-    rf = hardware.get("redfish") if isinstance(hardware, dict) else {}
-    if not isinstance(rf, dict):
-        rf = {}
-    temps = []
-    for t in rf.get("temps") or []:
-        if isinstance(t, dict):
-            try:
-                temps.append(int(t.get("c") or 0))
-            except Exception:
-                temps.append(0)
-    fans = rf.get("fans") or []
-    psus = rf.get("psus") or []
-    psu_ok = 0
-    for p in psus:
-        if isinstance(p, dict) and p.get("present") and p.get("health") == "ok":
-            psu_ok += 1
-    events = hardware.get("events") if isinstance(hardware, dict) else []
-    if not isinstance(events, list):
-        events = []
-    text = json.dumps(guests)
-    running = text.count('"state":"running"') + text.count('"state": "running"')
-    unix = clock.get("unix")
-    try:
-        unix = int(unix) if unix is not None else 0
-    except Exception:
-        unix = 0
-    watts = rf.get("watts") or 0
-    try:
-        watts = int(watts)
-    except Exception:
-        watts = 0
-    print("clock_unix=%d" % unix)
-    print("redfish_ok=%s" % ("1" if rf.get("ok") is True else "0"))
-    print("max_c=%d" % (max(temps) if temps else 0))
-    print("fans=%d" % (len(fans) if isinstance(fans, list) else 0))
-    print("psu_ok=%d" % psu_ok)
-    print("psu_n=%d" % (len(psus) if isinstance(psus, list) else 0))
-    print("watts=%d" % watts)
-    print("events=%d" % len(events))
-    print("guests_on=%d" % running)
+if cmd == "dmesg_count":
+    text = sys.stdin.read()
+    n = 0
+    if text:
+        n = text.count("\n")
+        if not text.endswith("\n"):
+            n += 1
+    print(n)
     sys.exit(0)
 if cmd == "summary":
     path = sys.argv[2]
@@ -162,6 +215,7 @@ if cmd == "summary":
     ok = 0
     reboots = 0
     disk_errs = 0
+    watts_zero = 0
     max_drift = 0
     max_temp = 0
     rf_ok = 0
@@ -169,14 +223,19 @@ if cmd == "summary":
     for r in rows:
         if r.get("sample_ok"):
             ok += 1
-        if r.get("reboot"):
+        if r.get("g1_reboot") or r.get("g2_reboot") or r.get("reboot"):
             reboots += 1
-        if r.get("disk") not in ("ok", ""):
+        if r.get("g1_disk", r.get("disk")) not in ("ok", "", None):
             disk_errs += 1
-        try:
-            max_drift = max(max_drift, int(r.get("drift_s") or 0))
-        except Exception:
-            pass
+        if r.get("g2_disk") not in ("ok", "", None) and "g2_disk" in r:
+            disk_errs += 1
+        if int(r.get("watts") or 0) == 0:
+            watts_zero += 1
+        for key in ("g1_drift_s", "g2_drift_s", "drift_s"):
+            try:
+                max_drift = max(max_drift, abs(int(r.get(key) or 0)))
+            except Exception:
+                pass
         try:
             max_temp = max(max_temp, int(r.get("max_c") or 0))
         except Exception:
@@ -187,34 +246,145 @@ if cmd == "summary":
             elapsed = float(r.get("elapsed_h") or elapsed)
         except Exception:
             pass
+    first = rows[0] if rows else {}
+    last = rows[-1] if rows else {}
     complete = elapsed + 1e-6 >= hours
     passed = complete and total > 0 and reboots == 0 and disk_errs == 0 and ok == total
+    def cell(row, key):
+        if key not in row or row.get(key) is None:
+            return ""
+        return row.get(key)
     print("| field | value |")
     print("|---|---|")
     print("| elapsed_h | %.1f |" % elapsed)
     print("| samples_ok/total | %d/%d |" % (ok, total))
     print("| reboots | %d |" % reboots)
     print("| disk_errs | %d |" % disk_errs)
+    print("| watts_zero_n | %d |" % watts_zero)
     print("| max_drift_s | %d |" % max_drift)
     print("| max_temp_c | %d |" % max_temp)
     print("| redfish_ok/total | %d/%d |" % (rf_ok, total))
+    print("| ntp_off_g1_t0 | %s |" % cell(first, "g1_ntp_off"))
+    print("| ntp_off_g2_t0 | %s |" % cell(first, "g2_ntp_off"))
+    print("| ntp_off_g1_end | %s |" % cell(last, "g1_ntp_off"))
+    print("| ntp_off_g2_end | %s |" % cell(last, "g2_ntp_off"))
+    print("| drift_s_g1_t0 | %s |" % cell(first, "g1_drift_s"))
+    print("| drift_s_g2_t0 | %s |" % cell(first, "g2_drift_s"))
+    print("| drift_s_g1_end | %s |" % cell(last, "g1_drift_s"))
+    print("| drift_s_g2_end | %s |" % cell(last, "g2_drift_s"))
+    print("| lock_wait_max_us_t0 | %s |" % cell(first, "lock_wait_max_us_t0"))
+    print("| hold_max_us_t0 | %s |" % cell(first, "hold_max_us_t0"))
+    print("| lock_wait_max_us | %s |" % cell(last, "lock_wait_max_us"))
+    print("| hold_max_us | %s |" % cell(last, "hold_max_us"))
     print("| pass | %s |" % ("yes" if passed else "no"))
     sys.exit(0 if passed else 1)
+if cmd == "self":
+    good = {
+        "http_overview": 200, "http_hardware": 200, "http_guests": 200,
+        "http_audit": 200, "http_fb": 200, "http_poll": 200,
+        "audit_nonempty": True, "fb_nonempty": True,
+        "redfish_ok": True, "psu_ok": 2, "psu_n": 2, "max_c": 29,
+        "guests_on": 2, "net_ok": True, "com2_ok": True,
+    }
+    for g in ("g1", "g2"):
+        good[g + "_ssh"] = True
+        good[g + "_disk"] = "ok"
+        good[g + "_load"] = "ok"
+        good[g + "_reboot"] = False
+        good[g + "_dmesg_errs"] = 0
+        good[g + "_jitter_ms"] = 40
+        good[g + "_stalls"] = 0
+        good[g + "_ntp_off"] = True
+        good[g + "_clocksource"] = "tsc"
+    ok, reasons = judge(good)
+    assert ok and reasons == [], reasons
+    cases = [
+        ("redfish_ok", False, "redfish_ok"),
+        ("g1_load", "down", "g1_load"),
+        ("g1_jitter_ms", 2500, "g1_jitter"),
+        ("g1_dmesg_errs", 1, "g1_dmesg"),
+        ("com2_ok", False, "com2"),
+    ]
+    for key, val, expect in cases:
+        row = dict(good)
+        row[key] = val
+        ok, reasons = judge(row)
+        assert (not ok) and expect in reasons, (key, reasons)
+    text = "\n".join([
+        "boot: B21 cores 0:[0.0] lock_wait_max_us=202211 hold_max_us=19893297 kicks=1/1",
+        "simpledrm drm panic registration",
+        "boot: F3 redfish err=tls",
+        "boot: panic in vmexit",
+        "VM-entry/fetch failed",
+        "guest home-leave",
+        "boot: B21 cores 0:[0.0] lock_wait_max_us=341000 hold_max_us=19893297 kicks=2/2",
+        "boot: B21 cores 0:[0.0] lock_wait_max_us=2000001 hold_max_us=19893298 kicks=3/3",
+    ])
+    open("/tmp/wave9-self-com2.txt", "w").write(text + "\n")
+    print("self-test ok")
+    sys.exit(0)
 print("bad py command", file=sys.stderr)
 sys.exit(2)
 PY
 }
 
 if [[ "$SELF_TEST" -eq 1 ]]; then
-  overview='{"clock":{"unix":1796560157,"synced":true},"guests":{"guests":[{"state":"running"}]}}'
-  hardware='{"redfish":{"ok":true,"watts":177,"temps":[{"c":28},{"c":29}],"fans":[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}],"psus":[{"present":true,"health":"ok"},{"present":true,"health":"ok"}]},"events":[{"k":"dimm"},{"k":"thermal"},{"k":"psu"}]}'
-  guests='{"guests":[{"state":"running"}]}'
-  py self "$overview" "$hardware" "$guests"
+  py self
+  tmp=$(mktemp)
+  trap 'rm -f "$tmp" /tmp/wave9-self-com2.txt' EXIT
+  py com2 /tmp/wave9-self-com2.txt 0 - - >"$tmp"
+  grep -q 'lock_wait_max_us_t0=2000001' "$tmp"
+  grep -q 'hold_max_us_t0=19893298' "$tmp"
+  grep -q 'com2_ok=1' "$tmp"
+  off=$(awk -F= '/^com2_off=/{print $2}' "$tmp")
+  # New bytes: a harmless B21 under the 2s ceiling, then a hold increase,
+  # a lock over 2s, and the forbidden lines.
+  printf '%s\n' \
+    'boot: B21 cores 0:[0.0] lock_wait_max_us=400000 hold_max_us=19893298 kicks=4/4' \
+    >"$tmp.extra"
+  cat /tmp/wave9-self-com2.txt "$tmp.extra" >"$tmp.log"
+  py com2 "$tmp.log" "$off" 2000001 19893298 >"$tmp.mid"
+  grep -q 'com2_ok=1' "$tmp.mid"
+  printf '%s\n' \
+    'boot: B21 cores 0:[0.0] lock_wait_max_us=400000 hold_max_us=19893299 kicks=5/5' \
+    >>"$tmp.log"
+  py com2 "$tmp.log" "$off" 2000001 19893298 >"$tmp.bad"
+  grep -q 'com2_ok=0' "$tmp.bad"
+  grep -q 'hold' "$tmp.bad"
+  printf '%s\n' \
+    'boot: B21 cores 0:[0.0] lock_wait_max_us=2000001 hold_max_us=19893298 kicks=6/6' \
+    'boot: F3 redfish err=tls' \
+    'boot: panic host' \
+    'VM-entry/fetch failed' \
+    'unexpected home-leave' \
+    >"$tmp.only"
+  cat /tmp/wave9-self-com2.txt "$tmp.only" >"$tmp.log2"
+  py com2 "$tmp.log2" "$off" 202211 19893297 >"$tmp.bad2"
+  grep -q 'com2_ok=0' "$tmp.bad2"
+  grep -q 'lock' "$tmp.bad2"
+  grep -q 'tls' "$tmp.bad2"
+  grep -q 'panic' "$tmp.bad2"
+  grep -q 'vm-entry' "$tmp.bad2"
+  grep -q 'home-leave' "$tmp.bad2"
+  # drm panic alone, after t0, is the framebuffer helper name.
+  printf '%s\n' 'simpledrm drm panic registration' >"$tmp.drm"
+  cat /tmp/wave9-self-com2.txt "$tmp.drm" >"$tmp.log3"
+  py com2 "$tmp.log3" "$off" 2000001 19893298 >"$tmp.drmout"
+  grep -q 'com2_ok=1' "$tmp.drmout"
+  cat >"$tmp.jsonl" <<'EOF'
+{"elapsed_h":0.0,"sample_ok":true,"watts":0,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":1,"g2_drift_s":2,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":202211,"hold_max_us":19893297,"redfish_ok":true,"max_c":23}
+{"elapsed_h":0.1,"sample_ok":false,"watts":166,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":25,"g2_drift_s":4,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":341000,"hold_max_us":19893297,"redfish_ok":false,"max_c":24}
+EOF
+  py summary "$tmp.jsonl" 72 >"$tmp.sum" || true
+  grep -q '| watts_zero_n | 1 |' "$tmp.sum"
+  grep -q '| lock_wait_max_us_t0 | 202211 |' "$tmp.sum"
+  grep -q '| hold_max_us | 19893297 |' "$tmp.sum"
+  echo "wave9 soak self-test passed"
   exit 0
 fi
 
-if [[ -z "$HOST" || -z "$GUEST" ]]; then
-  echo "--host and --guest are required (or RAYNU_HOST and RAYNU_GUEST)" >&2
+if [[ -z "$HOST" || -z "$GUEST" || -z "$GUEST2" || -z "$COM2_LOG" ]]; then
+  echo "--host, --guest, --guest2, and --com2-log are required" >&2
   exit 2
 fi
 if ! command -v curl >/dev/null 2>&1 || ! command -v ssh >/dev/null 2>&1; then
@@ -238,6 +408,13 @@ if [[ -n "$CACERT" ]]; then
 else
   CURL_TLS=(-k)
 fi
+
+SSH_BASE=(
+  -o BatchMode=yes
+  -o ConnectTimeout=10
+  -o ServerAliveInterval=5
+  -o StrictHostKeyChecking=accept-new
+)
 
 TOKEN="${RAYNU_TOKEN:-}"
 WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/wave9-soak.XXXXXX")
@@ -286,35 +463,30 @@ last3() {
   fi
 }
 
-http_get() {
-  local path="$1" dest="$2" code
+http_call() {
+  local method="$1" path="$2" dest="$3" code
   code=$(curl -sS --max-time 15 "${CURL_TLS[@]}" -o "$dest" -w '%{http_code}' \
-    -H "Authorization: Bearer ${TOKEN}" \
+    -X "$method" -H "Authorization: Bearer ${TOKEN}" \
     "https://${HOST}${path}" || true)
   code=$(last3 "$code")
-  if [[ "$code" != "200" && "$code" != "401" ]]; then
-    code="000"
-  fi
   if [[ "$code" == "401" ]]; then
     if login; then
       code=$(curl -sS --max-time 15 "${CURL_TLS[@]}" -o "$dest" -w '%{http_code}' \
-        -H "Authorization: Bearer ${TOKEN}" \
+        -X "$method" -H "Authorization: Bearer ${TOKEN}" \
         "https://${HOST}${path}" || true)
       code=$(last3 "$code")
-      if [[ "$code" != "200" ]]; then
-        code="000"
-      fi
-    else
-      code="000"
     fi
+  fi
+  if [[ "$code" != "200" ]]; then
+    code="000"
   fi
   printf '%s' "$code"
 }
 
 guest_probe() {
-  local dest="$1"
-  if ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new \
-    "$GUEST" bash -s >"$dest" 2>"$WORKDIR/ssh.err" <<'EOS'
+  local who="$1" dest="$2" base="$3" kind="$4"
+  if ssh "${SSH_BASE[@]}" "$who" \
+    "DMESG_BASE=$base KIND=$kind bash -s" >"$dest" 2>"$WORKDIR/ssh.err" <<'EOS'
 set -eu
 home="$HOME"
 up=$(awk '{print int($1)}' /proc/uptime)
@@ -340,12 +512,68 @@ disk=err
 if [ -n "$h1" ] && [ "$h1" = "$h2" ]; then
   disk=ok
 fi
-printf 'uptime_s=%s\nguest_unix=%s\nload=%s\ndisk=%s\n' "$up" "$now" "$load" "$disk"
+cs=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null || echo missing)
+ntp_off=1
+for unit in systemd-timesyncd chrony chronyd ntpd; do
+  if command -v systemctl >/dev/null 2>&1; then
+    st=$(systemctl is-active "$unit" 2>/dev/null || true)
+    if [ "$st" = "active" ]; then
+      ntp_off=0
+    fi
+  fi
+done
+jit="$home/.raynu-soak-jitter.txt"
+max_jitter_ms=999999
+stalls_gt_2s=1
+if [ -f "$jit" ]; then
+  max_jitter_ms=$(sed -n 's/^max_jitter_ms=//p' "$jit" | head -1)
+  stalls_gt_2s=$(sed -n 's/^stalls_gt_2s=//p' "$jit" | head -1)
+  [ -n "$max_jitter_ms" ] || max_jitter_ms=999999
+  [ -n "$stalls_gt_2s" ] || stalls_gt_2s=1
+fi
+pat='rcu_.*stall|soft lockup|hard LOCKUP|blocked for more than|hung_task|clocksource.*unstable|Switching to clocksource|watchdog: BUG|virtio.*timeout|I/O error'
+log=""
+if [ "${KIND:-alpine}" = "ubuntu" ] && command -v journalctl >/dev/null 2>&1; then
+  log=$(journalctl -k --no-pager -o cat 2>/dev/null || true)
+fi
+if [ -z "$log" ]; then
+  log=$(sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null || true)
+fi
+dmesg_n=$(printf '%s\n' "$log" | wc -l | awk '{print $1}')
+base=${DMESG_BASE:-0}
+if [ "$base" -le 0 ]; then
+  dmesg_errs=0
+else
+  dmesg_errs=$(printf '%s\n' "$log" | awk -v b="$base" 'NR>b' | grep -Eic "$pat" || true)
+fi
+printf 'uptime_s=%s\nguest_unix=%s\nload=%s\ndisk=%s\nclocksource=%s\nntp_off=%s\nmax_jitter_ms=%s\nstalls_gt_2s=%s\ndmesg_n=%s\ndmesg_errs=%s\n' \
+  "$up" "$now" "$load" "$disk" "$cs" "$ntp_off" "$max_jitter_ms" "$stalls_gt_2s" "$dmesg_n" "$dmesg_errs"
 EOS
   then
     return 0
   fi
   return 1
+}
+
+net_transfer() {
+  local blob="$WORKDIR/xfer.bin" digest got1 got2 t0 t1
+  python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(4*1024*1024))' >"$blob"
+  digest=$(sha256sum "$blob" | awk '{print $1}')
+  t0=$(date +%s)
+  got1=$(ssh "${SSH_BASE[@]}" "$GUEST" sha256sum <"$blob" | awk '{print $1}' || true)
+  got2=$(ssh "${SSH_BASE[@]}" "$GUEST2" sha256sum <"$blob" | awk '{print $1}' || true)
+  t1=$(date +%s)
+  NET_SECS=$(( t1 - t0 ))
+  if [[ "$NET_SECS" -lt 1 ]]; then
+    NET_SECS=1
+  fi
+  # 8 MiB crosses :39: Mac to Ubuntu and Mac to Alpine.
+  NET_MIB_S=$(( 8 / NET_SECS ))
+  if [[ "$got1" == "$digest" && "$got2" == "$digest" ]]; then
+    NET_OK=1
+  else
+    NET_OK=0
+  fi
 }
 
 STOP=0
@@ -359,10 +587,16 @@ if ! login; then
 fi
 
 START=$(date +%s)
-PREV_UP=""
+PREV1=""
+PREV2=""
+BASE1=0
+BASE2=0
+COM2_OFF=0
+T0_LOCK="-"
+T0_HOLD="-"
 : >"$OUT"
 
-echo "soak log $OUT host=$HOST guest=$GUEST hours=$HOURS interval=${INTERVAL}s"
+echo "soak log $OUT host=$HOST ubuntu=$GUEST alpine=$GUEST2 com2=$COM2_LOG hours=$HOURS interval=${INTERVAL}s"
 
 while [[ "$STOP" -eq 0 ]]; do
   NOW=$(date +%s)
@@ -373,14 +607,72 @@ while [[ "$STOP" -eq 0 ]]; do
   OV="$WORKDIR/overview.json"
   HW="$WORKDIR/hardware.json"
   GS="$WORKDIR/guests.json"
-  GP="$WORKDIR/guest.txt"
-  : >"$OV"; : >"$HW"; : >"$GS"; : >"$GP"
-  C_OV=$(http_get /host/overview "$OV")
-  C_HW=$(http_get /host/hardware "$HW")
-  C_GS=$(http_get /perc/guests "$GS")
-  py sample "$OV" "$HW" "$GS" >"$WORKDIR/parsed.txt" || true
-  # shellcheck disable=SC1090
+  AU="$WORKDIR/audit.json"
+  FB="$WORKDIR/fb.bin"
+  PO="$WORKDIR/poll.json"
+  : >"$OV"; : >"$HW"; : >"$GS"; : >"$AU"; : >"$FB"; : >"$PO"
+  C_OV=$(http_call GET /host/overview "$OV")
+  C_HW=$(http_call GET /host/hardware "$HW")
+  C_GS=$(http_call GET /perc/guests "$GS")
+  C_AU=$(http_call GET /audit/export.json "$AU")
+  C_FB=$(http_call GET /console/fb/0/0/0 "$FB")
+  C_PO=$(http_call POST /host/hardware/poll "$PO")
+  audit_nonempty=0
+  fb_nonempty=0
+  if [[ "$C_AU" == "200" ]] && python3 -c 'import json,sys; p=sys.argv[1]; d=open(p,"rb").read(); json.loads(d); assert len(d)>2' "$AU" 2>/dev/null; then
+    audit_nonempty=1
+  fi
+  if [[ "$C_FB" == "200" && -s "$FB" ]]; then
+    fb_nonempty=1
+  fi
+  py judge "$(python3 -c 'import json,sys; print(json.dumps({"skip":1}))')" >/dev/null || true
   clock_unix=0; redfish_ok=0; max_c=0; fans=0; psu_ok=0; psu_n=0; watts=0; events=0; guests_on=0
+  python3 -c '
+import json,sys
+def load(p):
+    try:
+        return json.load(open(p))
+    except Exception:
+        return {}
+overview, hardware, guests = load(sys.argv[1]), load(sys.argv[2]), load(sys.argv[3])
+clock = overview.get("clock") if isinstance(overview, dict) else {}
+if not isinstance(clock, dict):
+    clock = {}
+rf = hardware.get("redfish") if isinstance(hardware, dict) else {}
+if not isinstance(rf, dict):
+    rf = {}
+temps=[]
+for t in rf.get("temps") or []:
+    if isinstance(t, dict):
+        try: temps.append(int(t.get("c") or 0))
+        except Exception: temps.append(0)
+fans = rf.get("fans") or []
+psus = rf.get("psus") or []
+psu_ok=0
+for p in psus:
+    if isinstance(p, dict) and p.get("present") and p.get("health")=="ok":
+        psu_ok += 1
+events = hardware.get("events") if isinstance(hardware, dict) else []
+if not isinstance(events, list):
+    events=[]
+text=json.dumps(guests)
+running=text.count("\"state\":\"running\"")+text.count("\"state\": \"running\"")
+unix=clock.get("unix")
+try: unix=int(unix) if unix is not None else 0
+except Exception: unix=0
+watts=rf.get("watts") or 0
+try: watts=int(watts)
+except Exception: watts=0
+print("clock_unix=%d"%unix)
+print("redfish_ok=%d"%(1 if rf.get("ok") is True else 0))
+print("max_c=%d"%(max(temps) if temps else 0))
+print("fans=%d"%(len(fans) if isinstance(fans, list) else 0))
+print("psu_ok=%d"%psu_ok)
+print("psu_n=%d"%(len(psus) if isinstance(psus, list) else 0))
+print("watts=%d"%watts)
+print("events=%d"%len(events))
+print("guests_on=%d"%running)
+' "$OV" "$HW" "$GS" >"$WORKDIR/parsed.txt" || true
   while IFS='=' read -r key val; do
     case "$key" in
       clock_unix) clock_unix=$val ;;
@@ -395,72 +687,184 @@ while [[ "$STOP" -eq 0 ]]; do
     esac
   done <"$WORKDIR/parsed.txt"
 
-  ssh_ok=0
-  uptime_s=0
-  guest_unix=0
-  load=down
-  disk=err
-  reboot=0
-  if guest_probe "$GP"; then
-    ssh_ok=1
-    while IFS='=' read -r key val; do
-      case "$key" in
-        uptime_s) uptime_s=$val ;;
-        guest_unix) guest_unix=$val ;;
-        load) load=$val ;;
-        disk) disk=$val ;;
-      esac
-    done <"$GP"
-    if [[ -n "$PREV_UP" && "$uptime_s" -lt "$PREV_UP" ]]; then
-      reboot=1
+  probe_one() {
+    local who="$1" dest="$2" base="$3" kind="$4"
+    local ssh_ok=0 up=0 gunix=0 load=down disk=err cs=missing ntp=0 jit=999999 stalls=1 dn=0 de=0
+    if guest_probe "$who" "$dest" "$base" "$kind"; then
+      ssh_ok=1
+      while IFS='=' read -r key val; do
+        case "$key" in
+          uptime_s) up=$val ;;
+          guest_unix) gunix=$val ;;
+          load) load=$val ;;
+          disk) disk=$val ;;
+          clocksource) cs=$val ;;
+          ntp_off) ntp=$val ;;
+          max_jitter_ms) jit=$val ;;
+          stalls_gt_2s) stalls=$val ;;
+          dmesg_n) dn=$val ;;
+          dmesg_errs) de=$val ;;
+        esac
+      done <"$dest"
     fi
-    PREV_UP=$uptime_s
+    printf '%s %s %s %s %s %s %s %s %s %s\n' \
+      "$ssh_ok" "$up" "$gunix" "$load" "$disk" "$cs" "$ntp" "$jit" "$stalls" "$dn $de"
+  }
+
+  read -r g1_ssh g1_up g1_unix g1_load g1_disk g1_cs g1_ntp g1_jit g1_stalls g1_dn g1_de < <(probe_one "$GUEST" "$WORKDIR/g1.txt" "$BASE1" ubuntu)
+  read -r g2_ssh g2_up g2_unix g2_load g2_disk g2_cs g2_ntp g2_jit g2_stalls g2_dn g2_de < <(probe_one "$GUEST2" "$WORKDIR/g2.txt" "$BASE2" alpine)
+  if [[ "$BASE1" -eq 0 && "$g1_dn" -gt 0 ]]; then
+    BASE1=$g1_dn
   fi
+  if [[ "$BASE2" -eq 0 && "$g2_dn" -gt 0 ]]; then
+    BASE2=$g2_dn
+  fi
+  g1_reboot=0
+  g2_reboot=0
+  if [[ -n "$PREV1" && "$g1_ssh" -eq 1 && "$g1_up" -lt "$PREV1" ]]; then
+    g1_reboot=1
+  fi
+  if [[ -n "$PREV2" && "$g2_ssh" -eq 1 && "$g2_up" -lt "$PREV2" ]]; then
+    g2_reboot=1
+  fi
+  if [[ "$g1_ssh" -eq 1 ]]; then PREV1=$g1_up; fi
+  if [[ "$g2_ssh" -eq 1 ]]; then PREV2=$g2_up; fi
+
   MAC_UNIX=$(date +%s)
-  drift_s=0
-  if [[ "$ssh_ok" -eq 1 ]]; then
-    drift_s=$(( MAC_UNIX - guest_unix ))
-    if [[ "$drift_s" -lt 0 ]]; then
-      drift_s=$(( -drift_s ))
-    fi
+  g1_drift=0
+  g2_drift=0
+  if [[ "$g1_ssh" -eq 1 ]]; then
+    g1_drift=$(( MAC_UNIX - g1_unix ))
   fi
+  if [[ "$g2_ssh" -eq 1 ]]; then
+    g2_drift=$(( MAC_UNIX - g2_unix ))
+  fi
+
+  NET_OK=0
+  NET_MIB_S=0
+  net_transfer
+
+  if [[ ! -f "$COM2_LOG" ]]; then
+    : >"$WORKDIR/com2.none"
+    printf 'lock_wait_max_us=0\nhold_max_us=0\nlock_wait_max_us_t0=0\nhold_max_us_t0=0\ncom2_ok=0\ncom2_off=%s\n' "$COM2_OFF" >"$WORKDIR/com2.txt"
+  else
+    py com2 "$COM2_LOG" "$COM2_OFF" "$T0_LOCK" "$T0_HOLD" >"$WORKDIR/com2.txt"
+  fi
+  lock_wait=0; hold_us=0; lock_t0=0; hold_t0=0; com2_ok=0
+  while IFS='=' read -r key val; do
+    case "$key" in
+      lock_wait_max_us) lock_wait=$val ;;
+      hold_max_us) hold_us=$val ;;
+      lock_wait_max_us_t0) lock_t0=$val ;;
+      hold_max_us_t0) hold_t0=$val ;;
+      com2_ok) com2_ok=$val ;;
+      com2_off) COM2_OFF=$val ;;
+    esac
+  done <"$WORKDIR/com2.txt"
+  if [[ "$T0_LOCK" == "-" ]]; then
+    T0_LOCK=$lock_t0
+    T0_HOLD=$hold_t0
+  fi
+
   sample_ok=0
-  if [[ "$C_OV" == "200" && "$C_HW" == "200" && "$C_GS" == "200" && "$ssh_ok" -eq 1 && "$disk" == "ok" ]]; then
-    sample_ok=1
-  fi
-  rf_word=down
-  if [[ "$redfish_ok" -eq 1 ]]; then
-    rf_word=ok
+  reasons=""
+  eval "$(py judge "$(python3 -c '
+import json,sys
+print(json.dumps({
+ "http_overview": int(sys.argv[1]),
+ "http_hardware": int(sys.argv[2]),
+ "http_guests": int(sys.argv[3]),
+ "http_audit": int(sys.argv[4]),
+ "http_fb": int(sys.argv[5]),
+ "http_poll": int(sys.argv[6]),
+ "audit_nonempty": sys.argv[7]=="1",
+ "fb_nonempty": sys.argv[8]=="1",
+ "redfish_ok": sys.argv[9]=="1",
+ "psu_ok": int(sys.argv[10]),
+ "psu_n": int(sys.argv[11]),
+ "max_c": int(sys.argv[12]),
+ "guests_on": int(sys.argv[13]),
+ "g1_ssh": sys.argv[14]=="1",
+ "g2_ssh": sys.argv[15]=="1",
+ "g1_disk": sys.argv[16],
+ "g2_disk": sys.argv[17],
+ "g1_load": sys.argv[18],
+ "g2_load": sys.argv[19],
+ "g1_reboot": sys.argv[20]=="1",
+ "g2_reboot": sys.argv[21]=="1",
+ "g1_dmesg_errs": int(sys.argv[22]),
+ "g2_dmesg_errs": int(sys.argv[23]),
+ "g1_jitter_ms": int(sys.argv[24]),
+ "g2_jitter_ms": int(sys.argv[25]),
+ "g1_stalls": int(sys.argv[26]),
+ "g2_stalls": int(sys.argv[27]),
+ "g1_ntp_off": sys.argv[28]=="1",
+ "g2_ntp_off": sys.argv[29]=="1",
+ "g1_clocksource": sys.argv[30],
+ "g2_clocksource": sys.argv[31],
+ "net_ok": sys.argv[32]=="1",
+ "com2_ok": sys.argv[33]=="1",
+}))
+' "$C_OV" "$C_HW" "$C_GS" "$C_AU" "$C_FB" "$C_PO" \
+    "$audit_nonempty" "$fb_nonempty" "$redfish_ok" "$psu_ok" "$psu_n" "$max_c" "$guests_on" \
+    "$g1_ssh" "$g2_ssh" "$g1_disk" "$g2_disk" "$g1_load" "$g2_load" "$g1_reboot" "$g2_reboot" \
+    "$g1_de" "$g2_de" "$g1_jit" "$g2_jit" "$g1_stalls" "$g2_stalls" "$g1_ntp" "$g2_ntp" \
+    "$g1_cs" "$g2_cs" "$NET_OK" "$com2_ok")")"
+  watts_tag=""
+  if [[ "$watts" -eq 0 ]]; then
+    watts_tag=" watts=0"
   fi
   python3 -c 'import json,sys; json.dump({
     "elapsed_h": float(sys.argv[1]),
-    "http_overview": int(sys.argv[2]),
+    "http_overview": int(sys.argv[2]) if sys.argv[2].isdigit() else 0,
     "http_hardware": int(sys.argv[3]) if sys.argv[3].isdigit() else 0,
     "http_guests": int(sys.argv[4]) if sys.argv[4].isdigit() else 0,
-    "clock_unix": int(sys.argv[5]),
-    "redfish_ok": sys.argv[6]=="1",
-    "max_c": int(sys.argv[7]),
-    "fans": int(sys.argv[8]),
-    "psu_ok": int(sys.argv[9]),
-    "psu_n": int(sys.argv[10]),
-    "watts": int(sys.argv[11]),
-    "events": int(sys.argv[12]),
+    "http_audit": int(sys.argv[5]) if sys.argv[5].isdigit() else 0,
+    "http_fb": int(sys.argv[6]) if sys.argv[6].isdigit() else 0,
+    "http_poll": int(sys.argv[7]) if sys.argv[7].isdigit() else 0,
+    "redfish_ok": sys.argv[8]=="1",
+    "max_c": int(sys.argv[9]),
+    "psu_ok": int(sys.argv[10]),
+    "psu_n": int(sys.argv[11]),
+    "watts": int(sys.argv[12]),
     "guests_on": int(sys.argv[13]),
-    "uptime_s": int(sys.argv[14]),
-    "reboot": sys.argv[15]=="1",
-    "drift_s": int(sys.argv[16]),
-    "disk": sys.argv[17],
-    "load": sys.argv[18],
-    "ssh_ok": sys.argv[19]=="1",
-    "sample_ok": sys.argv[20]=="1",
+    "g1_uptime_s": int(sys.argv[14]),
+    "g2_uptime_s": int(sys.argv[15]),
+    "g1_reboot": sys.argv[16]=="1",
+    "g2_reboot": sys.argv[17]=="1",
+    "g1_drift_s": int(sys.argv[18]),
+    "g2_drift_s": int(sys.argv[19]),
+    "g1_disk": sys.argv[20],
+    "g2_disk": sys.argv[21],
+    "g1_load": sys.argv[22],
+    "g2_load": sys.argv[23],
+    "g1_dmesg_errs": int(sys.argv[24]),
+    "g2_dmesg_errs": int(sys.argv[25]),
+    "g1_jitter_ms": int(sys.argv[26]),
+    "g2_jitter_ms": int(sys.argv[27]),
+    "g1_ntp_off": sys.argv[28]=="1",
+    "g2_ntp_off": sys.argv[29]=="1",
+    "net_ok": sys.argv[30]=="1",
+    "net_mib_s": int(sys.argv[31]),
+    "lock_wait_max_us": int(sys.argv[32]),
+    "hold_max_us": int(sys.argv[33]),
+    "lock_wait_max_us_t0": int(sys.argv[34]),
+    "hold_max_us_t0": int(sys.argv[35]),
+    "com2_ok": sys.argv[36]=="1",
+    "sample_ok": sys.argv[37]=="1",
   }, sys.stdout); sys.stdout.write("\n")' \
-    "$ELAPSED_H" "$C_OV" "$C_HW" "$C_GS" "$clock_unix" "$redfish_ok" \
-    "$max_c" "$fans" "$psu_ok" "$psu_n" "$watts" "$events" "$guests_on" \
-    "$uptime_s" "$reboot" "$drift_s" "$disk" "$load" "$ssh_ok" "$sample_ok" \
+    "$ELAPSED_H" "$C_OV" "$C_HW" "$C_GS" "$C_AU" "$C_FB" "$C_PO" \
+    "$redfish_ok" "$max_c" "$psu_ok" "$psu_n" "$watts" "$guests_on" \
+    "$g1_up" "$g2_up" "$g1_reboot" "$g2_reboot" "$g1_drift" "$g2_drift" \
+    "$g1_disk" "$g2_disk" "$g1_load" "$g2_load" "$g1_de" "$g2_de" \
+    "$g1_jit" "$g2_jit" "$g1_ntp" "$g2_ntp" "$NET_OK" "$NET_MIB_S" \
+    "$lock_wait" "$hold_us" "$lock_t0" "$hold_t0" "$com2_ok" "$sample_ok" \
     >>"$OUT"
-  printf '[H %s/%s] spa=%s rf=%s %sC %sW psu=%s/%s guest_up=%ss drift=%ss disk=%s load=%s\n' \
-    "$ELAPSED_H" "$HOURS" "$C_OV" "$rf_word" "$max_c" "$watts" \
-    "$psu_ok" "$psu_n" "$uptime_s" "$drift_s" "$disk" "$load"
+  printf '[H %s/%s] spa=%s/%s/%s/%s/%s/%s rf=%s %sC %sW psu=%s/%s g=%s disk=%s/%s load=%s/%s jitter=%s/%s dmesg=%s/%s net=%s com2=%s%s\n' \
+    "$ELAPSED_H" "$HOURS" "$C_OV" "$C_HW" "$C_GS" "$C_AU" "$C_FB" "$C_PO" \
+    "$redfish_ok" "$max_c" "$watts" "$psu_ok" "$psu_n" "$guests_on" \
+    "$g1_disk" "$g2_disk" "$g1_load" "$g2_load" "$g1_jit" "$g2_jit" \
+    "$g1_de" "$g2_de" "$NET_OK" "$com2_ok" "$watts_tag"
   if [[ "$STOP" -eq 1 ]]; then
     break
   fi
