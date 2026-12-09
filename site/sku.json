@@ -1196,7 +1196,7 @@
           "status": "in flight",
           "ships": "S1",
           "ref": "M6 bar",
-          "note": "In flight on `cursor/wave-9-soak-prep`. Monitor `tools/wave9-soak-monitor.sh`. Runbook `docs/runbooks/wave9_soak.md`. Not lived. Not an F11. GitHub Latest stays `v0.1.8-wave8-closed`. M6 soak was QEMU",
+          "note": "In flight on `cursor/wave-9-soak-prep`. Single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` is booted; the two-guest soak is the open clock. Monitor `tools/wave9-soak-monitor.sh`. Runbook `docs/runbooks/wave9_soak.md`. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. M6 soak was QEMU",
           "wave": "9"
         },
         {
@@ -1689,7 +1689,7 @@
         "H3"
       ],
       "iron": "H3",
-      "why": "72 hours on the R640 with a guest under load, then rerun wave 0. The S1 release. H3 is in flight on `cursor/wave-9-soak-prep`. Not lived. Not an F11. GitHub Latest stays `v0.1.8-wave8-closed`.",
+      "why": "72 hours on the R640 with a guest under load, then rerun wave 0. The S1 release. H3 is in flight on `cursor/wave-9-soak-prep`. The single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` is booted for the two-guest soak. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`.",
       "counts": {
         "lived": 0,
         "in flight": 1,
