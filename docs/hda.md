@@ -357,7 +357,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 | Commit | `5c3b0cb8` (the source this F11 merged; COM2 stamped `3eb66d164c5e`) |
 | Summary | **H3 is in flight on `cursor/wave-9-soak-prep`.** The single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` is booted. The two-guest soak is in flight and is not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Months **0.0 held**. Overall **99 held**. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | H3 in flight. Baseline `24b2ed35` `bad=0` is not the close. Combined EFI `ef68e1c6094e` is already booted. This commit does not change that EFI. S1 stays 67/68. No doorbell. No format of UBUNTU0. |
+| Gates touched | H3 in flight. The Mac observer bugfix does not change the booted EFI `ef68e1c6094e`. Baseline `24b2ed35` `bad=0` is not the close. S1 stays 67/68. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. TLS 88 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +384,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-09 | wave-9-soak-harness-fix | 0.0 | 99 | **H3 stays in flight.** The Mac observer no longer treats 0 ms jitter as missing, hashes the 4 MiB payload with Python, reads Ubuntu `journalctl -k -b`, fails a dmesg sample shorter than 5 lines, and checks OpenRC NTP with `pgrep`. The flashed EFI `ef68e1c6094e` is unchanged. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-09 | wave-9-soak-harness | 0.0 | 99 | **H3 stays in flight.** The single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` reached `raynusrv2 login:`. The Mac observer now requires two guests, the core-0 HTTP burst, a 4 MiB `:39` transfer, dmesg and jitter gates, and the COM2 lock ceiling. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-06 | wave-9-soak-prep | 0.0 | 99 | **H3 is in flight on `cursor/wave-9-soak-prep`.** The firmware exit cap no longer stops a guest after Linux leaves RayNu-F, and the exit counter saturates instead of wrapping. The soak monitor and runbook are in tree. The 72-hour run is not started. Not lived. Not an F11. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-06 | v0.1.8-wave8-closed | 0.0 | 99 | **GitHub Latest is `v0.1.8-wave8-closed`.** Wave 8 is 3/3 lived: `F3`, `F4`, `F5`. Iron source `5c3b0cb80170` / run `47646315215`, COM2 `build: sha=3eb66d164c5e run=47646315215`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`). S1 67/68 lived. Wave 9 is current. Next is `H3`, the 72-hour iron soak. Scores held. Months **0.0 held**. Overall **99 held**. |

@@ -127,7 +127,8 @@ def judge(row):
             reasons.append(g + "_reboot")
         if int(row.get(g + "_dmesg_errs") or 0) != 0:
             reasons.append(g + "_dmesg")
-        if int(row.get(g + "_jitter_ms") or 999999) > 2000:
+        jv = row.get(g + "_jitter_ms")
+        if jv is None or int(jv) > 2000:
             reasons.append(g + "_jitter")
         if int(row.get(g + "_stalls") or 0) != 0:
             reasons.append(g + "_stalls")
@@ -297,6 +298,11 @@ if cmd == "self":
         good[g + "_ntp_off"] = True
         good[g + "_clocksource"] = "tsc"
     ok, reasons = judge(good)
+    assert ok and reasons == [], reasons
+    zero = dict(good)
+    zero["g1_jitter_ms"] = 0
+    zero["g2_jitter_ms"] = 0
+    ok, reasons = judge(zero)
     assert ok and reasons == [], reasons
     cases = [
         ("redfish_ok", False, "redfish_ok"),
@@ -501,10 +507,10 @@ if [ -f "$pidf" ]; then
 fi
 probe="$home/.raynu-soak-probe.bin"
 chk="$home/.raynu-soak-probe.chk"
-dd if=/dev/urandom of="$probe" bs=1048576 count=1 status=none
+dd if=/dev/urandom of="$probe" bs=1048576 count=1 2>/dev/null
 sync
 h1=$(sha256sum "$probe" | awk '{print $1}')
-dd if="$probe" of="$chk" bs=1048576 count=1 status=none
+dd if="$probe" of="$chk" bs=1048576 count=1 2>/dev/null
 sync
 h2=$(sha256sum "$chk" | awk '{print $1}')
 rm -f "$chk"
@@ -514,14 +520,16 @@ if [ -n "$h1" ] && [ "$h1" = "$h2" ]; then
 fi
 cs=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>/dev/null || echo missing)
 ntp_off=1
-for unit in systemd-timesyncd chrony chronyd ntpd; do
-  if command -v systemctl >/dev/null 2>&1; then
+if command -v systemctl >/dev/null 2>&1; then
+  for unit in systemd-timesyncd chrony chronyd ntpd; do
     st=$(systemctl is-active "$unit" 2>/dev/null || true)
     if [ "$st" = "active" ]; then
       ntp_off=0
     fi
-  fi
-done
+  done
+elif pgrep -x ntpd >/dev/null 2>&1 || pgrep -x chronyd >/dev/null 2>&1; then
+  ntp_off=0
+fi
 jit="$home/.raynu-soak-jitter.txt"
 max_jitter_ms=999999
 stalls_gt_2s=1
@@ -534,7 +542,7 @@ fi
 pat='rcu_.*stall|soft lockup|hard LOCKUP|blocked for more than|hung_task|clocksource.*unstable|Switching to clocksource|watchdog: BUG|virtio.*timeout|I/O error'
 log=""
 if [ "${KIND:-alpine}" = "ubuntu" ] && command -v journalctl >/dev/null 2>&1; then
-  log=$(journalctl -k --no-pager -o cat 2>/dev/null || true)
+  log=$(journalctl -k -b --no-pager -o cat 2>/dev/null || true)
 fi
 if [ -z "$log" ]; then
   log=$(sudo -n dmesg 2>/dev/null || dmesg 2>/dev/null || true)
@@ -545,6 +553,10 @@ if [ "$base" -le 0 ]; then
   dmesg_errs=0
 else
   dmesg_errs=$(printf '%s\n' "$log" | awk -v b="$base" 'NR>b' | grep -Eic "$pat" || true)
+  [ -n "$dmesg_errs" ] || dmesg_errs=0
+fi
+if [ "$dmesg_n" -lt 5 ]; then
+  dmesg_errs=1
 fi
 printf 'uptime_s=%s\nguest_unix=%s\nload=%s\ndisk=%s\nclocksource=%s\nntp_off=%s\nmax_jitter_ms=%s\nstalls_gt_2s=%s\ndmesg_n=%s\ndmesg_errs=%s\n' \
   "$up" "$now" "$load" "$disk" "$cs" "$ntp_off" "$max_jitter_ms" "$stalls_gt_2s" "$dmesg_n" "$dmesg_errs"
@@ -558,7 +570,7 @@ EOS
 net_transfer() {
   local blob="$WORKDIR/xfer.bin" digest got1 got2 t0 t1
   python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(4*1024*1024))' >"$blob"
-  digest=$(sha256sum "$blob" | awk '{print $1}')
+  digest=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$blob")
   t0=$(date +%s)
   got1=$(ssh "${SSH_BASE[@]}" "$GUEST" sha256sum <"$blob" | awk '{print $1}' || true)
   got2=$(ssh "${SSH_BASE[@]}" "$GUEST2" sha256sum <"$blob" | awk '{print $1}' || true)

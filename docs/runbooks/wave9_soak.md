@@ -219,7 +219,7 @@ Each sample, from the Mac:
   `curl --max-time 15`
 - SSH to both guests (`BatchMode`, `ConnectTimeout=10`,
   `ServerAliveInterval=5`): uptime, load PID, 1 MiB SHA-256 disk copy,
-  raw drift versus the Mac, `dmesg` / `journalctl -k` new lines, the
+  raw drift versus the Mac, `dmesg` / `journalctl -k -b` new lines, the
   jitter file, and NTP still off
 - a fresh 4 MiB payload piped to each guest's `sha256sum`, so the `:39`
   path carries multi-megabyte TCP, not a 64-byte ping
