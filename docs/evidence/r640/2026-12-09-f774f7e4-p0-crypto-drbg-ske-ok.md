@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| Date (CT) | 2026-12-09, guest RTC 11:01 AM America/Chicago (`2026-12-09T17:01:52 UTC`) |
+| Date (CT) | 2026-12-09. Boot 1 guest RTC 10:46 AM America/Chicago (`2026-12-09T16:46:58 UTC`). Boot 2 guest RTC 11:01 AM (`2026-12-09T17:01:52 UTC`) |
 | Operator | lab session on `raynusrv1` |
 | Host | D0324Y2 / `raynusrv1` |
 | Boot method | USB, label `RAYNUV`, same stick for Boot 1 and Boot 2 |
@@ -17,18 +17,16 @@
 
 Three Nindak gates passed on this EFI. This note does not close H3 or Wave 9.
 
-Raw captures:
+Raw captures, both full scrollbacks:
 
-- Boot 2, the full scrollback that was attached: [`2026-12-09-f774f7e4-boot2-com2.log`](2026-12-09-f774f7e4-boot2-com2.log)
-- Boot 1: the full scrollback was not in the handoff. [`2026-12-09-f774f7e4-boot1-com2.log`](2026-12-09-f774f7e4-boot1-com2.log) holds the operator-verified Boot 1 lines only.
+- Boot 1: [`2026-12-09-f774f7e4-boot1-com2.log`](2026-12-09-f774f7e4-boot1-com2.log)
+- Boot 2: [`2026-12-09-f774f7e4-boot2-com2.log`](2026-12-09-f774f7e4-boot2-com2.log)
 
 ## Gate 1 — CSPRNG
 
-Both boots printed:
+Both boots printed this line before `ExitBootServices`:
 
 `boot: csprng efi_rng=1 rdseed=1 rdrand=0 tcg_fallback=0 ok=1`
-
-Boot 2 has that line in the raw log, before `ExitBootServices`.
 
 ## Gate 2 — legacy cleartext, wipe, pinned TLS 1.2 Redfish
 
@@ -36,7 +34,11 @@ Boot 1 read the legacy Wave 8 sector:
 
 `boot: F3 idrac rd lba=6190268887 legacy-v1-cleartext`
 
-The page showed `Saved 10.99.99.24:443 user root disk unpinned legacy-v1-cleartext cert 7582c77ddfa87309`. Persist was unchecked. The live TLS 1.2 poll succeeded:
+The page showed `Saved 10.99.99.24:443 user root disk unpinned legacy-v1-cleartext cert 7582c77ddfa87309`. Persist was unchecked. An earlier poll printed `boot: F3 redfish err=timeout`. The live TLS 1.2 poll then succeeded:
+
+`RAYNU-V-AUDIT: HardwareThermal max_c=23 health=0`
+
+`RAYNU-V-AUDIT: HardwarePsu ok=2/2 health=0`
 
 `boot: F3 redfish ok temps=4 max_c=23 fans=16 max_rpm=5640 psus=2/2 watts=166`
 
@@ -66,7 +68,7 @@ The pin's last digit was changed from `e791` to `e790`:
 
 RAM-only Save and Poll. COM2 printed `boot: F3 redfish err=tls`. The operator recorded 2 of 2 polls rejected. The raw Boot 2 log repeats that line. The page showed `Redfish tls` and `Saved 10.99.99.24:443 user root RAM pinned cert 7582c77ddfa87309 · tls`.
 
-## What this boot also printed
+## What both boots also printed
 
 `boot: B21 host cores online=16 of 16`
 
@@ -74,4 +76,4 @@ RAM-only Save and Poll. COM2 printed `boot: F3 redfish err=tls`. The operator re
 
 `boot: B5 autostart start off=19327352832`
 
-Linux: `smp: Brought up 1 node, 2 CPUs` and `tsc: Refined TSC clocksource calibration: 2095.077 MHz`, then `clocksource: Switched to clocksource tsc`.
+Linux: `smp: Brought up 1 node, 2 CPUs`. Boot 1 then printed `clocksource: Switched to clocksource tsc-early`. Boot 2 printed `tsc: Refined TSC clocksource calibration: 2095.077 MHz` and `clocksource: Switched to clocksource tsc`.
