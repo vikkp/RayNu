@@ -191,8 +191,6 @@ thread_local! {
     static TEST_STATE: std::cell::RefCell<State> = std::cell::RefCell::new(State::empty());
 }
 
-static SALT_N: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
-
 fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     #[cfg(test)]
     {
@@ -253,31 +251,26 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     d == 0
 }
 
-fn fresh_salt() -> [u8; 16] {
-    let n = SALT_N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    let t = crate::arch::cpu::rdtsc();
+fn fresh_salt() -> Option<[u8; 16]> {
     let mut salt = [0u8; 16];
-    salt[..8].copy_from_slice(&n.to_le_bytes());
-    salt[8..].copy_from_slice(&t.to_le_bytes());
-    salt
+    if crate::mgmt::csprng::fill(&mut salt) {
+        Some(salt)
+    } else {
+        None
+    }
 }
 
-fn issue_session(account: &Account) -> [u8; 16] {
-    let n = SALT_N.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-    let t = crate::arch::cpu::rdtsc();
-    let mut h = Sha256::new();
-    h.update(account.salt);
-    h.update(account.hash);
-    h.update(n.to_le_bytes());
-    h.update(t.to_le_bytes());
-    let dig = h.finalize();
+fn issue_session(account: &Account) -> Option<[u8; 16]> {
+    let _ = account.name_len;
     let mut token = [0u8; SESSION_LEN];
-    token.copy_from_slice(&dig[..SESSION_LEN]);
+    if !crate::mgmt::csprng::fill(&mut token) {
+        return None;
+    }
     with_state(|s| {
         s.session = token;
         s.session_on = true;
     });
-    token
+    Some(token)
 }
 
 fn stage(account: &Account) -> bool {
@@ -353,7 +346,9 @@ pub fn operator_rest(
         if account.name_str() != name || !password_matches(&account, password) {
             return OperatorHttp::Unauthorized;
         }
-        let session = issue_session(&account);
+        let Some(session) = issue_session(&account) else {
+            return OperatorHttp::Bad;
+        };
         return status_json(200, Some(session));
     }
     let armed = account_armed();
@@ -371,7 +366,9 @@ pub fn operator_rest(
     if !password_ok(password) || !name_ok(name.as_bytes()) {
         return OperatorHttp::Bad;
     }
-    let salt = fresh_salt();
+    let Some(salt) = fresh_salt() else {
+        return OperatorHttp::Bad;
+    };
     let mut name_buf = [0u8; NAME_MAX];
     name_buf[..name.len()].copy_from_slice(name.as_bytes());
     let account = Account {
@@ -387,7 +384,9 @@ pub fn operator_rest(
     crate::audit_log!(crate::audit::AuditEvent::OperatorAccountSet {
         name_len: account.name_len,
     });
-    let session = issue_session(&account);
+    let Some(session) = issue_session(&account) else {
+        return OperatorHttp::Bad;
+    };
     status_json(200, Some(session))
 }
 

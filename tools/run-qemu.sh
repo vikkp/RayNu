@@ -255,7 +255,7 @@ kvm_usable() {
 ACCEL_ARGS=()
 if [[ "$QEMU_ACCEL" == "tcg" ]]; then
   echo "==> accel: tcg (VMXON will SKIP)"
-  ACCEL_ARGS+=(-machine q35,accel=tcg -cpu qemu64)
+  ACCEL_ARGS+=(-machine q35,accel=tcg -cpu qemu64,+hypervisor)
 elif [[ "$QEMU_ACCEL" == "kvm" ]]; then
   if ! kvm_usable; then
     echo "error: QEMU_ACCEL=kvm but /dev/kvm is not usable (permission?)" >&2
@@ -281,7 +281,7 @@ elif [[ "$QEMU_ACCEL" == "auto" ]] && kvm_usable; then
   fi
 else
   echo "==> accel: tcg fallback (/dev/kvm missing or not writable; VMXON will SKIP)"
-  ACCEL_ARGS+=(-machine q35,accel=tcg -cpu qemu64)
+  ACCEL_ARGS+=(-machine q35,accel=tcg -cpu qemu64,+hypervisor)
 fi
 
 # QEMU vvfat (`fat:rw:`) is capped at ~516 MB ("Directory does not fit in

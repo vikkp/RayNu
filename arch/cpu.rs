@@ -120,8 +120,9 @@ pub fn host_hypervisor_present() -> bool {
     (r.ecx & CPUID_ECX_HYPERVISOR) != 0
 }
 
-/// True if CPUID.1:ECX.RDRAND is set. TCG qemu64 is clear — MixRng must not
-/// execute RDRAND there. Iron Xeon sets the bit.
+/// True if CPUID.1:ECX.RDRAND is set. The host CSPRNG executes it when this
+/// bit is set, including nested KVM. It skips the instruction only when the
+/// hypervisor vendor leaf is QEMU TCG (`TCGTCGTCGTCG`).
 pub fn rdrand_supported() -> bool {
     // SAFETY: CPUID leaf 1 is architecturally defined.
     let r = unsafe { cpuid(1, 0) };
