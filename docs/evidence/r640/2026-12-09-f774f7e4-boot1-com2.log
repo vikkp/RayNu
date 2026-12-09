@@ -1,0 +1,8 @@
+# The full Boot 1 scrollback was not in the handoff (the slot was the placeholder
+# "<PASTE BOOT 1 COM2 + SAVE TAIL HERE>"). These are the operator-verified
+# Boot 1 COM2 lines only. They are not a reconstructed boot.
+
+boot: csprng efi_rng=1 rdseed=1 rdrand=0 tcg_fallback=0 ok=1
+boot: F3 idrac rd lba=6190268887 legacy-v1-cleartext
+boot: F3 redfish ok temps=4 max_c=23 fans=16 max_rpm=5640 psus=2/2 watts=166
+boot: F3 idrac wr lba=6190268887 match
