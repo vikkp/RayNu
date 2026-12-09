@@ -1,8 +1,17 @@
 # Wave 9 — 72-hour R640 soak (H3)
 
-H3 is in flight on `cursor/wave-9-soak-prep`. This runbook does not close it.
-GitHub Latest stays `v0.1.8-wave8-closed`. Do not flash a new EFI for this
-monitor. The stick already in the chassis is the one under test.
+H3 is in flight on `cursor/wave-9-soak-prep` (PR #450). This runbook does not close it.
+GitHub Latest stays `v0.1.8-wave8-closed`.
+
+The single-guest baseline already ran on `build: sha=24b2ed35a90c run=47656182383`.
+That record is [`2026-12-09-24b2ed35-wave-9-baseline-72h.md`](../evidence/r640/2026-12-09-24b2ed35-wave-9-baseline-72h.md).
+It does not close H3.
+
+The soak that can close H3 is a new flash. Build it from PR #454 plus this
+branch after #454 has passed on the R640 and merged, and after this branch
+has been rebased onto that `main`. Flash that combined EFI before the
+two-guest Ubuntu + Alpine clock with the core-0 heavy-event load. Do not
+reuse the baseline stick for that clock.
 
 A host test, a nested boot, and this document do not print a soak marker.
 
