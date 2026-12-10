@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Wave 9 (H3) soak monitor. Runs on the Mac. It does not run on the R640.
+# Wave 9 (H3) soak monitor. Runs on the wired observer (Ubuntu Latitude or
+# macOS). It does not run on the R640.
 #
 # Credentials stay in the environment. This script never writes
 # RAYNU_PASS or RAYNU_TOKEN into the JSONL file or the summary.
@@ -146,7 +147,7 @@ if cmd == "judge":
     row = json.loads(sys.argv[2])
     ok, reasons = judge(row)
     print("sample_ok=%d" % (1 if ok else 0))
-    print("reasons=%s" % ",".join(reasons))
+    print("reasons='%s'" % ",".join(reasons))
     sys.exit(0)
 if cmd == "com2":
     path = sys.argv[2]
@@ -218,6 +219,7 @@ if cmd == "summary":
     disk_errs = 0
     watts_zero = 0
     max_drift = 0
+    max_host_drift = 0
     max_temp = 0
     rf_ok = 0
     elapsed = 0.0
@@ -237,6 +239,11 @@ if cmd == "summary":
                 max_drift = max(max_drift, abs(int(r.get(key) or 0)))
             except Exception:
                 pass
+        try:
+            if r.get("host_drift_s") is not None:
+                max_host_drift = max(max_host_drift, abs(int(r.get("host_drift_s"))))
+        except Exception:
+            pass
         try:
             max_temp = max(max_temp, int(r.get("max_c") or 0))
         except Exception:
@@ -273,6 +280,12 @@ if cmd == "summary":
     print("| drift_s_g2_t0 | %s |" % cell(first, "g2_drift_s"))
     print("| drift_s_g1_end | %s |" % cell(last, "g1_drift_s"))
     print("| drift_s_g2_end | %s |" % cell(last, "g2_drift_s"))
+    print("| clock_unix_t0 | %s |" % cell(first, "clock_unix"))
+    print("| clock_unix_end | %s |" % cell(last, "clock_unix"))
+    print("| host_drift_s_t0 | %s |" % cell(first, "host_drift_s"))
+    print("| host_drift_s_end | %s |" % cell(last, "host_drift_s"))
+    print("| max_host_drift_s | %d |" % max_host_drift)
+    print("| reasons_end | %s |" % cell(last, "reasons"))
     print("| lock_wait_max_us_t0 | %s |" % cell(first, "lock_wait_max_us_t0"))
     print("| hold_max_us_t0 | %s |" % cell(first, "hold_max_us_t0"))
     print("| lock_wait_max_us | %s |" % cell(last, "lock_wait_max_us"))
@@ -315,7 +328,7 @@ if cmd == "self":
         row = dict(good)
         row[key] = val
         ok, reasons = judge(row)
-        assert (not ok) and expect in reasons, (key, reasons)
+        assert (not ok) and reasons and expect in reasons, (key, reasons)
     text = "\n".join([
         "boot: B21 cores 0:[0.0] lock_wait_max_us=202211 hold_max_us=19893297 kicks=1/1",
         "simpledrm drm panic registration",
@@ -332,6 +345,17 @@ if cmd == "self":
 print("bad py command", file=sys.stderr)
 sys.exit(2)
 PY
+}
+
+# Stay unlatched until a sample actually parses a B21 line. An empty
+# capture prints 0/0 with com2_ok=0 and must not become the ceiling.
+maybe_latch_t0() {
+  local cur_lock="$1" cur_hold="$2" ok="$3" lock_t0="$4" hold_t0="$5"
+  if [[ "$cur_lock" == "-" && "$ok" == "1" ]]; then
+    printf '%s %s\n' "$lock_t0" "$hold_t0"
+  else
+    printf '%s %s\n' "$cur_lock" "$cur_hold"
+  fi
 }
 
 if [[ "$SELF_TEST" -eq 1 ]]; then
@@ -377,14 +401,41 @@ if [[ "$SELF_TEST" -eq 1 ]]; then
   cat /tmp/wave9-self-com2.txt "$tmp.drm" >"$tmp.log3"
   py com2 "$tmp.log3" "$off" 2000001 19893298 >"$tmp.drmout"
   grep -q 'com2_ok=1' "$tmp.drmout"
+  # Sample 0 is a fresh capture with no B21 line. The ceiling stays
+  # unlatched. Sample 1 sees the first real line and latches it.
+  : >"$tmp.fresh"
+  py com2 "$tmp.fresh" 0 - - >"$tmp.s0"
+  grep -q 'com2_ok=0' "$tmp.s0"
+  grep -q 'no-b21' "$tmp.s0"
+  read -r latched_lock latched_hold < <(maybe_latch_t0 - - 0 0 0)
+  test "$latched_lock" = "-"
+  test "$latched_hold" = "-"
+  printf '%s\n' \
+    'boot: B21 cores 0:[0.0] lock_wait_max_us=202211 hold_max_us=19893297 kicks=1/1' \
+    >"$tmp.fresh"
+  py com2 "$tmp.fresh" 0 "$latched_lock" "$latched_hold" >"$tmp.s1"
+  grep -q 'com2_ok=1' "$tmp.s1"
+  grep -q 'lock_wait_max_us=202211' "$tmp.s1"
+  grep -q 'hold_max_us=19893297' "$tmp.s1"
+  read -r latched_lock latched_hold < <(maybe_latch_t0 - - 1 202211 19893297)
+  test "$latched_lock" = "202211"
+  test "$latched_hold" = "19893297"
+  read -r latched_lock latched_hold < <(maybe_latch_t0 202211 19893297 1 341000 19900000)
+  test "$latched_lock" = "202211"
+  test "$latched_hold" = "19893297"
   cat >"$tmp.jsonl" <<'EOF'
-{"elapsed_h":0.0,"sample_ok":true,"watts":0,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":1,"g2_drift_s":2,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":202211,"hold_max_us":19893297,"redfish_ok":true,"max_c":23}
-{"elapsed_h":0.1,"sample_ok":false,"watts":166,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":25,"g2_drift_s":4,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":341000,"hold_max_us":19893297,"redfish_ok":false,"max_c":24}
+{"elapsed_h":0.0,"sample_ok":true,"watts":0,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":1,"g2_drift_s":2,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":202211,"hold_max_us":19893297,"redfish_ok":true,"max_c":23,"clock_unix":1796565836,"host_drift_s":1,"reasons":""}
+{"elapsed_h":0.1,"sample_ok":false,"watts":166,"g1_reboot":false,"g2_reboot":false,"g1_disk":"ok","g2_disk":"ok","g1_drift_s":25,"g2_drift_s":4,"g1_ntp_off":true,"g2_ntp_off":true,"lock_wait_max_us_t0":202211,"hold_max_us_t0":19893297,"lock_wait_max_us":341000,"hold_max_us":19893297,"redfish_ok":false,"max_c":24,"clock_unix":1796565900,"host_drift_s":2,"reasons":"redfish_ok"}
 EOF
   py summary "$tmp.jsonl" 72 >"$tmp.sum" || true
   grep -q '| watts_zero_n | 1 |' "$tmp.sum"
   grep -q '| lock_wait_max_us_t0 | 202211 |' "$tmp.sum"
   grep -q '| hold_max_us | 19893297 |' "$tmp.sum"
+  grep -q '| clock_unix_t0 | 1796565836 |' "$tmp.sum"
+  grep -q '| host_drift_s_t0 | 1 |' "$tmp.sum"
+  grep -q '| host_drift_s_end | 2 |' "$tmp.sum"
+  grep -q '| max_host_drift_s | 2 |' "$tmp.sum"
+  grep -q '| reasons_end | redfish_ok |' "$tmp.sum"
   echo "wave9 soak self-test passed"
   exit 0
 fi
@@ -492,7 +543,7 @@ http_call() {
 guest_probe() {
   local who="$1" dest="$2" base="$3" kind="$4"
   if ssh "${SSH_BASE[@]}" "$who" \
-    "DMESG_BASE=$base KIND=$kind bash -s" >"$dest" 2>"$WORKDIR/ssh.err" <<'EOS'
+    "DMESG_BASE=$base KIND=$kind sh -s" >"$dest" 2>"$WORKDIR/ssh.err" <<'EOS'
 set -eu
 home="$HOME"
 up=$(awk '{print int($1)}' /proc/uptime)
@@ -624,6 +675,7 @@ while [[ "$STOP" -eq 0 ]]; do
   PO="$WORKDIR/poll.json"
   : >"$OV"; : >"$HW"; : >"$GS"; : >"$AU"; : >"$FB"; : >"$PO"
   C_OV=$(http_call GET /host/overview "$OV")
+  OBS_OV=$(date +%s)
   C_HW=$(http_call GET /host/hardware "$HW")
   C_GS=$(http_call GET /perc/guests "$GS")
   C_AU=$(http_call GET /audit/export.json "$AU")
@@ -701,8 +753,9 @@ print("guests_on=%d"%running)
 
   probe_one() {
     local who="$1" dest="$2" base="$3" kind="$4"
-    local ssh_ok=0 up=0 gunix=0 load=down disk=err cs=missing ntp=0 jit=999999 stalls=1 dn=0 de=0
+    local ssh_ok=0 up=0 gunix=0 load=down disk=err cs=missing ntp=0 jit=999999 stalls=1 dn=0 de=0 obs=0
     if guest_probe "$who" "$dest" "$base" "$kind"; then
+      obs=$(date +%s)
       ssh_ok=1
       while IFS='=' read -r key val; do
         case "$key" in
@@ -718,13 +771,15 @@ print("guests_on=%d"%running)
           dmesg_errs) de=$val ;;
         esac
       done <"$dest"
+    else
+      obs=$(date +%s)
     fi
-    printf '%s %s %s %s %s %s %s %s %s %s\n' \
-      "$ssh_ok" "$up" "$gunix" "$load" "$disk" "$cs" "$ntp" "$jit" "$stalls" "$dn $de"
+    printf '%s %s %s %s %s %s %s %s %s %s %s %s\n' \
+      "$ssh_ok" "$up" "$gunix" "$load" "$disk" "$cs" "$ntp" "$jit" "$stalls" "$dn" "$de" "$obs"
   }
 
-  read -r g1_ssh g1_up g1_unix g1_load g1_disk g1_cs g1_ntp g1_jit g1_stalls g1_dn g1_de < <(probe_one "$GUEST" "$WORKDIR/g1.txt" "$BASE1" ubuntu)
-  read -r g2_ssh g2_up g2_unix g2_load g2_disk g2_cs g2_ntp g2_jit g2_stalls g2_dn g2_de < <(probe_one "$GUEST2" "$WORKDIR/g2.txt" "$BASE2" alpine)
+  read -r g1_ssh g1_up g1_unix g1_load g1_disk g1_cs g1_ntp g1_jit g1_stalls g1_dn g1_de g1_obs < <(probe_one "$GUEST" "$WORKDIR/g1.txt" "$BASE1" ubuntu)
+  read -r g2_ssh g2_up g2_unix g2_load g2_disk g2_cs g2_ntp g2_jit g2_stalls g2_dn g2_de g2_obs < <(probe_one "$GUEST2" "$WORKDIR/g2.txt" "$BASE2" alpine)
   if [[ "$BASE1" -eq 0 && "$g1_dn" -gt 0 ]]; then
     BASE1=$g1_dn
   fi
@@ -742,15 +797,15 @@ print("guests_on=%d"%running)
   if [[ "$g1_ssh" -eq 1 ]]; then PREV1=$g1_up; fi
   if [[ "$g2_ssh" -eq 1 ]]; then PREV2=$g2_up; fi
 
-  MAC_UNIX=$(date +%s)
   g1_drift=0
   g2_drift=0
   if [[ "$g1_ssh" -eq 1 ]]; then
-    g1_drift=$(( MAC_UNIX - g1_unix ))
+    g1_drift=$(( g1_obs - g1_unix ))
   fi
   if [[ "$g2_ssh" -eq 1 ]]; then
-    g2_drift=$(( MAC_UNIX - g2_unix ))
+    g2_drift=$(( g2_obs - g2_unix ))
   fi
+  host_drift=$(( OBS_OV - clock_unix ))
 
   NET_OK=0
   NET_MIB_S=0
@@ -773,10 +828,7 @@ print("guests_on=%d"%running)
       com2_off) COM2_OFF=$val ;;
     esac
   done <"$WORKDIR/com2.txt"
-  if [[ "$T0_LOCK" == "-" ]]; then
-    T0_LOCK=$lock_t0
-    T0_HOLD=$hold_t0
-  fi
+  read -r T0_LOCK T0_HOLD < <(maybe_latch_t0 "$T0_LOCK" "$T0_HOLD" "$com2_ok" "$lock_t0" "$hold_t0")
 
   sample_ok=0
   reasons=""
@@ -860,23 +912,31 @@ print(json.dumps({
     "net_mib_s": int(sys.argv[31]),
     "lock_wait_max_us": int(sys.argv[32]),
     "hold_max_us": int(sys.argv[33]),
-    "lock_wait_max_us_t0": int(sys.argv[34]),
-    "hold_max_us_t0": int(sys.argv[35]),
+    "lock_wait_max_us_t0": None if sys.argv[34] == "-" else int(sys.argv[34]),
+    "hold_max_us_t0": None if sys.argv[35] == "-" else int(sys.argv[35]),
     "com2_ok": sys.argv[36]=="1",
     "sample_ok": sys.argv[37]=="1",
+    "reasons": sys.argv[38],
+    "clock_unix": int(sys.argv[39]),
+    "host_drift_s": int(sys.argv[40]),
   }, sys.stdout); sys.stdout.write("\n")' \
     "$ELAPSED_H" "$C_OV" "$C_HW" "$C_GS" "$C_AU" "$C_FB" "$C_PO" \
     "$redfish_ok" "$max_c" "$psu_ok" "$psu_n" "$watts" "$guests_on" \
     "$g1_up" "$g2_up" "$g1_reboot" "$g2_reboot" "$g1_drift" "$g2_drift" \
     "$g1_disk" "$g2_disk" "$g1_load" "$g2_load" "$g1_de" "$g2_de" \
     "$g1_jit" "$g2_jit" "$g1_ntp" "$g2_ntp" "$NET_OK" "$NET_MIB_S" \
-    "$lock_wait" "$hold_us" "$lock_t0" "$hold_t0" "$com2_ok" "$sample_ok" \
+    "$lock_wait" "$hold_us" "$T0_LOCK" "$T0_HOLD" "$com2_ok" "$sample_ok" \
+    "$reasons" "$clock_unix" "$host_drift" \
     >>"$OUT"
-  printf '[H %s/%s] spa=%s/%s/%s/%s/%s/%s rf=%s %sC %sW psu=%s/%s g=%s disk=%s/%s load=%s/%s jitter=%s/%s dmesg=%s/%s net=%s com2=%s%s\n' \
+  reason_tag=""
+  if [[ "$sample_ok" == "0" ]]; then
+    reason_tag=" reasons=${reasons}"
+  fi
+  printf '[H %s/%s] spa=%s/%s/%s/%s/%s/%s rf=%s %sC %sW psu=%s/%s g=%s disk=%s/%s load=%s/%s jitter=%s/%s dmesg=%s/%s net=%s com2=%s%s%s\n' \
     "$ELAPSED_H" "$HOURS" "$C_OV" "$C_HW" "$C_GS" "$C_AU" "$C_FB" "$C_PO" \
     "$redfish_ok" "$max_c" "$watts" "$psu_ok" "$psu_n" "$guests_on" \
     "$g1_disk" "$g2_disk" "$g1_load" "$g2_load" "$g1_jit" "$g2_jit" \
-    "$g1_de" "$g2_de" "$NET_OK" "$com2_ok" "$watts_tag"
+    "$g1_de" "$g2_de" "$NET_OK" "$com2_ok" "$watts_tag" "$reason_tag"
   if [[ "$STOP" -eq 1 ]]; then
     break
   fi

@@ -29,8 +29,10 @@ power supplies. Both guest rows are running.
 
 Turn NTP off on both guests and leave it off through hour 72.
 `systemd-timesyncd`, `chrony` / `chronyd`, and `ntpd` stay inactive.
-The Mac stays on wired Ethernet. Start the Mac session with
-`caffeinate -dims` so the observer does not sleep.
+The observer is a wired host on `10.99.99.0/24`: the dedicated Ubuntu
+Dell Latitude, or a Mac. On a Mac, start the session with
+`caffeinate -dims` so the observer does not sleep. The Latitude does
+not use `caffeinate`.
 
 ```bash
 export RAYNU_USER='the operator name'
@@ -50,9 +52,9 @@ do not start the 72 hours. Reset the JSONL when the real clock starts.
 Each guest overwrites one status file in place. Neither file grows across
 259,200 seconds. Nothing in these scripts writes under `/tmp`.
 
-Ubuntu (2 vCPUs): two CPU threads, a 256 MiB touch, and a 4 MiB file
-rewritten, fsynced, and SHA-256 checked about every 200 ms. A second
-loop sleeps 1 second and records the worst overrun.
+Ubuntu (2 vCPUs): one CPU-burn thread, one 1-second jitter thread, a
+256 MiB touch, and a 4 MiB file rewritten, fsynced, and SHA-256 checked
+about every 200 ms. Only the jitter thread writes the status file.
 
 Save as `$HOME/raynu-soak-load.sh` on Ubuntu:
 
@@ -84,7 +86,7 @@ def jitter():
     global max_j, stalls
     while not stop:
         t0 = time.monotonic()
-        time.sleep(1)
+        time.sleep(1.0)
         over_ms = int((time.monotonic() - t0 - 1.0) * 1000)
         if over_ms < 0:
             over_ms = 0
@@ -94,15 +96,17 @@ def jitter():
             stalls += 1
         publish()
 
-threading.Thread(target=jitter, daemon=True).start()
-threading.Thread(target=jitter, daemon=True).start()
-i = 0
-while True:
-    mem[i % len(mem)] = i & 0xFF
-    i += 4096
+def cpu_burn():
+    i = 0
     x = 0
-    for _ in range(200000):
+    while not stop:
+        mem[i % len(mem)] = i & 0xFF
+        i += 4096
         x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+
+threading.Thread(target=jitter, daemon=True).start()
+threading.Thread(target=cpu_burn, daemon=True).start()
+while True:
     blob = os.urandom(4 * 1024 * 1024)
     with open(path, "r+b") as f:
         f.seek(0)
@@ -121,8 +125,9 @@ PY
 ```
 
 Alpine (1 vCPU): one CPU loop, a 64 MiB touch, and a 1 MiB file rewritten,
-synced, and SHA-256 checked. The same 1-second jitter file, overwritten
-in place.
+synced, and SHA-256 checked. The 1-second jitter watchdog is its own
+thread, so a slow `os.fsync` does not add into `over_ms`. The status
+file is overwritten in place.
 
 Save as `$HOME/raynu-soak-load.sh` on Alpine:
 
@@ -131,14 +136,13 @@ Save as `$HOME/raynu-soak-load.sh` on Alpine:
 set -u
 echo $$ > "$HOME/.raynu-soak-load.pid"
 bin="$HOME/.raynu-soak-load.bin"
-dd if=/dev/urandom of="$bin" bs=1048576 count=1 status=none
+dd if=/dev/urandom of="$bin" bs=1048576 count=1 2>/dev/null
 exec python3 -u - "$bin" <<'PY'
-import hashlib, os, sys, time
+import hashlib, os, sys, threading, time
 path = sys.argv[1]
 mem = bytearray(64 * 1024 * 1024)
 max_j = 0
 stalls = 0
-next_beat = time.monotonic() + 1.0
 
 def publish():
     dest = os.path.expanduser("~/.raynu-soak-jitter.txt")
@@ -149,13 +153,12 @@ def publish():
         os.fsync(f.fileno())
     os.replace(tmp, dest)
 
-i = 0
-while True:
-    mem[i % len(mem)] = i & 0xFF
-    i += 4096
-    now = time.monotonic()
-    if now >= next_beat:
-        over_ms = int((now - next_beat) * 1000)
+def jitter():
+    global max_j, stalls
+    while True:
+        t0 = time.monotonic()
+        time.sleep(1.0)
+        over_ms = int((time.monotonic() - t0 - 1.0) * 1000)
         if over_ms < 0:
             over_ms = 0
         if over_ms > max_j:
@@ -163,7 +166,12 @@ while True:
         if over_ms > 2000:
             stalls += 1
         publish()
-        next_beat += 1.0
+
+threading.Thread(target=jitter, daemon=True).start()
+i = 0
+while True:
+    mem[i % len(mem)] = i & 0xFF
+    i += 4096
     if i % (1024 * 1024) == 0:
         blob = os.urandom(1 * 1024 * 1024)
         with open(path, "r+b") as f:
@@ -189,14 +197,18 @@ nohup "$HOME/raynu-soak-load.sh" >"$HOME/raynu-soak-load.log" 2>&1 &
 The disk files stay 4 MiB on Ubuntu and 1 MiB on Alpine. The jitter file
 stays two lines.
 
-## On the Mac
+## On the observer
 
-COM2 and the monitor are two tmux sessions. COM2 is the SOL tee. The
-password for iDRAC stays in `IDRAC_PASS` if you use SOL, and is not
-written here.
+The observer is either the wired Ubuntu Dell Latitude on
+`10.99.99.0/24` or a Mac on that same switch. COM2 and the monitor are
+two tmux sessions. COM2 is the SOL tee. The password for iDRAC stays in
+`IDRAC_PASS` if you use SOL, and is not written here. On a Mac, start
+`caffeinate -dims` before the tmux sessions. On the Latitude, leave the
+machine awake on the wire and skip `caffeinate`.
 
 ```bash
-caffeinate -dims &
+# macOS only:
+# caffeinate -dims &
 tmux new-session -d -s wave9-com2 -- \
   ./tools/capture-idrac-serial.sh tee --out soak-wave9-com2.txt
 tmux new-session -d -s wave9-mon -- \
@@ -212,15 +224,18 @@ tmux new-session -d -s wave9-mon -- \
 
 `<alpine-ip>` is the address Alpine got on the guest network. `10.99.99.201` is the page, not Alpine.
 
-Each sample, from the Mac:
+Each sample, from the observer:
 
 - `GET /host/overview`, `/host/hardware`, `/perc/guests`, `/audit/export.json`,
   and `/console/fb/0/0/0`, then `POST /host/hardware/poll`, each with
   `curl --max-time 15`
 - SSH to both guests (`BatchMode`, `ConnectTimeout=10`,
   `ServerAliveInterval=5`): uptime, load PID, 1 MiB SHA-256 disk copy,
-  raw drift versus the Mac, `dmesg` / `journalctl -k -b` new lines, the
-  jitter file, and NTP still off
+  raw drift versus the observer (each guest is timed as its own SSH
+  returns), `dmesg` / `journalctl -k -b` new lines, the jitter file,
+  and NTP still off. Each JSONL row stores `clock_unix`,
+  `host_drift_s`, and `reasons`. A failing sample also prints `reasons`
+  on the observer's stdout
 - a fresh 4 MiB payload piped to each guest's `sha256sum`, so the `:39`
   path carries multi-megabyte TCP, not a 64-byte ping
 
