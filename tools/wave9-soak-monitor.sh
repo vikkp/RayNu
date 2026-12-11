@@ -342,6 +342,21 @@ if cmd == "self":
     open("/tmp/wave9-self-com2.txt", "w").write(text + "\n")
     print("self-test ok")
     sys.exit(0)
+if cmd == "elapsed_done":
+    start = float(sys.argv[2])
+    now = float(sys.argv[3])
+    limit = float(sys.argv[4])
+    if (now - start) >= limit * 3600.0:
+        sys.exit(0)
+    sys.exit(1)
+if cmd == "hours":
+    start = float(sys.argv[2])
+    now = float(sys.argv[3])
+    elapsed = (now - start) / 3600.0
+    if elapsed < 0.0:
+        elapsed = 0.0
+    print("%.2f" % elapsed)
+    sys.exit(0)
 print("bad py command", file=sys.stderr)
 sys.exit(2)
 PY
@@ -436,6 +451,22 @@ EOF
   grep -q '| host_drift_s_end | 2 |' "$tmp.sum"
   grep -q '| max_host_drift_s | 2 |' "$tmp.sum"
   grep -q '| reasons_end | redfish_ok |' "$tmp.sum"
+  # 899s is under 0.25 h. 900s is exactly due. A backwards clock prints 0.00.
+  if py elapsed_done 1000 1899 0.25; then
+    echo "elapsed_done should stay running under 0.25h" >&2
+    exit 1
+  fi
+  if ! py elapsed_done 1000 1900 0.25; then
+    echo "elapsed_done should finish at 0.25h" >&2
+    exit 1
+  fi
+  if py elapsed_done 0 0 72; then
+    echo "elapsed_done should stay running at t=0" >&2
+    exit 1
+  fi
+  test "$(py hours 1000 1900)" = "0.25"
+  test "$(py hours 0 5400)" = "1.50"
+  test "$(py hours 5000 4000)" = "0.00"
   echo "wave9 soak self-test passed"
   exit 0
 fi
@@ -480,10 +511,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+write_token() {
+  TOKEN="$1"
+  umask 077
+  printf '%s' "$1" >"$WORKDIR/token"
+}
+
 login() {
   TOKEN=""
   if [[ -n "${RAYNU_TOKEN:-}" ]]; then
-    TOKEN="$RAYNU_TOKEN"
+    write_token "$RAYNU_TOKEN"
     return 0
   fi
   if [[ -z "${RAYNU_USER:-}" || -z "${RAYNU_PASS:-}" ]]; then
@@ -507,6 +544,7 @@ login() {
     echo "login returned no token" >&2
     return 1
   fi
+  write_token "$TOKEN"
   return 0
 }
 
@@ -521,20 +559,25 @@ last3() {
 }
 
 http_call() {
-  local method="$1" path="$2" dest="$3" code
+  local method="$1" path="$2" dest="$3" code token
+  token=""
+  if [[ -f "$WORKDIR/token" ]]; then
+    token=$(cat "$WORKDIR/token")
+  fi
   code=$(curl -sS --max-time 15 "${CURL_TLS[@]}" -o "$dest" -w '%{http_code}' \
-    -X "$method" -H "Authorization: Bearer ${TOKEN}" \
+    -X "$method" -H "Authorization: Bearer ${token}" \
     "https://${HOST}${path}" || true)
   code=$(last3 "$code")
   if [[ "$code" == "401" ]]; then
     if login; then
+      token=$(cat "$WORKDIR/token")
       code=$(curl -sS --max-time 15 "${CURL_TLS[@]}" -o "$dest" -w '%{http_code}' \
-        -X "$method" -H "Authorization: Bearer ${TOKEN}" \
+        -X "$method" -H "Authorization: Bearer ${token}" \
         "https://${HOST}${path}" || true)
       code=$(last3 "$code")
     fi
   fi
-  if [[ "$code" != "200" ]]; then
+  if [[ ! "$code" =~ ^[0-9]{3}$ ]]; then
     code="000"
   fi
   printf '%s' "$code"
@@ -689,7 +732,6 @@ while [[ "$STOP" -eq 0 ]]; do
   if [[ "$C_FB" == "200" && -s "$FB" ]]; then
     fb_nonempty=1
   fi
-  py judge "$(python3 -c 'import json,sys; print(json.dumps({"skip":1}))')" >/dev/null || true
   clock_unix=0; redfish_ok=0; max_c=0; fans=0; psu_ok=0; psu_n=0; watts=0; events=0; guests_on=0
   python3 -c '
 import json,sys
