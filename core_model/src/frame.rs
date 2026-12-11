@@ -91,6 +91,50 @@ pub proof fn lemma_card_set(b1: [bool; 64], b2: [bool; 64], n: int, i: int)
     }
 }
 
+pub proof fn lemma_card_nonneg(bits: [bool; 64], n: int)
+    requires
+        0 <= n <= 64,
+    ensures
+        card(bits, n) >= 0,
+    decreases n,
+{
+    if n > 0 {
+        lemma_card_nonneg(bits, n - 1);
+    }
+}
+
+pub proof fn lemma_card_ge_one(bits: [bool; 64], n: int, i: int)
+    requires
+        0 <= i < n <= 64,
+        bits[i],
+    ensures
+        card(bits, n) >= 1,
+    decreases n - i,
+{
+    if i + 1 < n {
+        lemma_card_ge_one(bits, n - 1, i);
+        assert(card(bits, n) >= card(bits, n - 1));
+    } else {
+        lemma_card_nonneg(bits, n - 1);
+        assert(bits[n - 1]);
+        assert(card(bits, n) == card(bits, n - 1) + 1);
+    }
+    assert(card(bits, n) >= 1);
+}
+
+pub proof fn lemma_card_all_set(bits: [bool; 64], n: int)
+    requires
+        0 <= n <= 64,
+        forall|k: int| 0 <= k < n ==> bits[k],
+    ensures
+        card(bits, n) == n,
+    decreases n,
+{
+    if n > 0 {
+        lemma_card_all_set(bits, n - 1);
+    }
+}
+
 pub proof fn lemma_card_clear(b1: [bool; 64], b2: [bool; 64], n: int, i: int)
     requires
         0 <= i < n <= 64,
@@ -207,7 +251,9 @@ impl FrameAllocator {
         ensures
             match r {
                 Some(k) => i <= k < self.capacity && !self.bits[k as int],
-                None => true,
+                None => forall|k: int|
+                    #![auto]
+                    i as int <= k < self.capacity as int ==> self.bits[k],
             },
         decreases self.capacity - i,
     {
@@ -216,7 +262,8 @@ impl FrameAllocator {
         } else if !self.bits[i as usize] {
             Some(i)
         } else {
-            self.find_free(i + 1)
+            let rest = self.find_free(i + 1);
+            rest
         }
     }
 
@@ -227,12 +274,17 @@ impl FrameAllocator {
             final(self).inv(),
             final(self).base_frame == old(self).base_frame,
             final(self).capacity == old(self).capacity,
+            old(self).allocated_count < old(self).capacity ==> r matches Some(_),
             match r {
                 Some(PhysFrame(frame)) => {
                     let i = (frame - final(self).base_frame) as int;
-                    !old(self).bits[i] && final(self).bits[i] && final(self).allocated_count
-                        == old(self).allocated_count + 1 && frame == final(self).base_frame + (
-                    i as u64)
+                    &&& !old(self).bits[i]
+                    &&& final(self).bits[i]
+                    &&& final(self).allocated_count == old(self).allocated_count + 1
+                    &&& frame == final(self).base_frame + (i as u64)
+                    &&& forall|k: int|
+                        #![auto]
+                        0 <= k < 64 && k != i ==> final(self).bits[k] == old(self).bits[k]
                 },
                 None => final(self).allocated_count == old(self).allocated_count && final(self).bits
                     == old(self).bits,
@@ -242,7 +294,16 @@ impl FrameAllocator {
             return None;
         }
         match self.find_free(0) {
-            None => None,
+            None => {
+                assert forall|k: int| 0 <= k < self.capacity as int implies self.bits[k] by {
+                }
+                proof {
+                    lemma_card_all_set(self.bits, self.capacity as int);
+                }
+                assert(self.allocated_count as int == self.capacity as int);
+                assert(false);
+                None
+            },
             Some(i) => {
                 self.take(i);
                 assert(self.base_frame <= 0xffff_ffff_ffff_ffc0);
@@ -277,7 +338,9 @@ impl FrameAllocator {
             start <= self.capacity,
         ensures
             match r {
-                Some(s) => s + n <= self.capacity && (forall|j: int|
+                Some(s) => s + n <= self.capacity && ((self.base_frame + s) as u64 & (align - 1) as u64)
+                    == 0
+                    && (forall|j: int|
                     s as int <= j < s as int + n as int ==> !self.bits[j]),
                 None => true,
             },
@@ -313,6 +376,10 @@ impl FrameAllocator {
             final(self).allocated_count == old(self).allocated_count + (n - j),
             forall|k: int|
                 start as int <= k < start as int + n as int ==> final(self).bits[k],
+            forall|k: int|
+                #![auto]
+                0 <= k < 64 && (k < start as int || k >= start as int + n as int)
+                    ==> final(self).bits[k] == old(self).bits[k],
         decreases n - j,
     {
         if j == n {
@@ -339,12 +406,29 @@ impl FrameAllocator {
             final(self).inv(),
             final(self).base_frame == old(self).base_frame,
             final(self).capacity == old(self).capacity,
+            match r {
+                None => final(self).bits == old(self).bits && final(self).allocated_count
+                    == old(self).allocated_count,
+                Some(PhysFrame(f)) => {
+                    let s = (f - final(self).base_frame) as int;
+                    &&& n > 0
+                    &&& align_pages > 0
+                    &&& (align_pages & (align_pages - 1) as u64) == 0
+                    &&& (f & (align_pages - 1) as u64) == 0
+                    &&& 0 <= s && s + (n as int) <= final(self).capacity as int
+                    &&& forall|k: int|
+                        #![auto]
+                        s <= k < s + (n as int) ==> !old(self).bits[k] && final(self).bits[k]
+                    &&& forall|k: int|
+                        #![auto]
+                        0 <= k < 64 && (k < s || k >= s + (n as int)) ==> final(self).bits[k]
+                            == old(self).bits[k]
+                    &&& final(self).allocated_count == old(self).allocated_count + n
+                },
+            },
     {
         if n == 0 || align_pages == 0 || (align_pages & (align_pages - 1)) != 0 {
             return None;
-        }
-        if n == 1 && align_pages == 1 {
-            return self.allocate_frame();
         }
         if n > self.capacity || self.allocated_count > self.capacity - n {
             return None;
@@ -378,15 +462,20 @@ impl FrameAllocator {
                     let PhysFrame(f) = frame;
                     let i = (f - old(self).base_frame) as int;
                     &&& old(self).bits[i]
-                    &&& if old(self).allocated_count == 0 {
-                        final(self).bits == old(self).bits && final(self).allocated_count == 0
-                    } else {
-                        !final(self).bits[i] && final(self).allocated_count
-                            == old(self).allocated_count - 1
-                    }
+                    &&& !final(self).bits[i]
+                    &&& final(self).allocated_count == old(self).allocated_count - 1
+                    &&& forall|k: int|
+                        #![auto]
+                        0 <= k < 64 && k != i ==> final(self).bits[k] == old(self).bits[k]
                 },
                 Err(_) => false,
             },
+            ({
+                let PhysFrame(f) = frame;
+                f >= old(self).base_frame && f - old(self).base_frame < old(self).capacity
+                    && !old(self).bits[(f - old(self).base_frame) as int]
+            }) ==> r == Err(AllocError::DoubleFree) && final(self).bits == old(self).bits
+                && final(self).allocated_count == old(self).allocated_count,
     {
         let PhysFrame(f) = frame;
         let Some(i) = self.index_of(f) else {
@@ -395,9 +484,10 @@ impl FrameAllocator {
         if !self.bits[i as usize] {
             return Err(AllocError::DoubleFree);
         }
-        if self.allocated_count == 0 {
-            return Ok(());
+        proof {
+            lemma_card_ge_one(self.bits, self.capacity as int, i as int);
         }
+        assert(self.allocated_count >= 1);
         let prev = self.bits;
         self.bits[i as usize] = false;
         proof {
@@ -421,12 +511,16 @@ pub fn theorem_alloc_no_double_alloc(mut a: FrameAllocator)
         a.allocated_count < a.capacity,
 {
     let before = a.bits;
-    match a.allocate_frame() {
+    let r = a.allocate_frame();
+    assert(r matches Some(_));
+    match r {
         Some(PhysFrame(frame)) => {
             assert(!before[(frame - a.base_frame) as int]);
             assert(a.bits[(frame - a.base_frame) as int]);
         },
-        None => {},
+        None => {
+            assert(false);
+        },
     }
 }
 
@@ -438,15 +532,39 @@ pub fn theorem_alloc_double_free(mut a: FrameAllocator, frame: PhysFrame)
             f >= a.base_frame && f - a.base_frame < a.capacity && !a.bits[(f - a.base_frame) as int]
         }),
 {
-    let _r = a.free_frame(frame);
+    let before_bits = a.bits;
+    let before_count = a.allocated_count;
+    let r = a.free_frame(frame);
+    assert(r == Err(AllocError::DoubleFree));
+    assert(a.bits == before_bits);
+    assert(a.allocated_count == before_count);
 }
 
 pub fn theorem_alloc_aligned_run(mut a: FrameAllocator, n: u64, align_pages: u64)
     requires
         a.inv(),
 {
-    let _r = a.allocate_contiguous_aligned(n, align_pages);
-    assert(a.inv());
+    let before = a.allocated_count;
+    let before_bits = a.bits;
+    let base = a.base_frame;
+    let cap = a.capacity;
+    match a.allocate_contiguous_aligned(n, align_pages) {
+        Some(PhysFrame(f)) => {
+            assert(n > 0);
+            assert(align_pages > 0 && (align_pages & (align_pages - 1) as u64) == 0);
+            assert((f & (align_pages - 1) as u64) == 0);
+            assert(0 <= (f - base) as int && (f - base) as int + (n as int) <= cap as int);
+            assert forall|k: int|
+                (f - base) as int <= k < (f - base) as int + (n as int) implies !before_bits[k]
+                    && a.bits[k] by {
+            }
+            assert(a.allocated_count == before + n);
+        },
+        None => {
+            assert(a.bits == before_bits);
+            assert(a.allocated_count == before);
+        },
+    }
 }
 
 } // verus!

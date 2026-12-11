@@ -220,10 +220,52 @@ pub fn theorem_feature_control_blocked(access: MsrAccess) {
     assert(decision == FirewallDecision::Block);
 }
 
+pub proof fn lemma_clear_leaf7(ebx: u32, ecx: u32)
+    ensures
+        (ebx & !(CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB)) & CPUID_LEAF7_EBX_CLFLUSHOPT
+            == 0,
+        (ebx & !(CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB)) & CPUID_LEAF7_EBX_CLWB == 0,
+        (ecx & !(CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG)) & CPUID_LEAF7_ECX_LA57 == 0,
+        (ecx & !(CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG)) & CPUID_LEAF7_ECX_WAITPKG == 0,
+{
+    assert((ebx & !(CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB))
+        & CPUID_LEAF7_EBX_CLFLUSHOPT == 0
+        && (ebx & !(CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB)) & CPUID_LEAF7_EBX_CLWB
+            == 0 && (ecx & !(CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG))
+        & CPUID_LEAF7_ECX_LA57 == 0
+        && (ecx & !(CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG)) & CPUID_LEAF7_ECX_WAITPKG
+            == 0) by (bit_vector);
+}
+
+/// Leaf 7 subleaf 0 of `filter_cpuid`: clear LA57, WAITPKG, CLFLUSHOPT, and CLWB.
+pub fn filter_cpuid_leaf7(host_ebx: u32, host_ecx: u32) -> (out: (u32, u32))
+    ensures
+        out.0 & CPUID_LEAF7_EBX_CLFLUSHOPT == 0,
+        out.0 & CPUID_LEAF7_EBX_CLWB == 0,
+        out.1 & CPUID_LEAF7_ECX_LA57 == 0,
+        out.1 & CPUID_LEAF7_ECX_WAITPKG == 0,
+{
+    let ebx = host_ebx & !(CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB);
+    let ecx = host_ecx & !(CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG);
+    assert(ebx & CPUID_LEAF7_EBX_CLFLUSHOPT == 0 && ebx & CPUID_LEAF7_EBX_CLWB == 0
+        && ecx & CPUID_LEAF7_ECX_LA57 == 0 && ecx & CPUID_LEAF7_ECX_WAITPKG == 0) by {
+        lemma_clear_leaf7(host_ebx, host_ecx);
+    };
+    (ebx, ecx)
+}
+
 pub fn theorem_leaf1_hides_vmx(host_ecx: u32, host_edx: u32) {
     let (ecx, _edx) = filter_cpuid_leaf1(host_ecx, host_edx);
     let hidden = vmx_hidden(ecx);
     assert(hidden);
+}
+
+pub fn theorem_leaf7_hides_features(host_ebx: u32, host_ecx: u32) {
+    let (ebx, ecx) = filter_cpuid_leaf7(host_ebx, host_ecx);
+    assert(ebx & CPUID_LEAF7_EBX_CLFLUSHOPT == 0);
+    assert(ebx & CPUID_LEAF7_EBX_CLWB == 0);
+    assert(ecx & CPUID_LEAF7_ECX_LA57 == 0);
+    assert(ecx & CPUID_LEAF7_ECX_WAITPKG == 0);
 }
 
 pub fn theorem_shadow_write_isolates(mut s: MsrShadows, value: u64) {

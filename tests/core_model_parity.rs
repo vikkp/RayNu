@@ -104,9 +104,17 @@ fn msr_block_and_shadow_isolation_match() {
     let regs = r640_hypervisor::sched::msr_firewall::filter_cpuid(1, 0);
     assert!(vmx_hidden(&regs));
     assert_eq!(regs.ecx & (1 << 5), 0);
+    let leaf7 = r640_hypervisor::sched::msr_firewall::filter_cpuid(7, 0);
+    assert_eq!(leaf7.ecx & (1 << 16), 0, "LA57");
+    assert_eq!(leaf7.ecx & (1 << 5), 0, "WAITPKG");
+    assert_eq!(leaf7.ebx & (1 << 23), 0, "CLFLUSHOPT");
+    assert_eq!(leaf7.ebx & (1 << 24), 0, "CLWB");
     model_has("theorem_vmx_msr_blocked");
     model_has("theorem_leaf1_hides_vmx");
+    model_has("theorem_leaf7_hides_features");
     model_has("theorem_shadow_write_isolates");
+    model_has("lemma_prefix_ok_append");
+    model_has("lemma_card_ge_one");
 }
 
 #[test]

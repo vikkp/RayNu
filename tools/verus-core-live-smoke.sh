@@ -37,11 +37,27 @@ if [[ ${#srcs[@]} -eq 0 ]]; then
   exit 1
 fi
 
-# Reject a statement admit(. Comment lines (// and //!) are not statements.
-if grep -nE '^[[:space:]]*admit[[:space:]]*\(' "${srcs[@]}"; then
-  echo "error: core_model still contains admit( — ADR-027 §4 requires full discharge" >&2
-  exit 1
-fi
+# Reject proof escapes outside comments. // comments are stripped first.
+reject_model_token() {
+  local re="$1"
+  local label="$2"
+  local f n=0 line content
+  for f in "${srcs[@]}"; do
+    n=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      n=$((n + 1))
+      content="${line%%//*}"
+      if [[ "$content" =~ $re ]]; then
+        echo "error: ${label} in ${f}:${n}" >&2
+        exit 1
+      fi
+    done < "$f"
+  done
+}
+reject_model_token 'admit[[:space:]]*\(' 'admit('
+reject_model_token 'assume[[:space:]]*\(' 'assume('
+reject_model_token 'external_body' 'external_body'
+reject_model_token 'external_fn_specification' 'external_fn_specification'
 
 for thm in \
   theorem_vmx_off_to_root \
@@ -49,12 +65,18 @@ for thm in \
   theorem_vmx_disable_when_off_invalid \
   theorem_vmx_msr_blocked \
   theorem_leaf1_hides_vmx \
+  theorem_leaf7_hides_features \
   theorem_shadow_write_isolates \
   theorem_audit_empty_genesis \
   theorem_audit_append_preserves_chain \
   theorem_audit_tamper_breaks_chain \
   theorem_alloc_count_eq_bitmap \
-  theorem_alloc_aligned_run
+  theorem_alloc_aligned_run \
+  theorem_alloc_double_free \
+  lemma_prefix_ok_append \
+  lemma_prefix_ok_broken_at \
+  lemma_card_ge_one \
+  lemma_card_all_set
 do
   if ! grep -q "$thm" "${srcs[@]}"; then
     echo "error: missing $thm" >&2
