@@ -706,9 +706,6 @@ echo "soak log $OUT host=$HOST ubuntu=$GUEST alpine=$GUEST2 com2=$COM2_LOG hours
 
 while [[ "$STOP" -eq 0 ]]; do
   NOW=$(date +%s)
-  if py elapsed_done "$START" "$NOW" "$HOURS"; then
-    break
-  fi
   ELAPSED_H=$(py hours "$START" "$NOW")
   OV="$WORKDIR/overview.json"
   HW="$WORKDIR/hardware.json"
