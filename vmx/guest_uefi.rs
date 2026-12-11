@@ -191,6 +191,41 @@ pub fn guest_uefi_raynu_f_resume_cap(collapse_ovmf: bool, cap: u32) -> u32 {
     }
 }
 
+/// After RayNu-F `ExitBootServices`, a running OS is not bounded by the
+/// firmware/OVMF exit-count cap ([`GUEST_UEFI_PRODUCT_ISO_RESUME_CAP`]).
+pub fn guest_uefi_exit_cap_unbounded(raynu_f_linux_handoff: bool) -> bool {
+    raynu_f_linux_handoff
+}
+
+/// Next stored exit count. After Linux handoff the counter holds at
+/// `u32::MAX` and does not wrap to 0 or 1.
+pub fn guest_uefi_exit_count_after(current: u32, linux_handoff: bool) -> u32 {
+    if linux_handoff && current == u32::MAX {
+        u32::MAX
+    } else {
+        current.saturating_add(1)
+    }
+}
+
+/// Advance `counter` by one. After Linux handoff a saturated counter is
+/// left alone, so a long soak does not wrap it or contend on the atomic.
+fn bump_exit_counter(counter: &AtomicU32, linux_handoff: bool) -> u32 {
+    if !linux_handoff {
+        return counter.fetch_add(1, Ordering::AcqRel).saturating_add(1);
+    }
+    loop {
+        let cur = counter.load(Ordering::Relaxed);
+        let next = guest_uefi_exit_count_after(cur, true);
+        if next == cur {
+            return cur;
+        }
+        match counter.compare_exchange(cur, next, Ordering::AcqRel, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(_) => continue,
+        }
+    }
+}
+
 /// After DXE evidence, spend this many exits unless firmware read an ATAPI
 /// sector. Nested VT-x `1b07692`: BOTH-OK at n=1111 then the private VMCS
 /// stopped with `sectors=0` — PciBus never reached PACKET.
@@ -7920,10 +7955,11 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
     LAST_GUEST_PHYS.store(gpa, Ordering::Release);
     restore_fwcfg_identity_overlay();
 
+    let linux_handoff = RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire);
     let n = if pace_exit {
         EXIT_COUNT.load(Ordering::Acquire)
     } else {
-        EXIT_COUNT.fetch_add(1, Ordering::AcqRel) + 1
+        bump_exit_counter(&EXIT_COUNT, linux_handoff)
     };
     let basic = reason & 0xFFFF;
     if let Some(bmp) = guest_uefi_firmware_wfe_event_pf_restore_bitmap(
@@ -7947,7 +7983,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
         || basic == EXIT_REASON_VMENTRY_MSR_LOAD;
     let tf = basic == EXIT_REASON_TRIPLE_FAULT;
     if tf
-        && RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
+        && linux_handoff
         && crate::devices::ide_cdrom::product_iso_window_armed()
         && RAYNU_F_RESET_PENDING.load(Ordering::Acquire)
     {
@@ -8113,7 +8149,13 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
             });
         }
         if !tf {
-            let nt = NON_TF_EXITS.fetch_add(1, Ordering::AcqRel) + 1;
+            // After Linux handoff this counter is not a firmware progress
+            // meter. Leave it where it is so a multi-day soak cannot wrap it.
+            let nt = if linux_handoff {
+                NON_TF_EXITS.load(Ordering::Acquire)
+            } else {
+                NON_TF_EXITS.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+            };
             if nt >= 2 || basic == EXIT_REASON_HLT {
                 maybe_print_alive(basic);
             }
@@ -8131,7 +8173,9 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
         ) || phase_b_skip_ovmf_to_e4_now(),
         guest_uefi_resume_cap(guest_uefi_host_hypervisor_present()),
     );
-    if !entry_fail && !tf && !fetch_fail && n < resume_cap {
+    if !entry_fail && !tf && !fetch_fail
+        && (guest_uefi_exit_cap_unbounded(linux_handoff) || n < resume_cap)
+    {
         resume = match basic {
             EXIT_REASON_IO_INSTRUCTION => handle_io(qual),
             EXIT_REASON_CPUID => handle_cpuid(),
