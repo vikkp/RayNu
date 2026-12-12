@@ -14,5 +14,12 @@ host_marker = "RAYNU-V-M3-KANI-OK"
 harnesses = [
   "kani_no_double_map_same_hpa",
   "kani_alloc_no_alias_double_free_rejected",
+  "kani_alloc_multiword_boundary",
+  "kani_alloc_selftest_sets_ok",
+  "kani_boot_ring_record_and_encode",
+  "kani_msr_shadow_isolates",
+  "kani_msr_vmx_and_feature_block",
+  "kani_msr_note_emulated",
+  "kani_vmx_lifecycle_sequences",
 ]
 policy = "CI installs exact version; cargo kani --lib --tests (skip uefi-bin binary)"

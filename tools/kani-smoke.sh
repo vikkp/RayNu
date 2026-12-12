@@ -22,10 +22,21 @@ fi
 cargo kani setup
 # --lib --tests: library unit-test modules only (skip [[bin]] uefi-bin).
 # Unwind budget matches #[kani::unwind(16)] + MAP_CAP=8 under cfg(kani).
+# `-Z stubbing` lets the boot-ring harness replace the 8 KiB staged-image
+# copy. That fill and checksum cannot finish under a tight unwind. The
+# harness still enters the boot-ring spinlock and `UnsafeCell`.
 cargo kani --lib --tests \
+  -Z stubbing \
   --default-unwind 16 \
   --harness kani_no_double_map_same_hpa \
-  --harness kani_alloc_no_alias_double_free_rejected
+  --harness kani_alloc_no_alias_double_free_rejected \
+  --harness kani_alloc_multiword_boundary \
+  --harness kani_alloc_selftest_sets_ok \
+  --harness kani_boot_ring_record_and_encode \
+  --harness kani_msr_shadow_isolates \
+  --harness kani_msr_vmx_and_feature_block \
+  --harness kani_msr_note_emulated \
+  --harness kani_vmx_lifecycle_sequences
 
 echo "$MARKER"
 echo "==> Kani smoke PASSED (M3.21)"

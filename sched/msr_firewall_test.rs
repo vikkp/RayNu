@@ -68,6 +68,58 @@ fn shadow_roundtrip() {
 }
 
 #[test]
+// `filter_cpuid` executes `cpuid` in `arch/cpu.rs`. That instruction is not
+// a CBMC operation, so these harnesses cover the MSR shadow and classify
+// paths and leave leaf filtering to the host `cargo test`.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(2)]
+fn kani_msr_shadow_isolates() {
+    let index: u32 = kani::any();
+    let value: u64 = kani::any();
+    let spec: u64 = kani::any();
+    let apic: u64 = kani::any();
+    shadow_write(MSR_SPEC_CTRL, spec);
+    shadow_write(MSR_APIC_BASE, apic);
+    assert_eq!(shadow_read(MSR_SPEC_CTRL), spec);
+    assert_eq!(shadow_read(MSR_APIC_BASE), apic);
+    shadow_write(index, value);
+    if index == MSR_SPEC_CTRL {
+        assert_eq!(shadow_read(MSR_SPEC_CTRL), value);
+        assert_eq!(shadow_read(MSR_APIC_BASE), apic);
+    } else if index == MSR_APIC_BASE {
+        assert_eq!(shadow_read(MSR_APIC_BASE), value);
+        assert_eq!(shadow_read(MSR_SPEC_CTRL), spec);
+    } else {
+        assert_eq!(shadow_read(index), 0);
+        assert_eq!(shadow_read(MSR_SPEC_CTRL), spec);
+        assert_eq!(shadow_read(MSR_APIC_BASE), apic);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn kani_msr_vmx_and_feature_block() {
+    let index: u32 = kani::any();
+    // `MsrAccess` has no `kani::Arbitrary` derive; a bool covers both variants.
+    let access = if kani::any::<bool>() {
+        MsrAccess::Read
+    } else {
+        MsrAccess::Write
+    };
+    if (index >= MSR_VMX_BASIC && index <= MSR_VMX_VMFUNC) || index == MSR_FEATURE_CONTROL {
+        assert_eq!(classify_msr(index, access), MsrAction::InjectGp);
+        assert_eq!(check_msr(index, access), FirewallDecision::Block);
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+fn kani_msr_note_emulated() {
+    note_msr_emulated();
+    assert!(msr_firewall_ok());
+}
+
 fn marker_stable() {
     assert_eq!(M3_CPUID_OK_MARKER, "RAYNU-V-M3-CPUID-OK");
 }
