@@ -8,7 +8,10 @@ use r640_hypervisor::audit::integrity::{
 use r640_hypervisor::memory::frame_allocator::{AllocError, FrameAllocator, PhysFrame};
 use r640_hypervisor::sched::msr_firewall::{
     check_msr, classify_msr, shadow_read, shadow_write, vmx_hidden, FirewallDecision, MsrAccess,
-    MsrAction, MSR_APIC_BASE, MSR_FEATURE_CONTROL, MSR_SPEC_CTRL, MSR_VMX_BASIC, MSR_VMX_VMFUNC,
+    MsrAction, MSR_APIC_BASE, MSR_BIOS_SIGN_ID, MSR_CSTAR, MSR_EFER, MSR_FEATURE_CONTROL,
+    MSR_FS_BASE, MSR_GS_BASE, MSR_KERNEL_GS_BASE, MSR_LSTAR, MSR_MISC_ENABLE, MSR_MTRRCAP,
+    MSR_MTRR_DEF_TYPE, MSR_PAT, MSR_PRED_CMD, MSR_SFMASK, MSR_SPEC_CTRL, MSR_STAR, MSR_SYSENTER_CS,
+    MSR_SYSENTER_EIP, MSR_SYSENTER_ESP, MSR_TSC, MSR_TSC_AUX, MSR_VMX_BASIC, MSR_VMX_VMFUNC,
 };
 use r640_hypervisor::vmx::lifecycle::{VmxError, VmxLifecycle, VmxState};
 
@@ -88,7 +91,69 @@ fn msr_block_and_shadow_isolation_match() {
         FirewallDecision::Block
     );
     assert_eq!(classify_msr(MSR_SPEC_CTRL, MsrAccess::Read), MsrAction::Shadow);
+    assert_eq!(classify_msr(MSR_SPEC_CTRL, MsrAccess::Write), MsrAction::Shadow);
+    assert_eq!(classify_msr(MSR_APIC_BASE, MsrAccess::Read), MsrAction::Shadow);
     assert_eq!(classify_msr(MSR_APIC_BASE, MsrAccess::Write), MsrAction::Shadow);
+    assert_eq!(
+        classify_msr(MSR_TSC, MsrAccess::Read),
+        MsrAction::HostPassthrough
+    );
+    assert_eq!(classify_msr(MSR_TSC, MsrAccess::Write), MsrAction::IgnoreWrite);
+    for (index, action) in [
+        (MSR_EFER, MsrAction::VmcsEfer),
+        (MSR_PAT, MsrAction::VmcsPat),
+        (MSR_SYSENTER_CS, MsrAction::VmcsSysenterCs),
+        (MSR_SYSENTER_ESP, MsrAction::VmcsSysenterEsp),
+        (MSR_SYSENTER_EIP, MsrAction::VmcsSysenterEip),
+        (MSR_FS_BASE, MsrAction::VmcsFsBase),
+        (MSR_GS_BASE, MsrAction::VmcsGsBase),
+        (MSR_STAR, MsrAction::HostPassthrough),
+        (MSR_LSTAR, MsrAction::HostPassthrough),
+        (MSR_CSTAR, MsrAction::HostPassthrough),
+        (MSR_SFMASK, MsrAction::HostPassthrough),
+        (MSR_KERNEL_GS_BASE, MsrAction::HostPassthrough),
+        (MSR_TSC_AUX, MsrAction::HostPassthrough),
+    ] {
+        assert_eq!(classify_msr(index, MsrAccess::Read), action, "0x{index:x} read");
+        assert_eq!(
+            classify_msr(index, MsrAccess::Write),
+            action,
+            "0x{index:x} write"
+        );
+    }
+    assert_eq!(
+        classify_msr(MSR_PRED_CMD, MsrAccess::Read),
+        MsrAction::ReadZero
+    );
+    assert_eq!(
+        classify_msr(MSR_PRED_CMD, MsrAccess::Write),
+        MsrAction::IgnoreWrite
+    );
+    for index in [
+        MSR_BIOS_SIGN_ID,
+        MSR_MTRRCAP,
+        MSR_MISC_ENABLE,
+        MSR_MTRR_DEF_TYPE,
+    ] {
+        assert_eq!(
+            classify_msr(index, MsrAccess::Read),
+            MsrAction::HostPassthrough,
+            "0x{index:x} read"
+        );
+        assert_eq!(
+            classify_msr(index, MsrAccess::Write),
+            MsrAction::IgnoreWrite,
+            "0x{index:x} write"
+        );
+    }
+    assert_eq!(
+        classify_msr(0xDEAD_BEEF, MsrAccess::Read),
+        MsrAction::ReadZero
+    );
+    assert_eq!(
+        classify_msr(0xDEAD_BEEF, MsrAccess::Write),
+        MsrAction::IgnoreWrite
+    );
 
     let spec = 0x1111_2222_3333_4444u64;
     let apic = 0xFEE0_0000u64 | (1 << 8);

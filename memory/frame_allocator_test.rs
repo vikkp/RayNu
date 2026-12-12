@@ -106,3 +106,39 @@ fn kani_alloc_no_alias_double_free_rejected() {
     let f2 = a.allocate_frame().unwrap();
     assert_eq!(f2, f0);
 }
+
+/// Multi-word bitmap: a 4-frame run at indices 62..66 crosses `words[0]` and
+/// `words[1]`. Kani rejects an out-of-bounds `wrapping_add` or `1u64 << bit`.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(80)]
+fn kani_alloc_multiword_boundary() {
+    let mut words = [0u64; 2];
+    // SAFETY: two qwords cover 128 bits; capacity 70 stays inside them.
+    let mut a = unsafe { FrameAllocator::new(0x2000, 70, words.as_mut_ptr() as u64).unwrap() };
+    let first = a.allocate_contiguous(62).unwrap();
+    let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+    assert_eq!(span.0, first.0 + 62);
+    for i in 0..4 {
+        assert!(a.is_allocated(PhysFrame(span.0 + i)));
+    }
+    let across = PhysFrame(span.0 + 2);
+    assert!(a.free_frame(across).is_ok());
+    assert!(!a.is_allocated(across));
+    assert_eq!(a.free_frame(across), Err(AllocError::DoubleFree));
+    assert_eq!(a.free_frame(PhysFrame(0)), Err(AllocError::InvalidFrame));
+    assert_eq!(a.allocated_count(), 65);
+}
+
+/// `run_allocator_selftest` writes `ALLOC_SELFTEST_OK` through the unsafe static.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(16)]
+fn kani_alloc_selftest_sets_ok() {
+    let mut words = [0u64; 1];
+    // SAFETY: one qword covers capacity 8.
+    let mut a = unsafe { FrameAllocator::new(0x1000, 8, words.as_mut_ptr() as u64).unwrap() };
+    assert!(run_allocator_selftest(&mut a).is_ok());
+    assert!(allocator_selftest_ok());
+    assert_eq!(a.allocated_count(), 0);
+}

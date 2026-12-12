@@ -395,6 +395,27 @@ impl FrameAllocator {
             old(self).inv(),
         ensures
             final(self).inv(),
+            final(self).base_frame == old(self).base_frame,
+            final(self).capacity == old(self).capacity,
+            match r {
+                None => final(self).bits == old(self).bits && final(self).allocated_count
+                    == old(self).allocated_count,
+                Some(PhysFrame(f)) => {
+                    let s = (f - final(self).base_frame) as int;
+                    &&& n > 0
+                    &&& (1u64 & (1u64 - 1) as u64) == 0
+                    &&& (f & (1u64 - 1) as u64) == 0
+                    &&& 0 <= s && s + (n as int) <= final(self).capacity as int
+                    &&& forall|k: int|
+                        #![auto]
+                        s <= k < s + (n as int) ==> !old(self).bits[k] && final(self).bits[k]
+                    &&& forall|k: int|
+                        #![auto]
+                        0 <= k < 64 && (k < s || k >= s + (n as int)) ==> final(self).bits[k]
+                            == old(self).bits[k]
+                    &&& final(self).allocated_count == old(self).allocated_count + n
+                },
+            },
     {
         self.allocate_contiguous_aligned(n, 1)
     }

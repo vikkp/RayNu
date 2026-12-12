@@ -58,6 +58,9 @@ reject_model_token 'admit[[:space:]]*\(' 'admit('
 reject_model_token 'assume[[:space:]]*\(' 'assume('
 reject_model_token 'external_body' 'external_body'
 reject_model_token 'external_fn_specification' 'external_fn_specification'
+reject_model_token '(^|[^[:alnum:]_])unsafe([^[:alnum:]_]|$)' 'unsafe'
+reject_model_token 'verifier::external' 'verifier::external'
+reject_model_token 'exec_allows_no_decreases_clause' 'exec_allows_no_decreases_clause'
 
 for thm in \
   theorem_vmx_off_to_root \
