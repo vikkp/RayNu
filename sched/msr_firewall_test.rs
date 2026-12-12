@@ -68,6 +68,37 @@ fn shadow_roundtrip() {
 }
 
 #[test]
+fn marker_stable() {
+    assert_eq!(M3_CPUID_OK_MARKER, "RAYNU-V-M3-CPUID-OK");
+}
+
+#[test]
+fn filter_leaf1_hides_vmx() {
+    let r = filter_cpuid(1, 0);
+    assert!(vmx_hidden(&r));
+    assert_eq!(r.ecx & CPUID_ECX_VMX, 0);
+    assert_ne!(r.edx & crate::arch::cpu::CPUID_EDX_APIC, 0);
+    assert_ne!(r.ecx & crate::arch::cpu::CPUID_ECX_X2APIC, 0);
+    assert_eq!(r.ecx & crate::arch::cpu::CPUID_ECX_TSC_DEADLINE, 0);
+    assert!(cpuid_filter_ok());
+}
+
+#[test]
+fn filter_leaf0_passthrough_vendor() {
+    let r = filter_cpuid(0, 0);
+    // Host vendor string non-empty (GenuineIntel / AuthenticAMD / …).
+    assert!(r.ebx != 0 || r.ecx != 0 || r.edx != 0);
+}
+
+#[test]
+fn filter_leaf7_hides_la57() {
+    let r = filter_cpuid(7, 0);
+    assert_eq!(r.ecx & crate::arch::cpu::CPUID_LEAF7_ECX_LA57, 0);
+    assert_eq!(r.ebx & crate::arch::cpu::CPUID_LEAF7_EBX_CLFLUSHOPT, 0);
+    assert_eq!(r.ebx & crate::arch::cpu::CPUID_LEAF7_EBX_CLWB, 0);
+    assert_eq!(r.ecx & crate::arch::cpu::CPUID_LEAF7_ECX_WAITPKG, 0);
+}
+
 // `filter_cpuid` executes `cpuid` in `arch/cpu.rs`. That instruction is not
 // a CBMC operation, so these harnesses cover the MSR shadow and classify
 // paths and leave leaf filtering to the host `cargo test`.
@@ -118,35 +149,4 @@ fn kani_msr_vmx_and_feature_block() {
 fn kani_msr_note_emulated() {
     note_msr_emulated();
     assert!(msr_firewall_ok());
-}
-
-fn marker_stable() {
-    assert_eq!(M3_CPUID_OK_MARKER, "RAYNU-V-M3-CPUID-OK");
-}
-
-#[test]
-fn filter_leaf1_hides_vmx() {
-    let r = filter_cpuid(1, 0);
-    assert!(vmx_hidden(&r));
-    assert_eq!(r.ecx & CPUID_ECX_VMX, 0);
-    assert_ne!(r.edx & crate::arch::cpu::CPUID_EDX_APIC, 0);
-    assert_ne!(r.ecx & crate::arch::cpu::CPUID_ECX_X2APIC, 0);
-    assert_eq!(r.ecx & crate::arch::cpu::CPUID_ECX_TSC_DEADLINE, 0);
-    assert!(cpuid_filter_ok());
-}
-
-#[test]
-fn filter_leaf0_passthrough_vendor() {
-    let r = filter_cpuid(0, 0);
-    // Host vendor string non-empty (GenuineIntel / AuthenticAMD / …).
-    assert!(r.ebx != 0 || r.ecx != 0 || r.edx != 0);
-}
-
-#[test]
-fn filter_leaf7_hides_la57() {
-    let r = filter_cpuid(7, 0);
-    assert_eq!(r.ecx & crate::arch::cpu::CPUID_LEAF7_ECX_LA57, 0);
-    assert_eq!(r.ebx & crate::arch::cpu::CPUID_LEAF7_EBX_CLFLUSHOPT, 0);
-    assert_eq!(r.ebx & crate::arch::cpu::CPUID_LEAF7_EBX_CLWB, 0);
-    assert_eq!(r.ecx & crate::arch::cpu::CPUID_LEAF7_ECX_WAITPKG, 0);
 }

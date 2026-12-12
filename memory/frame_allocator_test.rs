@@ -117,7 +117,7 @@ fn kani_alloc_multiword_boundary() {
     // SAFETY: two qwords cover 128 bits; capacity 70 stays inside them.
     let mut a = unsafe { FrameAllocator::new(0x2000, 70, words.as_mut_ptr() as u64).unwrap() };
     let first = a.allocate_contiguous(62).unwrap();
-    let span = a.allocate_contiguous_aligned(4, 1).unwrap();
+    let span = a.allocate_contiguous_aligned(4, 4).unwrap();
     assert_eq!(span.0, first.0 + 62);
     for i in 0..4 {
         assert!(a.is_allocated(PhysFrame(span.0 + i)));
