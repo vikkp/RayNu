@@ -274,6 +274,22 @@ jobs:
       - name: Verus L3-verify smoke → RAYNU-V-M3-L3-VERIFY-OK
         run: ./tools/verus-verify-smoke.sh
 
+  # Wave 10 I2 host model: the four Proven Core modules the R640 guest path
+  # already runs. Host-only. Does not mark I2 lived.
+  verus-core-live:
+    name: verus core-live (W10)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-06-01
+          components: rust-src
+      - name: Install unzip (Verus release zip)
+        run: sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq unzip
+      - name: Verus core-live smoke → RAYNU-V-W10-CORE-LIVE-OK
+        run: ./tools/verus-core-live-smoke.sh
+
   # M3.18: ghost↔exec refinement. Hard-fail.
   verus-refine:
     name: verus L3-refine (M3.18)
