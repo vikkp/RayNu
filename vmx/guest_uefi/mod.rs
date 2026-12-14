@@ -122,6 +122,12 @@ pub const GUEST_UEFI_PRODUCT_ISO_RESUME_CAP: u32 = 268_435_456;
 /// [`report_ram_return_to_e4`]. Iron bit-31 clear still uses
 /// [`GUEST_UEFI_RESUME_CAP`]. Armed product ISO does **not** use this cap.
 pub const GUEST_UEFI_NESTED_RESUME_CAP: u32 = 65536;
+
+/// Guest scheduler: N guest slots (ADR-022). Hoisted so `pub(super)` in
+/// `guest_sched` is visible to every sibling in this tree.
+#[path = "../guest_sched.rs"]
+pub mod guest_sched;
+
 // B23 step 1: contiguous slices live in the submodules below.
 // `pub use` keeps `crate::vmx::guest_uefi::…` and `guest_sched` in scope.
 mod policy_resume;

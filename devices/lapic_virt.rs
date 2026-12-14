@@ -355,7 +355,7 @@ fn accept_icr_low(val: u32) {
     let vector = icr_startup_page(val);
     match icr_mode(val) {
         0 | 1 => {
-            if vector < 32 {
+            if vector < 32 || vector == crate::arch::host_smp::KICK_VECTOR {
                 return;
             }
             if icr_mode(val) == 1 {
@@ -369,7 +369,14 @@ fn accept_icr_low(val: u32) {
                     set_irr(vector);
                     bit_set(SELF_IPI_MASK.p(), vector);
                 } else if slot::vcpu_up(s, v)
-                    && crate::sched::ipi::validate_ipi_target(s as u64, s as u64, v as u32).is_ok()
+                    && crate::sched::ipi::validate_guest_ipi(
+                        s as u64,
+                        s as u64,
+                        v as u32,
+                        slot::vcpus() as u32,
+                        vector,
+                    )
+                    .is_ok()
                 {
                     post_remote(s, v, vector, true);
                 }
@@ -423,6 +430,18 @@ fn accept_icr_low_uniprocessor(val: u32) {
         return;
     }
     if mode != 0 || vector < 32 || !to_self {
+        return;
+    }
+    let s = slot::current();
+    if crate::sched::ipi::validate_guest_ipi(
+        s as u64,
+        s as u64,
+        0,
+        slot::vcpus().max(1) as u32,
+        vector,
+    )
+    .is_err()
+    {
         return;
     }
     // SAFETY: VMEXIT path.

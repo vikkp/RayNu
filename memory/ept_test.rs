@@ -1,6 +1,11 @@
 use super::*;
 use crate::memory::PhysFrame;
 
+fn span_lock() -> std::sync::MutexGuard<'static, ()> {
+    static L: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    L.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn exclusive_ownership() {
     let mut ept = EptMap::new();
@@ -135,4 +140,58 @@ fn kani_no_double_map_same_hpa() {
     );
     assert_eq!(ept.owner_of(frame), Some(1));
     assert!(ept.check_invariants());
+}
+
+#[test]
+fn hpa_span_overlap_stop_and_reregister() {
+    let _g = span_lock();
+    reset_hpa_spans_for_test();
+    let two_m = 2 * 1024 * 1024;
+    register_hpa_span(0, 0x200000, two_m, HpaSpanClass::Exclusive).unwrap();
+    register_hpa_span(0, 0x200000, two_m, HpaSpanClass::Exclusive).unwrap();
+    assert_eq!(hpa_span_count_for_test(), 1);
+    assert_eq!(
+        register_hpa_span(1, 0x200000, two_m, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    assert_eq!(
+        register_hpa_span(1, 0x280000, 4096, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    unregister_hpa_slot(0);
+    assert_eq!(hpa_span_count_for_test(), 0);
+    register_hpa_span(1, 0x200000, two_m, HpaSpanClass::Exclusive).unwrap();
+    unregister_hpa_slot(1);
+    register_hpa_span(0, 0x400000, two_m, HpaSpanClass::SharedReadOnly).unwrap();
+    register_hpa_span(1, 0x400000, two_m, HpaSpanClass::SharedReadOnly).unwrap();
+    assert_eq!(
+        register_hpa_span(1, 0x400000, 4096, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    assert_eq!(
+        register_hpa_span(0, 0, 4096, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Empty)
+    );
+    unregister_hpa_slot(0);
+    unregister_hpa_slot(1);
+    assert_eq!(hpa_span_count_for_test(), 0);
+}
+
+#[test]
+fn two_guests_coalesce_a_thousand_report_ram_pages() {
+    let _g = span_lock();
+    reset_hpa_spans_for_test();
+    let two_m = 2 * 1024 * 1024;
+    let base0 = 0x2_0000_0000u64;
+    let base1 = base0 + 1008 * two_m + two_m;
+    for i in 0..1008u64 {
+        register_hpa_span(0, base0 + i * two_m, two_m, HpaSpanClass::Exclusive).unwrap();
+        register_hpa_span(1, base1 + i * two_m, two_m, HpaSpanClass::Exclusive).unwrap();
+    }
+    register_hpa_span(0, base0 + 4096, 4096, HpaSpanClass::Exclusive).unwrap();
+    assert!(hpa_span_count_for_test() < 16);
+    assert_eq!(
+        register_hpa_span(1, base0, two_m, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
 }

@@ -25,10 +25,50 @@ pub(super) unsafe fn take_core0_home() {
     raynu_f_stop("home-leave");
 }
 
+/// `VMCALL` (basic exit 18). `RAX` is the hypercall number, `RDI` is `arg0`.
+///
+/// `Nop` writes 0 to `RAX`. Any other number writes `u64::MAX` and logs a
+/// short COM2 line. The guest RIP advances by the exit instruction length
+/// and the guest resumes. RayNu-F port `0x5246` is not this path.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn handle_vmcall() -> bool {
+    let nr = SAVED_RAX;
+    let arg0 = SAVED_RDI;
+    let (rax, err) = crate::sched::hypercall::vmcall_guest_rax(nr, arg0);
+    SAVED_RAX = rax;
+    if let Some(e) = err {
+        note_vmcall_err(nr, e);
+    }
+    let len = ops::vmread(VM_EXIT_INSTRUCTION_LEN).unwrap_or(3);
+    let step = if (1..=15).contains(&len) { len } else { 3 };
+    let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
+    let _ = ops::vmwrite(GUEST_RIP, rip.wrapping_add(step));
+    true
+}
+
+#[cfg(target_os = "uefi")]
+fn note_vmcall_err(nr: u64, err: crate::sched::hypercall::HypercallError) {
+    static LOGS: AtomicU32 = AtomicU32::new(0);
+    if LOGS.fetch_add(1, Ordering::AcqRel) >= 4 {
+        return;
+    }
+    let name = match err {
+        crate::sched::hypercall::HypercallError::UnknownNr => "UnknownNr",
+        crate::sched::hypercall::HypercallError::InvalidArg => "InvalidArg",
+    };
+    serial::write_str("boot: B23 vmcall slot=");
+    write_dec(slot::current() as u64);
+    serial::write_str(" nr=");
+    write_dec(nr);
+    serial::write_str(" err=");
+    serial::write_line(name);
+}
+
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.
 #[cfg(target_os = "uefi")]
 pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
     crate::arch::host_smp::monitor_enter();
+    crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
     let core_now = crate::arch::host_smp::this_core();
     if crate::arch::host_smp::running_remote(core_now)
         && crate::arch::host_smp::recall_waiting(core_now)
@@ -363,6 +403,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
         resume = match basic {
             EXIT_REASON_IO_INSTRUCTION => handle_io(qual),
             EXIT_REASON_CPUID => handle_cpuid(),
+            EXIT_REASON_VMCALL => handle_vmcall(),
             EXIT_REASON_MSR_READ => handle_rdmsr(),
             EXIT_REASON_MSR_WRITE => handle_wrmsr(),
             EXIT_REASON_HLT => {

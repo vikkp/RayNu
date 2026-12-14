@@ -542,7 +542,8 @@ pub fn guest_uefi_idt_vectoring_reinject(idtv: u32) -> Option<u32> {
     if (idtv >> 8) & 0x7 != 0 {
         return None;
     }
-    Some((1 << 31) | (idtv & 0xFF))
+    // External interrupts are packed only by the Proven Core helper.
+    crate::sched::interrupt::prepare_external_inject(idtv & 0xFF).ok()
 }
 
 /// Linux `clocksource=tsc` still uses the LAPIC timer for `jiffies` /

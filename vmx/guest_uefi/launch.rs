@@ -279,6 +279,12 @@ pub(super) unsafe fn launch_uefi(
         };
         *slot = f;
     }
+    if !b23_claim_exclusive(ram_hpa, GUEST_UEFI_LOW_RAM_BYTES)
+        || !b23_claim_exclusive(fw_hpa, fw_len)
+    {
+        serial::write_line("boot: guest-UEFI HPA span overlap (low RAM or flash)");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
     let eptp = match ept_hw::build_firmware_alias_ept(
         gpa,
         fw_hpa,
@@ -598,6 +604,9 @@ pub(super) unsafe fn launch_uefi(
     }
 
     serial::write_line("boot: guest-UEFI VMLAUNCH → reset vector 0xFFFF_FFF0");
+    if !b23_note_enter() {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
     crate::arch::host_smp::monitor_leave();
     crate::arch::host_smp::release();
     match ops::vmlaunch() {
@@ -620,6 +629,8 @@ pub(super) unsafe fn launch_uefi(
             } else if ierr == 8 {
                 serial::write_line("boot: hint: error 8 = invalid host-state");
             }
+            crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
+            crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
             let _ = ops::vmclear(vmcs);
             Err(GuestUefiLaunchError::LaunchSetupFailed)
         }
@@ -947,8 +958,124 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
     vw(HOST_RSP, host_rsp)?;
     vw(HOST_RIP, host_rip)?;
 
+    if !b23_bind_vmcs(vmcs, host_rip, host_rsp) {
+        return Err(LaunchError::VmwriteFailed { field: HOST_RIP });
+    }
     let _ = gdt_limit;
     Ok(())
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn b23_owner(vmcs: u64) -> (usize, usize) {
+    for s in 0..slot::MAX_GUESTS {
+        for v in 0..slot::MAX_VCPUS {
+            if *SAVED_VMCS.p_at(s, v) == vmcs {
+                return (s, v);
+            }
+        }
+    }
+    (slot::current(), slot::current_vcpu())
+}
+
+/// The VMCS `setup_guest_uefi_vmcs` just programmed is the live `VmcsRegion`.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b23_bind_vmcs(vmcs: u64, host_rip: u64, host_rsp: u64) -> bool {
+    if vmcs == 0 {
+        return false;
+    }
+    // SAFETY: `vmcs` is the 4 KiB region `prepare_vmcs_region` just wrote.
+    // KANI-TARGET: VMCS revision dword read (outside Proven Core).
+    let rev = core::ptr::read_volatile(vmcs as *const u32) & 0x7fff_ffff;
+    let (slot_n, vcpu) = b23_owner(vmcs);
+    crate::vmx::vmcs::live_bind(slot_n, vcpu, vmcs, rev, host_rip, host_rsp).is_ok()
+}
+
+/// Record `[hpa, hpa+bytes)` as this slot's exclusive span. False on overlap.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_claim_exclusive(hpa: u64, bytes: u64) -> bool {
+    hpa != 0
+        && bytes != 0
+        && crate::memory::ept::register_hpa_span(
+            crate::guest::slot::current() as u8,
+            hpa,
+            bytes,
+            crate::memory::ept::HpaSpanClass::Exclusive,
+        )
+        .is_ok()
+}
+
+/// After Stop dropped this slot, put the retained machine back in the registry.
+///
+/// The EPT tables are still the ones `build_firmware_alias_ept` and the
+/// report-RAM pre-map wrote. Low RAM, flash, this slot's sink and hole-zero
+/// pages, the GOP frames, each pre-mapped report-RAM chunk, and each live
+/// MMIO scratch page are exclusive.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_reregister_retained() -> bool {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let ram = RAM_HPA.load(Ordering::Acquire);
+    let flash = FLASH_HPA.load(Ordering::Acquire);
+    let flash_len = FLASH_LEN.load(Ordering::Acquire);
+    let sink = SINK_HPA.load(Ordering::Acquire);
+    let zero = HOLE_ZERO_HPA.load(Ordering::Acquire);
+    if ram != 0 && !b23_claim_exclusive(ram, GUEST_UEFI_LOW_RAM_BYTES) {
+        return false;
+    }
+    if flash != 0 && flash_len != 0 && !b23_claim_exclusive(flash, flash_len) {
+        return false;
+    }
+    if sink != 0 && !b23_claim_exclusive(sink, TWO_M) {
+        return false;
+    }
+    if zero != 0 && !b23_claim_exclusive(zero, TWO_M) {
+        return false;
+    }
+    let (h0, h1) = crate::mgmt::fb_console::slot_hpas(crate::guest::slot::current());
+    if h0 != 0 && !b23_claim_exclusive(h0, TWO_M) {
+        return false;
+    }
+    if h1 != 0 && !b23_claim_exclusive(h1, TWO_M) {
+        return false;
+    }
+    for i in 0..REPORT_RAM_ARRAY {
+        let hpa = REPORT_RAM_HPA[i].load(Ordering::Acquire);
+        let gpa = REPORT_RAM_GPA[i].load(Ordering::Acquire);
+        if hpa != 0 && gpa != u64::MAX && !b23_claim_exclusive(hpa, TWO_M) {
+            return false;
+        }
+    }
+    for i in 0..GUEST_UEFI_MMIO_SCRATCH_SLOTS {
+        let hpa = MMIO_SCRATCH_HPA[i].load(Ordering::Acquire);
+        let gpa = MMIO_SCRATCH_GPA[i].load(Ordering::Acquire);
+        if hpa != 0 && gpa != u64::MAX && !b23_claim_exclusive(hpa, TWO_M) {
+            return false;
+        }
+    }
+    true
+}
+
+/// VMLAUNCH / VMRESUME of the current `(slot, vcpu)`.
+///
+/// False when the VMCS is not bound or the host state is refused. Callers
+/// must not execute `VMLAUNCH` / `VMRESUME` after that.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_note_enter() -> bool {
+    let s = slot::current();
+    let v = slot::current_vcpu();
+    if crate::vmx::vmcs::live_on_launch(s, v).is_err() {
+        serial::write_line_nowait("boot: B23 vmcs launch refused (not bound or bad host)");
+        return false;
+    }
+    crate::sched::vcpu::live_enter(s, v);
+    true
+}
+
+/// Stop / teardown: drop this slot's VMCS records, vCPUs, and HPA spans.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_drop_slot(slot_n: usize) {
+    crate::memory::ept::unregister_hpa_slot(slot_n as u8);
+    crate::vmx::vmcs::live_drop_slot(slot_n);
+    crate::sched::vcpu::live_stop_slot(slot_n);
 }
 
 #[cfg(target_os = "uefi")]
@@ -1061,6 +1188,9 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
 /// every later entry is `VMRESUME`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn enter_guest() -> ! {
+    if !b23_note_enter() {
+        leave_to_e4();
+    }
     crate::arch::host_smp::monitor_leave();
     if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
         guest_uefi_vmlaunch()
@@ -1349,6 +1479,7 @@ pub(super) unsafe fn smp_collapse() {
             let vmcs = *SAVED_VMCS.p_at(s, v);
             if vmcs != 0 {
                 let _ = ops::vmclear(vmcs);
+                crate::vmx::vmcs::live_on_vmclear(s, v);
             }
             AP_STATE.at(s, v).store(AP_OFF, Ordering::Release);
             crate::arch::host_smp::assign_unit(slot::unit(s, v), 0);
@@ -1398,6 +1529,7 @@ pub unsafe fn remote_recall_and_park(already_saved: bool) -> ! {
         let vmcs = slot_vmcs();
         if vmcs != 0 {
             let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
         }
         crate::arch::host_smp::set_home(u, crate::arch::host_smp::NO_CORE);
         crate::arch::host_smp::assign_unit(u, 0);
@@ -1441,7 +1573,10 @@ pub(super) unsafe fn bind_host_rsp() -> bool {
     if top == 0 {
         return true;
     }
-    ops::vmwrite(HOST_RSP, top).is_ok()
+    if ops::vmwrite(HOST_RSP, top).is_err() {
+        return false;
+    }
+    crate::vmx::vmcs::live_set_host_rsp(slot::current(), slot::current_vcpu(), top).is_ok()
 }
 
 /// A halted vCPU's core waits outside the monitor, then enters it again.
@@ -1465,6 +1600,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
         // 1-tick paced exit: the interrupt injects on the next preemption.
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
     }
+    crate::sched::vcpu::live_halt(slot::unit_slot(unit), slot::unit_vcpu(unit));
     guest_sched::reenter(unit)
 }
 
@@ -1565,6 +1701,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
         }
         return;
     }
+    crate::vmx::vmcs::live_on_vmclear(s, v);
     crate::arch::host_smp::assign_unit(u, core);
     crate::arch::host_smp::poke_core(core);
     serial::write_str_nowait("boot: B21 vcpu ");
@@ -1589,6 +1726,7 @@ pub(super) unsafe fn ap_init(v: usize) {
         let vmcs = *SAVED_VMCS.p_at(s, v);
         if vmcs != 0 {
             let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(s, v);
         }
     }
     AP_STATE.at(s, v).store(ap_state_step(AP_STATE.at(s, v).load(Ordering::Acquire), true, false), Ordering::Release);

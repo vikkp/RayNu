@@ -91,6 +91,10 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             }
             guest_sched::resume(false);
         }
+        EXIT_REASON_VMCALL => {
+            handle_vmcall();
+            guest_sched::resume(false);
+        }
         EXIT_REASON_HLT => {
             let entry = RAYNU_F_ENTRY.load(Ordering::Acquire);
             serial::write_str("boot: RayNu-F guest HLT rip=0x");

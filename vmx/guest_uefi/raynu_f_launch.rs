@@ -45,6 +45,9 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         serial::write_line("boot: RayNu-F launch skipped: no VMCS/slab (F2b)");
         leave_to_e4();
     }
+    // Stop's `b23_drop_slot` clears the bound bit and the HPA rows. Start
+    // reuses this VMCS, so the rows have to be recorded again.
+    let spans_dropped = crate::vmx::vmcs::live_bound_phys(slot::current(), 0).is_none();
     // Iron `59ac070`: report the guard and the VMCS revision dword *before*
     // touching the VMCS so a host-stack overflow names itself on COM2.
     let guard_ok = guest_uefi_host_stack_guard_intact();
@@ -61,6 +64,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         raynu_f_launch_vmcs_fail("VMCLEAR", rev_seen, rev_want, guard_ok);
         leave_to_e4();
     }
+    crate::vmx::vmcs::live_on_vmclear(slot::current(), 0);
     if ops::vmptrld(vmcs).is_err() {
         raynu_f_launch_vmcs_fail("VMPTRLD", rev_seen, rev_want, guard_ok);
         leave_to_e4();
@@ -260,6 +264,17 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     if !raynu_f_reset_vmcs_guest_state(&plan, entry) {
         serial::write_line("boot: RayNu-F launch failed: VMWRITE overlay (F2b)");
         let _ = ops::vmclear(vmcs);
+        crate::vmx::vmcs::live_on_vmclear(slot::current(), 0);
+        leave_to_e4();
+    }
+    let host_rip = ops::vmread(HOST_RIP).unwrap_or(0);
+    let host_rsp = ops::vmread(HOST_RSP).unwrap_or(0);
+    if !b23_bind_vmcs(vmcs, host_rip, host_rsp) {
+        serial::write_line("boot: B23 vmcs rebind failed (Stop then Start)");
+        leave_to_e4();
+    }
+    if spans_dropped && !b23_reregister_retained() {
+        serial::write_line("boot: B23 hpa span re-register overlap (Stop then Start)");
         leave_to_e4();
     }
     // MS x64 ABI entry: RCX = ImageHandle, RDX = *SystemTable.
@@ -311,6 +326,9 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // switch on core 0 does not treat the VMCS as cleared.
     crate::arch::host_smp::set_home(slot::unit(slot::current(), slot::current_vcpu()), 0);
     AP_NEEDS_LAUNCH.store(false, Ordering::Release);
+    if !b23_note_enter() {
+        leave_to_e4();
+    }
     crate::arch::host_smp::monitor_leave();
     raynu_f_vmlaunch();
 }

@@ -184,6 +184,9 @@ pub(super) unsafe fn ept_install_xapic_4k(pt_hpa: u64, lapic_hpa: u64, trap: boo
             continue;
         }
         let hpa = if i == 0 { lapic_hpa } else { zero_hpa };
+        if !admit_hpa(hpa, 4096) {
+            return false;
+        }
         core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
@@ -226,6 +229,9 @@ pub(super) unsafe fn ept_install_ioapic_trap(pt_hpa: u64) -> bool {
     let pt = pt_hpa as *mut u64;
     for i in 1..512u64 {
         let hpa = sink + i * 4096;
+        if !admit_hpa(hpa, 4096) {
+            return false;
+        }
         core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
@@ -299,6 +305,9 @@ pub(super) unsafe fn ept_split_2m_trap_4k(gpa: u64) -> bool {
             continue;
         }
         let hpa = hpa_2m + i * 4096;
+        if !admit_hpa(hpa, 4096) {
+            return false;
+        }
         core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, mt));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
@@ -399,6 +408,42 @@ pub(super) unsafe fn arm_e11_framebuffer() {
     serial::write_line(" 1024x768x32");
 }
 
+/// Register the HPA before a leaf PTE is written.
+///
+/// Each slot owns its own `SINK_HPA` and `HOLE_ZERO_HPA` (both `PerGuest`,
+/// 2 MiB aligned). A 4 KiB leaf inside either window is recorded as that
+/// slot's one exclusive 2 MiB span, so an IOAPIC or xAPIC split stays one
+/// row. Overlap with another slot does not write the PTE.
+#[cfg(target_os = "uefi")]
+fn admit_hpa(hpa: u64, bytes: u64) -> bool {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let slot = crate::guest::slot::current() as u8;
+    let sink = SINK_HPA.load(Ordering::Acquire);
+    let zero = HOLE_ZERO_HPA.load(Ordering::Acquire);
+    let (reg_hpa, reg_bytes) = if sink != 0
+        && sink & (TWO_M - 1) == 0
+        && hpa >= sink
+        && hpa.saturating_add(bytes) <= sink.saturating_add(TWO_M)
+    {
+        (sink, TWO_M)
+    } else if zero != 0
+        && zero & (TWO_M - 1) == 0
+        && hpa >= zero
+        && hpa.saturating_add(bytes) <= zero.saturating_add(TWO_M)
+    {
+        (zero, TWO_M)
+    } else {
+        (hpa, bytes)
+    };
+    crate::memory::ept::register_hpa_span(
+        slot,
+        reg_hpa,
+        reg_bytes,
+        crate::memory::ept::HpaSpanClass::Exclusive,
+    )
+    .is_ok()
+}
+
 /// Map a 2 MiB EPT leaf for `gpa` to `hpa` (outside Proven Core).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn ept_map_2m_hpa(gpa: u64, hpa: u64, replace: bool) -> bool {
@@ -455,9 +500,15 @@ pub(super) unsafe fn ept_map_2m_hpa_mt(
         }
     }
     if e2 & 0b111 != 0 {
-        if !replace || e2 == want {
+        if e2 == want {
+            return admit_hpa(hpa, 2 * 1024 * 1024);
+        }
+        if !replace {
             return true;
         }
+    }
+    if !admit_hpa(hpa, 2 * 1024 * 1024) {
+        return false;
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), want);
     if invept {

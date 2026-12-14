@@ -92,7 +92,11 @@ pub(crate) unsafe fn vmclear_current_vmcs() -> bool {
     let vmcs = slot_vmcs();
     // SAFETY: the slot VMCS is the HV-owned identity-mapped page.
     // KANI-TARGET: offload VMCLEAR (outside Proven Core).
-    vmcs != 0 && ops::vmclear(vmcs).is_ok()
+    let ok = vmcs != 0 && ops::vmclear(vmcs).is_ok();
+    if ok {
+        crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
+    }
+    ok
 }
 
 /// The current slot's VMCS, or 0 when the slot has no machine.
@@ -334,6 +338,11 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
         };
         *f = p;
     }
+    if !b23_claim_exclusive(ram_hpa, GUEST_UEFI_LOW_RAM_BYTES)
+        || !b23_claim_exclusive(fw_hpa, fw_len)
+    {
+        return Err("HPA span overlap");
+    }
     let Ok(eptp) = ept_hw::build_firmware_alias_ept(
         gpa,
         fw_hpa,
@@ -500,13 +509,14 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
     // host state read here is live: in the idle loop it is the boot
     // context, in the exit path it is what the last VM exit loaded from a
     // VMCS that was written from that same context.
+    *SAVED_VMCS.p() = vmcs;
     if setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, Some(io_a), Some(io_b), Some(msr_bmp))
         .is_err()
     {
+        *SAVED_VMCS.p() = 0;
         let _ = ops::vmclear(vmcs);
         return Err("VMCS setup");
     }
-    *SAVED_VMCS.p() = vmcs;
     store_ap_vmcs_pages(s, || unsafe { slot_pool_page() });
     crate::audit::integrity::record_event(AuditEvent::VmcsCreated {
         vcpu_id: s as u32,
@@ -637,8 +647,4 @@ pub(super) fn write_dec_nowait(mut n: u64) {
         serial::write_byte_nowait(b);
     }
 }
-
-/// Guest scheduler: N guest slots on one CPU (ADR-022).
-#[path = "../guest_sched.rs"]
-pub mod guest_sched;
 
