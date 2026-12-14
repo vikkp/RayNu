@@ -121,6 +121,7 @@ pub fn perc_spare_bytes() -> u64 {
 /// One or more 512-byte sectors from the armed spare. Never a WRITE.
 /// Host and QEMU return false. The iron marker prints on the first success.
 pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_spare_read_uefi(lba, buf)
@@ -156,6 +157,7 @@ pub fn spare_virtio_offered(spare_bytes: u64, image_latched: bool) -> bool {
 /// Read the latched image. Offsets outside the 8 GiB window fail.
 /// Host and QEMU return false.
 pub fn perc_image_read(off: u64, buf: &mut [u8]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_image_read_uefi(off, buf)
@@ -169,6 +171,7 @@ pub fn perc_image_read(off: u64, buf: &mut [u8]) -> bool {
 
 /// Remember the 64 KiB library DMA page. Host tests leave it at zero.
 pub fn perc_library_dma_store(phys: u64) {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     PERC_LIB_DATA.store(phys, core::sync::atomic::Ordering::Release);
 }
 
@@ -176,6 +179,7 @@ pub fn perc_library_dma_store(phys: u64) {
 /// 64 KiB uses the library DMA pages. Smaller chunks use the 4 KiB IO page.
 /// Host and QEMU return false.
 pub fn perc_library_write(off: u64, buf: &[u8]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_library_write_uefi(off, buf)
@@ -190,6 +194,7 @@ pub fn perc_library_write(off: u64, buf: &[u8]) -> bool {
 /// Write the latched image. Aligned runs post 64 KiB or 4 KiB, not one
 /// sector. Offsets outside the window fail. Host and QEMU return false.
 pub fn perc_image_write(off: u64, buf: &[u8]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_image_write_uefi(off, buf)
@@ -204,6 +209,7 @@ pub fn perc_image_write(off: u64, buf: &[u8]) -> bool {
 /// Flush the latched spare LD's cache. Host and QEMU return false.
 /// The virtio status byte is written only after this returns.
 pub fn perc_image_flush() -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_image_flush_uefi()

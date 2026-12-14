@@ -796,6 +796,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     crate::devices::guest_platform::reset();
     crate::devices::lapic_virt::reset();
     crate::devices::guest_virtio_blk::reset_keep_disk();
+    let _ = slot::bump_slot_gen(slot::current());
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
     crate::devices::guest_serial_answer::begin_second_boot();

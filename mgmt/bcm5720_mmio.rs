@@ -1447,6 +1447,7 @@ pub enum EgressSend {
 /// Send `frame` on `01:00.1` without taking the APE phylock and without
 /// using the SPA DMA arena. Host builds report [`EgressSend::Held`].
 pub fn egress_send(frame: &[u8]) -> EgressSend {
+    let _nic = crate::devices::nic_lock::Guard::lock();
     if frame.len() < 14 {
         return EgressSend::Held;
     }
@@ -1466,6 +1467,7 @@ pub fn egress_send(frame: &[u8]) -> EgressSend {
 /// One Ethernet frame from function 1, without the SPA DMA arena.
 /// Host builds return `None`.
 pub fn egress_recv(out: &mut [u8]) -> Option<usize> {
+    let _nic = crate::devices::nic_lock::Guard::lock();
     #[cfg(feature = "uefi-bin")]
     {
         // SAFETY: BSP guest-exit path. The egress arena is not the SPA arena.

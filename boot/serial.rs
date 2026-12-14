@@ -16,6 +16,38 @@ use crate::guest::slot::{PerGuest, PerGuestCell};
 use crate::{per_guest, per_guest_cell};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+/// SerialLock (ADR-027 order 7). Public writers take it once. The `*_locked`
+/// helpers do not, so `write_line` → `write_str` → `write_byte` cannot
+/// wait on itself. [`com2_bytes_direct`] stays outside this lock: a fault
+/// path must not hang because a normal writer still holds it.
+struct SerialTicket {
+    next: AtomicU32,
+    owner: AtomicU32,
+}
+
+static SERIAL: SerialTicket = SerialTicket {
+    next: AtomicU32::new(0),
+    owner: AtomicU32::new(0),
+};
+
+struct SerialGuard;
+
+impl SerialGuard {
+    fn lock() -> Self {
+        let ticket = SERIAL.next.fetch_add(1, Ordering::AcqRel);
+        while SERIAL.owner.load(Ordering::Acquire) != ticket {
+            core::hint::spin_loop();
+        }
+        SerialGuard
+    }
+}
+
+impl Drop for SerialGuard {
+    fn drop(&mut self) {
+        SERIAL.owner.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// Distinctive M0 gate marker — CI greps for this exact string on the serial log.
 pub const M0_BOOT_OK_MARKER: &str = "RAYNU-V-M0-BOOT-OK";
 
@@ -691,6 +723,11 @@ pub fn guest_tx_burst_for_window(fifo: bool, max_left: usize) -> usize {
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn drain_guest_tx(max: usize) -> usize {
+    let _serial = SerialGuard::lock();
+    drain_guest_tx_locked(max)
+}
+
+fn drain_guest_tx_locked(max: usize) -> usize {
     side_pump();
     let mut n = 0usize;
     let fifo = com2_fifo();
@@ -742,10 +779,15 @@ pub const GUEST_TX_FLUSH_SPINS: u32 = 2_000_000;
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn flush_guest_tx() -> usize {
+    let _serial = SerialGuard::lock();
+    flush_guest_tx_locked()
+}
+
+fn flush_guest_tx_locked() -> usize {
     let mut n = 0usize;
     let mut spins = 0u32;
     while guest_tx_len() != 0 && spins < GUEST_TX_FLUSH_SPINS {
-        let moved = drain_guest_tx(GUEST_TX_CAP);
+        let moved = drain_guest_tx_locked(GUEST_TX_CAP);
         n += moved;
         if moved == 0 {
             spins += 1;
@@ -801,6 +843,11 @@ fn init_port(base: u16) -> u8 {
 /// `ogtFixune` / cmdline fragments). `ISO-INSTALL-OK` must use
 /// [`write_line_nowait`]. linux earlycon hush HV. Not `ISO-INSTALL-OK`.
 pub fn write_byte(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_byte_locked(byte);
+}
+
+fn write_byte_locked(byte: u8) {
     if linux_earlycon_share() {
         return;
     }
@@ -810,9 +857,9 @@ pub fn write_byte(byte: u8) {
     // `RayNu-F svc=` line). One guest: unchanged. The side line stays out
     // of the host serial ring.
     if crate::guest::slot::shared() {
-        let _ = drain_guest_tx(GUEST_TX_CAP);
+        let _ = drain_guest_tx_locked(GUEST_TX_CAP);
         if guest_tx_len() != 0 {
-            let _ = flush_guest_tx();
+            let _ = flush_guest_tx_locked();
         }
     }
     // Translate `\n` → `\r\n` for typical serial terminals.
@@ -834,8 +881,13 @@ pub fn write_byte(byte: u8) {
 /// fragments) while HV `write_byte` ticks held THRE. Guest UART TX ring
 /// drain retries on later exits. Not `ISO-INSTALL-OK`.
 pub fn write_byte_nowait(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_byte_nowait_locked(byte);
+}
+
+fn write_byte_nowait_locked(byte: u8) {
     if crate::guest::slot::shared() {
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
     }
     if byte == b'\n' {
         guest_tx_ring_put(b'\r');
@@ -843,7 +895,7 @@ pub fn write_byte_nowait(byte: u8) {
     }
     guest_tx_ring_put(byte);
     log_push(byte);
-    let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+    let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
 }
 
 /// Guest COM1 / RayNu-F ConOut byte. Never the host serial ring.
@@ -852,9 +904,14 @@ pub fn write_byte_nowait(byte: u8) {
 /// and kept in that slot's SPA log. The console owner goes to COM2 and
 /// to its own SPA log. `GET /logs/guest` reads that log.
 pub fn write_guest_byte_nowait(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_guest_byte_nowait_locked(byte);
+}
+
+fn write_guest_byte_nowait_locked(byte: u8) {
     if side_console() {
         side_push(byte);
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
         return;
     }
     if byte == b'\n' {
@@ -862,7 +919,7 @@ pub fn write_guest_byte_nowait(byte: u8) {
     }
     guest_tx_ring_put(byte);
     spa_guest_log_push(byte);
-    let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+    let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
 }
 
 /// How long one direct COM2 byte waits for THRE. A 16-byte FIFO at 115200
@@ -961,30 +1018,46 @@ unsafe fn write_raw_port(base: u16, byte: u8, live: bool) {
 
 /// Write a UTF-8 string (bytes as-is) to diagnostic UARTs.
 pub fn write_str(s: &str) {
+    let _serial = SerialGuard::lock();
+    write_str_locked(s);
+}
+
+fn write_str_locked(s: &str) {
     for &b in s.as_bytes() {
-        write_byte(b);
+        write_byte_locked(b);
     }
 }
 
 /// Write a string plus newline.
 pub fn write_line(s: &str) {
-    write_str(s);
-    write_byte(b'\n');
+    let _serial = SerialGuard::lock();
+    write_line_locked(s);
+}
+
+fn write_line_locked(s: &str) {
+    write_str_locked(s);
+    write_byte_locked(b'\n');
 }
 
 /// Guest-visible string during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). linux unhandled nowait stop.
 pub fn write_str_nowait(s: &str) {
+    let _serial = SerialGuard::lock();
+    write_str_nowait_locked(s);
+}
+
+fn write_str_nowait_locked(s: &str) {
     for &b in s.as_bytes() {
-        write_byte_nowait(b);
+        write_byte_nowait_locked(b);
     }
 }
 
 /// Guest-visible line during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). Used for `RAYNU-V-M7-ISO-INSTALL-OK`.
 pub fn write_line_nowait(s: &str) {
-    write_str_nowait(s);
-    write_byte_nowait(b'\n');
+    let _serial = SerialGuard::lock();
+    write_str_nowait_locked(s);
+    write_byte_nowait_locked(b'\n');
 }
 
 /// Revive diagnostic UART liveness without reprogramming baud/FIFO.

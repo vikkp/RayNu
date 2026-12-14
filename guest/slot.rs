@@ -21,7 +21,7 @@
 
 use core::cell::UnsafeCell;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 /// Product guests that can exist at once. Each slot costs one copy of the
 /// per-guest state banks; the machine itself (RAM, EPT, VMCS) is allocated
@@ -303,13 +303,68 @@ static WAKE: [AtomicU8; MAX_GUESTS] = [const { AtomicU8::new(0) }; MAX_GUESTS];
 /// Slot whose guest has COM2 and the management plane's untargeted routes.
 static CONSOLE: AtomicUsize = AtomicUsize::new(0);
 
+/// SlotTableLock (ADR-027 order 1). Up-mask and vCPU-up bits only.
+struct SlotTableTicket {
+    next: AtomicU32,
+    owner: AtomicU32,
+}
+
+static SLOT_TABLE: SlotTableTicket = SlotTableTicket {
+    next: AtomicU32::new(0),
+    owner: AtomicU32::new(0),
+};
+
+struct SlotTableGuard;
+
+impl SlotTableGuard {
+    fn lock() -> Self {
+        let ticket = SLOT_TABLE.next.fetch_add(1, Ordering::AcqRel);
+        while SLOT_TABLE.owner.load(Ordering::Acquire) != ticket {
+            core::hint::spin_loop();
+        }
+        SlotTableGuard
+    }
+}
+
+impl Drop for SlotTableGuard {
+    fn drop(&mut self) {
+        SLOT_TABLE.owner.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// Monotonic generation. Stop and relaunch each bump it.
+static SLOT_GEN: [AtomicU64; MAX_GUESTS] = [const { AtomicU64::new(0) }; MAX_GUESTS];
+
+/// Generation of `slot`. Out of range reads as 0.
+pub fn slot_gen(slot: usize) -> u64 {
+    if slot >= MAX_GUESTS {
+        0
+    } else {
+        SLOT_GEN[slot].load(Ordering::Acquire)
+    }
+}
+
+/// Next generation of `slot`. Stop and reset/relaunch call this.
+pub fn bump_slot_gen(slot: usize) -> u64 {
+    if slot >= MAX_GUESTS {
+        return 0;
+    }
+    let _table = SlotTableGuard::lock();
+    SLOT_GEN[slot].fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+}
+
 /// Mark `slot` on (its guest is launched) or off (it left the VMCS).
 pub fn set_on(slot: usize, on: bool) {
     if slot < MAX_GUESTS {
+        let _table = SlotTableGuard::lock();
         ON[slot].store(on, Ordering::Release);
         // An off slot's current vCPU is 0. Turning a slot on starts the BSP
         // only; APs come up later through `set_vcpu_up`.
         VCPU_UP[slot].store(if on { 1 } else { 0 }, Ordering::Release);
+        if !on {
+            SLOT_GEN[slot].fetch_add(1, Ordering::AcqRel);
+        }
+        drop(_table);
         store_cur_vcpu(slot, 0);
     }
 }
@@ -347,6 +402,7 @@ pub fn set_vcpu_up(slot: usize, v: usize, on: bool) {
     if slot >= MAX_GUESTS || v >= MAX_VCPUS {
         return;
     }
+    let _table = SlotTableGuard::lock();
     let bit = 1u8 << v;
     if on {
         VCPU_UP[slot].fetch_or(bit, Ordering::Release);
@@ -644,6 +700,16 @@ mod tests {
         assert!(src.contains("static CORE_VCPU: [AtomicUsize;"));
         assert!(src.contains("static CORE_SLOT_VCPU: [[AtomicUsize; MAX_GUESTS];"));
         assert!(src.contains("std::thread_local!"));
+    }
+
+    #[test]
+    fn stop_bumps_the_slot_generation() {
+        let before = slot_gen(3);
+        set_on(3, true);
+        assert_eq!(slot_gen(3), before);
+        set_on(3, false);
+        assert_eq!(slot_gen(3), before + 1);
+        assert_eq!(bump_slot_gen(3), before + 2);
     }
 
     #[test]

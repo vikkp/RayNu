@@ -12,6 +12,7 @@ pub mod guest_serial_answer;
 pub mod guest_uart;
 pub mod guest_virtio_blk;
 pub mod guest_virtio_net;
+pub mod nic_lock;
 pub mod ide_cdrom;
 pub mod lapic_virt;
 pub mod m4_blk_gate;

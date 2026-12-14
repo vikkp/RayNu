@@ -220,9 +220,16 @@ pub(super) unsafe fn wait_mailbox(core: usize) {
     if core >= MAX_CORES {
         return;
     }
-    let mwait = HAS_MWAIT.load(Ordering::Acquire) != 0;
     while MAILBOX[core].word.load(Ordering::Acquire) == 0 {
-        if mwait {
+        let deadline = crate::devices::lapic_virt::next_deadline_tsc();
+        if let Some(d) = deadline {
+            if crate::arch::cpu::rdtsc() >= d {
+                break;
+            }
+            core::hint::spin_loop();
+            continue;
+        }
+        if super::mwait_allowed(HAS_MWAIT.load(Ordering::Acquire) != 0, deadline) {
             let addr = &MAILBOX[core].word as *const AtomicU64 as u64;
             // SAFETY: MONITOR/MWAIT on this core's own mailbox line.
             // KANI-TARGET: host_smp mwait

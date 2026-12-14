@@ -18,6 +18,21 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn pick_rebalance_skips_the_watchdog_and_fills_a_vacated_core() {
+    assert_eq!(pick_rebalance(&[0, 0, 3, 4], 1, Some(3)), Some(2));
+    assert_eq!(pick_rebalance(&[0, 0, 1, 4], 1, Some(3)), None);
+    assert_eq!(pick_rebalance(&[2, 0, 0, 1], 1, Some(3)), Some(0));
+    assert_eq!(pick_rebalance(&[0, 2, 0, 0], 3, Some(3)), None);
+}
+
+#[test]
+fn a_pending_lapic_deadline_blocks_mwait() {
+    assert!(mwait_allowed(true, None));
+    assert!(!mwait_allowed(true, Some(1)));
+    assert!(!mwait_allowed(false, None));
+}
+
+#[test]
 fn sixteen_threads_on_eight_cores() {
     let mut cpus = Vec::new();
     for core in 0..8u32 {

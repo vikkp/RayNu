@@ -488,6 +488,7 @@ pub fn slot_launch_block(slot: usize) -> Option<crate::vmx::guest_uefi::guest_sc
 /// recalled any core that still holds a VMCS.
 pub fn release_slot_units(slot: usize) {
     use crate::guest::slot;
+    let before = queue_counts();
     for v in 0..slot::MAX_VCPUS {
         let u = slot::unit(slot, v);
         assign_unit(u, 0);
@@ -495,6 +496,74 @@ pub fn release_slot_units(slot: usize) {
         slot::set_vcpu_up(slot, v, false);
     }
     slot::set_slot_vcpu(slot, 0);
+    rebalance_after_release(&before);
+}
+
+/// Queue lengths by core. One count per assigned unit.
+pub fn queue_counts() -> [u8; MAX_CORES] {
+    let mut counts = [0u8; MAX_CORES];
+    for unit in 0..MAX_CORES {
+        let core = assigned(unit);
+        if core < MAX_CORES {
+            counts[core] = counts[core].saturating_add(1);
+        }
+    }
+    counts
+}
+
+/// Donor core for a vacated non-zero core. The watchdog is neither donor
+/// nor target. A donor must already hold more than one unit.
+pub fn pick_rebalance(counts: &[u8], vacated: usize, watchdog: Option<usize>) -> Option<usize> {
+    if vacated == 0 || watchdog == Some(vacated) {
+        return None;
+    }
+    if counts.get(vacated).copied().unwrap_or(1) != 0 {
+        return None;
+    }
+    let mut donor = None;
+    let mut best = 1u8;
+    for (core, &n) in counts.iter().enumerate() {
+        if core == vacated || watchdog == Some(core) {
+            continue;
+        }
+        if n > best {
+            donor = Some(core);
+            best = n;
+        }
+    }
+    donor
+}
+
+fn rebalance_after_release(before: &[u8; MAX_CORES]) {
+    if this_core() != 0 {
+        return;
+    }
+    let after = queue_counts();
+    let watchdog = watchdog_core(cores_online());
+    for vacated in 1..MAX_CORES {
+        if before[vacated] == 0 || after[vacated] != 0 {
+            continue;
+        }
+        let Some(donor) = pick_rebalance(&after, vacated, watchdog) else {
+            continue;
+        };
+        let Some(unit) = (0..MAX_CORES).find(|&u| assigned(u) == donor) else {
+            continue;
+        };
+        #[cfg(target_os = "uefi")]
+        unsafe {
+            recall_unit(unit);
+        }
+        assign_unit(unit, vacated);
+        set_home(unit, vacated as u8);
+        wake_core(vacated);
+    }
+}
+
+/// `MONITOR`/`MWAIT` is safe only when no guest LAPIC deadline is armed.
+/// Host `RFLAGS.IF` is 0, so MWAIT on the mailbox does not wake for a timer.
+pub fn mwait_allowed(has_mwait: bool, deadline: Option<u64>) -> bool {
+    has_mwait && deadline.is_none()
 }
 
 /// COM2: this start or relaunch is refused.

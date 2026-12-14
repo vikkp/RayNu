@@ -666,6 +666,7 @@ pub fn attach_lun(bytes: usize, _zero: bool) -> bool {
 /// - `bytes` is a non-zero multiple of the sector size
 /// - No backing memory is named (`DISK_HPA` is 0) and nothing is zeroed
 pub fn bind_perc_span(spare_off: u64, bytes: u64, keep: bool) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     if bytes == 0 || bytes % SECTOR as u64 != 0 {
         return false;
     }
@@ -1946,6 +1947,7 @@ fn xfer_data_seg(
     device_write: bool,
     allow_lun: bool,
 ) -> (u8, u32) {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     let n = len as usize;
     let bounce = xfer_bounce_ptr();
     let mut done = 0usize;

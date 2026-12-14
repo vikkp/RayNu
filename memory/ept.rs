@@ -792,6 +792,13 @@ unsafe impl Sync for SpanLock {}
 
 static SPANS: SpanLock = SpanLock::new();
 
+/// EptAllocLock (ADR-027 order 5). The span table's flag is this lock.
+/// The leftover-DRAM bump and `E4_ALLOC` take it too. Do not call
+/// [`register_hpa_span`] from inside `f`: that takes the same lock.
+pub fn with_ept_alloc<R>(f: impl FnOnce() -> R) -> R {
+    SPANS.with(|_| f())
+}
+
 fn range_end(hpa: u64, bytes: u64) -> Option<u64> {
     if bytes == 0 || hpa == 0 {
         return None;
