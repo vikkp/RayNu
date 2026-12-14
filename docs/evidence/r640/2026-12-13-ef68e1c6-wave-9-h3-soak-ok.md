@@ -4,7 +4,7 @@ Shipment 1 is closed. **68 of 68** Shipment 1 rows lived on the R640. Wave 9 is 
 
 This is not Final GA. This is not a finished formal proof. HDA stays **99%** and **0.0 months**.
 
-The planned close tag is `v0.1.9-wave9-closed`. It is **not pushed**. GitHub Latest stays [`v0.1.8-wave8-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed) until that tag is cut after PR #450 merges. When the release is cut, the EFI attached to it is this run's artifact, not a rebuild. **A rebuild of the tag commit does not stamp `ef68e1c6094e`.**
+GitHub Latest is [`v0.1.9-wave9-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.9-wave9-closed), on merge `f48459d716cf766bc388838fb1a4397a957bb83b`. The release attaches this run's EFI, not a rebuild. **A rebuild of the tag commit does not stamp `ef68e1c6094e`.** Previous rollback is [`v0.1.8-wave8-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed).
 
 ## Build and CI artifact
 

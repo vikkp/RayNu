@@ -8,10 +8,10 @@
       name="description"
       content="Single-binary Type-1 hypervisor for Dell PowerEdge. Shipment 1 is closed on real R640 hardware — 68 of 68 capabilities lived, including a 72-hour soak. Wave 10 is next. Overall stays 99%."
     />
-    <meta property="og:title" content="RayNu-V — Wave 8 is closed" />
+    <meta property="og:title" content="RayNu-V — Shipment 1 is closed" />
     <meta
       property="og:description"
-      content="A signed EFI on a PowerEdge R640. The page shows the build, the guest, and the hardware. GitHub Latest is v0.1.8-wave8-closed."
+      content="68 of 68 Shipment 1 capabilities lived on a PowerEdge R640. GitHub Latest is v0.1.9-wave9-closed. A rebuild of the tag commit does not stamp ef68e1c6094e."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://raynuv.com/" />
@@ -178,13 +178,15 @@
             NUMA, thermal, fan, and power-supply health straight from iDRAC
             into a tamper-evident audit log.
             <strong>68 of 68 Shipment 1 capabilities have lived on real iron</strong>,
-            including the 72-hour soak. Wave 10 is next. The planned tag
-            <code>v0.1.9-wave9-closed</code> is not pushed. The record is the
+            including the 72-hour soak. Wave 10 is next. GitHub Latest is
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.9-wave9-closed"><code>v0.1.9-wave9-closed</code></a>.
+            Previous rollback is
+            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>.
+            The record is the
             <a href="sku.html">SKU catalog</a>,
             the <a href="ciospeak.html">CIO view</a>,
-            the <a href="paper.html">verification paper</a>,
-            and
-            <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>.
+            and the
+            <a href="paper.html">verification paper</a>.
           </p>
           <ul class="loi-locks" data-reveal>
             <li>Multi-core Linux guests and a browser graphical display.</li>
@@ -223,8 +225,8 @@ boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177
 RAYNU-V-AUDIT: HardwareDimm pop=4/24 gib=64 · HardwareThermal · HardwarePsu
 build: sha=ef68e1c6094e run=48376799739
 H3 soak 72.17 h · samples 849/849 · bad=0
-Shipment 1: 68 of 68 lived · v0.1.9-wave9-closed not pushed
-GitHub Latest stays v0.1.8-wave8-closed</code></pre>
+Shipment 1: 68 of 68 lived · GitHub Latest v0.1.9-wave9-closed
+Previous rollback v0.1.8-wave8-closed</code></pre>
           <p class="section__lede section__lede--follow" data-reveal>
             Evidence:
             <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-07-4e327820e039-wave-6-a4-saved-while-guest-up.md">update while the guest stayed up</a>
@@ -782,10 +784,13 @@ GitHub Latest stays v0.1.8-wave8-closed</code></pre>
                 than one guest, and the E11 browser display. Wave 8 read
                 live iDRAC Redfish telemetry into the audit log. Wave 9, the
                 72-hour soak, is closed: 849 of 849 samples, <code>bad=0</code>.
-                <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>
-                stays GitHub Latest until <code>v0.1.9-wave9-closed</code> is
-                cut. 68 of 68 Shipment 1 capabilities have lived. Overall
-                stays 99%.
+                GitHub Latest is
+                <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.9-wave9-closed"><code>v0.1.9-wave9-closed</code></a>.
+                Previous rollback is
+                <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>.
+                A rebuild of the tag commit does not stamp
+                <code>ef68e1c6094e</code>. 68 of 68 Shipment 1 capabilities
+                have lived. Overall stays 99%.
               </p>
             </div>
           </div>

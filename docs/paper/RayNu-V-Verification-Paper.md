@@ -21,7 +21,7 @@
 
 ## Abstract
 
-RayNu-V is a single-binary Type-1 hypervisor written in Rust for Dell PowerEdge servers. The code that must be proved sits in a fenced Proven Core of about 12,000 lines (ADR-002): VMX, the VMCS, EPT, the physical frame allocator, vCPU state, the MSR and control-register firewalls, and the audit chain. Device emulation and the management plane stay outside that fence. Verification is progressive. Verus and Kani specifications and L3 proof gates run on the core. A machine-checked proof of the whole shipped binary is not claimed. What this draft reports is the empirical record through 13 December 2026: Waves 0 through 9 closed on a real PowerEdge R640, 68 of 68 Shipment 1 capabilities lived, and none of the added device or management code was promoted into the Proven Core. GitHub Latest stays `v0.1.8-wave8-closed` until `v0.1.9-wave9-closed` is cut. That tag is not pushed. This is not a finished proof.
+RayNu-V is a single-binary Type-1 hypervisor written in Rust for Dell PowerEdge servers. The code that must be proved sits in a fenced Proven Core of about 12,000 lines (ADR-002): VMX, the VMCS, EPT, the physical frame allocator, vCPU state, the MSR and control-register firewalls, and the audit chain. Device emulation and the management plane stay outside that fence. Verification is progressive. Verus and Kani specifications and L3 proof gates run on the core. A machine-checked proof of the whole shipped binary is not claimed. What this draft reports is the empirical record through 13 December 2026: Waves 0 through 9 closed on a real PowerEdge R640, 68 of 68 Shipment 1 capabilities lived, and none of the added device or management code was promoted into the Proven Core. GitHub Latest is `v0.1.9-wave9-closed`. Previous rollback is `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. This is not a finished proof.
 
 **Keywords:** formal verification, Type-1 hypervisor, EPT, Verus, Kani, bare-metal, Dell PowerEdge
 
@@ -249,7 +249,7 @@ UI, ISO deploy, soak) is **not** claimed here — see HDA E3–E5.
 
 ### 6.8 Shipment 1 iron waves (Waves 0–9, 68 of 68 lived)
 
-**Status:** Waves 0 through 9 closed on one PowerEdge R640. Shipment 1 is 68 of 68 capabilities lived. Wave 9, the 72-hour soak, lived on `ef68e1c6094e` / run `48376799739`. Wave 10 is next and stays planned. A rebuild of a tag does not reprint the iron build line of the file that was flashed. A rebuild of the Wave 9 tag commit does not stamp `ef68e1c6094e`. The tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. This is not Final GA.
+**Status:** Waves 0 through 9 closed on one PowerEdge R640. Shipment 1 is 68 of 68 capabilities lived. Wave 9, the 72-hour soak, lived on `ef68e1c6094e` / run `48376799739`. Wave 10 is next and stays planned. A rebuild of a tag does not reprint the iron build line of the file that was flashed. A rebuild of the Wave 9 tag commit does not stamp `ef68e1c6094e`. GitHub Latest is `v0.1.9-wave9-closed`. Previous rollback is `v0.1.8-wave8-closed`. This is not Final GA.
 
 | Pin | What lived on the R640 |
 |-----|------------------------|
@@ -257,6 +257,7 @@ UI, ISO deploy, soak) is **not** claimed here — see HDA E3–E5.
 | `v0.1.6-wave6-closed` | Secure Boot, TLS 1.3, PERC persist, and a headless update that can roll back (`4e327820e039`). |
 | `v0.1.7-wave7-closed` | Multi-core guests on 16 host cores, a PERC datastore, resumable SHA-256 ISO uploads, and a browser framebuffer with a PS/2 keyboard (`4a5e0013e7ee`). |
 | `v0.1.8-wave8-closed` | SMBIOS DIMMs and NUMA, iDRAC Redfish thermal, fans, and power supplies, and hardware audit events. COM2 `build: sha=3eb66d164c5e run=47646315215`. |
+| `v0.1.9-wave9-closed` | 72.17-hour soak, two guests under load, then the Wave 0 list. COM2 `build: sha=ef68e1c6094e run=48376799739`. SHA-256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. Evidence [`docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`](../evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md). |
 
 **Evidence (2026-12-06, source `5c3b0cb80170`, run `47646315215`)**
 - Maturity level claimed: L1 (iron product path, not an L3 proof)
@@ -281,7 +282,7 @@ Existing formally verified or heavily verified hypervisors / kernels (seL4, Cert
 - Device emulation, scheduler algorithms, and the VMware migration engine are deliberately outside the Proven Core and are not claimed to be formally verified.
 - Verus / Rust toolchain evolution can break existing proofs (see ADR-008); a quarterly maintenance budget is allocated.
 - **Mount Everest** closed on iron 2026-09-11 (`f72b4276` / `34552377351`). The pin remains `v0.1.0-everest-closed`. Firmware SNP and Tcp4 stay dead after ExitBootServices.
-- Current rollback is GitHub Latest `v0.1.8-wave8-closed` (COM2 `build: sha=3eb66d164c5e run=47646315215`). The previous rollback is `v0.1.7-wave7-closed`. A rebuild of the current tag does not stamp `3eb66d164c5e`.
+- Current rollback is GitHub Latest `v0.1.9-wave9-closed` (COM2 `build: sha=ef68e1c6094e run=48376799739`, SHA-256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`). Previous rollback is `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`.
 - Shipment 1 is closed: 68 of 68 lived. Wave 9, `H3`, is the 72.17-hour soak on `ef68e1c6094e`. Wave 10 (`B22`, `B23`, `I2`, `I3`, `I4`) is next and stays planned. Clustering and live migration stay Final waves. This is not Final GA.
 - Open proof work: the Verus model proofs are not yet a proof of the shipped EFI binary. Bridging those proofs to full firmware coverage is unfinished. Device emulation and the management plane remain outside the Proven Core on purpose.
 
@@ -291,7 +292,7 @@ Any L2-only modules at the time of a public snapshot will be listed here with an
 
 ## 9. Conclusion
 
-This is a living draft, not a finished proof. Through 13 December 2026 the same R640 has closed Waves 0 through 9. One signed EFI installs a guest, runs more than one guest on real host cores, stores disks on the PERC array, serves a TLS page, shows a framebuffer, and reads DIMMs, NUMA, temperatures, fans, and power supplies from the machine. Those features stayed outside the Proven Core. The EPT isolation property is specified and checked in stages. It is not a machine-checked proof of the binary that was flashed. Shipment 1 is 68 of 68 lived. Wave 10 is next. The current rollback stays `v0.1.8-wave8-closed` until `v0.1.9-wave9-closed` is cut. That tag is not pushed.
+This is a living draft, not a finished proof. Through 13 December 2026 the same R640 has closed Waves 0 through 9. One signed EFI installs a guest, runs more than one guest on real host cores, stores disks on the PERC array, serves a TLS page, shows a framebuffer, and reads DIMMs, NUMA, temperatures, fans, and power supplies from the machine. Those features stayed outside the Proven Core. The EPT isolation property is specified and checked in stages. It is not a machine-checked proof of the binary that was flashed. Shipment 1 is 68 of 68 lived. Wave 10 is next. GitHub Latest is `v0.1.9-wave9-closed`. Previous rollback is `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`.
 
 ---
 

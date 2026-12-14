@@ -601,8 +601,9 @@
         The lived pins below are the rollback points. A
         rebuild of a tag does not reprint the iron build line of the file that
         was flashed. A rebuild of the Wave 9 tag commit does not stamp
-        <code>ef68e1c6094e</code>. The tag <code>v0.1.9-wave9-closed</code>
-        is not pushed. GitHub Latest stays <code>v0.1.8-wave8-closed</code>.
+        <code>ef68e1c6094e</code>. GitHub Latest is
+        <code>v0.1.9-wave9-closed</code>. Previous rollback is
+        <code>v0.1.8-wave8-closed</code>.
       </p>
       <div class="paper-evidence">
         <table>
@@ -625,6 +626,10 @@
             <tr>
               <td><code>v0.1.8-wave8-closed</code></td>
               <td>SMBIOS DIMMs and NUMA, iDRAC Redfish thermal, fans, and power supplies, and hardware audit events. COM2 <code>build: sha=3eb66d164c5e run=47646315215</code>.</td>
+            </tr>
+            <tr>
+              <td><code>v0.1.9-wave9-closed</code></td>
+              <td>72.17-hour soak, two guests under load, then the Wave 0 list. COM2 <code>build: sha=ef68e1c6094e run=48376799739</code>. SHA-256 <code>4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd</code>. Evidence <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md">2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md</a>.</td>
             </tr>
           </tbody>
         </table>
@@ -670,9 +675,10 @@
         Those features stayed outside the Proven Core. The EPT isolation
         property is specified and checked in stages. It is not a
         machine-checked proof of the binary that was flashed. Shipment 1
-        is 68 of 68 lived. Wave 10 is next. The current rollback stays
-        <code>v0.1.8-wave8-closed</code> until <code>v0.1.9-wave9-closed</code>
-        is cut. That tag is not pushed.
+        is 68 of 68 lived. Wave 10 is next. GitHub Latest is
+        <code>v0.1.9-wave9-closed</code>. Previous rollback is
+        <code>v0.1.8-wave8-closed</code>. A rebuild of the tag commit does
+        not stamp <code>ef68e1c6094e</code>.
       </p>
 
       <div class="paper-footer-links">
