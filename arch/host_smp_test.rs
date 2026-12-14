@@ -18,6 +18,27 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn queue_counts_ignores_off_slots() {
+    use crate::guest::slot;
+    let u = slot::unit(1, 0);
+    let ap = slot::unit(1, 1);
+    slot::set_on(1, false);
+    let before = queue_counts();
+    assign_unit(u, 2);
+    assign_unit(ap, 3);
+    assert_eq!(queue_counts(), before);
+    slot::set_on(1, true);
+    assert_eq!(queue_counts()[2], before[2] + 1);
+    assert_eq!(queue_counts()[3], before[3]);
+    slot::set_vcpu_up(1, 1, true);
+    assert_eq!(queue_counts()[3], before[3] + 1);
+    slot::set_on(1, false);
+    assign_unit(u, 0);
+    assign_unit(ap, 0);
+    assert_eq!(queue_counts(), before);
+}
+
+#[test]
 fn pick_rebalance_skips_the_watchdog_and_fills_a_vacated_core() {
     assert_eq!(pick_rebalance(&[0, 0, 3, 4], 1, Some(3)), Some(2));
     assert_eq!(pick_rebalance(&[0, 0, 1, 4], 1, Some(3)), None);

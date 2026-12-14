@@ -1835,7 +1835,9 @@ fn put_u64_be(buf: &mut [u8], off: usize, v: u64) {
 /// pages below 4 GiB, to [`MFI_INBOUND_LOW_QUEUE_PORT`]. The doorbell is
 /// not stored. The durable-LUN pick is not changed.
 #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
-pub fn perc_fwstate_probe() {}
+pub fn perc_fwstate_probe() {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+}
 
 #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
 pub fn perc_post_armed() -> bool {
@@ -1843,13 +1845,18 @@ pub fn perc_post_armed() -> bool {
 }
 
 #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
-pub fn perc_post_disarm() {}
+pub fn perc_post_disarm() {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+}
 
 #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
-pub fn perc_fusion_post_low(_base: u64) {}
+pub fn perc_fusion_post_low(_base: u64) {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+}
 
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 pub fn perc_fwstate_probe() {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     use crate::boot::serial;
     use crate::mgmt::e1000_mmio::{pci_read32, pci_write32};
 
@@ -2067,6 +2074,7 @@ pub fn perc_post_armed() -> bool {
 /// Drop a pending post without touching the BAR.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 pub fn perc_post_disarm() {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     let mut slot = unsafe { core::ptr::addr_of!(PERC_POST).read() };
     slot.armed = false;
     unsafe {
@@ -2077,6 +2085,7 @@ pub fn perc_post_disarm() {
 /// Post using `base`, eight pages from the frame pool.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 pub fn perc_fusion_post_low(base: u64) {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     let slot = unsafe { core::ptr::addr_of!(PERC_POST).read() };
     unsafe {
         core::ptr::addr_of_mut!(PERC_POST).write(PercPost {
@@ -4472,6 +4481,7 @@ fn perc_load_iso_meta(bar: u64, target: u8, bytes: u64, frame: u64, data: u64) {
 /// An unarmed Mini (`BYTES == 0`) returns true so SPA attach can persist
 /// through [`perc_attach_vd_live`] after the in-memory commit.
 pub fn perc_write_disk_table(sector: &[u8; 512]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {
@@ -4494,6 +4504,7 @@ pub fn perc_write_disk_table(sector: &[u8; 512]) -> bool {
 
 /// Zero guest LBA 0 and LBA 1 of a carved extent. Never VD LBA 0.
 pub fn perc_zero_extent_header(spare_off: u64) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if spare_off < 1024 * 1024 || spare_off % 512 != 0 {
@@ -4537,6 +4548,7 @@ pub fn perc_zero_extent_header(spare_off: u64) -> bool {
 
 /// Write the signature and a fresh disk table, then arm the VD live.
 pub fn perc_attach_vd_live(target_id: u8, bytes: u64, sector: &[u8; 512]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
@@ -4579,6 +4591,7 @@ pub fn perc_attach_vd_live(target_id: u8, bytes: u64, sector: &[u8; 512]) -> boo
 
 /// Persist the ISO checkpoint. Unarmed returns true so host tests stay local.
 pub fn perc_flush_iso_meta() -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {
@@ -4601,6 +4614,7 @@ pub fn perc_flush_iso_meta() -> bool {
 
 /// Zero the ISO checkpoint sector. Unarmed returns true.
 pub fn perc_wipe_iso_meta() -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire) == 0 {

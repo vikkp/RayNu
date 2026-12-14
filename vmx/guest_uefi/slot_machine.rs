@@ -21,6 +21,19 @@ pub fn e4_alloc() -> *mut FrameAllocator {
     crate::memory::ept::with_ept_alloc(|| unsafe { E4_ALLOC })
 }
 
+/// Run `f` on the boot `FrameAllocator` while `EptAllocLock` is held.
+/// The lock drops when `f` returns, before a caller registers the HPA.
+pub fn with_e4_alloc<R>(f: impl FnOnce(&mut FrameAllocator) -> R) -> Option<R> {
+    crate::memory::ept::with_ept_alloc(|| {
+        let alloc = unsafe { E4_ALLOC };
+        if alloc.is_null() {
+            None
+        } else {
+            Some(f(unsafe { &mut *alloc }))
+        }
+    })
+}
+
 pub fn e4_life() -> *mut crate::vmx::lifecycle::VmxLifecycle {
     unsafe { E4_LIFE }
 }

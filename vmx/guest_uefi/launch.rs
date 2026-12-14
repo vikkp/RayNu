@@ -1555,9 +1555,10 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let slice = hz / 5_000;
     let start = cpu::rdtsc();
     let deadline = crate::devices::lapic_virt::next_deadline_tsc();
+    let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
     yield_monitor_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
-            || deadline.is_some_and(|d| cpu::rdtsc() >= d)
+            || (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
             || cpu::rdtsc().wrapping_sub(start) >= slice
     });
     slot::set_current(slot::unit_slot(unit));
@@ -1566,7 +1567,6 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
         remote_recall_and_park(true);
     }
     if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
-        // 1-tick paced exit: the interrupt injects on the next preemption.
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
     }
     crate::sched::vcpu::live_halt(slot::unit_slot(unit), slot::unit_vcpu(unit));

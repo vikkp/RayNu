@@ -499,13 +499,23 @@ pub fn release_slot_units(slot: usize) {
     rebalance_after_release(&before);
 }
 
-/// Queue lengths by core. One count per assigned unit.
+/// Queue lengths by core. Only a launched vCPU counts. An off unit stays
+/// assigned to core 0, and counting it would make core 0 look full.
 pub fn queue_counts() -> [u8; MAX_CORES] {
+    use crate::guest::slot;
     let mut counts = [0u8; MAX_CORES];
-    for unit in 0..MAX_CORES {
-        let core = assigned(unit);
-        if core < MAX_CORES {
-            counts[core] = counts[core].saturating_add(1);
+    for s in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s) {
+            continue;
+        }
+        for v in 0..slot::MAX_VCPUS {
+            if !slot::vcpu_up(s, v) {
+                continue;
+            }
+            let core = assigned(slot::unit(s, v));
+            if core < MAX_CORES {
+                counts[core] = counts[core].saturating_add(1);
+            }
         }
     }
     counts
@@ -538,7 +548,7 @@ fn rebalance_after_release(before: &[u8; MAX_CORES]) {
     if this_core() != 0 {
         return;
     }
-    let after = queue_counts();
+    let mut after = queue_counts();
     let watchdog = watchdog_core(cores_online());
     for vacated in 1..MAX_CORES {
         if before[vacated] == 0 || after[vacated] != 0 {
@@ -547,16 +557,62 @@ fn rebalance_after_release(before: &[u8; MAX_CORES]) {
         let Some(donor) = pick_rebalance(&after, vacated, watchdog) else {
             continue;
         };
-        let Some(unit) = (0..MAX_CORES).find(|&u| assigned(u) == donor) else {
+        // Core 0's VMCS is current on this path. `offload` moves an excess
+        // core-0 unit on the next `Pick::Switch`, after that VMCS is saved.
+        if donor == 0 {
+            continue;
+        }
+        let Some(unit) = live_donor_unit(donor) else {
             continue;
         };
         #[cfg(target_os = "uefi")]
         unsafe {
             recall_unit(unit);
         }
+        set_home(unit, NO_CORE);
         assign_unit(unit, vacated);
-        set_home(unit, vacated as u8);
         wake_core(vacated);
+        after[donor] = after[donor].saturating_sub(1);
+        after[vacated] = after[vacated].saturating_add(1);
+    }
+}
+
+/// A launched vCPU on `donor`. vCPU 0 moves only once Linux is up and no
+/// home or AP request is waiting, the same rule as [`offload`].
+fn live_donor_unit(donor: usize) -> Option<usize> {
+    use crate::guest::slot;
+    for s in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s) {
+            continue;
+        }
+        for v in 0..slot::MAX_VCPUS {
+            if !slot::vcpu_up(s, v) {
+                continue;
+            }
+            let unit = slot::unit(s, v);
+            if assigned(unit) != donor {
+                continue;
+            }
+            if v == 0 && !bsp_rebalance_ok(s) {
+                continue;
+            }
+            return Some(unit);
+        }
+    }
+    None
+}
+
+fn bsp_rebalance_ok(slot: usize) -> bool {
+    #[cfg(target_os = "uefi")]
+    {
+        crate::vmx::guest_uefi::bsp_past_firmware(slot)
+            && !home_req_pending(slot)
+            && !crate::devices::lapic_virt::ap_request_pending()
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = slot;
+        false
     }
 }
 
