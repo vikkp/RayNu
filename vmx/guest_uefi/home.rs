@@ -32,10 +32,10 @@ pub(super) unsafe fn take_core0_home() {
 /// and the guest resumes. RayNu-F port `0x5246` is not this path.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_vmcall() -> bool {
-    let nr = SAVED_RAX;
-    let arg0 = SAVED_RDI;
+    let nr = *fgpr(0);
+    let arg0 = *fgpr(5);
     let (rax, err) = crate::sched::hypercall::vmcall_guest_rax(nr, arg0);
-    SAVED_RAX = rax;
+    *fgpr(0) = rax;
     if let Some(e) = err {
         note_vmcall_err(nr, e);
     }
@@ -72,29 +72,9 @@ fn note_vmcall_err(nr: u64, err: crate::sched::hypercall::HypercallError) {
 /// slot and vCPU.
 #[cfg(target_os = "uefi")]
 unsafe fn copy_exit_frame(frame: *mut ExitFrame) {
-    let f = &*frame;
-    SAVED_RAX = f.gpr[0];
-    SAVED_RBX = f.gpr[1];
-    SAVED_RCX = f.gpr[2];
-    SAVED_RDX = f.gpr[3];
-    SAVED_RSI = f.gpr[4];
-    SAVED_RDI = f.gpr[5];
-    SAVED_RBP = f.gpr[6];
-    SAVED_R8 = f.gpr[7];
-    SAVED_R9 = f.gpr[8];
-    SAVED_R10 = f.gpr[9];
-    SAVED_R11 = f.gpr[10];
-    SAVED_R12 = f.gpr[11];
-    SAVED_R13 = f.gpr[12];
-    SAVED_R14 = f.gpr[13];
-    SAVED_R15 = f.gpr[14];
-    let gprs = [
-        f.gpr[0], f.gpr[1], f.gpr[2], f.gpr[3], f.gpr[4], f.gpr[5], f.gpr[6], f.gpr[7], f.gpr[8],
-        f.gpr[9], f.gpr[10], f.gpr[11], f.gpr[12], f.gpr[13], f.gpr[14],
-    ];
-    *EXIT_GPRS.p() = gprs;
-    *EXIT_XMM.p() = f.xmm;
-    core::ptr::addr_of_mut!(SAVED_XMM).write(SavedXmm(f.xmm));
+    // SAFETY: the stack frame is the landing's ExitFrame. The cell is this vCPU's.
+    // KANI-TARGET: per-vCPU exit-frame copy (outside Proven Core).
+    core::ptr::copy_nonoverlapping(frame, EXIT_FRAME.p(), 1);
 }
 
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.

@@ -1101,21 +1101,6 @@ pub(super) unsafe fn vw(field: u64, value: u64) -> Result<(), LaunchError> {
     ops::vmwrite(field, value).map_err(|_| LaunchError::VmwriteFailed { field })
 }
 
-/// GPRs then XMMs saved on this core's `HOST_RSP` before the monitor lock.
-///
-/// `gpr[0..15]` is RAX, RBX, RCX, RDX, RSI, RDI, RBP, R8–R15. `gpr[15]`
-/// holds the pre-lock TSC until the ticket is held, and keeps `xmm`
-/// 16-byte aligned. 384 bytes.
-#[cfg(target_os = "uefi")]
-#[repr(C, align(16))]
-pub(super) struct ExitFrame {
-    pub gpr: [u64; 16],
-    pub xmm: [u8; 256],
-}
-
-#[cfg(target_os = "uefi")]
-const _: () = assert!(core::mem::size_of::<ExitFrame>() == 384);
-
 /// HOST_RIP trampoline. The `ExitFrame` is stored before any shared static
 /// and before the monitor ticket. The ticket is the same lock as before.
 #[cfg(target_os = "uefi")]
@@ -1197,85 +1182,28 @@ pub(super) unsafe fn enter_guest() -> ! {
         leave_to_e4();
     }
     crate::arch::host_smp::monitor_leave();
+    let frame = exit_frame_ptr();
     if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
-        guest_uefi_vmlaunch()
+        guest_uefi_vmlaunch(frame)
     } else {
-        guest_uefi_vmresume()
+        guest_uefi_vmresume(frame)
     }
 }
 
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn guest_uefi_vmresume() -> ! {
+pub(super) unsafe extern "C" fn guest_uefi_vmresume(_frame: *const ExitFrame) -> ! {
     core::arch::naked_asm!(
         "sub rsp, 384",
-        "mov rax, [rip + {slot_rbx}]",
-        "mov [rsp + 8], rax",
-        "mov rax, [rip + {slot_rcx}]",
-        "mov [rsp + 16], rax",
-        "mov rax, [rip + {slot_rdx}]",
-        "mov [rsp + 24], rax",
-        "mov rax, [rip + {slot_rsi}]",
-        "mov [rsp + 32], rax",
-        "mov rax, [rip + {slot_rdi}]",
-        "mov [rsp + 40], rax",
-        "mov rax, [rip + {slot_rbp}]",
-        "mov [rsp + 48], rax",
-        "mov rax, [rip + {slot_r8}]",
-        "mov [rsp + 56], rax",
-        "mov rax, [rip + {slot_r9}]",
-        "mov [rsp + 64], rax",
-        "mov rax, [rip + {slot_r10}]",
-        "mov [rsp + 72], rax",
-        "mov rax, [rip + {slot_r11}]",
-        "mov [rsp + 80], rax",
-        "mov rax, [rip + {slot_r12}]",
-        "mov [rsp + 88], rax",
-        "mov rax, [rip + {slot_r13}]",
-        "mov [rsp + 96], rax",
-        "mov rax, [rip + {slot_r14}]",
-        "mov [rsp + 104], rax",
-        "mov rax, [rip + {slot_r15}]",
-        "mov [rsp + 112], rax",
-        "lea rax, [rip + {xmm}]",
-        "movdqu xmm0, [rax]",
-        "movdqu [rsp + 128], xmm0",
-        "movdqu xmm0, [rax + 16]",
-        "movdqu [rsp + 144], xmm0",
-        "movdqu xmm0, [rax + 32]",
-        "movdqu [rsp + 160], xmm0",
-        "movdqu xmm0, [rax + 48]",
-        "movdqu [rsp + 176], xmm0",
-        "movdqu xmm0, [rax + 64]",
-        "movdqu [rsp + 192], xmm0",
-        "movdqu xmm0, [rax + 80]",
-        "movdqu [rsp + 208], xmm0",
-        "movdqu xmm0, [rax + 96]",
-        "movdqu [rsp + 224], xmm0",
-        "movdqu xmm0, [rax + 112]",
-        "movdqu [rsp + 240], xmm0",
-        "movdqu xmm0, [rax + 128]",
-        "movdqu [rsp + 256], xmm0",
-        "movdqu xmm0, [rax + 144]",
-        "movdqu [rsp + 272], xmm0",
-        "movdqu xmm0, [rax + 160]",
-        "movdqu [rsp + 288], xmm0",
-        "movdqu xmm0, [rax + 176]",
-        "movdqu [rsp + 304], xmm0",
-        "movdqu xmm0, [rax + 192]",
-        "movdqu [rsp + 320], xmm0",
-        "movdqu xmm0, [rax + 208]",
-        "movdqu [rsp + 336], xmm0",
-        "movdqu xmm0, [rax + 224]",
-        "movdqu [rsp + 352], xmm0",
-        "movdqu xmm0, [rax + 240]",
-        "movdqu [rsp + 368], xmm0",
-        // Copy the holder before guest RAX is loaded. `mov al` after
-        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "xor eax, eax",
+        "8:",
+        "movdqu xmm0, [rcx + rax]",
+        "movdqu [rsp + rax], xmm0",
+        "add rax, 16",
+        "cmp rax, 384",
+        "jb 8b",
         "mov al, byte ptr [rip + {mon_holder}]",
         "mov byte ptr [rip + {last_holder}], al",
-        "mov rax, [rip + {slot_rax}]",
-        "mov [rsp], rax",
         "mov byte ptr [rip + {mon_holder}], 0xff",
         "lock inc dword ptr [rip + {mon_owner}]",
         "mov rax, [rsp]",
@@ -1322,29 +1250,13 @@ pub(super) unsafe extern "C" fn guest_uefi_vmresume() -> ! {
         "call {claim}",
         "add rsp, 40",
         "jmp {fail}",
-        slot_rax = sym SAVED_RAX,
-        slot_rbx = sym SAVED_RBX,
-        slot_rcx = sym SAVED_RCX,
-        slot_rdx = sym SAVED_RDX,
-        slot_rsi = sym SAVED_RSI,
-        slot_rdi = sym SAVED_RDI,
-        slot_rbp = sym SAVED_RBP,
-        slot_r8 = sym SAVED_R8,
-        slot_r9 = sym SAVED_R9,
-        slot_r10 = sym SAVED_R10,
-        slot_r11 = sym SAVED_R11,
-        slot_r12 = sym SAVED_R12,
-        slot_r13 = sym SAVED_R13,
-        slot_r14 = sym SAVED_R14,
-        slot_r15 = sym SAVED_R15,
-        xmm = sym SAVED_XMM,
-        fail = sym guest_uefi_resume_failed,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
         mon_holder = sym crate::arch::host_smp::MON_HOLDER,
         last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
         claim = sym crate::arch::host_smp::claim_holder,
-    );
+        fail = sym guest_uefi_resume_failed,
+    )
 }
 
 #[cfg(target_os = "uefi")]
@@ -1359,76 +1271,18 @@ pub(super) unsafe extern "C" fn guest_uefi_resume_failed() -> ! {
 
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn guest_uefi_vmlaunch() -> ! {
+pub(super) unsafe extern "C" fn guest_uefi_vmlaunch(_frame: *const ExitFrame) -> ! {
     core::arch::naked_asm!(
         "sub rsp, 384",
-        "mov rax, [rip + {slot_rbx}]",
-        "mov [rsp + 8], rax",
-        "mov rax, [rip + {slot_rcx}]",
-        "mov [rsp + 16], rax",
-        "mov rax, [rip + {slot_rdx}]",
-        "mov [rsp + 24], rax",
-        "mov rax, [rip + {slot_rsi}]",
-        "mov [rsp + 32], rax",
-        "mov rax, [rip + {slot_rdi}]",
-        "mov [rsp + 40], rax",
-        "mov rax, [rip + {slot_rbp}]",
-        "mov [rsp + 48], rax",
-        "mov rax, [rip + {slot_r8}]",
-        "mov [rsp + 56], rax",
-        "mov rax, [rip + {slot_r9}]",
-        "mov [rsp + 64], rax",
-        "mov rax, [rip + {slot_r10}]",
-        "mov [rsp + 72], rax",
-        "mov rax, [rip + {slot_r11}]",
-        "mov [rsp + 80], rax",
-        "mov rax, [rip + {slot_r12}]",
-        "mov [rsp + 88], rax",
-        "mov rax, [rip + {slot_r13}]",
-        "mov [rsp + 96], rax",
-        "mov rax, [rip + {slot_r14}]",
-        "mov [rsp + 104], rax",
-        "mov rax, [rip + {slot_r15}]",
-        "mov [rsp + 112], rax",
-        "lea rax, [rip + {xmm}]",
-        "movdqu xmm0, [rax]",
-        "movdqu [rsp + 128], xmm0",
-        "movdqu xmm0, [rax + 16]",
-        "movdqu [rsp + 144], xmm0",
-        "movdqu xmm0, [rax + 32]",
-        "movdqu [rsp + 160], xmm0",
-        "movdqu xmm0, [rax + 48]",
-        "movdqu [rsp + 176], xmm0",
-        "movdqu xmm0, [rax + 64]",
-        "movdqu [rsp + 192], xmm0",
-        "movdqu xmm0, [rax + 80]",
-        "movdqu [rsp + 208], xmm0",
-        "movdqu xmm0, [rax + 96]",
-        "movdqu [rsp + 224], xmm0",
-        "movdqu xmm0, [rax + 112]",
-        "movdqu [rsp + 240], xmm0",
-        "movdqu xmm0, [rax + 128]",
-        "movdqu [rsp + 256], xmm0",
-        "movdqu xmm0, [rax + 144]",
-        "movdqu [rsp + 272], xmm0",
-        "movdqu xmm0, [rax + 160]",
-        "movdqu [rsp + 288], xmm0",
-        "movdqu xmm0, [rax + 176]",
-        "movdqu [rsp + 304], xmm0",
-        "movdqu xmm0, [rax + 192]",
-        "movdqu [rsp + 320], xmm0",
-        "movdqu xmm0, [rax + 208]",
-        "movdqu [rsp + 336], xmm0",
-        "movdqu xmm0, [rax + 224]",
-        "movdqu [rsp + 352], xmm0",
-        "movdqu xmm0, [rax + 240]",
-        "movdqu [rsp + 368], xmm0",
-        // Copy the holder before guest RAX is loaded. `mov al` after
-        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "xor eax, eax",
+        "8:",
+        "movdqu xmm0, [rcx + rax]",
+        "movdqu [rsp + rax], xmm0",
+        "add rax, 16",
+        "cmp rax, 384",
+        "jb 8b",
         "mov al, byte ptr [rip + {mon_holder}]",
         "mov byte ptr [rip + {last_holder}], al",
-        "mov rax, [rip + {slot_rax}]",
-        "mov [rsp], rax",
         "mov byte ptr [rip + {mon_holder}], 0xff",
         "lock inc dword ptr [rip + {mon_owner}]",
         "mov rax, [rsp]",
@@ -1475,29 +1329,13 @@ pub(super) unsafe extern "C" fn guest_uefi_vmlaunch() -> ! {
         "call {claim}",
         "add rsp, 40",
         "jmp {fail}",
-        slot_rax = sym SAVED_RAX,
-        slot_rbx = sym SAVED_RBX,
-        slot_rcx = sym SAVED_RCX,
-        slot_rdx = sym SAVED_RDX,
-        slot_rsi = sym SAVED_RSI,
-        slot_rdi = sym SAVED_RDI,
-        slot_rbp = sym SAVED_RBP,
-        slot_r8 = sym SAVED_R8,
-        slot_r9 = sym SAVED_R9,
-        slot_r10 = sym SAVED_R10,
-        slot_r11 = sym SAVED_R11,
-        slot_r12 = sym SAVED_R12,
-        slot_r13 = sym SAVED_R13,
-        slot_r14 = sym SAVED_R14,
-        slot_r15 = sym SAVED_R15,
-        xmm = sym SAVED_XMM,
-        fail = sym guest_uefi_launch_failed,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
         mon_holder = sym crate::arch::host_smp::MON_HOLDER,
         last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
         claim = sym crate::arch::host_smp::claim_holder,
-    );
+        fail = sym guest_uefi_launch_failed,
+    )
 }
 
 #[cfg(target_os = "uefi")]

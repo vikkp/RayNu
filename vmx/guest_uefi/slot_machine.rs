@@ -34,44 +34,43 @@ pub fn e4_life() -> *mut crate::vmx::lifecycle::VmxLifecycle {
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn saved_gprs() -> [u64; 15] {
     [
-        SAVED_RAX, SAVED_RBX, SAVED_RCX, SAVED_RDX, SAVED_RSI, SAVED_RDI, SAVED_RBP, SAVED_R8,
-        SAVED_R9, SAVED_R10, SAVED_R11, SAVED_R12, SAVED_R13, SAVED_R14, SAVED_R15,
+        *fgpr(0), *fgpr(1), *fgpr(2), *fgpr(3), *fgpr(4), *fgpr(5), *fgpr(6), *fgpr(7),
+        *fgpr(8), *fgpr(9), *fgpr(10), *fgpr(11), *fgpr(12), *fgpr(13), *fgpr(14),
     ]
 }
 
 /// Load the GPRs the resume trampoline hands to the next guest.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn load_saved_gprs(g: &[u64; 15]) {
-    SAVED_RAX = g[0];
-    SAVED_RBX = g[1];
-    SAVED_RCX = g[2];
-    SAVED_RDX = g[3];
-    SAVED_RSI = g[4];
-    SAVED_RDI = g[5];
-    SAVED_RBP = g[6];
-    SAVED_R8 = g[7];
-    SAVED_R9 = g[8];
-    SAVED_R10 = g[9];
-    SAVED_R11 = g[10];
-    SAVED_R12 = g[11];
-    SAVED_R13 = g[12];
-    SAVED_R14 = g[13];
-    SAVED_R15 = g[14];
+    *fgpr(0) = g[0];
+    *fgpr(1) = g[1];
+    *fgpr(2) = g[2];
+    *fgpr(3) = g[3];
+    *fgpr(4) = g[4];
+    *fgpr(5) = g[5];
+    *fgpr(6) = g[6];
+    *fgpr(7) = g[7];
+    *fgpr(8) = g[8];
+    *fgpr(9) = g[9];
+    *fgpr(10) = g[10];
+    *fgpr(11) = g[11];
+    *fgpr(12) = g[12];
+    *fgpr(13) = g[13];
+    *fgpr(14) = g[14];
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn saved_xmm() -> [u8; 256] {
-    // SAFETY: exit path only; the trampoline wrote the image before the
-    // handler ran and nothing else writes it until the resume.
+    // SAFETY: exit path only; the landing copied the image before the handler.
     // KANI-TARGET: guest scheduler XMM image read (outside Proven Core).
-    core::ptr::addr_of!(SAVED_XMM).read().0
+    *xmm_image()
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn load_saved_xmm(x: &[u8; 256]) {
-    // SAFETY: as [`saved_xmm`]; the resume trampoline reads it next.
+    // SAFETY: as [`saved_xmm`]; the entry stub reads this cell next.
     // KANI-TARGET: guest scheduler XMM image write (outside Proven Core).
-    core::ptr::addr_of_mut!(SAVED_XMM).write(SavedXmm(*x));
+    *xmm_image() = *x;
 }
 
 /// Linux owns this slot: firmware has handed off, and RayNu-F is not the

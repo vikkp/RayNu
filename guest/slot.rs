@@ -200,9 +200,13 @@ pub fn set_current_vcpu(v: usize) -> usize {
 pub fn with_vcpu<R>(slot: usize, vcpu: usize, f: impl FnOnce() -> R) -> R {
     let prev_slot = current();
     let prev_vcpu = current_vcpu();
+    let prev_target_vcpu = slot_vcpu(slot);
     set_current(slot);
     set_current_vcpu(vcpu);
     let r = f();
+    if slot != prev_slot {
+        set_slot_vcpu(slot, prev_target_vcpu);
+    }
     set_current(prev_slot);
     set_current_vcpu(prev_vcpu);
     r
@@ -717,7 +721,7 @@ mod tests {
         });
         assert_eq!(current(), 0);
         assert_eq!(current_vcpu(), 1);
-        assert_eq!(slot_vcpu(2), 3, "restore must not write the saved vCPU onto slot 2");
+        assert_eq!(slot_vcpu(2), 2, "restore puts back the vCPU slot 2 had before with_vcpu");
         set_current_vcpu(0);
         set_slot_vcpu(2, 0);
     }

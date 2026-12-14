@@ -48,11 +48,11 @@ pub(super) unsafe fn handle_uart(port: u16, is_in: bool, size: u64) {
             5 => 0x60,    // LSR: THRE | TEMT
             _ => 0,
         };
-        SAVED_RAX = (SAVED_RAX & !mask) | (val & mask);
+        *fgpr(0) = (*fgpr(0) & !mask) | (val & mask);
     } else if off == 3 {
-        lcr_slot.store(SAVED_RAX as u8, Ordering::Release);
+        lcr_slot.store(*fgpr(0) as u8, Ordering::Release);
     } else if off == 0 && (lcr_slot.load(Ordering::Acquire) & 0x80) == 0 {
-        emit_guest_uart_byte(SAVED_RAX as u8);
+        emit_guest_uart_byte(*fgpr(0) as u8);
     }
 }
 
@@ -71,9 +71,9 @@ pub(super) unsafe fn handle_uart_product(port: u16, is_in: bool, size: u64) {
     } else {
         0xffff_ffff
     };
-    let (out, thr, _) = crate::devices::guest_uart::pio(port, is_in, SAVED_RAX as u8);
+    let (out, thr, _) = crate::devices::guest_uart::pio(port, is_in, *fgpr(0) as u8);
     if is_in {
-        SAVED_RAX = (SAVED_RAX & !mask) | (u64::from(out) & mask);
+        *fgpr(0) = (*fgpr(0) & !mask) | (u64::from(out) & mask);
     } else if let Some(b) = thr {
         emit_guest_uart_byte(b);
     }
@@ -103,17 +103,17 @@ pub(super) unsafe fn emit_guest_uart_byte(b: u8) {
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn linux_hypervisor_scan_bump_callee_gprs(leaf: u32) -> bool {
     let mut gprs = [
-        SAVED_RBP, SAVED_R10, SAVED_R11, SAVED_R12, SAVED_R13, SAVED_R14, SAVED_R15,
+        *fgpr(6), *fgpr(9), *fgpr(10), *fgpr(11), *fgpr(12), *fgpr(13), *fgpr(14),
     ];
     let gpr_hit = guest_uefi_linux_hypervisor_scan_bump_gprs(leaf, &mut gprs);
     if gpr_hit {
-        SAVED_RBP = gprs[0];
-        SAVED_R10 = gprs[1];
-        SAVED_R11 = gprs[2];
-        SAVED_R12 = gprs[3];
-        SAVED_R13 = gprs[4];
-        SAVED_R14 = gprs[5];
-        SAVED_R15 = gprs[6];
+        *fgpr(6) = gprs[0];
+        *fgpr(9) = gprs[1];
+        *fgpr(10) = gprs[2];
+        *fgpr(11) = gprs[3];
+        *fgpr(12) = gprs[4];
+        *fgpr(13) = gprs[5];
+        *fgpr(14) = gprs[6];
     }
     let stack_hit = linux_hypervisor_scan_bump_native_cpuid_rbx_slot(leaf);
     if !(gpr_hit || stack_hit) {
@@ -135,7 +135,7 @@ pub(super) unsafe fn linux_hypervisor_scan_bump_callee_gprs(leaf: u32) -> bool {
 }
 
 /// alpine-virt `native_cpuid`: `push %rbx; …; cpuid`. RSP is the saved
-/// `base`. Do not write SAVED_RBX (that stores into signature[0]).
+/// `base`. Do not write *fgpr(1) (that stores into signature[0]).
 /// Not `ISO-INSTALL-OK`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn linux_hypervisor_scan_bump_native_cpuid_rbx_slot(leaf: u32) -> bool {
@@ -157,8 +157,8 @@ pub(super) unsafe fn linux_hypervisor_scan_bump_native_cpuid_rbx_slot(leaf: u32)
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_cpuid() -> bool {
-    let leaf = SAVED_RAX as u32;
-    let sub = SAVED_RCX as u32;
+    let leaf = *fgpr(0) as u32;
+    let sub = *fgpr(2) as u32;
     let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
     if guest_uefi_linux_earlycon_share_on_linux_deliver(
         guest_uefi_pf_should_deliver_to_guest(rip),
@@ -216,10 +216,10 @@ pub(super) unsafe fn handle_cpuid() -> bool {
         write_hex_nowait(u64::from(r.ecx));
         serial::write_byte_nowait(b'\n');
     }
-    SAVED_RAX = r.eax as u64;
-    SAVED_RBX = r.ebx as u64;
-    SAVED_RCX = r.ecx as u64;
-    SAVED_RDX = r.edx as u64;
+    *fgpr(0) = r.eax as u64;
+    *fgpr(1) = r.ebx as u64;
+    *fgpr(2) = r.ecx as u64;
+    *fgpr(3) = r.edx as u64;
     let extra = guest_uefi_linux_cpuid_exit_skip(rip);
     if extra != 0 {
         let _ = ops::vmwrite(GUEST_RIP, rip.wrapping_add(extra));
@@ -255,13 +255,13 @@ pub(super) unsafe fn handle_debugcon(is_in: bool, size: u64) {
         } else {
             0xffff_ffff
         };
-        SAVED_RAX &= !mask;
+        *fgpr(0) &= !mask;
         return;
     }
     if DBG_LINES.load(Ordering::Acquire) >= 32 {
         return;
     }
-    let b = SAVED_RAX as u8;
+    let b = *fgpr(0) as u8;
     if b == b'\n' || b == b'\r' {
         flush_debugcon();
         return;
@@ -392,11 +392,11 @@ pub(super) unsafe fn restore_host_xsave_after_guest_uefi_inner() {
 /// then XSAVES #UD/#GP after INVPCID bits (iron COM2 next after RIP 0x109D).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_xsetbv() -> bool {
-    let xcr = SAVED_RCX as u32;
+    let xcr = *fgpr(2) as u32;
     if !xsetbv_accepts_xcr(xcr) {
         return skip_insn();
     }
-    let value = (SAVED_RAX & 0xffff_ffff) | ((SAVED_RDX & 0xffff_ffff) << 32);
+    let value = (*fgpr(0) & 0xffff_ffff) | ((*fgpr(3) & 0xffff_ffff) << 32);
     let host_mask = {
         let r = cpu::cpuid(0xD, 0);
         ((r.edx as u64) << 32) | (r.eax as u64)
@@ -506,7 +506,7 @@ pub(super) unsafe fn sync_guest_efer_lma() {
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_rdmsr() -> bool {
-    let msr = SAVED_RCX as u32;
+    let msr = *fgpr(2) as u32;
     LAST_GUEST_MSR.store(msr, Ordering::Release);
     let mut v = guest_uefi_rdmsr(msr);
     if msr == 0xC000_0080 {
@@ -528,8 +528,8 @@ pub(super) unsafe fn handle_rdmsr() -> bool {
     if msr == 0x00FE || msr == 0x023F {
         guest_uefi_paint_live_uc_hole_now();
     }
-    SAVED_RAX = v as u32 as u64;
-    SAVED_RDX = (v >> 32) as u32 as u64;
+    *fgpr(0) = v as u32 as u64;
+    *fgpr(3) = (v >> 32) as u32 as u64;
     skip_cpuid_msr()
 }
 
@@ -605,9 +605,9 @@ pub(super) unsafe fn guest_uefi_rdmsr(msr: u32) -> u64 {
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_wrmsr() -> bool {
-    let msr = SAVED_RCX as u32;
+    let msr = *fgpr(2) as u32;
     LAST_GUEST_MSR.store(msr, Ordering::Release);
-    let mut v = (SAVED_RAX & 0xffff_ffff) | ((SAVED_RDX & 0xffff_ffff) << 32);
+    let mut v = (*fgpr(0) & 0xffff_ffff) | ((*fgpr(3) & 0xffff_ffff) << 32);
     if msr == 0xC000_0080 {
         let cr0 = ops::vmread(GUEST_CR0).unwrap_or(0);
         v = guest_uefi_efer_with_lma_allow_nx(
@@ -683,6 +683,8 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
+    crate::devices::guest_virtio_net::reset_keep_config();
+    crate::devices::guest_virtio_net::reset_msix_slot();
     b23_drop_slot(slot::current());
     smp_collapse();
     // The guest in the current slot is done. While another guest is on,

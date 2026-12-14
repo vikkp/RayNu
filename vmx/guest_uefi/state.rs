@@ -426,50 +426,56 @@ pub(super) static DBG_LINES: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0))
 #[cfg(target_os = "uefi")]
 pub(super) static DBG_BUF: PerGuest<[AtomicU8; 80]> = per_guest!([const { AtomicU8::new(0) }; 80]);
 
+/// GPRs then XMMs for one vCPU. `gpr[0..15]` is RAX, RBX, RCX, RDX, RSI,
+/// RDI, RBP, R8–R15. `gpr[15]` is the pre-lock TSC pad. 384 bytes, 16-aligned.
 #[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RAX: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RBX: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RCX: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RDX: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RSI: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RDI: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_RBP: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R8: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R9: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R10: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R11: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R12: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R13: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R14: u64 = 0;
-#[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_R15: u64 = 0;
-
-/// 16-byte-aligned XMM0–15 snapshot. Host trampoline `movdqu` after GPRs.
-#[cfg(target_os = "uefi")]
-#[repr(align(16))]
-pub(super) struct SavedXmm(pub(super) [u8; 256]);
+#[repr(C, align(16))]
+pub(super) struct ExitFrame {
+    pub gpr: [u64; 16],
+    pub xmm: [u8; 256],
+}
 
 #[cfg(target_os = "uefi")]
-pub(super) static mut SAVED_XMM: SavedXmm = SavedXmm([0; 256]);
+impl ExitFrame {
+    pub(super) const fn zero() -> Self {
+        Self {
+            gpr: [0; 16],
+            xmm: [0; 256],
+        }
+    }
+}
 
-/// Per-vCPU copy of the exit frame, written only while the monitor is held.
 #[cfg(target_os = "uefi")]
-pub(super) static EXIT_GPRS: PerVcpuCell<[u64; 15]> = per_vcpu_cell!([0; 15]);
+const _: () = assert!(core::mem::size_of::<ExitFrame>() == 384);
+
+/// Per-vCPU exit image. The monitor is held while a handler reads or writes it.
 #[cfg(target_os = "uefi")]
-pub(super) static EXIT_XMM: PerVcpuCell<[u8; 256]> = per_vcpu_cell!([0; 256]);
+pub(super) static EXIT_FRAME: PerVcpuCell<ExitFrame> = per_vcpu_cell!(ExitFrame::zero());
+
+#[cfg(target_os = "uefi")]
+#[inline(always)]
+pub(super) fn exit_frame_ptr() -> *mut ExitFrame {
+    EXIT_FRAME.p()
+}
+
+/// Word `i` of the current vCPU's frame. `i` is masked to 0..15.
+#[cfg(target_os = "uefi")]
+#[inline(always)]
+pub(super) fn fgpr(i: usize) -> &'static mut u64 {
+    // SAFETY: the monitor is held. The cell is this vCPU's exit frame.
+    // KANI-TARGET: per-vCPU GPR word (outside Proven Core).
+    unsafe { &mut (*EXIT_FRAME.p()).gpr[i & 15] }
+}
+
+/// XMM0–15 image of the current vCPU. 16-byte aligned with [`ExitFrame`].
+#[cfg(target_os = "uefi")]
+#[inline(always)]
+pub(super) fn xmm_image() -> &'static mut [u8; 256] {
+    // SAFETY: as [`fgpr`]. The image stays 16-byte aligned.
+    // KANI-TARGET: per-vCPU XMM image (outside Proven Core).
+    unsafe { &mut (*EXIT_FRAME.p()).xmm }
+}
+
 
 pub(super) static SAVED_VMCS: PerVcpuCell<u64> = per_vcpu_cell!(0);
 /// GDT and TSS pages handed to an AP's `setup_guest_uefi_vmcs`.

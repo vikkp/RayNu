@@ -745,29 +745,51 @@ pub(super) unsafe fn raynu_f_publish_block_devices(
 /// not pass through `guest_uefi_vmresume`, so RCX/RDX must be set here).
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn raynu_f_vmlaunch() -> ! {
+pub(super) unsafe extern "C" fn raynu_f_vmlaunch(_frame: *const ExitFrame) -> ! {
     core::arch::naked_asm!(
-        // Copy the holder before guest RAX is loaded. `mov al` after
-        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "sub rsp, 384",
+        "xor eax, eax",
+        "8:",
+        "movdqu xmm0, [rcx + rax]",
+        "movdqu [rsp + rax], xmm0",
+        "add rax, 16",
+        "cmp rax, 384",
+        "jb 8b",
         "mov al, byte ptr [rip + {mon_holder}]",
         "mov byte ptr [rip + {last_holder}], al",
-        "mov rax, [rip + {slot_rax}]",
-        "mov rbx, [rip + {slot_rbx}]",
-        "mov rcx, [rip + {slot_rcx}]",
-        "mov rdx, [rip + {slot_rdx}]",
-        "mov rsi, [rip + {slot_rsi}]",
-        "mov rdi, [rip + {slot_rdi}]",
-        "mov rbp, [rip + {slot_rbp}]",
-        "mov r8, [rip + {slot_r8}]",
-        "mov r9, [rip + {slot_r9}]",
-        "mov r10, [rip + {slot_r10}]",
-        "mov r11, [rip + {slot_r11}]",
-        "mov r12, [rip + {slot_r12}]",
-        "mov r13, [rip + {slot_r13}]",
-        "mov r14, [rip + {slot_r14}]",
-        "mov r15, [rip + {slot_r15}]",
         "mov byte ptr [rip + {mon_holder}], 0xff",
         "lock inc dword ptr [rip + {mon_owner}]",
+        "mov rax, [rsp]",
+        "mov rbx, [rsp + 8]",
+        "mov rcx, [rsp + 16]",
+        "mov rdx, [rsp + 24]",
+        "mov rsi, [rsp + 32]",
+        "mov rdi, [rsp + 40]",
+        "mov rbp, [rsp + 48]",
+        "mov r8, [rsp + 56]",
+        "mov r9, [rsp + 64]",
+        "mov r10, [rsp + 72]",
+        "mov r11, [rsp + 80]",
+        "mov r12, [rsp + 88]",
+        "mov r13, [rsp + 96]",
+        "mov r14, [rsp + 104]",
+        "mov r15, [rsp + 112]",
+        "movdqu xmm0, [rsp + 128]",
+        "movdqu xmm1, [rsp + 144]",
+        "movdqu xmm2, [rsp + 160]",
+        "movdqu xmm3, [rsp + 176]",
+        "movdqu xmm4, [rsp + 192]",
+        "movdqu xmm5, [rsp + 208]",
+        "movdqu xmm6, [rsp + 224]",
+        "movdqu xmm7, [rsp + 240]",
+        "movdqu xmm8, [rsp + 256]",
+        "movdqu xmm9, [rsp + 272]",
+        "movdqu xmm10, [rsp + 288]",
+        "movdqu xmm11, [rsp + 304]",
+        "movdqu xmm12, [rsp + 320]",
+        "movdqu xmm13, [rsp + 336]",
+        "movdqu xmm14, [rsp + 352]",
+        "movdqu xmm15, [rsp + 368]",
         "vmlaunch",
         "mov eax, 1",
         "lock xadd dword ptr [rip + {mon_next}], eax",
@@ -781,28 +803,13 @@ pub(super) unsafe extern "C" fn raynu_f_vmlaunch() -> ! {
         "call {claim}",
         "add rsp, 40",
         "jmp {fail}",
-        slot_rax = sym SAVED_RAX,
-        slot_rbx = sym SAVED_RBX,
-        slot_rcx = sym SAVED_RCX,
-        slot_rdx = sym SAVED_RDX,
-        slot_rsi = sym SAVED_RSI,
-        slot_rdi = sym SAVED_RDI,
-        slot_rbp = sym SAVED_RBP,
-        slot_r8 = sym SAVED_R8,
-        slot_r9 = sym SAVED_R9,
-        slot_r10 = sym SAVED_R10,
-        slot_r11 = sym SAVED_R11,
-        slot_r12 = sym SAVED_R12,
-        slot_r13 = sym SAVED_R13,
-        slot_r14 = sym SAVED_R14,
-        slot_r15 = sym SAVED_R15,
-        fail = sym raynu_f_launch_failed,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
         mon_holder = sym crate::arch::host_smp::MON_HOLDER,
         last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
         claim = sym crate::arch::host_smp::claim_holder,
-    );
+        fail = sym raynu_f_launch_failed,
+    )
 }
 
 #[cfg(target_os = "uefi")]
@@ -878,5 +885,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     // once the guest is off — iron `99f003c1` printed `post-tx stop ms=1`
     // and lost the rest of the line.
     let _ = serial::flush_guest_tx();
+    crate::devices::guest_virtio_net::reset_keep_config();
+    crate::devices::guest_virtio_net::reset_msix_slot();
     leave_to_e4();
 }

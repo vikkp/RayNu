@@ -30,7 +30,7 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
     }
     let ar = ops::vmread(GUEST_CS_ACCESS_RIGHTS).unwrap_or(0);
     let long = (ar & (1 << 13)) != 0;
-    let rbp = SAVED_RBP;
+    let rbp = *fgpr(6);
     let rsp = ops::vmread(GUEST_RSP).unwrap_or(0);
     let ret_at = assert_deadloop_return_gpa(rbp, long);
     let mut slot = [0u8; 16];
@@ -90,25 +90,25 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
         }
     }
     serial::write_str(" rbx=0x");
-    write_hex(SAVED_RBX);
+    write_hex(*fgpr(1));
     serial::write_str(" rsi=0x");
-    write_hex(SAVED_RSI);
+    write_hex(*fgpr(4));
     serial::write_str(" rdi=0x");
-    write_hex(SAVED_RDI);
+    write_hex(*fgpr(5));
     serial::write_str(" siteinsn=");
     dump_low_ram_insn(site);
     serial::write_str(" rcx=0x");
-    write_hex(SAVED_RCX);
+    write_hex(*fgpr(2));
     serial::write_str(" rdx=0x");
-    write_hex(SAVED_RDX);
+    write_hex(*fgpr(3));
     serial::write_str(" r8=0x");
-    write_hex(SAVED_R8);
+    write_hex(*fgpr(7));
     serial::write_str(" r9=0x");
-    write_hex(SAVED_R9);
+    write_hex(*fgpr(8));
     serial::write_str(" file=");
-    dump_low_ram_cstr(SAVED_RCX);
+    dump_low_ram_cstr(*fgpr(2));
     serial::write_str(" desc=");
-    dump_low_ram_cstr(SAVED_R8);
+    dump_low_ram_cstr(*fgpr(7));
     serial::write_str(" site0=");
     dump_low_ram_cstr(peek_low_u64(site));
     serial::write_str(" site1=");
@@ -122,7 +122,7 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
         GUEST_UEFI_ASSERT_PREHEX_BYTES,
     );
     serial::write_str(" rax=0x");
-    write_hex(SAVED_RAX);
+    write_hex(*fgpr(0));
     serial::write_str(" callercode=");
     dump_low_ram_insn(caller_rip.wrapping_sub(16));
     serial::write_byte(b' ');
@@ -153,9 +153,9 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
     serial::write_str(" arg2hex=");
     dump_low_ram_hex(home2, 24);
     serial::write_str(" rcxhex=");
-    dump_low_ram_hex(SAVED_RCX, 24);
+    dump_low_ram_hex(*fgpr(2), 24);
     serial::write_str(" r8hex=");
-    dump_low_ram_hex(SAVED_R8, 24);
+    dump_low_ram_hex(*fgpr(7), 24);
     let loc0 = peek_low_u64(prev_rbp.wrapping_sub(0x08));
     let loc1 = peek_low_u64(prev_rbp.wrapping_sub(0x10));
     let loc2 = peek_low_u64(prev_rbp.wrapping_sub(0x18));
@@ -188,11 +188,11 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
     serial::write_str(" csl=");
     write_dec(guest_uefi_cs_ar_is_long(ops::vmread(GUEST_CS_ACCESS_RIGHTS).unwrap_or(0)) as u64);
     serial::write_str(" filep=");
-    dump_low_ram_cstr(peek_low_u64(SAVED_RCX));
+    dump_low_ram_cstr(peek_low_u64(*fgpr(2)));
     serial::write_str(" home1p=");
     dump_low_ram_cstr(peek_low_u64(home1));
     serial::write_str(" rax=0x");
-    write_hex(SAVED_RAX);
+    write_hex(*fgpr(0));
     serial::write_str(" cr4=0x");
     write_hex(ops::vmread(GUEST_CR4).unwrap_or(0));
     serial::write_str(" mtrrdef=0x");
@@ -287,17 +287,17 @@ pub(super) unsafe fn dump_assert_deadloop_once(linear: u64) {
     serial::write_str(" maxpa=");
     write_dec(u64::from(guest_uefi_phys_width()));
     let mut sig = [0u8; 16];
-    let nsig = read_low_ram_insn(SAVED_R8, &mut sig);
+    let nsig = read_low_ram_insn(*fgpr(7), &mut sig);
     serial::write_str(" pcdsig=");
     write_dec(guest_uefi_is_pcd_database_sig(&sig[..nsig]) as u64);
     serial::write_str(" s0=");
-    dump_low_ram_ascii(peek_low_u64(SAVED_RCX), 32);
+    dump_low_ram_ascii(peek_low_u64(*fgpr(2)), 32);
     serial::write_str(" s1=");
-    dump_low_ram_ascii(peek_low_u64(SAVED_RCX.wrapping_add(8)), 32);
+    dump_low_ram_ascii(peek_low_u64((*fgpr(2)).wrapping_add(8)), 32);
     serial::write_str(" s2=");
     dump_low_ram_ascii(peek_low_u64(home1), 32);
     serial::write_str(" filehex=");
-    dump_low_ram_hex(peek_low_u64(SAVED_RCX), 32);
+    dump_low_ram_hex(peek_low_u64(*fgpr(2)), 32);
     serial::write_str(" flushjnz=");
     write_dec(u64::from(guest_uefi_count_cpu_flush_jnz_mapped()));
     serial::write_str(" e820=");
@@ -335,7 +335,7 @@ pub(super) unsafe fn skip_preempt_deadloop(linear: u64, rip: u64) -> bool {
     // Inner skip-5 lands on `3: dec %rax; jnz 1b`. RAX=1 → 3: becomes 0
     // and falls through to ret. Skip-10 already lands on ret.
     if preempt_deadloop_delay_loop_sets_rax_one(&buf[..n]) {
-        SAVED_RAX = 1;
+        *fgpr(0) = 1;
         if LINUX_DELAY_LOOP_SKIP
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()

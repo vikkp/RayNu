@@ -272,7 +272,7 @@ pub(super) unsafe fn redirect_initrd_loadfile(
         serial::write_line(" (not ISO-INSTALL-OK)");
     }
     if st.initrd_lf2_fn == 0 {
-        SAVED_RAX = crate::raynu_f::services::EFI_NOT_FOUND;
+        *fgpr(0) = crate::raynu_f::services::EFI_NOT_FOUND;
         return false;
     }
     // `826ca6e9`: the stub already passed the real length (34338680) and
@@ -287,7 +287,7 @@ pub(super) unsafe fn redirect_initrd_loadfile(
                 if args.a4 != 0 {
                     let _ = mem.write(args.a4, &file.bytes.to_le_bytes());
                 }
-                SAVED_RAX = crate::raynu_f::services::EFI_SUCCESS;
+                *fgpr(0) = crate::raynu_f::services::EFI_SUCCESS;
                 serial::write_str("boot: RayNu-F initrd ext4 bytes=");
                 write_dec(file.bytes);
                 serial::write_str(" name=");
@@ -319,9 +319,9 @@ pub(super) unsafe fn redirect_initrd_loadfile(
         let end = crate::raynu_f::tables::initrd_loadfile_end_gpa(st.system_table);
         if end == 0 { args.a2 } else { end }
     };
-    SAVED_RCX = st.initrd_lf2_this;
-    SAVED_RDX = path;
-    SAVED_R8 = 0;
+    *fgpr(2) = st.initrd_lf2_this;
+    *fgpr(3) = path;
+    *fgpr(7) = 0;
     ops::vmwrite(GUEST_RIP, st.initrd_lf2_fn).is_ok()
 }
 

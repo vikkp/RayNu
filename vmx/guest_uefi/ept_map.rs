@@ -681,9 +681,9 @@ pub(super) unsafe fn ept_map_2m_report_ram_replace(gpa: u64) -> bool {
 /// Not `ISO-INSTALL-OK`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn firmware_zeromem_ept_fill(gpa: u64, qual: u64, rip: u64) {
-    let dest = SAVED_RBX;
+    let dest = *fgpr(1);
     let mut cntb = [0u8; 8];
-    let npeek = copy_guest_linear_bytes(SAVED_R14.wrapping_add(0x18), &mut cntb);
+    let npeek = copy_guest_linear_bytes((*fgpr(13)).wrapping_add(0x18), &mut cntb);
     let count = if npeek >= 8 {
         u64::from_le_bytes(cntb)
     } else {

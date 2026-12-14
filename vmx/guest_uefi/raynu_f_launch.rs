@@ -278,21 +278,21 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         leave_to_e4();
     }
     // MS x64 ABI entry: RCX = ImageHandle, RDX = *SystemTable.
-    SAVED_RAX = 0;
-    SAVED_RBX = 0;
-    SAVED_RCX = image_handle;
-    SAVED_RDX = plan.rdx;
-    SAVED_RSI = 0;
-    SAVED_RDI = 0;
-    SAVED_RBP = 0;
-    SAVED_R8 = 0;
-    SAVED_R9 = 0;
-    SAVED_R10 = 0;
-    SAVED_R11 = 0;
-    SAVED_R12 = 0;
-    SAVED_R13 = 0;
-    SAVED_R14 = 0;
-    SAVED_R15 = 0;
+    *fgpr(0) = 0;
+    *fgpr(1) = 0;
+    *fgpr(2) = image_handle;
+    *fgpr(3) = plan.rdx;
+    *fgpr(4) = 0;
+    *fgpr(5) = 0;
+    *fgpr(6) = 0;
+    *fgpr(7) = 0;
+    *fgpr(8) = 0;
+    *fgpr(9) = 0;
+    *fgpr(10) = 0;
+    *fgpr(11) = 0;
+    *fgpr(12) = 0;
+    *fgpr(13) = 0;
+    *fgpr(14) = 0;
     RAYNU_F_EXITS.store(0, Ordering::Release);
     crate::devices::guest_platform::raynu_f_pit2_reset();
     RAYNU_F_LAUNCH_TSC.store(cpu::rdtsc().max(1), Ordering::Release);
@@ -330,7 +330,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         leave_to_e4();
     }
     crate::arch::host_smp::monitor_leave();
-    raynu_f_vmlaunch();
+    raynu_f_vmlaunch(exit_frame_ptr());
 }
 
 /// F6-prep: give RayNu-F's allocator the report-RAM that is already
@@ -568,7 +568,7 @@ pub(super) unsafe fn raynu_f_reapply_host_xsave() {
 /// | `RAYNU_F_STAGED_FROM_DISK` | RESET | launch decides disk vs ISO |
 /// | `RAYNU_F_START_CTX` / `PENDING_RX` / `CLOCK_WARNED` | RESET | StartImage/ConIn latches |
 /// | `RAYNU_F_CPUID_LOGGED` | RESET | firmware CPUID log cap |
-/// | `SAVED_RAX`…`SAVED_R15` / `SAVED_XMM` | RESET | launch preloads RCX/RDX |
+/// | exit-frame GPRs and XMMs | RESET | launch preloads RCX/RDX |
 /// | `EXIT_COUNT` / `NON_TF_EXITS` / `DXE_AT_N` / `ATAPI_AT_N` | RESET | product-ISO resume cap headroom |
 /// | Linux latches (`PF_LINUX_*`, `LINUX_*`, `UART_HPET_LOG`) | RESET | second boot logs |
 /// | `FIRMWARE_*` WFE/ConIn/PIT | RESET | leftover OVMF forcing |
@@ -765,22 +765,22 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     CPUID_SEEN_N.store(0, Ordering::Release);
     DBG_LEN.store(0, Ordering::Release);
     DBG_LINES.store(0, Ordering::Release);
-    SAVED_RAX = 0;
-    SAVED_RBX = 0;
-    SAVED_RCX = 0;
-    SAVED_RDX = 0;
-    SAVED_RSI = 0;
-    SAVED_RDI = 0;
-    SAVED_RBP = 0;
-    SAVED_R8 = 0;
-    SAVED_R9 = 0;
-    SAVED_R10 = 0;
-    SAVED_R11 = 0;
-    SAVED_R12 = 0;
-    SAVED_R13 = 0;
-    SAVED_R14 = 0;
-    SAVED_R15 = 0;
-    SAVED_XMM = SavedXmm([0; 256]);
+    *fgpr(0) = 0;
+    *fgpr(1) = 0;
+    *fgpr(2) = 0;
+    *fgpr(3) = 0;
+    *fgpr(4) = 0;
+    *fgpr(5) = 0;
+    *fgpr(6) = 0;
+    *fgpr(7) = 0;
+    *fgpr(8) = 0;
+    *fgpr(9) = 0;
+    *fgpr(10) = 0;
+    *fgpr(11) = 0;
+    *fgpr(12) = 0;
+    *fgpr(13) = 0;
+    *fgpr(14) = 0;
+    xmm_image().fill(0);
     // SAFETY: BSP-only firmware state; guest is halted for relaunch. A
     // `.rdata` template copy — never `= FirmwareState::new()`, which built
     // an 81,024-byte stack temporary and overflowed the host stack into the
@@ -796,6 +796,8 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     crate::devices::guest_platform::reset();
     crate::devices::lapic_virt::reset();
     crate::devices::guest_virtio_blk::reset_keep_disk();
+    crate::devices::guest_virtio_net::reset_keep_config();
+    crate::devices::guest_virtio_net::reset_msix_slot();
     crate::devices::guest_serial_answer::begin_second_boot();
     raynu_f_reapply_host_xsave();
     let ram_hpa = RAM_HPA.load(Ordering::Acquire);
