@@ -107,27 +107,73 @@ fn kani_alloc_no_alias_double_free_rejected() {
     assert_eq!(f2, f0);
 }
 
-/// Multi-word bitmap: a 4-frame run at indices 62..66 crosses `words[0]` and
-/// `words[1]`. Kani rejects an out-of-bounds `wrapping_add` or `1u64 << bit`.
+/// Multi-word bitmap: a 61-frame prefix then a 4-page, 4-aligned run.
+/// `base_frame` in `1..=4` places that run at index 61, 62, 63, or 64, so
+/// the run meets `words[0]` and `words[1]` in every alignment. Each arm
+/// passes a constant base so CBMC can unwind the scan. The freed slot is
+/// any index in the run. `None` from allocate is a proof failure.
+/// Kani rejects an out-of-bounds `wrapping_add` or `1u64 << bit`.
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(80)]
 fn kani_alloc_multiword_boundary() {
+    let base_off: u8 = kani::any();
+    kani::assume(base_off < 4);
+    let free_off: u8 = kani::any();
+    kani::assume(free_off < 4);
+    let base_frame = 1u64 + u64::from(base_off);
+
     let mut words = [0u64; 2];
     // SAFETY: two qwords cover 128 bits; capacity 70 stays inside them.
-    let mut a = unsafe { FrameAllocator::new(0x2000, 70, words.as_mut_ptr() as u64).unwrap() };
-    let first = a.allocate_contiguous(62).unwrap();
-    let span = a.allocate_contiguous_aligned(4, 4).unwrap();
-    assert_eq!(span.0, first.0 + 62);
+    let bitmap = words.as_mut_ptr() as u64;
+    let (mut a, first, span) = match base_off {
+        0 => {
+            let mut a = unsafe { FrameAllocator::new(1 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        1 => {
+            let mut a = unsafe { FrameAllocator::new(2 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        2 => {
+            let mut a = unsafe { FrameAllocator::new(3 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        _ => {
+            let mut a = unsafe { FrameAllocator::new(4 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+    };
+    assert_eq!(first.0, base_frame);
+    let index = span.0 - first.0;
+    if base_frame <= 3 {
+        assert_eq!(index, 64 - base_frame);
+    } else {
+        assert_eq!(index, 64);
+    }
+    assert_eq!(span.0 & 3, 0);
+    assert!((61..=64).contains(&index));
     for i in 0..4 {
         assert!(a.is_allocated(PhysFrame(span.0 + i)));
     }
-    let across = PhysFrame(span.0 + 2);
+    let across = PhysFrame(span.0 + u64::from(free_off));
     assert!(a.free_frame(across).is_ok());
     assert!(!a.is_allocated(across));
     assert_eq!(a.free_frame(across), Err(AllocError::DoubleFree));
     assert_eq!(a.free_frame(PhysFrame(0)), Err(AllocError::InvalidFrame));
-    assert_eq!(a.allocated_count(), 65);
+    assert_eq!(
+        a.free_frame(PhysFrame(first.0 + 70)),
+        Err(AllocError::InvalidFrame)
+    );
+    assert_eq!(a.allocated_count(), 64);
 }
 
 /// `run_allocator_selftest` writes `ALLOC_SELFTEST_OK` through the unsafe static.
