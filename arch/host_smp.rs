@@ -487,8 +487,14 @@ pub fn slot_launch_block(slot: usize) -> Option<crate::vmx::guest_uefi::guest_sc
 /// Drop bookkeeping for every unit of `slot`. The caller has already
 /// recalled any core that still holds a VMCS.
 pub fn release_slot_units(slot: usize) {
-    use crate::guest::slot;
     let before = queue_counts();
+    release_slot_units_with_before(slot, &before);
+}
+
+/// Same as [`release_slot_units`], with queue lengths taken before any
+/// recall moved those units back to core 0.
+pub fn release_slot_units_with_before(slot: usize, before: &[u8; MAX_CORES]) {
+    use crate::guest::slot;
     for v in 0..slot::MAX_VCPUS {
         let u = slot::unit(slot, v);
         assign_unit(u, 0);
@@ -496,7 +502,7 @@ pub fn release_slot_units(slot: usize) {
         slot::set_vcpu_up(slot, v, false);
     }
     slot::set_slot_vcpu(slot, 0);
-    rebalance_after_release(&before);
+    rebalance_after_release(before);
 }
 
 /// Queue lengths by core. Only a launched vCPU counts. An off unit stays
@@ -607,7 +613,7 @@ fn bsp_rebalance_ok(slot: usize) -> bool {
     {
         crate::vmx::guest_uefi::bsp_past_firmware(slot)
             && !home_req_pending(slot)
-            && !crate::devices::lapic_virt::ap_request_pending()
+            && !crate::devices::lapic_virt::ap_request_pending_on(slot)
     }
     #[cfg(not(target_os = "uefi"))]
     {

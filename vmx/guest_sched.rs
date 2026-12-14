@@ -635,6 +635,7 @@ mod hw {
     }
 
     fn recall_and_release(slot_n: usize) {
+        let before = crate::arch::host_smp::queue_counts();
         let mut homes = [0usize; slot::MAX_VCPUS];
         let mut n = 0usize;
         for v in 0..slot::MAX_VCPUS {
@@ -655,7 +656,7 @@ mod hw {
                 });
             }
         }
-        crate::arch::host_smp::release_slot_units(slot_n);
+        crate::arch::host_smp::release_slot_units_with_before(slot_n, &before);
     }
 
     fn select_home_vcpu(slot_n: usize) -> usize {

@@ -40,6 +40,17 @@ impl SerialGuard {
         }
         SerialGuard
     }
+
+    /// Take the lock only when it is free. The watchdog uses this so a
+    /// wedged holder cannot stall the pulse.
+    fn try_lock() -> Option<Self> {
+        let owner = SERIAL.owner.load(Ordering::Acquire);
+        SERIAL
+            .next
+            .compare_exchange(owner, owner.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(|_| SerialGuard)
+    }
 }
 
 impl Drop for SerialGuard {
@@ -523,8 +534,11 @@ fn guest_tx_len_locked() -> usize {
 /// the oldest, without removing them. The watchdog uses this when core 0
 /// has stopped taking exits.
 pub fn guest_tx_copy_at(skip: usize, out: &mut [u8]) -> usize {
-    let _serial = SerialGuard::lock();
-    // SAFETY: SerialLock held. The watchdog calls this when core 0 has stopped.
+    let Some(_serial) = SerialGuard::try_lock() else {
+        return 0;
+    };
+    // SAFETY: SerialLock held, or we already returned. The watchdog calls
+    // this when core 0 has stopped and must not wait on the lock.
     unsafe {
         let len = GUEST_TX_LEN;
         if skip >= len || out.is_empty() {
@@ -1182,6 +1196,13 @@ unsafe fn inb(port: u16) -> u8 {
 #[cfg(test)]
 mod serial_test {
     use super::*;
+
+    #[test]
+    fn guest_tx_copy_at_returns_zero_when_the_lock_is_held() {
+        let _held = SerialGuard::lock();
+        let mut out = [0u8; 4];
+        assert_eq!(guest_tx_copy_at(0, &mut out), 0);
+    }
 
     #[test]
     fn marker_is_stable() {
