@@ -326,8 +326,8 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // switch on core 0 does not treat the VMCS as cleared.
     crate::arch::host_smp::set_home(slot::unit(slot::current(), slot::current_vcpu()), 0);
     AP_NEEDS_LAUNCH.store(false, Ordering::Release);
-    crate::arch::host_smp::monitor_leave();
     b23_note_enter();
+    crate::arch::host_smp::monitor_leave();
     raynu_f_vmlaunch();
 }
 
