@@ -1,8 +1,8 @@
 ---
 hda_version: 1
-last_updated: 2026-12-09
-last_commit: 5c3b0cb80170e34db4d4d83da30498daded2e46c
-last_commit_short: 5c3b0cb8
+last_updated: 2026-12-13
+last_commit: ef68e1c6094e4b4d31a594c3891f0b8d952244e2
+last_commit_short: ef68e1c6
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -27,7 +27,7 @@ summit_prod_pct: 100
 > **Living document.** Updated on every meaningful commit by Cursor (see `.cursor/rules/hda-update.mdc`).  
 > **North star product loop (“Mount Everest”):** **CLOSED on iron 2026-09-11.**  
 > Ship the EFI → boot on a **real PowerEdge R640** → **network-reachable** vSphere-like UI → **deploy a Linux ISO** (M7 / ADR-009). Production bar (M6.8–M6.9) is already closed on Latitude. **Next mountain: M8 operator hardening** ([ADR-018](adr/ADR-018.md)).  
-> **Iron rollback:** GitHub Latest [`v0.1.8-wave8-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed), the Wave 8 close. Iron source `5c3b0cb80170` / run `47646315215`, COM2 `build: sha=3eb66d164c5e run=47646315215`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed) (`4a5e0013e7ee` / run `47597904659`, CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`). Older [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) and [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed). Wave 9 is current. Next is `H3`, the 72-hour iron soak. Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
+> **Iron rollback:** GitHub Latest [`v0.1.8-wave8-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed), the Wave 8 close. Iron source `5c3b0cb80170` / run `47646315215`, COM2 `build: sha=3eb66d164c5e run=47646315215`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback [`v0.1.7-wave7-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed) (`4a5e0013e7ee` / run `47597904659`, CI artifact SHA256 `a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646`). Older [`v0.1.7-b6`](https://github.com/vikkp/RayNu/releases/tag/v0.1.7-b6) and [`v0.1.6-wave6-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.6-wave6-closed). Wave 9 closed 2026-12-13 on `ef68e1c6094e` / run `48376799739` (CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`). S1 is 68 of 68 lived. Wave 10 is current. Planned tag `v0.1.9-wave9-closed` is not pushed. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Everest pin [`v0.1.0-everest-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed) is not Latest.
 
 Pillars: **[V]** verified core · **[Z]** single binary · **[D]** iDRAC-native · **[A]** audit-first.  
 Authoritative gates: [`docs/progress.md`](progress.md) · plan: [`m7_plan.md`](m7_plan.md) (closed) · M8: [`m8_plan.md`](m8_plan.md) · ADR: [`adr/ADR-009.md`](adr/ADR-009.md) · close: [`adr/ADR-018.md`](adr/ADR-018.md) · constitution: [`CLAUDE.md`](../CLAUDE.md).
@@ -44,7 +44,7 @@ Authoritative gates: [`docs/progress.md`](progress.md) · plan: [`m7_plan.md`](m
 | **Confidence** | high | E1–E6 on COM2. M8 named separately so polish cannot reopen the summit |
 | **Hypervisor core (VMX/EPT/Linux/multi-VM)** | ~88% | proved on real R640 through M4 |
 | **Ship EFI artifact** | ~95% | M7.0 + iron kits under `releases/` |
-| **Real R640 boot** | ~98% | E2 closed. Tier-1 Redfish lived 2026-12-06 on `3eb66d164c5e`. The 72-hour soak remains |
+| **Real R640 boot** | ~98% | E2 closed. Tier-1 Redfish lived 2026-12-06 on `3eb66d164c5e`. The 72-hour soak lived 2026-12-13 on `ef68e1c6094e`. Not 100% |
 | **vSphere-like UI (network)** | ~98% | E3 + E3b + Phase F + P0-14 + **P0-63 Phase B CLOSED on iron**. **M8.1 TLS iron CLOSED** (`RAYNU-V-M8-TLS-OK`). A6 keyboard lived once. SPA host power-off lived. `bda7a59b` logged in from the spare image. The next EFI adds Overview boot-or-reinstall and waits for that click. Packed, not lived. Auth parked. |
 | **Deploy Linux ISO** | ~99% | **DONE on iron end-to-end** (Phase A `56a3ffd` + Phase B SPA `f72b4276`). HV-reboot persist **DONE on evidence** (`4af78b43`). Remaining 1% is **M8** (upload / catalog persist / minted persist-OK / multi-distro) |
 | **Production bar (M6.8–M6.9)** | **100%** | soak + EXT closed on Latitude |
@@ -177,6 +177,7 @@ When work finishes early, **pull rows upward** (shrink residual). When blocked, 
 2026-09 ████████  E5 + Phase B — **Mount Everest CLOSED** (`f72b4276`)  ← months_to_everest = 0.0
 2026-10 ████████  M8.8 lived on c3a70e62: Ubuntu login, then library ISO cleared; scores held
 2026-11 ░░░░░░░░  wave 5 closed: E4 lived on 9c3e6602; E5 line on ad738602; listener back to one session until the page is kept; scores held
+2026-12 ████████  Wave 9 H3 lived on ef68e1c6094e: 72.17 h, 849/849, bad=0. S1 68/68. Overall 99 held. Not 100%
 ```
 
 **Pull-forward rule:** E2 closed 2026-08-15; E3 bring-up closed 2026-08-16; **E3b closed 2026-08-20**; **P0-14 closed 2026-08-21**; **E5 install-to-disk closed on iron 2026-09-10** (`59ac070`); **F7 relaunch + installed-disk GRUB reached on iron 2026-09-10** (`975f8fc`, exit-cap ended it); **E5 reboot-to-disk closed on iron 2026-09-10** (`56a3ffd`: `DISK-BOOT-OK`, second Linux `root=UUID=`, `login:`) → months 0.5→0.25; **Phase B closed on iron 2026-09-11** (`f72b4276` / `34552377351`: coexist HTTP-OK → SPA Start of RayNu-F ISO → install → disk reboot) → months 0.25→0.0. Document why in [Changelog](#hda-changelog).
@@ -354,10 +355,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | `5c3b0cb8` (the source this F11 merged; COM2 stamped `3eb66d164c5e`) |
-| Summary | **H3 is in flight on `cursor/wave-9-soak-prep`.** The single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` is booted. The two-guest soak is in flight and is not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Months **0.0 held**. Overall **99 held**. |
+| Commit | `ef68e1c6094e` / run `48376799739` (the stick that lived H3; a rebuild does not stamp it) |
+| Summary | **H3 lived. Wave 9 is closed. S1 is 68 of 68.** 849/849 samples, `bad=0`, 72.17 h, then Alpine stop/start with Ubuntu still answering SSH. Evidence [`2026-12-13-ef68e1c6`](evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md). Wave 10 is current. `B22`, `B23`, `I2`, `I3`, `I4` stay planned. Planned tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | H3 in flight. The observer script and runbook do not change the booted EFI `ef68e1c6094e`. Baseline `24b2ed35` `bad=0` is not the close. S1 stays 67/68. No doorbell. No format of UBUNTU0. |
+| Gates touched | H3 lived. C4 carve and post-soak B5 power-cycle were not re-run. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. TLS 88 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -384,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-13 | wave-9-h3-lived | 0.0 | 99 | **H3 lived on `ef68e1c6094e` / run `48376799739`.** CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. 849/849, `bad=0`, 72.17 h. Alpine stop/start left Ubuntu up; Ubuntu jitter went 195 ms to 10,844 ms under the B21 lock (`stalls_gt_2s=2`, `recalls=3`, no rebalance). Evidence [`2026-12-13-ef68e1c6`](evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md). Wave 9 closed. S1 68/68 lived. Wave 10 is current. `B22`, `B23`, `I2`, `I3`, `I4` stay planned. Planned tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Not Final GA. Not a finished proof. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-09 | wave-9-soak-observer | 0.0 | 99 | **H3 stays in flight.** The observer probe runs under `sh` on Alpine, latches the COM2 ceiling only after a real `boot: B21 cores` line, and records `reasons`, `clock_unix`, and `host_drift_s`. Guest drift is sampled per SSH return. The Ubuntu load is one jitter thread plus one CPU thread. Alpine jitter sleeps outside the disk sync. The observer may be the wired Ubuntu Latitude or a Mac. The flashed EFI `ef68e1c6094e` is unchanged. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-09 | wave-9-soak-harness-fix | 0.0 | 99 | **H3 stays in flight.** The Mac observer no longer treats 0 ms jitter as missing, hashes the 4 MiB payload with Python, reads Ubuntu `journalctl -k -b`, fails a dmesg sample shorter than 5 lines, and checks OpenRC NTP with `pgrep`. The flashed EFI `ef68e1c6094e` is unchanged. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-09 | wave-9-soak-harness | 0.0 | 99 | **H3 stays in flight.** The single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` reached `raynusrv2 login:`. The Mac observer now requires two guests, the core-0 HTTP burst, a 4 MiB `:39` transfer, dmesg and jitter gates, and the COM2 lock ceiling. Not lived. S1 stays 67 of 68. GitHub Latest stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
@@ -1341,7 +1343,7 @@ Mount Everest:  CLOSED on iron 2026-09-11 (`f72b4276` / `34552377351`)
 Loop:          Ship EFI → R640 → UI → Linux ISO  (M7 / ADR-009)
 COM2:          HTTP-OK 10.99.99.145:8443 → SPA Start RayNu-F → ISO-INSTALL-OK → DISK-BOOT-OK → login:
 Months left:   0.0  (ETA 2026-09; overall 99% — not 100%)
-Next move:     H3 is in flight on cursor/wave-9-soak-prep. Single-guest baseline 24b2ed35 completed bad=0 and does not close H3. Combined EFI ef68e1c6094e / run 48376799739 is booted. The two-guest soak is not lived. S1 stays 67/68. GitHub Latest stays v0.1.8-wave8-closed. Previous rollback v0.1.7-wave7-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/runbooks/wave9_soak.md.
+Next move:     Wave 9 is closed. H3 lived on ef68e1c6094e / run 48376799739. CI artifact SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. A rebuild of the tag commit does not stamp ef68e1c6094e. S1 is 68/68. Wave 10 is current: B22, B23, I2, I3, I4 stay planned. Planned tag v0.1.9-wave9-closed is not pushed. GitHub Latest stays v0.1.8-wave8-closed. Previous rollback v0.1.7-wave7-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md.
 Rollback:      GitHub Latest v0.1.8-wave8-closed. Iron source 5c3b0cb80170 / run 47646315215 / COM2 sha=3eb66d164c5e / CI artifact SHA256 dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd. Previous v0.1.7-wave7-closed, stick 4a5e0013e7ee / run 47597904659 / CI artifact SHA256 a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646. Older v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
 Older M8.8:    v0.1.0-m8-8-ubuntu → CI 38454398693 / COM2 sha=c3a70e623aec / EFI SHA256 08ef31ba87136577102ac378d8e0a512327994e8794c41c64444f5be5f8812c4
 Older SPA:     v0.1.0-m8-perc-spa → CI 36362775808 / COM2 sha=8ad2ac89125e / EFI SHA256 6d5dc7cbe088182b6dcd7896717f1cb204ba2e3604f477404ef0b809349c6849

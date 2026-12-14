@@ -1,7 +1,10 @@
 # Wave 9 — 72-hour R640 soak (H3)
 
-H3 is in flight on `cursor/wave-9-soak-prep` (PR #450). This runbook does not close it.
-GitHub Latest stays `v0.1.8-wave8-closed`. S1 stays 67 of 68.
+H3 lived on `ef68e1c6094e` / run `48376799739`. The record is
+[`2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`](../evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md).
+S1 is 68 of 68. Wave 10 is current. Planned tag `v0.1.9-wave9-closed` is not
+pushed. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of the tag
+commit does not stamp `ef68e1c6094e`.
 
 The single-guest baseline already ran on `build: sha=24b2ed35a90c run=47656182383`.
 That record is [`2026-12-09-24b2ed35-wave-9-baseline-72h.md`](../evidence/r640/2026-12-09-24b2ed35-wave-9-baseline-72h.md).
@@ -252,8 +255,9 @@ copy. It does not use `/tmp`.
 ## Hour 72 — Wave 0 regression
 
 Mark a row only from this soak's COM2 or the page. A host test does not
-count. H3 stays open until this list and the 72-hour summary are in an
-evidence note.
+count. The filled list is
+`docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. C4 and the
+post-soak B5 power-cycle were not re-run. A5 was not re-read.
 
 While Ubuntu is still under load, stop Alpine and start it again. Ubuntu
 must keep answering SSH, and its new `dmesg` lines must stay clear of the
@@ -282,5 +286,6 @@ guest failure.
 | F3, F4, F5 | Hardware on the page still matches the soak samples: DIMMs, NUMA, temperatures, fans, power supplies, and the audit events. `boot: F3 redfish ok` stayed the poll. |
 | G1, G2, G4 | The audit export is still the chain the page serves. A soak sample is not itself an audit close. |
 
-When that list is filled from iron, H3 can be set to lived in a later
-change. This branch does not do that.
+H3 is lived in
+`docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. C4 and the
+post-soak B5 power-cycle were not re-run on that boot.

@@ -323,8 +323,8 @@
         that fence. Verification is progressive. Verus and Kani specifications
         and L3 proof gates run on the core. A machine-checked proof of the whole
         shipped binary is not claimed. What this draft reports is the empirical
-        record through December 2026: Waves 0 through 8 closed on a real
-        PowerEdge R640, 67 of 68 Shipment 1 capabilities lived, and none of the
+        record through 13 December 2026: Waves 0 through 9 closed on a real
+        PowerEdge R640, 68 of 68 Shipment 1 capabilities lived, and none of the
         added device or management code was promoted into the Proven Core.
         GitHub Latest is <code>v0.1.8-wave8-closed</code>.
       </p>
@@ -592,13 +592,17 @@
         <code>RAYNU-V-RAYNU-F-DISK-BOOT-OK</code>, then <code>login:</code>.
       </div>
 
-      <h3>6.8 Shipment 1 iron waves (Waves 0–8, 67 of 68 lived)</h3>
+      <h3>6.8 Shipment 1 iron waves (Waves 0–9, 68 of 68 lived)</h3>
       <p>
-        <strong>Status:</strong> Waves 0 through 8 closed on one PowerEdge R640.
-        Shipment 1 is 67 of 68 capabilities lived. Wave 9, the 72-hour soak, is
-        the remaining row. The lived pins below are the rollback points. A
+        <strong>Status:</strong> Waves 0 through 9 closed on one PowerEdge R640.
+        Shipment 1 is 68 of 68 capabilities lived. Wave 9, the 72-hour soak,
+        lived on <code>ef68e1c6094e</code> / run <code>48376799739</code>.
+        Wave 10 is next and stays planned. This is not a finished proof.
+        The lived pins below are the rollback points. A
         rebuild of a tag does not reprint the iron build line of the file that
-        was flashed.
+        was flashed. A rebuild of the Wave 9 tag commit does not stamp
+        <code>ef68e1c6094e</code>. The tag <code>v0.1.9-wave9-closed</code>
+        is not pushed. GitHub Latest stays <code>v0.1.8-wave8-closed</code>.
       </p>
       <div class="paper-evidence">
         <table>
@@ -647,7 +651,7 @@
         <li>Verus / Rust toolchain evolution can break existing proofs (see ADR-008); a quarterly maintenance budget is allocated.</li>
         <li><strong>Mount Everest:</strong> <strong>CLOSED on iron 2026-09-11</strong> (<code>f72b4276</code> / <code>34552377351</code>) — SPA Start of RayNu-F → <code>RAYNU-V-M7-ISO-INSTALL-OK</code> → <code>RAYNU-V-RAYNU-F-DISK-BOOT-OK</code> → <code>root=UUID=</code> → login. The Mount Everest pin remains <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.0-everest-closed"><code>v0.1.0-everest-closed</code></a> (EFI SHA256 <code>e74460ff0e248a06d2e4ab546684d1006edd25855f50c8dc27dc202facab9cbc</code>). LBA stamps are not that close. Firmware SNP and Tcp4 stay dead after ExitBootServices.</li>
         <li>Current rollback is GitHub Latest <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a> (COM2 <code>build: sha=3eb66d164c5e run=47646315215</code>). The previous rollback is <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.7-wave7-closed"><code>v0.1.7-wave7-closed</code></a>. A rebuild of the current tag does not stamp <code>3eb66d164c5e</code>.</li>
-        <li>Shipment 1 has one row left: Wave 9, <code>H3</code>, a 72-hour soak on the R640 with a guest under load. Clustering and live migration are planned Final waves, not this close.</li>
+        <li>Shipment 1 is closed: 68 of 68 lived. Wave 9, <code>H3</code>, is the 72.17-hour soak on <code>ef68e1c6094e</code>. Wave 10 (<code>B22</code>, <code>B23</code>, <code>I2</code>, <code>I3</code>, <code>I4</code>) is next and stays planned. Clustering and live migration stay Final waves. This is not Final GA.</li>
         <li>Open proof work: the Verus model proofs are not yet a proof of the shipped EFI binary. Bridging those proofs to full firmware coverage is unfinished. Device emulation and the management plane remain outside the Proven Core on purpose.</li>
       </ul>
       <p>
@@ -658,16 +662,17 @@
 
       <h2 id="conclusion">9. Conclusion</h2>
       <p>
-        This is a living draft, not a finished proof. Through 6 December 2026
-        the same R640 has closed Waves 0 through 8. One signed EFI installs a
+        This is a living draft, not a finished proof. Through 13 December 2026
+        the same R640 has closed Waves 0 through 9. One signed EFI installs a
         guest, runs more than one guest on real host cores, stores disks on
         the PERC array, serves a TLS page, shows a framebuffer, and reads
         DIMMs, NUMA, temperatures, fans, and power supplies from the machine.
         Those features stayed outside the Proven Core. The EPT isolation
         property is specified and checked in stages. It is not a
-        machine-checked proof of the binary that was flashed. The remaining
-        Shipment 1 gate is the 72-hour soak. The current rollback is
-        <code>v0.1.8-wave8-closed</code>.
+        machine-checked proof of the binary that was flashed. Shipment 1
+        is 68 of 68 lived. Wave 10 is next. The current rollback stays
+        <code>v0.1.8-wave8-closed</code> until <code>v0.1.9-wave9-closed</code>
+        is cut. That tag is not pushed.
       </p>
 
       <div class="paper-footer-links">
