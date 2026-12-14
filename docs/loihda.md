@@ -1,6 +1,6 @@
 ---
 loihda_version: 1
-last_updated: 2026-12-13
+last_updated: 2026-12-14
 last_commit: ef68e1c6094e4b4d31a594c3891f0b8d952244e2
 last_commit_short: ef68e1c6
 updated_by: cursor
@@ -207,8 +207,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Field | Value |
 |-------|-------|
-| Commit | `ef68e1c6094e` / run `48376799739` (the stick that lived H3) |
-| Summary | **H3 lived. Wave 9 is closed. S1 is 68 of 68.** Console piece stays 82. SKU stays 94. TLS stays 88. No piece moves. Bar A 94. Bar B 72. Overall 80. |
+| Commit | tag `v0.1.9-wave9-closed` on `f48459d7` |
+| Summary | **GitHub Latest is `v0.1.9-wave9-closed`.** Previous rollback is `v0.1.8-wave8-closed`. Console piece stays 82. SKU stays 94. TLS stays 88. No piece moves. Bar A 94. Bar B 72. Overall 80. |
 | Everest impact | none — HDA months 0.0 / 99% held |
 | LOI impact | none. Bar A 94 held. Bar B 72 held. SKU 94 held. perc 86 held. unmodified 45 held. Overall 80 held. Months A 0.25 held. Months B 1.25 held. TLS 88 held. |
 | Gates touched | H3 lived. C4 and post-soak B5 were not re-run. S1 is 68/68. No doorbell. No format of UBUNTU0. |
@@ -219,7 +219,8 @@ Each row is a product effect, not a feature checkbox. Percents are **this tracke
 
 | Date | Slice | A% | B% | Note |
 |------|-------|----:|---:|------|
-| 2026-12-13 | wave-9-h3-lived | 94 | 72 | **H3 lived on `ef68e1c6094e` / run `48376799739`.** CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Wave 9 closed. S1 is 68 of 68. Wave 10 is current. Planned tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
+| 2026-12-14 | v0.1.9-wave9-closed | 94 | 72 | **GitHub Latest is `v0.1.9-wave9-closed`.** Attached EFI `ef68e1c6094e` / run `48376799739`, SHA-256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Previous rollback `v0.1.8-wave8-closed`. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
+| 2026-12-13 | wave-9-h3-lived | 94 | 72 | **H3 lived on `ef68e1c6094e` / run `48376799739`.** CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Wave 9 closed. S1 is 68 of 68. Wave 10 is current. The close note predates the tag. GitHub Latest is now `v0.1.9-wave9-closed`. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-09 | wave-9-soak-harness | 94 | 72 | **H3 stays in flight.** Single-guest baseline `24b2ed35` completed `bad=0` and does not close H3. Combined EFI `ef68e1c6094e` / run `48376799739` is booted. The two-guest clock is not lived. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. GitHub Latest stays `v0.1.8-wave8-closed`. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-06 | wave-9-soak-prep | 94 | 72 | **H3 is in flight on `cursor/wave-9-soak-prep`.** The 72-hour soak is not started. Not lived. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. GitHub Latest stays `v0.1.8-wave8-closed`. Bar A 94. Bar B 72. Overall 80. |
 | 2026-12-06 | v0.1.8-wave8-closed | 94 | 72 | **GitHub Latest is `v0.1.8-wave8-closed`.** Iron source `5c3b0cb80170` / run `47646315215`, COM2 `3eb66d164c5e`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback `v0.1.7-wave7-closed`. Wave 9 is current. H3 is not started. Console piece stays 82. SKU stays 94. TLS stays 88. No piece score moves. Bar A 94. Bar B 72. Overall 80. |

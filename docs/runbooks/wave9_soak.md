@@ -2,8 +2,8 @@
 
 H3 lived on `ef68e1c6094e` / run `48376799739`. The record is
 [`2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`](../evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md).
-S1 is 68 of 68. Wave 10 is current. Planned tag `v0.1.9-wave9-closed` is not
-pushed. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of the tag
+S1 is 68 of 68. Wave 10 is current. GitHub Latest is `v0.1.9-wave9-closed`.
+Previous rollback is `v0.1.8-wave8-closed`. A rebuild of the tag
 commit does not stamp `ef68e1c6094e`.
 
 The single-guest baseline already ran on `build: sha=24b2ed35a90c run=47656182383`.
