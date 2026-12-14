@@ -19,3 +19,6 @@
 !/releases/
 !/releases/**
 !/releases/**/*.efi
+
+# build.rs writes this for include_str! of the pre-split guest UEFI source.
+/vmx/guest_uefi.rs

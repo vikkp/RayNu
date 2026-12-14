@@ -5,6 +5,7 @@
 //! VERIFICATION: L0/L1 — see `*_spec.rs` placeholders
 
 pub mod fields;
+#[path = "guest_uefi/mod.rs"]
 pub mod guest_uefi;
 pub mod guest_pt;
 pub mod hardware;

@@ -1,0 +1,355 @@
+#[allow(unused_imports)]
+use super::*;
+
+/// RayNu-F service call (ADR-016): `out dx, eax` to port `0x5246` from a
+/// trampoline in **our own** firmware tables. EAX = service id; args are
+/// `RCX / R10 / R8 / R9` (the stub moved RDX to R10 before loading DX).
+/// We perform the service against guest memory we own and return
+/// `EFI_STATUS` in RAX. This is our contract, not a foreign firmware's —
+/// nothing here forces another firmware's internal state.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn handle_raynu_f_service() -> bool {
+    struct Mem;
+    impl crate::raynu_f::GuestMem for Mem {
+        fn read(&self, addr: u64, buf: &mut [u8]) -> usize {
+            // SAFETY: the guest is VMX-halted on this I/O exit; the walk uses
+            // its live CR3 the same way the insn-dump path does.
+            // KANI-TARGET: RayNu-F guest CHAR16 read (outside Proven Core).
+            unsafe { copy_guest_linear_bytes(addr, buf) }
+        }
+        fn write(&self, addr: u64, buf: &[u8]) -> usize {
+            // SAFETY: same walk as `read`; only RayNu-F-owned guest RAM.
+            // KANI-TARGET: RayNu-F guest OUT-param write (outside Proven Core).
+            if unsafe { write_guest_linear_bytes(addr, buf) } {
+                buf.len()
+            } else {
+                0
+            }
+        }
+    }
+    struct Sink;
+    impl crate::raynu_f::ConsoleSink for Sink {
+        fn write_byte(&mut self, b: u8) {
+            serial::write_guest_byte_nowait(b);
+        }
+        fn has_input(&self) -> bool {
+            if RAYNU_F_PENDING_RX.load(Ordering::Acquire) != 0x100 {
+                return true;
+            }
+            // RayNu-F SOL RX to guest COM1 (GRUB serial) — paced (~10ms).
+            // WaitForEvent spins has_input; never unpaced try_read_byte.
+            crate::devices::guest_uart::poll_host_rx_paced();
+            crate::devices::guest_uart::host_rx_ready()
+        }
+        fn read_input(&mut self) -> Option<u8> {
+            if RAYNU_F_PENDING_RX.load(Ordering::Acquire) != 0x100 {
+                let b = RAYNU_F_PENDING_RX.swap(0x100, Ordering::AcqRel);
+                return Some(b as u8);
+            }
+            crate::devices::guest_uart::take_host_rx()
+        }
+    }
+    /// Owned firmware clock: TSC over the pre-EBS calibrated rate.
+    struct Tsc {
+        hz: u64,
+    }
+    impl crate::raynu_f::TimeSource for Tsc {
+        fn now_100ns(&self) -> u64 {
+            // ticks * 10_000_000 / hz, without overflow for ~5 years of TSC.
+            let t = cpu::rdtsc();
+            (t / self.hz).saturating_mul(10_000_000)
+                + ((t % self.hz).saturating_mul(10_000_000)) / self.hz
+        }
+    }
+    let mut hz = crate::boot::raynu_f_flag::tsc_hz();
+    if hz == 0 {
+        hz = 1_000_000_000;
+        if !RAYNU_F_CLOCK_WARNED.swap(true, Ordering::AcqRel) {
+            serial::write_line("boot: RayNu-F WARN clock uncalibrated; assuming 1 GHz TSC");
+        }
+    }
+    let clock = Tsc { hz };
+    let id = crate::raynu_f::ServiceId(SAVED_RAX as u32);
+    let args = crate::raynu_f::ServiceArgs {
+        a1: SAVED_RCX,
+        a2: SAVED_R10,
+        a3: SAVED_R8,
+        a4: SAVED_R9,
+        rsp: ops::vmread(GUEST_RSP).unwrap_or(0),
+    };
+    // SAFETY: BSP-only firmware state; guest halted on this exit (see decl).
+    // KANI-TARGET: RayNu-F firmware state mutation (outside Proven Core).
+    let st = unsafe { &mut *RAYNU_F_STATE.p() };
+    if id == crate::raynu_f::ServiceId::InitrdLoadFile {
+        return redirect_initrd_loadfile(st, &Mem, &args);
+    }
+    let d = crate::raynu_f::dispatch(
+        id,
+        args,
+        &Mem,
+        &mut Sink,
+        st,
+        &clock,
+        GUEST_UEFI_LOW_RAM_BYTES,
+    );
+    SAVED_RAX = d.status;
+    if d.alloc_ok && !RAYNU_F_MEM_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(crate::raynu_f::RAYNU_F_MEM_OK_MARKER);
+    }
+    if id == crate::raynu_f::ServiceId::AllocatePool
+        && SAVED_RCX == 0
+        && d.alloc_ok
+        && !RAYNU_F_POOL0_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_line(
+            "boot: RayNu-F AllocatePool type 0 served as loader data (Ubuntu BOOTX64; not ISO-INSTALL-OK)",
+        );
+    }
+    if id == crate::raynu_f::ServiceId::SetVirtualAddressMap && d.status == 0 {
+        serial::write_line("boot: RayNu-F virtual mode (EFI runtime; not ISO-INSTALL-OK)");
+    }
+    if id == crate::raynu_f::ServiceId::SetVariable
+        && d.status == 0
+        && !RAYNU_F_SETVAR_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_line(
+            "boot: RayNu-F SetVariable ok (Mok store; not ISO-INSTALL-OK)",
+        );
+    }
+    if d.opened_grub && !RAYNU_F_GRUB_OPEN_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(
+            "boot: RayNu-F opened grubx64.efi (Ubuntu shim; not ISO-INSTALL-OK)",
+        );
+    }
+    if d.grub_prefixed && !RAYNU_F_GRUB_PREFIX_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_str("boot: RayNu-F GRUB FilePath ");
+        let n = st.grub_open_len as usize;
+        let n = n.min(st.grub_open_path.len());
+        for &b in &st.grub_open_path[..n] {
+            serial::write_byte(b);
+        }
+        serial::write_line(" (prefix; not ISO-INSTALL-OK)");
+    }
+    if d.serial_appended && !RAYNU_F_SERIAL_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(
+            "boot: RayNu-F kernel line console=ttyS0 (this boot only; library file unchanged; not ISO-INSTALL-OK)",
+        );
+    }
+    if d.grub_cfg_serial && !RAYNU_F_GRUBCFG_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(
+            "boot: RayNu-F grub.cfg console=ttyS0 (this boot only; library file unchanged; not ISO-INSTALL-OK)",
+        );
+    }
+    if d.grub_cfg_serial_skip && !RAYNU_F_GRUBCFG_SKIP_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(
+            "boot: RayNu-F WARN grub.cfg serial view skipped (file larger than the view; kernel line unchanged)",
+        );
+    }
+    if d.cd_linux_serial && !RAYNU_F_CD_LINUX_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_str(
+            "boot: RayNu-F CD grub.cfg console=ttyS0 cloud-init=disabled len=",
+        );
+        if let Some((orig, new_len)) = crate::raynu_f::cd_serial::cd_linux_lens() {
+            write_dec(u64::from(orig));
+            serial::write_str("->");
+            write_dec(u64::from(new_len));
+        }
+        serial::write_line(" (this boot only; library file unchanged; not ISO-INSTALL-OK)");
+    }
+    if d.cd_linux_skip && !RAYNU_F_CD_LINUX_SKIP_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(
+            "boot: RayNu-F WARN CD grub.cfg has no room for console=ttyS0 (kernel line unchanged)",
+        );
+    }
+    if id == crate::raynu_f::ServiceId::BlockIoReadBlocks
+        && d.status == 0
+        && !RAYNU_F_BLKRD_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_line(
+            "boot: RayNu-F blk_rd left zero (GRUB reading the CD; not ISO-INSTALL-OK)",
+        );
+    }
+    if st.initrd_locate_seen && !RAYNU_F_INITRD_DP_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_str("boot: RayNu-F initrd LocateDevicePath matched=");
+        write_dec(u64::from(st.initrd_locate_matched));
+        if st.initrd_locate_forced {
+            serial::write_line(" remainder=End forced (GRUB LoadFile; not ISO-INSTALL-OK)");
+        } else {
+            serial::write_line(" remainder=End (not ISO-INSTALL-OK)");
+        }
+    }
+    if id == crate::raynu_f::ServiceId::BlockIoReadBlocks
+        && d.status != 0
+        && !RAYNU_F_BLKFAIL_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_str("boot: RayNu-F blk fail st=0x");
+        write_hex(d.status);
+        serial::write_str(" bytes=");
+        write_dec(args.a4);
+        serial::write_str(" lba=");
+        write_dec(args.a3);
+        serial::write_line(" (not ISO-INSTALL-OK)");
+    }
+    if matches!(d.wait, Some(crate::raynu_f::WaitOutcome::TimerFired(_)))
+        && !RAYNU_F_TIMER_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_line(crate::raynu_f::RAYNU_F_TIMER_OK_MARKER);
+    }
+    if d.block_io_ok && !RAYNU_F_BLOCKIO_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(crate::raynu_f::RAYNU_F_BLOCKIO_OK_MARKER);
+    }
+    if matches!(d.wait, Some(crate::raynu_f::WaitOutcome::Stuck)) {
+        serial::write_line("boot: RayNu-F WARN WaitForEvent had nothing that could signal (EFI_TIMEOUT)");
+    }
+    if d.exited_boot_services && !RAYNU_F_EBS_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(crate::raynu_f::RAYNU_F_EBS_OK_MARKER);
+        raynu_f_linux_handoff();
+        // Lab: the first guest handed off to its kernel. Ask for the
+        // second one now, so one guest is in its firmware while the other
+        // runs Linux, and then both run Linux.
+        if crate::guest::slot::current() == 0 && crate::boot::raynu_f_flag::take_two_guests() {
+            request_second_lab_guest();
+        }
+    }
+    let n = RAYNU_F_CALLS.fetch_add(1, Ordering::AcqRel);
+    // Log the opening sequence, then every non-success (capped) — that is the
+    // diagnostic that names which service a real bootloader needs next.
+    // A key poll returning EFI_NOT_READY is the loader waiting, not a
+    // failure; do not let it burn the error-log budget (nested 2d34fff:
+    // GRUB's "Press any key" loop was 524k of them).
+    let key_poll = id == crate::raynu_f::ServiceId::ConInReadKeyStroke
+        && d.status == crate::raynu_f::EFI_NOT_READY;
+    let failed = d.status != crate::raynu_f::EFI_SUCCESS && !key_poll;
+    let show = n < 24
+        || (failed && RAYNU_F_SVC_ERRS.fetch_add(1, Ordering::AcqRel) < 32);
+    if show {
+        serial::write_str("boot: RayNu-F svc=");
+        serial::write_str(id.name());
+        serial::write_str(" id=0x");
+        write_hex_u32(id.0);
+        serial::write_str(" status=0x");
+        write_hex(d.status);
+        if failed {
+            // The arguments name *what* the loader asked for (type, pages,
+            // address, GUID pointer) — that is the next thing to implement.
+            serial::write_str(" a1=0x");
+            write_hex(args.a1);
+            serial::write_str(" a2=0x");
+            write_hex(args.a2);
+            serial::write_str(" a3=0x");
+            write_hex(args.a3);
+            serial::write_str(" a4=0x");
+            write_hex(args.a4);
+            // Protocol lookups: name the GUID the loader wanted.
+            let guid_ptr = match id {
+                crate::raynu_f::ServiceId::LocateProtocol => Some(args.a1),
+                crate::raynu_f::ServiceId::HandleProtocol
+                | crate::raynu_f::ServiceId::OpenProtocol
+                | crate::raynu_f::ServiceId::LocateHandle
+                | crate::raynu_f::ServiceId::LocateHandleBuffer => Some(args.a2),
+                _ => None,
+            };
+            if let Some(p) = guid_ptr {
+                let mut g = [0u8; 16];
+                if p != 0 && crate::raynu_f::GuestMem::read(&Mem, p, &mut g) == 16 {
+                    // Canonical text form: LE u32, LE u16, LE u16, then bytes.
+                    serial::write_str(" guid=");
+                    for i in (0..4).rev() {
+                        write_hex2(g[i]);
+                    }
+                    serial::write_byte(b'-');
+                    write_hex2(g[5]);
+                    write_hex2(g[4]);
+                    serial::write_byte(b'-');
+                    write_hex2(g[7]);
+                    write_hex2(g[6]);
+                    serial::write_byte(b'-');
+                    for b in &g[8..16] {
+                        write_hex2(*b);
+                    }
+                }
+            }
+        }
+        serial::write_line(" (ADR-016; not ISO-INSTALL-OK)");
+    }
+    if id == crate::raynu_f::ServiceId::ConOutOutputString
+        && d.status == crate::raynu_f::EFI_SUCCESS
+        && d.chars_out > 0
+        && !RAYNU_F_CONOUT_LOGGED.swap(true, Ordering::AcqRel)
+    {
+        serial::write_line(crate::raynu_f::RAYNU_F_CONOUT_OK_MARKER);
+    }
+    if d.file_read_ok && !RAYNU_F_FS_LOGGED.swap(true, Ordering::AcqRel) {
+        serial::write_line(crate::raynu_f::RAYNU_F_FS_OK_MARKER);
+    }
+    // StartImage: hand control to the loaded image instead of returning. The
+    // caller's return address is still at [RSP] (the stub only did mov/mov/
+    // out), so the image's own `ret` lands back after the StartImage call.
+    // Exit: the started image is done (the Linux EFI stub calls this when
+    // efi_stub_entry() fails). Unwind to the StartImage caller: its RSP still
+    // points at the return address it pushed, its callee-saved GPRs were
+    // snapshotted at StartImage, and ExitStatus goes back in RAX.
+    if let Some(status) = d.exit_image {
+        let ctx = &RAYNU_F_START_CTX;
+        let rsp = ctx.rsp.load(Ordering::Acquire);
+        let mut ret = [0u8; 8];
+        if rsp != 0 && crate::raynu_f::GuestMem::read(&Mem, rsp, &mut ret) == 8 {
+            let ret = u64::from_le_bytes(ret);
+            SAVED_RAX = status;
+            SAVED_RBX = ctx.rbx.load(Ordering::Acquire);
+            SAVED_RBP = ctx.rbp.load(Ordering::Acquire);
+            SAVED_RSI = ctx.rsi.load(Ordering::Acquire);
+            SAVED_RDI = ctx.rdi.load(Ordering::Acquire);
+            SAVED_R12 = ctx.r12.load(Ordering::Acquire);
+            SAVED_R13 = ctx.r13.load(Ordering::Acquire);
+            SAVED_R14 = ctx.r14.load(Ordering::Acquire);
+            SAVED_R15 = ctx.r15.load(Ordering::Acquire);
+            if ops::vmwrite(GUEST_RSP, rsp.wrapping_add(8)).is_ok()
+                && ops::vmwrite(GUEST_RIP, ret).is_ok()
+            {
+                serial::write_str("boot: RayNu-F Exit status=0x");
+                write_hex(status);
+                serial::write_str(" -> StartImage caller rip=0x");
+                write_hex(ret);
+                serial::write_line(" (F6-prep; not ISO-INSTALL-OK)");
+                return true;
+            }
+        }
+        serial::write_line("boot: RayNu-F WARN Exit could not unwind to the StartImage caller");
+    }
+    if let Some((entry, handle)) = d.start_image {
+        let ctx = &RAYNU_F_START_CTX;
+        ctx.rsp.store(args.rsp, Ordering::Release);
+        ctx.rbx.store(SAVED_RBX, Ordering::Release);
+        ctx.rbp.store(SAVED_RBP, Ordering::Release);
+        ctx.rsi.store(SAVED_RSI, Ordering::Release);
+        ctx.rdi.store(SAVED_RDI, Ordering::Release);
+        ctx.r12.store(SAVED_R12, Ordering::Release);
+        ctx.r13.store(SAVED_R13, Ordering::Release);
+        ctx.r14.store(SAVED_R14, Ordering::Release);
+        ctx.r15.store(SAVED_R15, Ordering::Release);
+        SAVED_RCX = handle;
+        SAVED_RDX = st.system_table;
+        if ops::vmwrite(GUEST_RIP, entry).is_ok() {
+            if !RAYNU_F_START_IMAGE_LOGGED.swap(true, Ordering::AcqRel) {
+                serial::write_str("boot: RayNu-F StartImage entry=0x");
+                write_hex(entry);
+                serial::write_str(" handle=0x");
+                write_hex(handle);
+                serial::write_line(" (F5; not ISO-INSTALL-OK)");
+                serial::write_line(crate::raynu_f::RAYNU_F_START_IMAGE_OK_MARKER);
+                if RAYNU_F_STAGED_FROM_DISK.load(Ordering::Acquire) {
+                    serial::write_line(crate::raynu_f::RAYNU_F_DISK_BOOT_OK_MARKER);
+                    crate::mgmt::megaraid::perc_note_disk_boot();
+                    let _ = crate::mgmt::disk_persist::maybe_print_iron_persist_ok(
+                        crate::devices::guest_virtio_blk::disk_attached_keep(),
+                        crate::mgmt::durable_lun::durable_lun_serving(),
+                    );
+                }
+            }
+            return true;
+        }
+        serial::write_line("boot: RayNu-F WARN StartImage VMWRITE(RIP) failed");
+    }
+    false
+}
