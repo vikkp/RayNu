@@ -207,6 +207,10 @@ pub use uart_msr::*;
 #[allow(unused_imports)]
 pub use slot_machine::*;
 
+/// Pre-split `guest_uefi.rs` text, written by `build.rs` under `OUT_DIR`.
+pub(crate) const GUEST_UEFI_SRC: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/guest_uefi_concat.rs"));
+
 #[cfg(test)]
 #[path = "../guest_uefi_test.rs"]
 mod guest_uefi_test;

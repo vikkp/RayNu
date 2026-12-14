@@ -51,7 +51,7 @@ fn turning_a_slot_off_clears_its_units_before_the_on_bit() {
     let recall = body.find("recall_and_release(cur)").expect("recall");
     let off = body.find("set_on(cur, false)").expect("off");
     assert!(recall < off, "recall and clear before the on-bit drops");
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let reset = g.find("fn raynu_f_reset_relaunch(").expect("reset");
     let reset_body = &g[reset..reset + 2500];
     let q = reset_body.find("recall_slot(").expect("quiesce");
@@ -77,7 +77,7 @@ fn a_slot_is_launched_only_when_its_units_are_clear() {
         Some(LaunchBlock::Homed(2, 1))
     );
     let s = include_str!("guest_sched.rs");
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert!(s.contains("slot_launch_block(s)"));
     assert!(g.contains("slot_launch_block(relaunch_slot)"));
     assert!(g.contains("recall_slot(relaunch_slot)"));
@@ -202,7 +202,7 @@ fn a_hypervisor_restart_is_not_vm_started() {
     let started = body.find("VmStarted").expect("started");
     assert!(body.contains("if start.auto"));
     assert!(restarted < started, "auto path is GuestRestarted");
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert!(g.contains("GuestRestarted"));
     assert!(g.contains("RESTART_REBOOT"));
 }
@@ -237,7 +237,7 @@ fn a_moved_vmcs_is_launched_and_core0_rewrites_host_rsp() {
     assert!(home < set, "prev home is read before it is overwritten");
     assert!(body.contains("AP_NEEDS_LAUNCH"));
     assert!(body.contains("bind_host_rsp()"));
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let bind = g.find("fn bind_host_rsp()").expect("bind");
     let bind_body = &g[bind..bind + 600];
     assert!(
@@ -255,7 +255,7 @@ fn recall_saves_once_and_a_remote_vcpu0_takes_stop() {
     assert!(!take_stop_on_exit(true, 1));
     assert!(take_stop_on_exit(false, 0));
     assert!(take_stop_on_exit(false, 3));
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let rec = g.find("fn remote_recall_and_park(").expect("recall");
     let body = &g[rec..rec + 900];
     let save = body.find("switch_out(").expect("save");
@@ -676,7 +676,7 @@ fn constants_are_sane() {
 
 #[test]
 fn scheduler_is_wired_into_the_one_exit_path() {
-    let g = include_str!("guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let s = include_str!("guest_sched.rs");
     assert!(g.contains("pub mod guest_sched;"));
     assert!(g.contains("guest_sched::resume("));

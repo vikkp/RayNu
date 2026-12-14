@@ -70,7 +70,7 @@ pub fn ovmf_dxe_surface_present() -> bool {
     let spa = include_str!("../assets/webui.html");
     let adr = include_str!("../docs/adr/ADR-014.md");
     let qemu = include_str!("../tools/qemu-boot-test.sh");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let plat = include_str!("../devices/guest_platform.rs");
     attach_cdrom_uefi(1) == Err(IsoError::UnsupportedOnFirmware)
         && !spa.contains("Launch OVMF")

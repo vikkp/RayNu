@@ -51,7 +51,7 @@ pub fn prop_coexist_wired() -> bool {
     let launch = include_str!("../vmx/launch.rs");
     let listen = include_str!("host_nic_listen.rs");
     let coexist = include_str!("host_nic_coexist.rs");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let xhci = include_str!("xhci.rs");
     let spa_wait = include_str!("perc_boot_choice.rs");
     launch.contains("tick_native_coexist")

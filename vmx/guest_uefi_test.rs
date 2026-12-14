@@ -465,7 +465,7 @@ fn marker_and_residual_honest() {
     if guest_uefi_cpuid_is_genuine_intel(host0.ebx, host0.edx, host0.ecx) {
         assert_eq!(fw0.ecx, super::CPUID_GENUINEINTEL_ECX);
     }
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("let linux_user = !guest_uefi_pf_should_deliver_to_guest(rip)"));
     assert!(src.contains("boot: RayNu-F user cpuid vendor ebx=0x"));
     assert!(src.contains("take_self_ipi()"));
@@ -1652,7 +1652,7 @@ fn marker_and_residual_honest() {
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("packed virtio common cfg write"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("virtio MMIO polls lapic"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux I/O does not raise PIT (iron MADT stop)"));
-    assert!(include_str!("guest_uefi.rs").contains("linux I/O does not raise PIT (iron MADT stop)"));
+    assert!(super::GUEST_UEFI_SRC.contains("linux I/O does not raise PIT (iron MADT stop)"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux xAPIC EPT insn_len 0"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux preempt deadloop noskip"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux PIT prefer once"));
@@ -1776,7 +1776,7 @@ fn marker_and_residual_honest() {
     assert!(guest_uefi_linux_timer_before_virtio_pic(true, true));
     assert!(!guest_uefi_linux_timer_before_virtio_pic(true, false));
     assert!(!guest_uefi_linux_timer_before_virtio_pic(false, true));
-    assert!(include_str!("guest_uefi.rs").contains("take_timer_vector"));
+    assert!(super::GUEST_UEFI_SRC.contains("take_timer_vector"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux virtio INTx reassert"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux virtio PIC 11"));
     assert!(E5_OVMF_VMLAUNCH_RESIDUAL_NOTE.contains("linux virtio PIC level INTx"));
@@ -3503,7 +3503,7 @@ fn raynu_f_linux_cea_idt_pt_walk() {
         ),
         GUEST_UEFI_EFER_LME | GUEST_UEFI_EFER_LMA
     );
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("linux pt walk"));
     assert!(src.contains("fn guest_uefi_linux_cea_idt_entry_linear"));
     assert!(src.contains("fn guest_uefi_pti_kernel_pgd_gpa"));
@@ -3537,7 +3537,7 @@ fn f7_relaunch_resets_firmware_state_without_a_stack_temporary() {
     // 81,024 bytes (`RAYNU_F_STATE = FirmwareState::new()` built PagePool on
     // the stack) on a 16 KiB host stack; the private VMCS was the next frame
     // down, so VMPTRLD read a foreign revision dword.
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("static RAYNU_F_STATE_TEMPLATE"));
     assert!(src.contains("RayNu-F F7 template reset"));
     assert!(
@@ -3599,7 +3599,7 @@ fn raynu_f_wall_cap_bounds_the_loader_phase_by_time_not_exits() {
     // `grub_getkey_noblock` with no idle — ReadKeyStroke (svc) + serial LSR
     // (I/O) per iteration — so an R640 made 1 M exits inside the 2 s timeout.
     // A count is not a time bound; the wall clock is.
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(RAYNU_F_EXIT_CAP >= 1 << 28, "count cap must not fire before GRUB's timeout on iron");
     assert!((60..=600).contains(&RAYNU_F_WALL_CAP_S), "wall cap bounded but generous");
     assert_eq!(RAYNU_F_WALL_CHECK_MASK, 0xFFF);
@@ -3664,7 +3664,7 @@ fn uart_line_rate_pace_clamps_preempt_without_stealing_the_nominal_tick() {
     // Not pacing: plain reload.
     assert_eq!(guest_uefi_preempt_arm(reload, false, pace, now, due, 5), (reload, false));
     assert_eq!(guest_uefi_preempt_arm(0, true, pace, now, due, 5), (0, false));
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("guest UART line-rate pace"));
     assert!(src.contains("fn arm_preempt_on_resume"));
     assert!(src.contains("UART_PACE_EXIT.load(Ordering::Acquire)"));
@@ -3710,7 +3710,7 @@ fn pit_wall_deadline_survives_unpaced_resumes() {
     let late = due + 3 * period;
     assert_eq!(guest_uefi_preempt_nominal_due(due, due, reload, shift), due + period);
     assert_eq!(guest_uefi_preempt_nominal_due(due, late, reload, shift), late + period);
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("M8.9 PIT wall deadline"));
     let arm = src
         .split_once("fn arm_preempt_on_resume()")
@@ -3751,7 +3751,7 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
     assert_eq!(guest_uefi_net_trace_due(1, t0, t0 + 30 * hz, hz), Some(2));
     // Uncalibrated TSC falls back to 2 GHz.
     assert_eq!(guest_uefi_net_trace_due(1, t0, t0 + 4_000_000_000, 0), Some(2));
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("boot: M8.9 net post-tx "));
     for field in [
         " exits=", " pre=", " pace=", " io=", " ept=", " ext=", " win=", " hlt=", " pit=",
@@ -3827,7 +3827,7 @@ fn idt_vectoring_reinjects_a_lost_external_interrupt_and_the_trace_shows_eois() 
             "type {ty} (NMI / exception / software) is left to the reflect paths"
         );
     }
-    let src = include_str!("guest_uefi.rs");
+    let src = super::GUEST_UEFI_SRC;
     let exit = src.split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit()").unwrap().1;
     let exit = exit.split_once("net_trace_tick(reason & 0xFFFF, rip);").unwrap().0;
     assert!(
@@ -3932,7 +3932,7 @@ fn sipi_entry_and_mirror_masks_and_ap_state() {
 
 #[test]
 fn console_exits_take_the_gate1_path() {
-    let g = include_str!("guest_uefi.rs");
+    let g = super::GUEST_UEFI_SRC;
     let exit = g.find("fn guest_uefi_vmexit()").expect("vmexit");
     let body = &g[exit..exit + 2500];
     assert!(
@@ -3944,7 +3944,7 @@ fn console_exits_take_the_gate1_path() {
 
 #[test]
 fn a_vcpu_is_placed_when_it_starts_and_collapse_recalls_it() {
-    let g = include_str!("guest_uefi.rs");
+    let g = super::GUEST_UEFI_SRC;
     let start = g.find("unsafe fn ap_start(").expect("ap_start");
     let body = &g[start..start + 4500];
     assert!(
@@ -3959,7 +3959,7 @@ fn a_vcpu_is_placed_when_it_starts_and_collapse_recalls_it() {
 
 #[test]
 fn smp_service_precedes_inject_and_collapse_is_on_the_leave_paths() {
-    let g = include_str!("guest_uefi.rs");
+    let g = super::GUEST_UEFI_SRC;
     let call = g.find("smp_service();").expect("smp_service");
     let inj = g[call..].find("try_inject_guest_irq();").expect("inject");
     assert!(inj < 120, "INIT/SIPI drain before inject");
@@ -4002,7 +4002,7 @@ fn lapic_deadline_clamps_preemption_and_wakes_a_halt_with_one_tick() {
         (quantum, false),
         "pre-Linux leaves the quantum"
     );
-    let g = include_str!("guest_uefi.rs");
+    let g = super::GUEST_UEFI_SRC;
     let halt = g.find("pub unsafe fn ap_halt_pause(").expect("halt");
     let body = &g[halt..halt + 900];
     assert!(body.contains("next_deadline_tsc()"));

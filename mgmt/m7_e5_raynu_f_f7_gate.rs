@@ -49,7 +49,7 @@ pub const E5_RAYNU_F_F7_RESIDUAL_NOTE: &str =
 pub fn raynu_f_f7_surface_present() -> bool {
     let gpt = include_str!("../raynu_f/gpt.rs");
     let proto = include_str!("../raynu_f/protocol.rs");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let plat = include_str!("../devices/guest_platform.rs");
     let acpi = include_str!("../devices/guest_acpi.rs");
     let virtio = include_str!("../devices/guest_virtio_blk.rs");

@@ -1,10 +1,10 @@
-//! Regenerates `vmx/guest_uefi.rs` for `include_str!` after the B23 step 1 split.
-//! The file is not the Rust module (`vmx/mod.rs` loads `guest_uefi/mod.rs`).
-//! Reconstruction drops `use super::*;`, `pub(super) ` visibility added so
-//! sibling modules compile, and the `guest_sched` path adjustment.
+//! Writes the reconstructed pre-split `guest_uefi.rs` text to `OUT_DIR` only.
+//! Reconstruction drops `use super::*;`, `pub(super) ` added so sibling
+//! modules compile, and the `guest_sched` path adjustment.
+//! The crate reads it with `include_str!(concat!(env!("OUT_DIR"), ...))`.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MODULES: &[&str] = &[
     "policy_resume",
@@ -74,9 +74,10 @@ fn main() {
         println!("cargo:rerun-if-changed=vmx/guest_uefi/{name}.rs");
     }
     let text = reconstruct(root);
-    let dest = root.join("vmx/guest_uefi.rs");
+    let dest =
+        PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("guest_uefi_concat.rs");
     let same = fs::read_to_string(&dest).ok().as_deref() == Some(text.as_str());
     if !same {
-        fs::write(&dest, &text).expect("write guest_uefi.rs");
+        fs::write(&dest, text).expect("write OUT_DIR/guest_uefi_concat.rs");
     }
 }

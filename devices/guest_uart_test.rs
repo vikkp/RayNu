@@ -429,8 +429,8 @@ fn thre_chain_counts_every_link() {
     assert!(src.contains("UART THRE chain telemetry"));
     assert!(src.contains("fn thre_chain"));
     assert!(include_str!("guest_irq.rs").contains("fn pic_master_snap"));
-    assert!(include_str!("../vmx/guest_uefi.rs").contains("fn virtio_stall_dump_thre_chain"));
-    assert!(include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump thre ier=0x"));
+    assert!(crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn virtio_stall_dump_thre_chain"));
+    assert!(crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump thre ier=0x"));
     set_linux_earlycon_share(false);
     guest_tx_clear();
     reset();

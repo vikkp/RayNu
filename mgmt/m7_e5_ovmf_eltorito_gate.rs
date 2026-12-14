@@ -158,7 +158,7 @@ pub fn ovmf_eltorito_surface_present() -> bool {
     reset_host_cdrom();
     let adr = include_str!("../docs/adr/ADR-014.md");
     let qemu = include_str!("../tools/qemu-boot-test.sh");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let main = include_str!("../src/main.rs");
     let ide = include_str!("../devices/ide_cdrom.rs");
     let plan = include_str!("../docs/m7_plan.md");

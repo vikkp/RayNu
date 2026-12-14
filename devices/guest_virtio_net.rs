@@ -1137,7 +1137,7 @@ mod guest_virtio_net_test {
             mac[0]
         );
         assert!(crate::devices::guest_virtio_blk::mmio_bar_base_for_gpa(gpa + 0x1000).is_none());
-        let src = include_str!("../vmx/guest_uefi.rs");
+        let src = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
         let handler = src
             .split("fn handle_virtio_bar_ept")
             .nth(1)
@@ -1260,9 +1260,9 @@ mod guest_virtio_net_test {
             .0;
         assert!(!one.contains("raise_virtio()"));
         assert!(
-            include_str!("../vmx/guest_uefi.rs").contains("raise_deferred_tx_irq(cpu::rdtsc())")
+            crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("raise_deferred_tx_irq(cpu::rdtsc())")
         );
-        assert!(include_str!("../vmx/guest_uefi.rs").contains("poll_rx(guest_uefi_gpa_to_hpa)"));
+        assert!(crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("poll_rx(guest_uefi_gpa_to_hpa)"));
         clear_panel_for_test();
         clear_start_for_test();
     }

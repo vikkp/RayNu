@@ -28,7 +28,7 @@ pub fn disk_persist_surface_present() -> bool {
     let persist = include_str!("disk_persist.rs");
     let plan = include_str!("../docs/m8_plan.md");
     let leftover = include_str!("iso_install.rs");
-    let attach = include_str!("../vmx/guest_uefi.rs");
+    let attach = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let virtio = include_str!("../devices/guest_virtio_blk.rs");
     let handoff = include_str!("../boot/handoff.rs");
     let qemu = include_str!("../tools/run-qemu.sh");
@@ -261,7 +261,7 @@ pub fn disk_persist_surface_present() -> bool {
         && include_str!("xhci.rs").contains("scsi=")
         && include_str!("xhci.rs").contains("Iron descabort COM2")
         && include_str!("xhci.rs").contains("Iron guestio COM2")
-        && include_str!("../vmx/guest_uefi.rs")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC
             .contains("fn guest_uefi_virtio_stall_dump_hold_for_usb_lun(")
         && include_str!("xhci.rs").contains("fn xhci_enum_diag_cmd(")
         && include_str!("xhci.rs").contains("Iron slotretry COM2")
@@ -294,16 +294,16 @@ pub fn disk_persist_surface_present() -> bool {
         && include_str!("../devices/guest_virtio_blk.rs")
             .contains("durable_lun_note_past_pin_read(off, buf.len(), ok)")
         && !include_str!("../devices/guest_virtio_blk.rs").contains("durable_lun_warm_past_pin")
-        && !include_str!("../vmx/guest_uefi.rs").contains("durable_lun_arm_past_pin_warm")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn raynu_f_note_esp_grub_cfg<")
-        && include_str!("../vmx/guest_uefi.rs").contains("grubcfg=yes path=")
-        && include_str!("../vmx/guest_uefi.rs").contains("grubcfg=no")
-        && include_str!("../vmx/guest_uefi.rs").contains("GRUB_CFG_PATH_BOOT")
-        && include_str!("../vmx/guest_uefi.rs").contains("GRUB_CFG_PATH_ALPINE")
-        && include_str!("../vmx/guest_uefi.rs").contains("GRUB_CFG_PATH_UBUNTU")
-        && include_str!("../vmx/guest_uefi.rs").contains("pick_grub_cfg_for_loader(")
-        && include_str!("../vmx/guest_uefi.rs").contains("pick_disk_bootloader(")
-        && include_str!("../vmx/guest_uefi.rs").contains("raynu_f_note_esp_grub_cfg(&vol, &vol_reader, path)")
+        && !crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("durable_lun_arm_past_pin_warm")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn raynu_f_note_esp_grub_cfg<")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("grubcfg=yes path=")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("grubcfg=no")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("GRUB_CFG_PATH_BOOT")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("GRUB_CFG_PATH_ALPINE")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("GRUB_CFG_PATH_UBUNTU")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("pick_grub_cfg_for_loader(")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("pick_disk_bootloader(")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("raynu_f_note_esp_grub_cfg(&vol, &vol_reader, path)")
         && include_str!("../raynu_f/fat.rs").contains("fn pick_grub_cfg(")
         && include_str!("../raynu_f/fat.rs").contains("fn pick_disk_bootloader(")
         && include_str!("../raynu_f/fat.rs").contains("DISK_BOOT_UBUNTU_SHIM")
@@ -314,9 +314,9 @@ pub fn disk_persist_surface_present() -> bool {
         && attach.contains("durable_lun_diskprime")
         && attach.contains("persist_lun_sticky_keep")
         && attach.contains("find_esp_skip_array_crc")
-        && include_str!("../vmx/guest_uefi.rs").contains("keep=1 BOOTX64 miss; skip ISO")
-        && include_str!("../vmx/guest_uefi.rs").contains("GPT pin holds; skip ISO")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn raynu_f_running(")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("keep=1 BOOTX64 miss; skip ISO")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("GPT pin holds; skip ISO")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn raynu_f_running(")
         && include_str!("xhci.rs").contains("Standing SPA deferred until RayNu-F launch")
         && include_str!("xhci.rs").contains("raynu_f_running()")
         && include_str!("../raynu_f/gpt.rs").contains("image=ISO-BOOTX64")
@@ -384,7 +384,7 @@ pub fn disk_persist_surface_present() -> bool {
         && include_str!("usb_bot.rs").contains("cdb_request_sense()")
         && include_str!("xhci.rs").contains("write_str_nowait")
         && include_str!("xhci.rs").contains("usb rw fail off=0x")
-        && include_str!("../vmx/guest_uefi.rs").contains("Keep holding")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("Keep holding")
         && include_str!("../docs/runbooks/m8_persist_iron.md").contains("stopwalk COM2")
         && include_str!("../docs/runbooks/m8_persist_iron.md").contains("nlb1 COM2")
         && include_str!("../docs/runbooks/m8_persist_iron.md").contains("sensebot COM2")
@@ -434,7 +434,7 @@ pub fn disk_persist_surface_present() -> bool {
         && include_str!("usb_bot.rs").contains("SCSI_START_STOP")
         && include_str!("usb_bot.rs").contains("USB_BOT_RW_TRIES")
         && include_str!("usb_bot.rs").contains("fn usb_bot_rw(")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn guest_uefi_virtio_stall_dump_frozen")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn guest_uefi_virtio_stall_dump_frozen")
         && include_str!("xhci.rs").contains("fn xhci_init_pci(")
         && !lun.contains("println!(\"RAYNU-V-M8-DISK-PERSIST-OK\")")
         && !lun.contains("println!(\"RAYNU-V-M7-ISO-INSTALL-OK\")")
@@ -532,7 +532,7 @@ pub fn disk_persist_surface_present() -> bool {
 /// xHCI timeout dump, and the `usbsoak.txt` bench are all wired and none
 /// of them mints an iron marker.
 pub fn phase0_failsafe_surface_present() -> bool {
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let persist = include_str!("disk_persist.rs");
     let answer = include_str!("../devices/guest_serial_answer.rs");
     let xhci = include_str!("xhci.rs");
