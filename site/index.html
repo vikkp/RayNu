@@ -6,7 +6,7 @@
     <title>RayNu-V — Single-binary hypervisor, designed for proof</title>
     <meta
       name="description"
-      content="Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is closed on real R640 hardware — 67 of 68 Shipment 1 capabilities live: multi-core guests, PERC RAID storage, browser console, and live iDRAC hardware health from one signed EFI."
+      content="Single-binary Type-1 hypervisor for Dell PowerEdge. Shipment 1 is closed on real R640 hardware — 68 of 68 capabilities lived, including a 72-hour soak. Wave 10 is next. Overall stays 99%."
     />
     <meta property="og:title" content="RayNu-V — Wave 8 is closed" />
     <meta
@@ -44,7 +44,7 @@
         "name": "RayNu-V",
         "applicationCategory": "SystemsApplication",
         "operatingSystem": "UEFI bare-metal; Dell PowerEdge R640",
-        "description": "Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is closed on real R640 hardware. 67 of 68 Shipment 1 capabilities lived from one signed EFI.",
+        "description": "Single-binary Type-1 hypervisor for Dell PowerEdge. Shipment 1 is 68 of 68 lived on real R640 hardware, including the 72-hour soak. Overall stays 99%.",
         "url": "https://raynuv.com/",
         "codeRepository": "https://github.com/vikkp/RayNu",
         "license": "https://github.com/vikkp/RayNu/blob/main/LICENSE",
@@ -115,10 +115,10 @@
           Memory isolation isn’t tested. It’s proved.
         </h1>
         <p class="lede reveal reveal--delay-2">
-          Single-binary Type-1 hypervisor for Dell PowerEdge. Wave 8 is
-          closed on real R640 hardware — 67 of 68 Shipment 1 capabilities
-          live: multi-core guests, PERC RAID storage, a browser console,
-          and live iDRAC hardware health from one signed EFI.
+          Single-binary Type-1 hypervisor for Dell PowerEdge. Shipment 1
+          is closed on real R640 hardware — 68 of 68 capabilities lived,
+          including a 72.17-hour two-guest soak. Wave 10 is next. Overall
+          stays 99%. Not Final GA.
         </p>
         <div class="cta reveal reveal--delay-3">
           <a class="cta__primary" href="https://github.com/vikkp/RayNu"
@@ -177,8 +177,9 @@
             console with a live browser display, and it reads live DIMM,
             NUMA, thermal, fan, and power-supply health straight from iDRAC
             into a tamper-evident audit log.
-            <strong>67 of 68 Shipment 1 capabilities have lived on real iron</strong>,
-            and Wave 9, the 72-hour soak, is in flight. The record is the
+            <strong>68 of 68 Shipment 1 capabilities have lived on real iron</strong>,
+            including the 72-hour soak. Wave 10 is next. The planned tag
+            <code>v0.1.9-wave9-closed</code> is not pushed. The record is the
             <a href="sku.html">SKU catalog</a>,
             the <a href="ciospeak.html">CIO view</a>,
             the <a href="paper.html">verification paper</a>,
@@ -220,7 +221,10 @@
 boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1
 boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177
 RAYNU-V-AUDIT: HardwareDimm pop=4/24 gib=64 · HardwareThermal · HardwarePsu
-v0.1.8-wave8-closed · Shipment 1: 67 of 68 lived</code></pre>
+build: sha=ef68e1c6094e run=48376799739
+H3 soak 72.17 h · samples 849/849 · bad=0
+Shipment 1: 68 of 68 lived · v0.1.9-wave9-closed not pushed
+GitHub Latest stays v0.1.8-wave8-closed</code></pre>
           <p class="section__lede section__lede--follow" data-reveal>
             Evidence:
             <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-11-07-4e327820e039-wave-6-a4-saved-while-guest-up.md">update while the guest stayed up</a>
@@ -229,6 +233,7 @@ v0.1.8-wave8-closed · Shipment 1: 67 of 68 lived</code></pre>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-caf9ad37-wave-7-b21-ok.md">vCPUs on host cores</a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md">browser canvas login</a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md">hardware on the page</a>
+            · <a href="https://github.com/vikkp/RayNu/blob/main/docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md">72-hour soak</a>
             · <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed">GitHub Latest <code>v0.1.8-wave8-closed</code></a>
             · <a href="https://github.com/vikkp/RayNu/blob/main/docs/customer/support-policy.md">the year of support</a>
             · <a href="stories.html">earlier stories</a>.
@@ -243,15 +248,15 @@ v0.1.8-wave8-closed · Shipment 1: 67 of 68 lived</code></pre>
             M1 through M6 closed under automation: nested-KVM boot markers
             and host proof runs (<code>cargo test</code>, Verus, Kani).
             Mount Everest (M7) then ran that product loop on a real
-            PowerEdge R640. Waves 1 through 8 hardened the same machine:
-            67 of 68 Shipment 1 capabilities have lived on that iron.
-            Wave 9, the 72-hour soak, is in flight.
+            PowerEdge R640. Waves 1 through 9 hardened the same machine:
+            68 of 68 Shipment 1 capabilities have lived on that iron.
+            Wave 9, the 72-hour soak, is closed. Wave 10 is next.
           </p>
 
           <dl class="statband" data-reveal>
             <div class="statband__item">
               <dt>Shipment 1 lived on R640</dt>
-              <dd>67 <span class="statband__unit">/ 68</span></dd>
+              <dd>68 <span class="statband__unit">/ 68</span></dd>
             </div>
             <div class="statband__item">
               <dt>Verus proofs · M6.9 external audit</dt>
@@ -259,7 +264,7 @@ v0.1.8-wave8-closed · Shipment 1: 67 of 68 lived</code></pre>
             </div>
             <div class="statband__item">
               <dt>Waves closed on R640</dt>
-              <dd>0–8 <span class="statband__unit">· Wave 9 soak in flight</span></dd>
+              <dd>0–9 <span class="statband__unit">· Wave 10 next</span></dd>
             </div>
           </dl>
 
@@ -769,16 +774,18 @@ v0.1.8-wave8-closed · Shipment 1: 67 of 68 lived</code></pre>
             </div>
 
             <div class="journey__era journey__era--span" data-reveal>
-              <h3 class="journey__era-title">Waves 1–8 · R640 hardening</h3>
+              <h3 class="journey__era-title">Waves 1–9 · R640 hardening</h3>
               <p class="journey__era-note">
                 The same PowerEdge after the summit. PERC H740P storage and
                 an Ubuntu guest on the LAN. TLS 1.3, Secure Boot, and a live
                 hypervisor update with rollback. Sixteen host cores, more
                 than one guest, and the E11 browser display. Wave 8 read
                 live iDRAC Redfish telemetry into the audit log. Wave 9, the
-                72-hour soak, is in flight.
+                72-hour soak, is closed: 849 of 849 samples, <code>bad=0</code>.
                 <a href="https://github.com/vikkp/RayNu/releases/tag/v0.1.8-wave8-closed"><code>v0.1.8-wave8-closed</code></a>
-                is GitHub Latest. 67 of 68 Shipment 1 capabilities have lived.
+                stays GitHub Latest until <code>v0.1.9-wave9-closed</code> is
+                cut. 68 of 68 Shipment 1 capabilities have lived. Overall
+                stays 99%.
               </p>
             </div>
           </div>

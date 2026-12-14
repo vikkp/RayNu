@@ -113,29 +113,31 @@
 
       <section class="section" id="today">
         <div class="section__inner">
-          <p class="milestone-kicker" data-reveal>After Wave 8 · December 2026</p>
+          <p class="milestone-kicker" data-reveal>After Wave 9 · December 2026</p>
           <h2 data-reveal>What the lab box holds today</h2>
           <p data-reveal>
-            Waves 0 through 8 are closed. This is the box a diligence reader would
-            hold today. The catalog below is the full list. GitHub Latest
-            is <code>v0.1.8-wave8-closed</code>. Wave 8 closed on 6 December 2026
-            on source <code>5c3b0cb80170</code>, COM2 <code>3eb66d164c5e</code>
-            (CI <code>47646315215</code>).
-            The artifact SHA256 is
-            <code>dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd</code>.
-            A rebuild of the tag does not stamp <code>3eb66d164c5e</code>.
-            S1 is 67 of 68 lived. The page showed the DIMMs, the NUMA nodes,
-            the temperatures, the fans, and both power supplies.
-            Wave 9, the 72-hour soak, is in flight.
+            Waves 0 through 9 are closed. Shipment 1 is 68 of 68 lived.
+            The catalog below is the full list. GitHub Latest stays
+            <code>v0.1.8-wave8-closed</code> until
+            <code>v0.1.9-wave9-closed</code> is cut. That tag is not pushed.
+            Wave 9 closed on 13 December 2026 on
+            <code>build: sha=ef68e1c6094e run=48376799739</code>.
+            The CI artifact SHA256 is
+            <code>4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd</code>.
+            A rebuild of the tag commit does not stamp <code>ef68e1c6094e</code>.
+            849 of 849 soak samples passed, <code>bad=0</code>, 72.17 hours.
+            Wave 10 is next. <code>B22</code>, <code>B23</code>,
+            <code>I2</code>, <code>I3</code>, and <code>I4</code> stay planned.
+            Overall stays 99%. Not Final GA.
             The previous rollback is <code>v0.1.7-wave7-closed</code>
             (<code>4a5e0013e7ee</code>).
           </p>
           <ul class="loi-locks" data-reveal>
             <li>
               One signed <code>r640-hypervisor.efi</code> on one PowerEdge
-              R640. Secure Boot is on. The stick is
-              <code>3eb66d164c5e</code>, CI
-              <code>47646315215</code>. The page is
+              R640. Secure Boot is on. The soak stick is
+              <code>ef68e1c6094e</code>, CI
+              <code>48376799739</code>. The page is
               <code>https://10.99.99.201:8443/</code>.
             </li>
             <li>
@@ -168,8 +170,9 @@
               RAYNU-SPARE is the ~2.9 TB virtual disk. Guest disks are
               carved on it. The Ubuntu guest is a 10 GiB disk on that
               virtual disk.
-              <strong>Not a cluster yet. Not Windows yet.</strong>
-              Wave 9, the 72-hour soak, is in flight. External 3-tier SAN
+              <strong>Not a cluster yet. Not Windows yet. Not Final GA.</strong>
+              Wave 9, the 72-hour soak, is closed. Wave 10 is next.
+              External 3-tier SAN
               storage is on the Final roadmap: native iSCSI and stateless
               NFSv3 are Wave 13.
             </li>

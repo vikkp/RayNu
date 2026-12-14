@@ -19,15 +19,15 @@
   },
   "counts": {
     "S1": {
-      "lived": 67,
+      "lived": 68,
       "in flight": 0,
-      "planned": 1,
+      "planned": 0,
       "total": 68
     },
     "Final": {
-      "lived": 67,
+      "lived": 68,
       "in flight": 0,
-      "planned": 67,
+      "planned": 66,
       "total": 134
     }
   },
@@ -346,7 +346,7 @@
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-024",
-          "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit. Iron `caf9ad37a9c4` recorded `lock_wait_max_us=10817252` and `hold_max_us=19113626`",
+          "note": "B21 runs guests in parallel and hypervisor work one core at a time; this row removes that limit. Iron `caf9ad37a9c4` recorded `lock_wait_max_us=10817252` and `hold_max_us=19113626`. The H3 Alpine stop/start on `ef68e1c6094e` moved Ubuntu `max_jitter_ms` from 195 to 10844 (`stalls_gt_2s=2`) against `lock_wait_max_us=10941407`, with `recalls=3` and no rebalance. Still planned. Evidence `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`",
           "wave": "10"
         },
         {
@@ -895,7 +895,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "M8.3",
-          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 closed 2026-12-06. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`",
+          "note": "Iron `4a5e0013e7ee` / push run `47597904659` (50 checks green). COM2 `boot: E11 gop fb gpa=0xe0000000 hpa0=0x1a6600000 hpa1=0x1a6800000 1024x768x32`, `simpledrm` `fb0`, `PNP0303:PS2K` at `0x60,0x64` IRQ 1, and `AT Translated Set 2 keyboard`. Activity Connect display showed `Display live` and `raynusrv2 login:`. Typing `vikkp` and the password on the canvas reached `vikkp@raynusrv2:~$`. Evidence `docs/evidence/r640/2026-12-05-4a5e0013-e11-framebuffer-console.md`. Wave 7 closed. Wave 8 closed 2026-12-06. Wave 9 closed 2026-12-13. Wave 10 is current. GitHub Latest stays `v0.1.8-wave8-closed`",
           "wave": "7"
         },
         {
@@ -999,7 +999,7 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-005",
-          "note": "Iron `3eb66d164c5e` / run `47646315215`, the pull-request merge of `5c3b0cb80170` into `92e79941`. COM2 `boot: F3 idrac wr lba=6190268887 match` and `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`. Overview: Thermal 4 max 29C, fans 16, PSU 2/2, 177 W. CPU1 28C, CPU2 29C, inlet 14C, exhaust 25C. PS1 156 W, PS2 0 W, both present and health OK. Saved `10.99.99.24:443` user `root`, leaf `7582c77ddfa87309`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`",
+          "note": "Iron `3eb66d164c5e` / run `47646315215`, the pull-request merge of `5c3b0cb80170` into `92e79941`. COM2 `boot: F3 idrac wr lba=6190268887 match` and `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177`. Overview: Thermal 4 max 29C, fans 16, PSU 2/2, 177 W. CPU1 28C, CPU2 29C, inlet 14C, exhaust 25C. PS1 156 W, PS2 0 W, both present and health OK. Saved `10.99.99.24:443` user `root`, leaf `7582c77ddfa87309`. Evidence `docs/evidence/r640/2026-12-06-3eb66d16-wave-8-hardware.md`. Wave 8 closed. Wave 9 closed 2026-12-13. Wave 10 is current. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`",
           "wave": "8"
         },
         {
@@ -1193,10 +1193,10 @@
         {
           "id": "H3",
           "capability": "72-hour soak on the R640 with a guest under load",
-          "status": "planned",
+          "status": "lived",
           "ships": "S1",
           "ref": "M6 bar",
-          "note": "M6 soak was QEMU",
+          "note": "Iron `ef68e1c6094e` / run `48376799739`. CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. 849/849 samples, `bad=0`, 72.17 h, two guests under load, then Alpine stop/start with Ubuntu still answering SSH. Evidence `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. Wave 9 closed. S1 is 68 of 68 lived. Planned tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. M6 soak was QEMU",
           "wave": "9"
         },
         {
@@ -1241,21 +1241,21 @@
           "status": "lived",
           "ships": "S1",
           "ref": "ADR-021",
-          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.8-wave8-closed` (Wave 8 closed; iron source `5c3b0cb80170` / run `47646315215`; COM2 `build: sha=3eb66d164c5e run=47646315215`; CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`; a rebuild of the tag does not stamp `3eb66d164c5e`). Previous rollback is `v0.1.7-wave7-closed`. Next is Wave 9, `H3`, the 72-hour iron soak. S1 is 67 of 68 lived. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-wave7-closed`, `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The lab stick is `3eb66d164c5e` until a build of the tag is staged.",
+          "note": "Accepted 2026-11-07. `docs/customer/support-policy.md`. CI `./tools/check-h8-docs.sh`. A supported release is a git tag. GitHub Latest and the current rollback is `v0.1.8-wave8-closed` (Wave 8 closed; iron source `5c3b0cb80170` / run `47646315215`; COM2 `build: sha=3eb66d164c5e run=47646315215`; CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`; a rebuild of the tag does not stamp `3eb66d164c5e`). Previous rollback is `v0.1.7-wave7-closed`. Wave 9 closed 2026-12-13 on `ef68e1c6094e` / run `48376799739` (CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`). S1 is 68 of 68 lived. Wave 10 is current. Planned close tag `v0.1.9-wave9-closed` is not pushed. A rebuild of the tag commit does not stamp `ef68e1c6094e`. The year is twelve months from the tag the customer installs. Mailbox `namaskaar@raynuv.com`. No reply clock. Older tags `v0.1.7-wave7-closed`, `v0.1.7-b6`, `v0.1.6-wave6-closed`, `v0.1.0-wave-5-closed`, `v0.1.0-m8-9-lan`, `v0.1.0-m8-8-ubuntu`, and `v0.1.0-everest-closed` stay available and are not Latest. The soak stick is `ef68e1c6094e`. `v0.1.9-wave9-closed` is not pushed, so GitHub Latest stays `v0.1.8-wave8-closed`.",
           "wave": "6"
         }
       ],
       "counts": {
         "S1": {
-          "lived": 5,
+          "lived": 6,
           "in flight": 0,
-          "planned": 1,
+          "planned": 0,
           "total": 6
         },
         "Final": {
-          "lived": 5,
+          "lived": 6,
           "in flight": 0,
-          "planned": 3,
+          "planned": 2,
           "total": 8
         }
       }
@@ -1655,7 +1655,7 @@
         "A8"
       ],
       "iron": "B8",
-      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. S1 is 67 of 68 lived. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 is current. GitHub Latest is `v0.1.8-wave8-closed`. A rebuild of that tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`). Next is Wave 9, `H3`, the 72-hour iron soak.",
+      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 closed 2026-12-13. S1 is 68 of 68 lived. Wave 10 is current (`B22`, `B23`, `I2`, `I3`, `I4` stay planned). Planned close tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. A rebuild of that tag does not stamp `3eb66d164c5e`. A rebuild of the Wave 9 tag commit does not stamp `ef68e1c6094e`. Previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`).",
       "counts": {
         "lived": 10,
         "in flight": 0,
@@ -1673,7 +1673,7 @@
         "F5"
       ],
       "iron": "F3",
-      "why": "F3, F4, and F5 lived 2026-12-06 on `3eb66d164c5e` / run `47646315215` (pull-request merge of `5c3b0cb8`). COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177` and `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`. Wave 8 is closed. Wave 9 is current. S1 is 67 of 68 lived. GitHub Latest is `v0.1.8-wave8-closed`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`.",
+      "why": "F3, F4, and F5 lived 2026-12-06 on `3eb66d164c5e` / run `47646315215` (pull-request merge of `5c3b0cb8`). COM2 `boot: F3 redfish ok temps=4 max_c=29 fans=16 max_rpm=5760 psus=2/2 watts=177` and `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`. Wave 8 is closed. Wave 9 closed 2026-12-13. S1 is 68 of 68 lived. Wave 10 is current. Planned close tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed`. CI artifact SHA256 `dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd`. A rebuild of the tag does not stamp `3eb66d164c5e`. Previous rollback is `v0.1.7-wave7-closed`.",
       "counts": {
         "lived": 3,
         "in flight": 0,
@@ -1689,14 +1689,14 @@
         "H3"
       ],
       "iron": "H3",
-      "why": "72 hours on the R640 with a guest under load, then rerun wave 0. The S1 release.",
+      "why": "H3 lived 2026-12-13 on `ef68e1c6094e` / run `48376799739`. CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. 849/849 samples, `bad=0`, 72.17 h, then the Wave 0 list. Evidence `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. Wave 9 is closed. S1 is 68 of 68 lived. Planned close tag `v0.1.9-wave9-closed` is not pushed. GitHub Latest stays `v0.1.8-wave8-closed` until that tag is cut. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Wave 10 is current.",
       "counts": {
-        "lived": 0,
+        "lived": 1,
         "in flight": 0,
-        "planned": 1,
+        "planned": 0,
         "total": 1
       },
-      "closed": false
+      "closed": true
     },
     {
       "id": "10",
@@ -1709,7 +1709,7 @@
         "I4"
       ],
       "iron": "B22",
-      "why": "Immediate wave after Wave 9. Break the monitor lock (B22). B23 decomposes `vmx/guest_uefi.rs`. I2, I3, and I4 advance before Windows B13 and external SAN C18.",
+      "why": "Wave 10 is current. `B22`, `B23`, `I2`, `I3`, and `I4` stay planned. Break the monitor lock (B22). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. B23 decomposes `vmx/guest_uefi.rs`. I2, I3, and I4 advance before Windows B13 and external SAN C18. Host Kani harnesses for four live modules are on `main` (`621f6a6`) and do not close `I4`.",
       "counts": {
         "lived": 0,
         "in flight": 0,
@@ -1915,35 +1915,44 @@
       "closed": false
     }
   ],
-  "current_wave": "9",
+  "current_wave": "10",
   "next_up": [
     {
-      "id": "H3",
-      "capability": "72-hour soak on the R640 with a guest under load",
+      "id": "B22",
+      "capability": "Hypervisor work runs on more than one host core at a time (per-guest locks in place of the monitor lock); vCPUs rebalance across cores; an idle vCPU's core sleeps",
       "status": "planned",
       "role": "iron thread"
-    }
-  ],
-  "filler": [
+    },
     {
       "id": "B23",
       "capability": "Decompose `vmx/guest_uefi.rs` monolith into bounded modules",
-      "wave": "10"
+      "status": "planned",
+      "role": "host-first"
     },
     {
       "id": "I2",
       "capability": "Proven Core specs written (L2) across all ten modules",
-      "wave": "10"
+      "status": "planned",
+      "role": "host-first"
     },
     {
       "id": "I3",
       "capability": "EPT isolation theorem proved for N guests, 4K and large pages",
-      "wave": "10"
+      "status": "planned",
+      "role": "host-first"
     },
     {
       "id": "I4",
       "capability": "Kani bounded checks on every `unsafe` block in the Proven Core",
-      "wave": "10"
+      "status": "planned",
+      "role": "host-first"
+    }
+  ],
+  "filler": [
+    {
+      "id": "D12",
+      "capability": "Operator chooses which port is management and which is guest uplink",
+      "wave": "11"
     }
   ]
 }
