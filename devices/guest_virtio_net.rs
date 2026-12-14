@@ -15,7 +15,8 @@
 
 use crate::guest::slot::{self, PerGuest, PerGuestCell, MAX_GUESTS};
 use crate::{per_guest, per_guest_cell};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::devices::guest_platform::{pci_bdf, pci_cfg_offset};
 use crate::mgmt::guest_nic_start::armed_start;
@@ -138,6 +139,166 @@ static TX_DONE_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::syn
 static TX_SENT_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::sync::atomic::AtomicU32::new(0));
 static TX_HELD_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::sync::atomic::AtomicU32::new(0));
 static RX_POSTED_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::sync::atomic::AtomicU32::new(0));
+
+/// Bounded RX frames waiting for the destination guest's own exit.
+const STAGE_CAP: usize = 8;
+
+#[derive(Clone, Copy)]
+struct StagedFrame {
+    len: u16,
+    data: [u8; 1514],
+}
+
+impl StagedFrame {
+    const fn empty() -> Self {
+        Self {
+            len: 0,
+            data: [0; 1514],
+        }
+    }
+}
+
+struct StageRing {
+    len: usize,
+    q: [StagedFrame; STAGE_CAP],
+}
+
+impl StageRing {
+    const fn empty() -> Self {
+        Self {
+            len: 0,
+            q: [StagedFrame::empty(); STAGE_CAP],
+        }
+    }
+}
+
+/// Ticket that covers every slot's staging ring. One lock, not one per guest.
+struct NicLock {
+    next: AtomicU32,
+    owner: AtomicU32,
+}
+
+static NIC_LOCK: NicLock = NicLock {
+    next: AtomicU32::new(0),
+    owner: AtomicU32::new(0),
+};
+
+struct NicGuard;
+
+impl NicGuard {
+    fn lock() -> Self {
+        let ticket = NIC_LOCK.next.fetch_add(1, Ordering::AcqRel);
+        while NIC_LOCK.owner.load(Ordering::Acquire) != ticket {
+            core::hint::spin_loop();
+        }
+        NicGuard
+    }
+}
+
+impl Drop for NicGuard {
+    fn drop(&mut self) {
+        NIC_LOCK.owner.fetch_add(1, Ordering::Release);
+    }
+}
+
+struct StageCell(UnsafeCell<StageRing>);
+
+// SAFETY: every read and write takes NicLock. The cell is not shared unlocked.
+// KANI-TARGET: virtio-net staging cell (outside Proven Core).
+unsafe impl Sync for StageCell {}
+
+static STAGE: [StageCell; MAX_GUESTS] =
+    [const { StageCell(UnsafeCell::new(StageRing::empty())) }; MAX_GUESTS];
+
+fn stage_ring(slot: usize) -> &'static mut StageRing {
+    // SAFETY: NicLock is held. The index is a guest slot.
+    // KANI-TARGET: virtio-net staging ring (outside Proven Core).
+    unsafe { &mut *STAGE[slot % MAX_GUESTS].0.get() }
+}
+
+fn stage_push(slot: usize, eth: &[u8]) {
+    let _guard = NicGuard::lock();
+    let ring = stage_ring(slot);
+    if ring.len == STAGE_CAP {
+        for i in 1..STAGE_CAP {
+            ring.q[i - 1] = ring.q[i];
+        }
+        ring.len = STAGE_CAP - 1;
+    }
+    let n = eth.len().min(1514);
+    let i = ring.len;
+    ring.q[i].data[..n].copy_from_slice(&eth[..n]);
+    ring.q[i].len = n as u16;
+    ring.len += 1;
+}
+
+fn pop_staged(slot: usize) -> Option<StagedFrame> {
+    let _guard = NicGuard::lock();
+    let ring = stage_ring(slot);
+    if ring.len == 0 {
+        return None;
+    }
+    let frame = ring.q[0];
+    for i in 1..ring.len {
+        ring.q[i - 1] = ring.q[i];
+    }
+    ring.len -= 1;
+    Some(frame)
+}
+
+fn clear_staged(slot: usize) {
+    let _guard = NicGuard::lock();
+    stage_ring(slot).len = 0;
+}
+
+fn staged_len(slot: usize) -> usize {
+    let _guard = NicGuard::lock();
+    stage_ring(slot).len
+}
+
+/// Copy this slot's staged frames into its virtio RX ring. Frames are
+/// dropped when the driver has not set `DRIVER_OK`.
+fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
+    let ok = with_net(|n| n.status & STATUS_DRIVER_OK != 0);
+    let slot = slot::current();
+    while let Some(frame) = pop_staged(slot) {
+        if !ok {
+            continue;
+        }
+        let n = frame.len as usize;
+        let _ = post_rx(&frame.data[..n], translate);
+    }
+}
+
+/// Stop or relaunch of the current slot. The SPA NIC record and guest MAC stay.
+pub fn reset_keep_config() {
+    with_net(|n| {
+        n.status = 0;
+        n.isr = 0;
+        n.notify = false;
+        n.q = [Queue {
+            enable: 0,
+            desc: 0,
+            avail: 0,
+            used: 0,
+            last_avail: 0,
+            used_idx: 0,
+        }; 2];
+    });
+    TX_IRQ_ARM.store(0, Ordering::Release);
+    RX_IRQ_ARM.store(0, Ordering::Release);
+    CFG_IRQ_ARM.store(0, Ordering::Release);
+    TX_DONE_N.store(0, Ordering::Release);
+    TX_SENT_N.store(0, Ordering::Release);
+    TX_HELD_N.store(0, Ordering::Release);
+    RX_POSTED_N.store(0, Ordering::Release);
+    clear_staged(slot::current());
+}
+
+/// MSI-X table, enable, and pending bits for the current slot.
+pub fn reset_msix_slot() {
+    with_net(|n| n.msix.stop_clear());
+}
 
 /// Frames parsed, frames posted to RX, frames the NIC accepted, frames held.
 pub fn net_counts() -> (u32, u32, u32, u32) {
@@ -819,22 +980,24 @@ fn post_to_slots(eth: &[u8], mask: u8, translate: &impl Fn(u64) -> Option<u64>) 
         if mask & (1 << t) == 0 {
             continue;
         }
-        let posted = slot::with_slot(t, || {
+        if t == cur {
             let ok = post_rx(eth, translate);
             #[cfg(feature = "uefi-bin")]
             if ok && !LOGGED_RX.swap(true, Ordering::AcqRel) {
                 crate::boot::serial::write_line("boot: M8.9 virtio-net rx (not ISO-INSTALL-OK)");
             }
-            ok
-        });
-        if posted && t != cur {
-            slot::wake(t);
+            continue;
         }
+        // Another guest's ring is not written here. Its exit drains the stage.
+        stage_push(t, eth);
+        let core = crate::arch::host_smp::assigned(slot::unit(t, 0));
+        crate::arch::host_smp::poke_core(core);
     }
 }
 
 /// More than one guest is on: split the uplink by destination MAC.
 fn poll_rx_shared(translate: &impl Fn(u64) -> Option<u64>) {
+    drain_staged(translate);
     let macs = guest_macs();
     if macs.iter().all(Option::is_none) {
         return;
@@ -913,6 +1076,9 @@ fn ethernet_from_virtio(buf: &[u8]) -> Option<&[u8]> {
 /// Call from the Linux VM-exit path. `poll_idle` does not touch the BAR,
 /// so a drain that runs only on virtio MMIO never sees the SYN-ACK.
 pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
+    if !slot::shared() {
+        drain_staged(&translate);
+    }
     if slot::shared() {
         poll_rx_shared(&translate);
         return;
@@ -1651,5 +1817,159 @@ mod guest_virtio_net_test {
         let single = poll.find("armed_start().is_none()").expect("single branch");
         assert!(shared < single);
         assert!(src.contains("if slot::shared() && deliver_to_peers(eth, translate)"));
+    }
+
+    fn arm_slot0() {
+        clear_panel_for_test();
+        clear_start_for_test();
+        let off = 8u64 * 1024 * 1024 * 1024;
+        panel_save(
+            0,
+            NicDraft {
+                spare_off: off,
+                mode: NicMode::Manual,
+                prefix: 24,
+                ipv4: [10, 99, 99, 40],
+                gateway: [10, 99, 99, 1],
+                dns: [1, 1, 1, 1],
+            },
+        )
+        .unwrap();
+        on_accepted_start(off);
+        slot::set_current(0);
+    }
+
+    #[test]
+    fn reset_keep_config_drops_driver_ok_and_stale_ring_delivery() {
+        let _guard = lock();
+        arm_slot0();
+        let bar = u64::from(GUEST_NET_BAR);
+        mmio_write(bar + 0x14, 1, 0);
+        mmio_write(bar + 0x14, 1, u64::from(STATUS_DRIVER_OK));
+        TX_DONE_N.store(4, Ordering::Release);
+        RX_POSTED_N.store(3, Ordering::Release);
+        TX_SENT_N.store(2, Ordering::Release);
+        TX_HELD_N.store(1, Ordering::Release);
+        let mut desc = [0u8; 16];
+        let mut avail = [0u8; 8];
+        let used = [0u8; 16];
+        let mut buf = [0xABu8; 64];
+        let desc_gpa = 0x10_0000u64;
+        let avail_gpa = 0x20_0000u64;
+        let used_gpa = 0x30_0000u64;
+        let buf_gpa = 0x40_0000u64;
+        desc[0..8].copy_from_slice(&buf_gpa.to_le_bytes());
+        desc[8..12].copy_from_slice(&64u32.to_le_bytes());
+        desc[12] = 2;
+        mmio_write(bar + 0x20, 8, desc_gpa);
+        mmio_write(bar + 0x28, 8, avail_gpa);
+        mmio_write(bar + 0x30, 8, used_gpa);
+        mmio_write(bar + 0x1C, 2, 1);
+        avail[2] = 1;
+        let desc_ptr = desc.as_ptr() as u64;
+        let avail_ptr = avail.as_ptr() as u64;
+        let used_ptr = used.as_ptr() as u64;
+        let buf_ptr = buf.as_mut_ptr() as u64;
+        let translate = move |gpa: u64| -> Option<u64> {
+            if gpa == desc_gpa {
+                Some(desc_ptr)
+            } else if (avail_gpa..avail_gpa + 8).contains(&gpa) {
+                Some(avail_ptr + (gpa - avail_gpa))
+            } else if (used_gpa..used_gpa + 16).contains(&gpa) {
+                Some(used_ptr + (gpa - used_gpa))
+            } else if gpa == buf_gpa {
+                Some(buf_ptr)
+            } else {
+                None
+            }
+        };
+        let mut eth = [0u8; 14];
+        eth[0] = 0x02;
+        stage_push(0, &eth);
+        assert_eq!(staged_len(0), 1);
+        reset_keep_config();
+        assert_eq!(staged_len(0), 0);
+        assert_eq!(with_net(|n| n.status) & STATUS_DRIVER_OK, 0);
+        let (vtx, vrx, sent, held) = net_counts();
+        assert_eq!((vtx, vrx, sent, held), (0, 0, 0, 0));
+        stage_push(0, &eth);
+        drain_staged(&translate);
+        assert_eq!(buf[12], 0xAB, "a stale ring is not written while DRIVER_OK is clear");
+        assert_eq!(staged_len(0), 0);
+        clear_panel_for_test();
+        clear_start_for_test();
+    }
+
+    #[test]
+    fn post_to_slots_stages_another_guest_and_drain_waits_for_driver_ok() {
+        let _guard = lock();
+        arm_slot0();
+        slot::with_slot(1, || {
+            with_net(|n| {
+                n.q[0].desc = 0x1111_0000;
+                n.q[0].enable = 1;
+                n.status = STATUS_DRIVER_OK;
+            });
+        });
+        let eth = [2u8, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0];
+        slot::set_current(0);
+        post_to_slots(&eth, 1 << 1, &|_| None);
+        slot::with_slot(1, || {
+            with_net(|n| {
+                assert_eq!(n.q[0].desc, 0x1111_0000, "dst's ring GPA is untouched");
+            });
+        });
+        assert_eq!(staged_len(1), 1);
+        slot::set_current(1);
+        drain_staged(&|_| None);
+        assert_eq!(staged_len(1), 0, "DRIVER_OK without a ring still consumes the stage");
+        let bar = u64::from(GUEST_NET_BAR);
+        mmio_write(bar + 0x14, 1, 0);
+        let mut desc = [0u8; 16];
+        let mut avail = [0u8; 8];
+        let used = [0u8; 16];
+        let mut buf = [0xABu8; 64];
+        let desc_gpa = 0x50_0000u64;
+        let avail_gpa = 0x60_0000u64;
+        let used_gpa = 0x70_0000u64;
+        let buf_gpa = 0x80_0000u64;
+        desc[0..8].copy_from_slice(&buf_gpa.to_le_bytes());
+        desc[8..12].copy_from_slice(&64u32.to_le_bytes());
+        desc[12] = 2;
+        mmio_write(bar + 0x16, 2, 0);
+        mmio_write(bar + 0x20, 8, desc_gpa);
+        mmio_write(bar + 0x28, 8, avail_gpa);
+        mmio_write(bar + 0x30, 8, used_gpa);
+        mmio_write(bar + 0x1C, 2, 1);
+        avail[2] = 1;
+        let desc_ptr = desc.as_ptr() as u64;
+        let avail_ptr = avail.as_ptr() as u64;
+        let used_ptr = used.as_ptr() as u64;
+        let buf_ptr = buf.as_mut_ptr() as u64;
+        let translate = move |gpa: u64| -> Option<u64> {
+            if gpa == desc_gpa {
+                Some(desc_ptr)
+            } else if (avail_gpa..avail_gpa + 8).contains(&gpa) {
+                Some(avail_ptr + (gpa - avail_gpa))
+            } else if (used_gpa..used_gpa + 16).contains(&gpa) {
+                Some(used_ptr + (gpa - used_gpa))
+            } else if gpa == buf_gpa {
+                Some(buf_ptr)
+            } else {
+                None
+            }
+        };
+        stage_push(1, &eth);
+        drain_staged(&translate);
+        assert_eq!(buf[12], 0xAB, "no DRIVER_OK, no delivery");
+        mmio_write(bar + 0x14, 1, u64::from(STATUS_DRIVER_OK));
+        stage_push(1, &eth);
+        drain_staged(&translate);
+        assert_eq!(&buf[12..26], &eth);
+        clear_staged(0);
+        clear_staged(1);
+        slot::set_current(0);
+        clear_panel_for_test();
+        clear_start_for_test();
     }
 }

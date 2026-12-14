@@ -47,9 +47,9 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
                 0xffff_ffff
             };
             let v = u64::from(crate::devices::ide_cdrom::pci_read_addr());
-            SAVED_RAX = (SAVED_RAX & !mask) | (v & mask);
+            *fgpr(0) = (*fgpr(0) & !mask) | (v & mask);
         } else {
-            let addr = SAVED_RAX as u32;
+            let addr = *fgpr(0) as u32;
             crate::devices::ide_cdrom::pci_write_addr(addr);
             crate::devices::guest_platform::pci_write_addr(addr);
             crate::devices::guest_virtio_blk::pci_write_addr(addr);
@@ -87,18 +87,18 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
             } else {
                 u64::from(crate::devices::ide_cdrom::pci_read_data(port, size))
             };
-            SAVED_RAX = (SAVED_RAX & !mask) | (v & mask);
+            *fgpr(0) = (*fgpr(0) & !mask) | (v & mask);
             let cfg = crate::devices::ide_cdrom::pci_read_addr()
                 | u32::from(port.wrapping_sub(0xCFC) & 3);
             trace_pci_cfg(cfg, v as u32, size, false);
         } else {
-            crate::devices::guest_platform::pci_write_data(port, size, SAVED_RAX as u32);
-            crate::devices::ide_cdrom::pci_write_data(port, size, SAVED_RAX as u32);
-            crate::devices::guest_virtio_blk::pci_write_data(port, size, SAVED_RAX as u32);
-            crate::devices::guest_virtio_net::pci_write_data(port, size, SAVED_RAX as u32);
+            crate::devices::guest_platform::pci_write_data(port, size, *fgpr(0) as u32);
+            crate::devices::ide_cdrom::pci_write_data(port, size, *fgpr(0) as u32);
+            crate::devices::guest_virtio_blk::pci_write_data(port, size, *fgpr(0) as u32);
+            crate::devices::guest_virtio_net::pci_write_data(port, size, *fgpr(0) as u32);
             let cfg = crate::devices::ide_cdrom::pci_read_addr()
                 | u32::from(port.wrapping_sub(0xCFC) & 3);
-            trace_pci_cfg(cfg, SAVED_RAX as u32, size, true);
+            trace_pci_cfg(cfg, *fgpr(0) as u32, size, true);
             // virtio BAR trap over scratch: OVMF/Linux BAR0 write onto the
             // 0x80000000 UC 2MiB leaf must unmap 4K so MMIO EPT-traps.
             let bar_off = crate::devices::guest_platform::pci_cfg_offset(

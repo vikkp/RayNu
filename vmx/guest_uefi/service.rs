@@ -69,12 +69,12 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         }
     }
     let clock = Tsc { hz };
-    let id = crate::raynu_f::ServiceId(SAVED_RAX as u32);
+    let id = crate::raynu_f::ServiceId(*fgpr(0) as u32);
     let args = crate::raynu_f::ServiceArgs {
-        a1: SAVED_RCX,
-        a2: SAVED_R10,
-        a3: SAVED_R8,
-        a4: SAVED_R9,
+        a1: *fgpr(2),
+        a2: *fgpr(9),
+        a3: *fgpr(7),
+        a4: *fgpr(8),
         rsp: ops::vmread(GUEST_RSP).unwrap_or(0),
     };
     // SAFETY: BSP-only firmware state; guest halted on this exit (see decl).
@@ -92,12 +92,12 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         &clock,
         GUEST_UEFI_LOW_RAM_BYTES,
     );
-    SAVED_RAX = d.status;
+    *fgpr(0) = d.status;
     if d.alloc_ok && !RAYNU_F_MEM_LOGGED.swap(true, Ordering::AcqRel) {
         serial::write_line(crate::raynu_f::RAYNU_F_MEM_OK_MARKER);
     }
     if id == crate::raynu_f::ServiceId::AllocatePool
-        && SAVED_RCX == 0
+        && *fgpr(2) == 0
         && d.alloc_ok
         && !RAYNU_F_POOL0_LOGGED.swap(true, Ordering::AcqRel)
     {
@@ -295,15 +295,15 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         let mut ret = [0u8; 8];
         if rsp != 0 && crate::raynu_f::GuestMem::read(&Mem, rsp, &mut ret) == 8 {
             let ret = u64::from_le_bytes(ret);
-            SAVED_RAX = status;
-            SAVED_RBX = ctx.rbx.load(Ordering::Acquire);
-            SAVED_RBP = ctx.rbp.load(Ordering::Acquire);
-            SAVED_RSI = ctx.rsi.load(Ordering::Acquire);
-            SAVED_RDI = ctx.rdi.load(Ordering::Acquire);
-            SAVED_R12 = ctx.r12.load(Ordering::Acquire);
-            SAVED_R13 = ctx.r13.load(Ordering::Acquire);
-            SAVED_R14 = ctx.r14.load(Ordering::Acquire);
-            SAVED_R15 = ctx.r15.load(Ordering::Acquire);
+            *fgpr(0) = status;
+            *fgpr(1) = ctx.rbx.load(Ordering::Acquire);
+            *fgpr(6) = ctx.rbp.load(Ordering::Acquire);
+            *fgpr(4) = ctx.rsi.load(Ordering::Acquire);
+            *fgpr(5) = ctx.rdi.load(Ordering::Acquire);
+            *fgpr(11) = ctx.r12.load(Ordering::Acquire);
+            *fgpr(12) = ctx.r13.load(Ordering::Acquire);
+            *fgpr(13) = ctx.r14.load(Ordering::Acquire);
+            *fgpr(14) = ctx.r15.load(Ordering::Acquire);
             if ops::vmwrite(GUEST_RSP, rsp.wrapping_add(8)).is_ok()
                 && ops::vmwrite(GUEST_RIP, ret).is_ok()
             {
@@ -320,16 +320,16 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     if let Some((entry, handle)) = d.start_image {
         let ctx = &RAYNU_F_START_CTX;
         ctx.rsp.store(args.rsp, Ordering::Release);
-        ctx.rbx.store(SAVED_RBX, Ordering::Release);
-        ctx.rbp.store(SAVED_RBP, Ordering::Release);
-        ctx.rsi.store(SAVED_RSI, Ordering::Release);
-        ctx.rdi.store(SAVED_RDI, Ordering::Release);
-        ctx.r12.store(SAVED_R12, Ordering::Release);
-        ctx.r13.store(SAVED_R13, Ordering::Release);
-        ctx.r14.store(SAVED_R14, Ordering::Release);
-        ctx.r15.store(SAVED_R15, Ordering::Release);
-        SAVED_RCX = handle;
-        SAVED_RDX = st.system_table;
+        ctx.rbx.store(*fgpr(1), Ordering::Release);
+        ctx.rbp.store(*fgpr(6), Ordering::Release);
+        ctx.rsi.store(*fgpr(4), Ordering::Release);
+        ctx.rdi.store(*fgpr(5), Ordering::Release);
+        ctx.r12.store(*fgpr(11), Ordering::Release);
+        ctx.r13.store(*fgpr(12), Ordering::Release);
+        ctx.r14.store(*fgpr(13), Ordering::Release);
+        ctx.r15.store(*fgpr(14), Ordering::Release);
+        *fgpr(2) = handle;
+        *fgpr(3) = st.system_table;
         if ops::vmwrite(GUEST_RIP, entry).is_ok() {
             if !RAYNU_F_START_IMAGE_LOGGED.swap(true, Ordering::AcqRel) {
                 serial::write_str("boot: RayNu-F StartImage entry=0x");

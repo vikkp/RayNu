@@ -10,7 +10,7 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) {
             port,
             is_in,
             size,
-            SAVED_RAX,
+            *fgpr(0),
         ) {
             raynu_f_on_guest_reset(src);
         }
@@ -27,7 +27,7 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) {
     }
     if crate::devices::ide_cdrom::is_ata_primary_port(port) {
         let before = crate::devices::ide_cdrom::ata_commands();
-        SAVED_RAX = crate::devices::ide_cdrom::ata_io(port, is_in, size as u8, SAVED_RAX);
+        *fgpr(0) = crate::devices::ide_cdrom::ata_io(port, is_in, size as u8, *fgpr(0));
         let n = crate::devices::ide_cdrom::ata_commands();
         if n > before && n <= 8 {
             serial::write_str("boot: guest-UEFI ata cmd=0x");
@@ -41,21 +41,21 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) {
         return;
     }
     if crate::devices::ide_cdrom::is_bmide_port(port) {
-        SAVED_RAX = crate::devices::ide_cdrom::bmide_io(port, is_in, size as u8, SAVED_RAX);
+        *fgpr(0) = crate::devices::ide_cdrom::bmide_io(port, is_in, size as u8, *fgpr(0));
         return;
     }
     if crate::devices::guest_platform::is_platform_io_port(port)
         || crate::devices::guest_platform::is_acpi_pm_timer_io(port, size as u8)
         || crate::devices::guest_platform::is_piix_pm_io(port)
     {
-        SAVED_RAX = crate::devices::guest_platform::io(port, is_in, size as u8, SAVED_RAX);
+        *fgpr(0) = crate::devices::guest_platform::io(port, is_in, size as u8, *fgpr(0));
         if crate::devices::guest_platform::is_kbc_port(port) && !is_in {
             let n = KBC_WR_N.fetch_add(1, Ordering::AcqRel);
             if n < 8 {
                 serial::write_str("boot: guest-UEFI kbc wr port=0x");
                 write_hex_u32(u32::from(port));
                 serial::write_str(" val=0x");
-                write_hex2(SAVED_RAX as u8);
+                write_hex2(*fgpr(0) as u8);
                 serial::write_byte(b'\n');
             }
         }
@@ -92,17 +92,17 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) {
         } else {
             0xffff_ffff
         };
-        SAVED_RAX = (SAVED_RAX & !mask) | mask;
+        *fgpr(0) = (*fgpr(0) & !mask) | mask;
     }
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u8) -> bool {
     let long = guest_uefi_cs_ar_is_long(ops::vmread(GUEST_CS_ACCESS_RIGHTS).unwrap_or(0));
-    let count = guest_uefi_io_string_count(qual, guest_uefi_io_addr_reg(SAVED_RCX, long));
+    let count = guest_uefi_io_string_count(qual, guest_uefi_io_addr_reg(*fgpr(2), long));
     let rflags = ops::vmread(GUEST_RFLAGS).unwrap_or(0x2);
     let df = (rflags & (1 << 10)) != 0;
-    let mut addr = guest_uefi_io_addr_reg(if is_in { SAVED_RDI } else { SAVED_RSI }, long);
+    let mut addr = guest_uefi_io_addr_reg(if is_in { *fgpr(5) } else { *fgpr(4) }, long);
     let nbytes = count.saturating_mul(u64::from(size));
     let dest0 = addr;
     let dest_ok_fill = is_in && guest_uefi_fwcfg_dest_ok_fill(port, dest0, nbytes, df);
@@ -148,13 +148,13 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
                 } else {
                     0xffff_ffff
                 };
-                SAVED_RAX = (SAVED_RAX & !mask) | (v & mask);
+                *fgpr(0) = (*fgpr(0) & !mask) | (v & mask);
             }
         }
         emulate_io_port(port, is_in, u64::from(size));
         if is_in {
             if overlay {
-                if !store_guest_io(addr, size, SAVED_RAX, true) {
+                if !store_guest_io(addr, size, *fgpr(0), true) {
                     static DROP: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
                     if !DROP.swap(true, Ordering::AcqRel) {
                         serial::write_str("boot: guest-UEFI string INS drop gpa=0x");
@@ -172,7 +172,7 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
                     serial::write_str(" (not ISO-INSTALL-OK)");
                     serial::write_byte(b'\n');
                 }
-            } else if !store_guest_io(addr, size, SAVED_RAX, false) {
+            } else if !store_guest_io(addr, size, *fgpr(0), false) {
                 static DROP: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
                 if !DROP.swap(true, Ordering::AcqRel) {
                     serial::write_str("boot: guest-UEFI string INS drop gpa=0x");
@@ -186,16 +186,16 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
         addr = guest_uefi_io_string_advance(addr, size, df);
     }
     if is_in {
-        SAVED_RDI = if long { addr } else { (SAVED_RDI & !0xFFFF_FFFF) | (addr & 0xFFFF_FFFF) };
+        *fgpr(5) = if long { addr } else { (*fgpr(5) & !0xFFFF_FFFF) | (addr & 0xFFFF_FFFF) };
     } else {
-        SAVED_RSI = if long { addr } else { (SAVED_RSI & !0xFFFF_FFFF) | (addr & 0xFFFF_FFFF) };
+        *fgpr(4) = if long { addr } else { (*fgpr(4) & !0xFFFF_FFFF) | (addr & 0xFFFF_FFFF) };
     }
     if guest_uefi_io_qual_is_rep(qual) {
-        let left = guest_uefi_io_addr_reg(SAVED_RCX, long).saturating_sub(count);
-        SAVED_RCX = if long {
+        let left = guest_uefi_io_addr_reg(*fgpr(2), long).saturating_sub(count);
+        *fgpr(2) = if long {
             left
         } else {
-            (SAVED_RCX & !0xFFFF_FFFF) | (left & 0xFFFF_FFFF)
+            (*fgpr(2) & !0xFFFF_FFFF) | (left & 0xFFFF_FFFF)
         };
         if left != 0 {
             return true;

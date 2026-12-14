@@ -59,12 +59,12 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
                 port,
                 is_in,
                 size as u8,
-                SAVED_RAX,
+                *fgpr(0),
                 cpu::rdtsc(),
                 crate::boot::raynu_f_flag::tsc_hz(),
             ) {
                 if is_in {
-                    SAVED_RAX = new_rax;
+                    *fgpr(0) = new_rax;
                     if new_rax & 0x20 != 0 && !RAYNU_F_PIT2_LOGGED.swap(true, Ordering::AcqRel) {
                         serial::write_line(
                             "boot: RayNu-F PIT2 55ms (GRUB clock; not ISO-INSTALL-OK)",
@@ -80,7 +80,7 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
                     serial::write_byte(b'\n');
                 }
                 if is_in {
-                    SAVED_RAX |= if size == 1 { 0xff } else if size == 2 { 0xffff } else { 0xffff_ffff };
+                    *fgpr(0) |= if size == 1 { 0xff } else if size == 2 { 0xffff } else { 0xffff_ffff };
                 }
             }
             if !redirected {
@@ -119,8 +119,8 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             // `grub_tsc_init` probing leaf 1 (nested 7ee3a3b+F6-prep stopped
             // here at rip=0xbb8ef7). Same firmware-phase filter as the OVMF
             // leg; this is a loader running on our tables, not Linux yet.
-            let leaf = SAVED_RAX as u32;
-            let sub = SAVED_RCX as u32;
+            let leaf = *fgpr(0) as u32;
+            let sub = *fgpr(2) as u32;
             let k = RAYNU_F_CPUID_LOGGED.fetch_add(1, Ordering::AcqRel);
             if k < 8 {
                 serial::write_str("boot: RayNu-F CPUID leaf=0x");
@@ -132,10 +132,10 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
                 serial::write_line(" (F6-prep; not ISO-INSTALL-OK)");
             }
             let r = guest_uefi_filter_cpuid(leaf, sub);
-            SAVED_RAX = u64::from(r.eax);
-            SAVED_RBX = u64::from(r.ebx);
-            SAVED_RCX = u64::from(r.ecx);
-            SAVED_RDX = u64::from(r.edx);
+            *fgpr(0) = u64::from(r.eax);
+            *fgpr(1) = u64::from(r.ebx);
+            *fgpr(2) = u64::from(r.ecx);
+            *fgpr(3) = u64::from(r.edx);
             // `0F A2` is two bytes; trust the VMCS length when it says so.
             let len = match ops::vmread(VM_EXIT_INSTRUCTION_LEN) {
                 Ok(l) if (1..=15).contains(&l) => l,

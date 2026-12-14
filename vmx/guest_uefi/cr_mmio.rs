@@ -50,22 +50,22 @@ pub(super) unsafe fn handle_cr(qual: u64) -> bool {
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn cr_gpr(idx: u8) -> u64 {
     match idx {
-        0 => SAVED_RAX,
-        1 => SAVED_RCX,
-        2 => SAVED_RDX,
-        3 => SAVED_RBX,
+        0 => *fgpr(0),
+        1 => *fgpr(2),
+        2 => *fgpr(3),
+        3 => *fgpr(1),
         4 => ops::vmread(GUEST_RSP).unwrap_or(0),
-        5 => SAVED_RBP,
-        6 => SAVED_RSI,
-        7 => SAVED_RDI,
-        8 => SAVED_R8,
-        9 => SAVED_R9,
-        10 => SAVED_R10,
-        11 => SAVED_R11,
-        12 => SAVED_R12,
-        13 => SAVED_R13,
-        14 => SAVED_R14,
-        15 => SAVED_R15,
+        5 => *fgpr(6),
+        6 => *fgpr(4),
+        7 => *fgpr(5),
+        8 => *fgpr(7),
+        9 => *fgpr(8),
+        10 => *fgpr(9),
+        11 => *fgpr(10),
+        12 => *fgpr(11),
+        13 => *fgpr(12),
+        14 => *fgpr(13),
+        15 => *fgpr(14),
         _ => 0,
     }
 }
@@ -73,24 +73,24 @@ pub(super) unsafe fn cr_gpr(idx: u8) -> u64 {
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn set_cr_gpr(idx: u8, val: u64) {
     match idx {
-        0 => SAVED_RAX = val,
-        1 => SAVED_RCX = val,
-        2 => SAVED_RDX = val,
-        3 => SAVED_RBX = val,
+        0 => *fgpr(0) = val,
+        1 => *fgpr(2) = val,
+        2 => *fgpr(3) = val,
+        3 => *fgpr(1) = val,
         4 => {
             let _ = ops::vmwrite(GUEST_RSP, val);
         }
-        5 => SAVED_RBP = val,
-        6 => SAVED_RSI = val,
-        7 => SAVED_RDI = val,
-        8 => SAVED_R8 = val,
-        9 => SAVED_R9 = val,
-        10 => SAVED_R10 = val,
-        11 => SAVED_R11 = val,
-        12 => SAVED_R12 = val,
-        13 => SAVED_R13 = val,
-        14 => SAVED_R14 = val,
-        15 => SAVED_R15 = val,
+        5 => *fgpr(6) = val,
+        6 => *fgpr(4) = val,
+        7 => *fgpr(5) = val,
+        8 => *fgpr(7) = val,
+        9 => *fgpr(8) = val,
+        10 => *fgpr(9) = val,
+        11 => *fgpr(10) = val,
+        12 => *fgpr(11) = val,
+        13 => *fgpr(12) = val,
+        14 => *fgpr(13) = val,
+        15 => *fgpr(14) = val,
         _ => {}
     }
 }
@@ -121,17 +121,17 @@ pub(super) unsafe fn mmio_gpr_out(op: crate::devices::guest_virtio_blk::MmioInsn
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn mmio_xmm_in(reg: u8) -> u128 {
     let i = (reg as usize) & 15;
-    // SAFETY: SAVED_XMM is 16-byte aligned; VMX-root exclusive after trampoline.
+    // SAFETY: the per-vCPU image is 16-byte aligned; VMX-root exclusive.
     // KANI-TARGET: guest-UEFI XMM snapshot (outside Proven Core).
-    core::ptr::read(SAVED_XMM.0.as_ptr().cast::<u128>().add(i))
+    core::ptr::read(xmm_image().as_ptr().cast::<u128>().add(i))
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn mmio_xmm_out(reg: u8, val: u128) {
     let i = (reg as usize) & 15;
-    // SAFETY: SAVED_XMM is 16-byte aligned; VMX-root exclusive before resume.
+    // SAFETY: the per-vCPU image is 16-byte aligned; VMX-root exclusive.
     // KANI-TARGET: guest-UEFI XMM snapshot (outside Proven Core).
-    core::ptr::write(SAVED_XMM.0.as_mut_ptr().cast::<u128>().add(i), val);
+    core::ptr::write(xmm_image().as_mut_ptr().cast::<u128>().add(i), val);
 }
 
 /// TEST/CMP: update GUEST_RFLAGS, do not store. Returns true when handled.
@@ -551,7 +551,7 @@ pub(super) fn note_hlt_callsite() -> u64 {
 /// return. Not `ISO-INSTALL-OK`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn apply_waitforevent_return() -> Option<u64> {
-    let rbp = SAVED_RBP;
+    let rbp = *fgpr(6);
     let mut buf = [0u8; 8];
     if copy_guest_linear_bytes(rbp, &mut buf) < 8 {
         return None;
@@ -562,8 +562,8 @@ pub(super) unsafe fn apply_waitforevent_return() -> Option<u64> {
     }
     let caller = u64::from_le_bytes(buf);
     let (rip, rsp) = guest_uefi_waitforevent_leave(rbp, prev_rbp, caller)?;
-    SAVED_RAX = 0;
-    SAVED_RBP = prev_rbp;
+    *fgpr(0) = 0;
+    *fgpr(6) = prev_rbp;
     if ops::vmwrite(GUEST_RIP, rip).is_err() || ops::vmwrite(GUEST_RSP, rsp).is_err() {
         return None;
     }

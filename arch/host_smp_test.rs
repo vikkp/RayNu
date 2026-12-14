@@ -238,28 +238,22 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
         ment_body.contains("MON_HOLDER.swap(core as u8"),
         "monitor_enter stores the holder"
     );
-    for needle in [
-        "fn guest_uefi_vmresume()",
-        "fn guest_uefi_vmlaunch()",
-        "fn raynu_f_vmlaunch()",
+    for (needle, entry) in [
+        ("fn guest_uefi_vmresume(", "\"vmresume\""),
+        ("fn guest_uefi_vmlaunch(", "\"vmlaunch\""),
+        ("fn raynu_f_vmlaunch(", "\"vmlaunch\""),
     ] {
         let at = src.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
-        let body = &src[at..at + 5000];
+        let body = &src[at..at + 4000];
         let inc = body.find("lock inc dword ptr [rip + {mon_owner}]").expect(needle);
         let clear = body.find("mov byte ptr [rip + {mon_holder}], 0xff").expect(needle);
-        assert!(clear < inc, "{needle} clears the holder as it releases");
+        let reload = body.find("mov rcx, [rsp + 16]").expect(needle);
+        assert!(clear < inc && inc < reload, "{needle} drops the ticket before rcx reload");
         let home = body.find("sub rsp, 40").expect(needle);
         let call = body.find("call {claim}").expect(needle);
-        assert!(
-            inc < home && home < call,
-            "{needle} reserves 32 bytes of home space after the registers are dead"
-        );
-        let entry = if needle.contains("vmresume") {
-            body.find("\"vmresume\"").expect("vmresume")
-        } else {
-            body.find("\"vmlaunch\"").expect("vmlaunch")
-        };
-        assert!(inc < entry, "{needle} releases after the registers are loaded");
+        assert!(inc < home && home < call, "{needle} re-acquires with home space");
+        assert!(body.contains(entry), "{needle}");
+        assert!(inc < body.find(entry).unwrap(), "{needle} releases before entry");
     }
     let exit = src.find("fn guest_uefi_vmexit(").expect("exit");
     let exit_head = &src[exit..exit + 240];
@@ -569,19 +563,14 @@ fn wait_sample_names_the_waiter_and_the_previous_holder() {
     assert!(!src.contains("wait_h="));
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert!(g.contains("LAST_RELEASED_HOLDER"));
-    let mut rest = g;
-    let mut stubs = 0;
-    while rest.contains("mov byte ptr [rip + {last_holder}], al") {
-        let save = rest.find("mov byte ptr [rip + {last_holder}], al").expect("save");
-        let rax = rest.find("mov rax, [rip + {slot_rax}]").expect("rax");
-        assert!(save < rax, "holder copy runs before guest RAX is loaded");
-        let clear = rest[rax..]
-            .find("mov byte ptr [rip + {mon_holder}], 0xff")
-            .expect("clear");
-        rest = &rest[rax + clear + 1..];
-        stubs += 1;
+    assert_eq!(
+        g.matches("mov rcx, [rsp + 16]").count(),
+        3,
+        "vmresume, vmlaunch, and RayNu-F vmlaunch reload rcx from the staged frame"
+    );
+    for name in ["SAVED_RAX", "SAVED_RBX", "SAVED_RCX", "SAVED_RDX", "SAVED_RSI", "SAVED_RDI", "SAVED_RBP", "SAVED_R8", "SAVED_R9", "SAVED_R10", "SAVED_R11", "SAVED_R12", "SAVED_R13", "SAVED_R14", "SAVED_R15", "SAVED_XMM"] {
+        assert!(!g.contains(name), "{name} is not a live guest_uefi symbol");
     }
-    assert_eq!(stubs, 3, "vmresume, vmlaunch, and RayNu-F vmlaunch");
 }
 
 #[test]

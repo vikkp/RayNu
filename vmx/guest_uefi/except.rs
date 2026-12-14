@@ -383,7 +383,7 @@ pub(super) unsafe fn deliver_firmware_wfe_event_pf(cr2: u64, err: u64, rip: u64)
         serial::write_str(" rip=0x");
         write_hex(rip);
         serial::write_str(" r14=0x");
-        write_hex(SAVED_R14);
+        write_hex(*fgpr(13));
         serial::write_line(" (Stage 46; not ISO-INSTALL-OK)");
     }
     true

@@ -90,8 +90,6 @@ static CORE0_STACK: AtomicU64 = AtomicU64::new(0);
 /// Unit whose VMCS this core last entered. Written by that core as it leaves
 /// the monitor, read by that core as it enters.
 static CORE_UNIT: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(0) }; MAX_CORES];
-static CORE_SPEC: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
-static CORE_APIC: [AtomicU64; MAX_CORES] = [const { AtomicU64::new(0) }; MAX_CORES];
 static IN_GUEST: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 /// Last checkpoint core 0 stored on its exit path. 0 until the first exit.
 static EXIT_PHASE: AtomicU8 = AtomicU8::new(0);
@@ -1063,14 +1061,6 @@ unsafe fn leave_hardware(core: usize) {
         crate::guest::slot::current_vcpu(),
     );
     CORE_UNIT[core].store(u as u8, Ordering::Release);
-    CORE_SPEC[core].store(
-        crate::sched::msr_firewall::shadow_read(crate::sched::msr_firewall::MSR_SPEC_CTRL),
-        Ordering::Release,
-    );
-    CORE_APIC[core].store(
-        crate::sched::msr_firewall::shadow_read(crate::sched::msr_firewall::MSR_APIC_BASE),
-        Ordering::Release,
-    );
     let expect = stack_top_of(core);
     if expect != 0 {
         if let Ok(rsp) = crate::vmx::ops::vmread(crate::vmx::fields::HOST_RSP) {
@@ -1094,14 +1084,6 @@ unsafe fn enter_hardware(core: usize) {
     let u = CORE_UNIT[core].load(Ordering::Acquire) as usize;
     crate::guest::slot::set_current(crate::guest::slot::unit_slot(u));
     crate::guest::slot::set_current_vcpu(crate::guest::slot::unit_vcpu(u));
-    crate::sched::msr_firewall::shadow_write(
-        crate::sched::msr_firewall::MSR_SPEC_CTRL,
-        CORE_SPEC[core].load(Ordering::Acquire),
-    );
-    crate::sched::msr_firewall::shadow_write(
-        crate::sched::msr_firewall::MSR_APIC_BASE,
-        CORE_APIC[core].load(Ordering::Acquire),
-    );
     if INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
         crate::memory::ept_hw::invept_global();
     }

@@ -168,6 +168,11 @@ impl Msix {
         }
     }
 
+    /// Stop or relaunch. The table, the enable bit, and pending bits go.
+    pub fn stop_clear(&mut self) {
+        *self = Self::empty();
+    }
+
     /// Virtio device reset. The PCI table and the enable bit stay.
     pub fn virtio_reset(&mut self) {
         self.config_vec = NO_VECTOR;
