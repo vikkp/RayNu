@@ -141,7 +141,7 @@ static TX_HELD_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::syn
 static RX_POSTED_N: PerGuest<core::sync::atomic::AtomicU32> = per_guest!(core::sync::atomic::AtomicU32::new(0));
 
 /// Bounded RX frames waiting for the destination guest's own exit.
-const STAGE_CAP: usize = 8;
+const STAGE_CAP: usize = 16;
 
 #[derive(Clone, Copy)]
 struct StagedFrame {
@@ -159,6 +159,8 @@ impl StagedFrame {
 }
 
 struct StageRing {
+    /// Index of the oldest frame.
+    head: usize,
     len: usize,
     q: [StagedFrame; STAGE_CAP],
 }
@@ -166,6 +168,7 @@ struct StageRing {
 impl StageRing {
     const fn empty() -> Self {
         Self {
+            head: 0,
             len: 0,
             q: [StagedFrame::empty(); STAGE_CAP],
         }
@@ -219,17 +222,15 @@ fn stage_ring(slot: usize) -> &'static mut StageRing {
 fn stage_push(slot: usize, eth: &[u8]) {
     let _guard = NicGuard::lock();
     let ring = stage_ring(slot);
-    if ring.len == STAGE_CAP {
-        for i in 1..STAGE_CAP {
-            ring.q[i - 1] = ring.q[i];
-        }
-        ring.len = STAGE_CAP - 1;
-    }
     let n = eth.len().min(1514);
-    let i = ring.len;
+    let i = (ring.head + ring.len) % STAGE_CAP;
+    if ring.len == STAGE_CAP {
+        ring.head = (ring.head + 1) % STAGE_CAP;
+    } else {
+        ring.len += 1;
+    }
     ring.q[i].data[..n].copy_from_slice(&eth[..n]);
     ring.q[i].len = n as u16;
-    ring.len += 1;
 }
 
 fn pop_staged(slot: usize) -> Option<StagedFrame> {
@@ -238,17 +239,17 @@ fn pop_staged(slot: usize) -> Option<StagedFrame> {
     if ring.len == 0 {
         return None;
     }
-    let frame = ring.q[0];
-    for i in 1..ring.len {
-        ring.q[i - 1] = ring.q[i];
-    }
+    let frame = ring.q[ring.head];
+    ring.head = (ring.head + 1) % STAGE_CAP;
     ring.len -= 1;
     Some(frame)
 }
 
 fn clear_staged(slot: usize) {
     let _guard = NicGuard::lock();
-    stage_ring(slot).len = 0;
+    let ring = stage_ring(slot);
+    ring.head = 0;
+    ring.len = 0;
 }
 
 fn staged_len(slot: usize) -> usize {
@@ -273,9 +274,18 @@ fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
 /// Stop or relaunch of the current slot. The SPA NIC record and guest MAC stay.
 pub fn reset_keep_config() {
     with_net(|n| {
+        n.bar = GUEST_NET_BAR;
+        n.sizing = false;
+        n.cmd = 0;
+        n.feat_sel = 0;
+        n.drv_sel = 0;
+        n.drv_feat = 0;
         n.status = 0;
         n.isr = 0;
+        n.cfg_gen = 0;
+        n.qsel = 0;
         n.notify = false;
+        n.logged = false;
         n.q = [Queue {
             enable: 0,
             desc: 0,
@@ -292,6 +302,10 @@ pub fn reset_keep_config() {
     TX_SENT_N.store(0, Ordering::Release);
     TX_HELD_N.store(0, Ordering::Release);
     RX_POSTED_N.store(0, Ordering::Release);
+    TX_SRC_MAC.store(0, Ordering::Release);
+    LOGGED_TX.store(false, Ordering::Release);
+    LOGGED_RX.store(false, Ordering::Release);
+    LOGGED_KICK_IDLE.store(false, Ordering::Release);
     clear_staged(slot::current());
 }
 
@@ -990,14 +1004,13 @@ fn post_to_slots(eth: &[u8], mask: u8, translate: &impl Fn(u64) -> Option<u64>) 
         }
         // Another guest's ring is not written here. Its exit drains the stage.
         stage_push(t, eth);
-        let core = crate::arch::host_smp::assigned(slot::unit(t, 0));
-        crate::arch::host_smp::poke_core(core);
+        slot::wake(t);
+        crate::arch::host_smp::poke_core(crate::arch::host_smp::assigned(slot::unit(t, 0)));
     }
 }
 
 /// More than one guest is on: split the uplink by destination MAC.
 fn poll_rx_shared(translate: &impl Fn(u64) -> Option<u64>) {
-    drain_staged(translate);
     let macs = guest_macs();
     if macs.iter().all(Option::is_none) {
         return;
@@ -1076,9 +1089,7 @@ fn ethernet_from_virtio(buf: &[u8]) -> Option<&[u8]> {
 /// Call from the Linux VM-exit path. `poll_idle` does not touch the BAR,
 /// so a drain that runs only on virtio MMIO never sees the SYN-ACK.
 pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
-    if !slot::shared() {
-        drain_staged(&translate);
-    }
+    drain_staged(&translate);
     if slot::shared() {
         poll_rx_shared(&translate);
         return;
@@ -1119,11 +1130,16 @@ fn post_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     if eth.len() < 14 || eth.len() > 1514 {
         return false;
     }
-    let (enabled, desc, avail) = with_net(|n| {
+    let (driver_ok, enabled, desc, avail) = with_net(|n| {
         let q = &n.q[0];
-        (q.enable != 0, q.desc, q.avail)
+        (
+            n.status & STATUS_DRIVER_OK != 0,
+            q.enable != 0,
+            q.desc,
+            q.avail,
+        )
     });
-    if !enabled || desc == 0 || avail == 0 {
+    if !driver_ok || !enabled || desc == 0 || avail == 0 {
         return false;
     }
     let Some(avail_hpa) = translate(avail) else {
@@ -1658,6 +1674,7 @@ mod guest_virtio_net_test {
         mmio_write(bar + 0x28, 8, avail_gpa);
         mmio_write(bar + 0x30, 8, used_gpa);
         mmio_write(bar + 0x1C, 2, 1);
+        mmio_write(bar + 0x14, 1, u64::from(STATUS_DRIVER_OK));
         let desc_ptr = desc.as_ptr() as u64;
         let avail_ptr = avail.as_ptr() as u64;
         let used_ptr = used.as_ptr() as u64;
@@ -1755,6 +1772,7 @@ mod guest_virtio_net_test {
         mmio_write(bar + 0x28, 8, avail_gpa);
         mmio_write(bar + 0x30, 8, used_gpa);
         mmio_write(bar + 0x1C, 2, 1);
+        mmio_write(bar + 0x14, 1, u64::from(STATUS_DRIVER_OK));
         let desc_ptr = desc.as_ptr() as u64;
         let avail_ptr = avail.as_ptr() as u64;
         let used_ptr = used.as_ptr() as u64;
@@ -1850,6 +1868,16 @@ mod guest_virtio_net_test {
         RX_POSTED_N.store(3, Ordering::Release);
         TX_SENT_N.store(2, Ordering::Release);
         TX_HELD_N.store(1, Ordering::Release);
+        with_net(|n| {
+            n.cmd = 0x15;
+            n.drv_feat = 0xabc;
+            n.qsel = 1;
+            n.bar = 0;
+        });
+        TX_SRC_MAC.store(0x1122, Ordering::Release);
+        LOGGED_TX.store(true, Ordering::Release);
+        LOGGED_RX.store(true, Ordering::Release);
+        LOGGED_KICK_IDLE.store(true, Ordering::Release);
         let mut desc = [0u8; 16];
         let mut avail = [0u8; 8];
         let used = [0u8; 16];
@@ -1890,6 +1918,11 @@ mod guest_virtio_net_test {
         reset_keep_config();
         assert_eq!(staged_len(0), 0);
         assert_eq!(with_net(|n| n.status) & STATUS_DRIVER_OK, 0);
+        assert_eq!(with_net(|n| (n.cmd, n.drv_feat, n.qsel, n.bar)), (0, 0, 0, GUEST_NET_BAR));
+        assert_eq!(TX_SRC_MAC.load(Ordering::Acquire), 0);
+        assert!(!LOGGED_TX.load(Ordering::Acquire));
+        assert!(!LOGGED_RX.load(Ordering::Acquire));
+        assert!(!LOGGED_KICK_IDLE.load(Ordering::Acquire));
         let (vtx, vrx, sent, held) = net_counts();
         assert_eq!((vtx, vrx, sent, held), (0, 0, 0, 0));
         stage_push(0, &eth);
@@ -1913,7 +1946,9 @@ mod guest_virtio_net_test {
         });
         let eth = [2u8, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 8, 0];
         slot::set_current(0);
+        let _ = slot::take_wake(1);
         post_to_slots(&eth, 1 << 1, &|_| None);
+        assert!(slot::take_wake(1), "dst is marked awake so a halted guest drains the stage");
         slot::with_slot(1, || {
             with_net(|n| {
                 assert_eq!(n.q[0].desc, 0x1111_0000, "dst's ring GPA is untouched");
@@ -1971,5 +2006,38 @@ mod guest_virtio_net_test {
         slot::set_current(0);
         clear_panel_for_test();
         clear_start_for_test();
+    }
+
+    #[test]
+    fn stage_ring_is_fifo_and_drops_the_oldest_when_full() {
+        clear_staged(3);
+        for i in 0..3u8 {
+            let mut eth = [0u8; 14];
+            eth[0] = i;
+            eth[12] = 8;
+            stage_push(3, &eth);
+        }
+        assert_eq!(pop_staged(3).unwrap().data[0], 0);
+        assert_eq!(pop_staged(3).unwrap().data[0], 1);
+        assert_eq!(pop_staged(3).unwrap().data[0], 2);
+        assert!(pop_staged(3).is_none());
+        for i in 0..STAGE_CAP {
+            let mut eth = [0u8; 14];
+            eth[0] = i as u8;
+            eth[12] = 8;
+            stage_push(3, &eth);
+        }
+        let mut extra = [0u8; 14];
+        extra[0] = 0xEE;
+        extra[12] = 8;
+        stage_push(3, &extra);
+        assert_eq!(staged_len(3), STAGE_CAP);
+        assert_eq!(pop_staged(3).unwrap().data[0], 1, "frame 0 was overwritten");
+        let mut last = 0u8;
+        while let Some(frame) = pop_staged(3) {
+            last = frame.data[0];
+        }
+        assert_eq!(last, 0xEE);
+        assert_eq!(staged_len(3), 0);
     }
 }
