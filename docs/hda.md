@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-14
-last_commit: ef68e1c6094e4b4d31a594c3891f0b8d952244e2
-last_commit_short: ef68e1c6
+last_commit: b782dca9a1bdfe0b92e7eaff2b7b461c56f5dd22
+last_commit_short: b782dca9
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -355,8 +355,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | tag `v0.1.9-wave9-closed` on `f48459d7`; attached EFI `ef68e1c6094e` / run `48376799739` |
-| Summary | **GitHub Latest is `v0.1.9-wave9-closed`.** The H8 note no longer says that tag is unpushed. Previous rollback is `v0.1.8-wave8-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. S1 stays 68 of 68. Wave 10 stays current. `B22`, `B23`, `I2`, `I3`, `I4` stay planned. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
+| Commit | iron `b782dca9a1bd` / run `49352561672`; merge `732e6800` |
+| Summary | **B23 lived.** Ubuntu `.200` and Alpine `.203` logged in, SSH answered, `VMCALL` nop was 0 and number 99 was `UnknownNr`, and Alpine Stop then Start left Ubuntu up. `note_vmcall_err` is still hushed under Linux `earlycon_share`; the `_nowait` switch is B22. GitHub Latest stays `v0.1.9-wave9-closed`. S1 stays 68 of 68. Wave 10 stays current. `B22`, `I2`, `I3`, `I4` stay planned. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | H3 lived. C4 carve and post-soak B5 power-cycle were not re-run. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. TLS 88 held. |
@@ -385,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-14 | b23-lived | 0.0 | 99 | **B23 lived on `b782dca9a1bd` / run `49352561672`.** Unsigned SHA-256 `960eabca…1805a6`. Signed stick SHA-256 `80b39fb0…9265c4`. Ubuntu `.200` (2 vCPUs) and Alpine `.203` (1 vCPU) both logged in and answered SSH. `VMCALL` nop `0`, bad `99` `UnknownNr`. Alpine Stop then Start left Ubuntu up. Evidence [`2026-12-14-b782dca9`](evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md). Wave 10 stays open. `B22`, `I2`, `I3`, `I4` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-14 | h8-latest-sentence | 0.0 | 99 | **H8 no longer says `v0.1.9-wave9-closed` is unpushed.** GitHub Latest stays that tag. Previous rollback stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-14 | v0.1.9-wave9-closed | 0.0 | 99 | **GitHub Latest is `v0.1.9-wave9-closed`.** Tag target `f48459d7`. Attached EFI `build: sha=ef68e1c6094e run=48376799739`, SHA-256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Previous rollback `v0.1.8-wave8-closed`. S1 68/68. Wave 10 is current. `B22`, `B23`, `I2`, `I3`, `I4` stay planned. Not Final GA. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-13 | wave-9-h3-lived | 0.0 | 99 | **H3 lived on `ef68e1c6094e` / run `48376799739`.** CI artifact SHA256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. 849/849, `bad=0`, 72.17 h. Alpine stop/start left Ubuntu up; Ubuntu jitter went 195 ms to 10,844 ms under the B21 lock (`stalls_gt_2s=2`, `recalls=3`, no rebalance). Evidence [`2026-12-13-ef68e1c6`](evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md). Wave 9 closed. S1 68/68 lived. Wave 10 is current. `B22`, `B23`, `I2`, `I3`, `I4` stay planned. The close note predates the tag. GitHub Latest is now `v0.1.9-wave9-closed`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. Not Final GA. Not a finished proof. Scores held. Months **0.0 held**. Overall **99 held**. |
