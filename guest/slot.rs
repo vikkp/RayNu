@@ -15,9 +15,9 @@
 //!   - State reached through a bank belongs to exactly one slot. No bank
 //!     entry is shared between two guests.
 //!
-//! One physical CPU runs the guests today, and the host never preempts
-//! itself, so one current-slot word is enough. B7 adds a vCPU index beside
-//! the slot (ADR-023); B21 makes both per physical CPU.
+//! B22 Phase 1: each host core has its own current slot and vCPU. Two cores
+//! in VMX root do not share one bank index. The monitor lock is still the
+//! one ticket; this split is the index, not the lock.
 
 use core::cell::UnsafeCell;
 use core::ops::Deref;
@@ -50,8 +50,18 @@ pub const fn unit_vcpu(u: usize) -> usize {
     u % MAX_VCPUS
 }
 
+/// This core's current slot. Indexed by `host_smp::this_core()`.
 #[cfg(not(test))]
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
+static CORE_SLOT: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =
+    [const { AtomicUsize::new(0) }; crate::arch::host_smp::MAX_CORES];
+/// This core's current vCPU. Paired with [`CORE_SLOT`].
+#[cfg(not(test))]
+static CORE_VCPU: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =
+    [const { AtomicUsize::new(0) }; crate::arch::host_smp::MAX_CORES];
+/// vCPU last chosen for a slot that is not this core's current pair.
+/// `set_slot_vcpu` writes it. `set_current` copies it onto this core.
+#[cfg(not(test))]
+static SLOT_VCPU: [AtomicUsize; MAX_GUESTS] = [const { AtomicUsize::new(0) }; MAX_GUESTS];
 
 // Host tests run on many threads. A thread-local keeps one test's slot
 // selection out of another's.
@@ -59,11 +69,6 @@ static CURRENT: AtomicUsize = AtomicUsize::new(0);
 std::thread_local! {
     static CURRENT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
-
-/// vCPU the per-vCPU banks name, one word per slot. One CPU runs guests, so
-/// the word is enough; B21 makes it per physical CPU (ADR-023).
-#[cfg(not(test))]
-static CUR_VCPU: [AtomicUsize; MAX_GUESTS] = [const { AtomicUsize::new(0) }; MAX_GUESTS];
 /// Configured vCPU count of each slot. Starts at 1 (the N=1 identity).
 #[cfg(not(test))]
 static VCPUS: [AtomicU8; MAX_GUESTS] = [const { AtomicU8::new(1) }; MAX_GUESTS];
@@ -79,10 +84,20 @@ std::thread_local! {
         [const { core::cell::Cell::new(1) }; MAX_GUESTS];
 }
 
+#[cfg(not(test))]
+fn core_ix() -> usize {
+    let c = crate::arch::host_smp::this_core();
+    if c < crate::arch::host_smp::MAX_CORES {
+        c
+    } else {
+        0
+    }
+}
+
 fn load_cur_vcpu(slot: usize) -> usize {
     #[cfg(not(test))]
     {
-        CUR_VCPU[slot].load(Ordering::Relaxed)
+        SLOT_VCPU[slot].load(Ordering::Relaxed)
     }
     #[cfg(test)]
     {
@@ -92,7 +107,12 @@ fn load_cur_vcpu(slot: usize) -> usize {
 
 fn store_cur_vcpu(slot: usize, v: usize) {
     #[cfg(not(test))]
-    CUR_VCPU[slot].store(v, Ordering::Relaxed);
+    {
+        SLOT_VCPU[slot].store(v, Ordering::Relaxed);
+        if CORE_SLOT[core_ix()].load(Ordering::Relaxed) == slot {
+            CORE_VCPU[core_ix()].store(v, Ordering::Relaxed);
+        }
+    }
     #[cfg(test)]
     CUR_VCPU.with(|c| c[slot].set(v));
 }
@@ -118,11 +138,22 @@ fn store_vcpus_raw(slot: usize, n: u8) {
 /// vCPU of the current slot. The banks dereference to this entry.
 #[inline(always)]
 pub fn current_vcpu() -> usize {
-    let v = load_cur_vcpu(current());
-    if v < MAX_VCPUS {
-        v
-    } else {
-        0
+    #[cfg(not(test))]
+    {
+        let v = CORE_VCPU[core_ix()].load(Ordering::Relaxed);
+        if v < MAX_VCPUS {
+            return v;
+        }
+        return 0;
+    }
+    #[cfg(test)]
+    {
+        let v = load_cur_vcpu(current());
+        if v < MAX_VCPUS {
+            v
+        } else {
+            0
+        }
     }
 }
 
@@ -195,7 +226,12 @@ pub fn set_vcpus(n: usize) {
 pub fn current() -> usize {
     #[cfg(not(test))]
     {
-        CURRENT.load(Ordering::Relaxed)
+        let s = CORE_SLOT[core_ix()].load(Ordering::Relaxed);
+        if s < MAX_GUESTS {
+            s
+        } else {
+            0
+        }
     }
     #[cfg(test)]
     {
@@ -217,7 +253,11 @@ pub fn set_current(slot: usize) -> usize {
         return prev;
     }
     #[cfg(not(test))]
-    CURRENT.store(slot, Ordering::Relaxed);
+    {
+        let ix = core_ix();
+        CORE_SLOT[ix].store(slot, Ordering::Relaxed);
+        CORE_VCPU[ix].store(SLOT_VCPU[slot].load(Ordering::Relaxed), Ordering::Relaxed);
+    }
     #[cfg(test)]
     CURRENT.with(|c| c.set(slot));
     prev
@@ -577,6 +617,18 @@ mod tests {
     }
 
     #[test]
+    fn current_is_per_core_outside_tests() {
+        let src = include_str!("slot.rs");
+        let banned = ["static CURRENT: AtomicUsize = AtomicUsize::new(", "0);"].concat();
+        assert!(
+            !src.contains(&banned),
+            "the non-test path must not keep one process-wide CURRENT"
+        );
+        assert!(src.contains("static CORE_SLOT: [AtomicUsize;"));
+        assert!(src.contains("static CORE_VCPU: [AtomicUsize;"));
+        assert!(src.contains("std::thread_local!"));
+    }
+
     fn with_slot_restores_the_slot_that_was_current() {
         assert_eq!(current(), 0);
         let inner = with_slot(3, || {
