@@ -175,35 +175,6 @@ impl StageRing {
     }
 }
 
-/// Ticket that covers every slot's staging ring. One lock, not one per guest.
-struct NicLock {
-    next: AtomicU32,
-    owner: AtomicU32,
-}
-
-static NIC_LOCK: NicLock = NicLock {
-    next: AtomicU32::new(0),
-    owner: AtomicU32::new(0),
-};
-
-struct NicGuard;
-
-impl NicGuard {
-    fn lock() -> Self {
-        let ticket = NIC_LOCK.next.fetch_add(1, Ordering::AcqRel);
-        while NIC_LOCK.owner.load(Ordering::Acquire) != ticket {
-            core::hint::spin_loop();
-        }
-        NicGuard
-    }
-}
-
-impl Drop for NicGuard {
-    fn drop(&mut self) {
-        NIC_LOCK.owner.fetch_add(1, Ordering::Release);
-    }
-}
-
 struct StageCell(UnsafeCell<StageRing>);
 
 // SAFETY: every read and write takes NicLock. The cell is not shared unlocked.
@@ -220,7 +191,7 @@ fn stage_ring(slot: usize) -> &'static mut StageRing {
 }
 
 fn stage_push(slot: usize, eth: &[u8]) {
-    let _guard = NicGuard::lock();
+    let _guard = crate::devices::nic_lock::Guard::lock();
     let ring = stage_ring(slot);
     let n = eth.len().min(1514);
     let i = (ring.head + ring.len) % STAGE_CAP;
@@ -234,7 +205,7 @@ fn stage_push(slot: usize, eth: &[u8]) {
 }
 
 fn pop_staged(slot: usize) -> Option<StagedFrame> {
-    let _guard = NicGuard::lock();
+    let _guard = crate::devices::nic_lock::Guard::lock();
     let ring = stage_ring(slot);
     if ring.len == 0 {
         return None;
@@ -246,14 +217,14 @@ fn pop_staged(slot: usize) -> Option<StagedFrame> {
 }
 
 fn clear_staged(slot: usize) {
-    let _guard = NicGuard::lock();
+    let _guard = crate::devices::nic_lock::Guard::lock();
     let ring = stage_ring(slot);
     ring.head = 0;
     ring.len = 0;
 }
 
 fn staged_len(slot: usize) -> usize {
-    let _guard = NicGuard::lock();
+    let _guard = crate::devices::nic_lock::Guard::lock();
     stage_ring(slot).len
 }
 
@@ -262,7 +233,10 @@ fn staged_len(slot: usize) -> usize {
 fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
     let ok = with_net(|n| n.status & STATUS_DRIVER_OK != 0);
     let slot = slot::current();
-    while let Some(frame) = pop_staged(slot) {
+    for _ in 0..STAGE_CAP {
+        let Some(frame) = pop_staged(slot) else {
+            break;
+        };
         if !ok {
             continue;
         }

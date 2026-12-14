@@ -439,6 +439,7 @@ pub mod m8_perc_gate;
 pub mod m8_tls_fw_gate;
 pub mod m8_tls_gate;
 pub mod megaraid;
+pub mod perc_lock;
 pub mod mgmt_arena;
 pub mod mgmt_lease;
 #[cfg(feature = "uefi-bin")]

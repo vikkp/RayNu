@@ -72,6 +72,10 @@ pub fn report_ram_extra_remaining() -> u64 {
 
 /// Take one exclusive 2 MiB HPA from the leftover-DRAM bump, or `None`.
 pub fn take_report_ram_extra_2m() -> Option<u64> {
+    crate::memory::ept::with_ept_alloc(|| take_report_ram_extra_2m_locked())
+}
+
+fn take_report_ram_extra_2m_locked() -> Option<u64> {
     loop {
         let n = REPORT_RAM_EXTRA_NEXT.load(Ordering::Acquire);
         let end = REPORT_RAM_EXTRA_END.load(Ordering::Acquire);
@@ -95,6 +99,10 @@ pub fn take_report_ram_extra_2m() -> Option<u64> {
 /// address order, so a run is contiguous by construction. A guest slot's
 /// low-RAM slab and its flash image are runs (ADR-022).
 pub fn take_report_ram_extra_run(chunks: u64) -> Option<u64> {
+    crate::memory::ept::with_ept_alloc(|| take_report_ram_extra_run_locked(chunks))
+}
+
+fn take_report_ram_extra_run_locked(chunks: u64) -> Option<u64> {
     if chunks == 0 {
         return None;
     }

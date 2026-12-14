@@ -18,6 +18,88 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn queue_counts_ignores_off_slots() {
+    use crate::guest::slot;
+    let u = slot::unit(1, 0);
+    let ap = slot::unit(1, 1);
+    slot::set_on(1, false);
+    let before = queue_counts();
+    assign_unit(u, 2);
+    assign_unit(ap, 3);
+    assert_eq!(queue_counts(), before);
+    slot::set_on(1, true);
+    assert_eq!(queue_counts()[2], before[2] + 1);
+    assert_eq!(queue_counts()[3], before[3]);
+    slot::set_vcpu_up(1, 1, true);
+    assert_eq!(queue_counts()[3], before[3] + 1);
+    slot::set_on(1, false);
+    assign_unit(u, 0);
+    assign_unit(ap, 0);
+    assert_eq!(queue_counts(), before);
+}
+
+#[test]
+fn pre_recall_counts_still_rebalance_a_vacated_core() {
+    use crate::guest::slot;
+    let pre = queue_counts();
+    let vacated = (1..MAX_CORES).find(|&c| pre[c] == 0).expect("vacated");
+    let donor = (1..MAX_CORES)
+        .find(|&c| c != vacated && pre[c] == 0)
+        .expect("donor");
+    let stopped = 3usize;
+    let kept = 2usize;
+    slot::set_on(stopped, false);
+    slot::set_on(kept, false);
+    let stopped_u = slot::unit(stopped, 0);
+    assign_unit(stopped_u, vacated);
+    set_home(stopped_u, NO_CORE);
+    slot::set_on(stopped, true);
+    let mut aps = [0usize; 3];
+    for (i, v) in [1usize, 2, 3].into_iter().enumerate() {
+        let u = slot::unit(kept, v);
+        aps[i] = u;
+        assign_unit(u, donor);
+        set_home(u, NO_CORE);
+    }
+    slot::set_on(kept, true);
+    for v in 1..4 {
+        slot::set_vcpu_up(kept, v, true);
+    }
+    let before = queue_counts();
+    assert!(before[vacated] > 0);
+    assign_unit(stopped_u, 0);
+    assert_eq!(queue_counts()[vacated], pre[vacated]);
+    release_slot_units_with_before(stopped, &before);
+    assert!(
+        queue_counts()[vacated] > pre[vacated],
+        "pre-recall counts still fill the vacated core"
+    );
+    slot::set_on(stopped, false);
+    slot::set_on(kept, false);
+    assign_unit(stopped_u, 0);
+    set_home(stopped_u, NO_CORE);
+    for u in aps {
+        assign_unit(u, 0);
+        set_home(u, NO_CORE);
+    }
+}
+
+#[test]
+fn pick_rebalance_skips_the_watchdog_and_fills_a_vacated_core() {
+    assert_eq!(pick_rebalance(&[0, 0, 3, 4], 1, Some(3)), Some(2));
+    assert_eq!(pick_rebalance(&[0, 0, 1, 4], 1, Some(3)), None);
+    assert_eq!(pick_rebalance(&[2, 0, 0, 1], 1, Some(3)), Some(0));
+    assert_eq!(pick_rebalance(&[0, 2, 0, 0], 3, Some(3)), None);
+}
+
+#[test]
+fn a_pending_lapic_deadline_blocks_mwait() {
+    assert!(mwait_allowed(true, None));
+    assert!(!mwait_allowed(true, Some(1)));
+    assert!(!mwait_allowed(false, None));
+}
+
+#[test]
 fn sixteen_threads_on_eight_cores() {
     let mut cpus = Vec::new();
     for core in 0..8u32 {

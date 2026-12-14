@@ -16,6 +16,49 @@ use crate::guest::slot::{PerGuest, PerGuestCell};
 use crate::{per_guest, per_guest_cell};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+/// SerialLock (ADR-027 order 7). Public writers take it once. The `*_locked`
+/// helpers do not, so `write_line` → `write_str` → `write_byte` cannot
+/// wait on itself. [`com2_bytes_direct`] stays outside this lock: a fault
+/// path must not hang because a normal writer still holds it.
+struct SerialTicket {
+    next: AtomicU32,
+    owner: AtomicU32,
+}
+
+static SERIAL: SerialTicket = SerialTicket {
+    next: AtomicU32::new(0),
+    owner: AtomicU32::new(0),
+};
+
+struct SerialGuard;
+
+impl SerialGuard {
+    fn lock() -> Self {
+        let ticket = SERIAL.next.fetch_add(1, Ordering::AcqRel);
+        while SERIAL.owner.load(Ordering::Acquire) != ticket {
+            core::hint::spin_loop();
+        }
+        SerialGuard
+    }
+
+    /// Take the lock only when it is free. The watchdog uses this so a
+    /// wedged holder cannot stall the pulse.
+    fn try_lock() -> Option<Self> {
+        let owner = SERIAL.owner.load(Ordering::Acquire);
+        SERIAL
+            .next
+            .compare_exchange(owner, owner.wrapping_add(1), Ordering::AcqRel, Ordering::Relaxed)
+            .ok()
+            .map(|_| SerialGuard)
+    }
+}
+
+impl Drop for SerialGuard {
+    fn drop(&mut self) {
+        SERIAL.owner.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// Distinctive M0 gate marker — CI greps for this exact string on the serial log.
 pub const M0_BOOT_OK_MARKER: &str = "RAYNU-V-M0-BOOT-OK";
 
@@ -262,13 +305,18 @@ pub fn side_dropped() -> u32 {
 
 /// Bytes of finished side lines waiting for COM2.
 pub fn side_queue_len() -> usize {
-    // SAFETY: single-threaded HV.
+    let _serial = SerialGuard::lock();
+    side_queue_len_locked()
+}
+
+fn side_queue_len_locked() -> usize {
     unsafe { SIDE_Q_LEN }
 }
 
 /// Close the current guest's side line as it stands. The guest scheduler
 /// calls this when that guest leaves for good, so its last words are shown.
 pub fn side_break() {
+    let _serial = SerialGuard::lock();
     if side_console() {
         side_flush_line();
     }
@@ -280,6 +328,7 @@ pub fn side_break() {
 /// being written is left alone: a 2 ms quantum must not cut it in pieces
 /// (nested two-guest run printed `[g0] inux`, `[g0]  vers`, `[g0] ion `).
 pub fn side_break_stale(now: u64) {
+    let _serial = SerialGuard::lock();
     if !side_console() {
         return;
     }
@@ -339,7 +388,8 @@ fn side_pump() {
 
 /// Drop every queued side line (tests / leaving the guest path).
 pub fn side_clear() {
-    // SAFETY: single-threaded HV.
+    let _serial = SerialGuard::lock();
+    // SAFETY: SerialLock held.
     unsafe {
         SIDE_Q_HEAD = 0;
         SIDE_Q_LEN = 0;
@@ -367,6 +417,7 @@ fn log_push(byte: u8) {
 
 /// Copy the current serial log ring into `out` (oldest → newest). Returns bytes written.
 pub fn serial_log_snapshot(out: &mut [u8]) -> usize {
+    let _serial = SerialGuard::lock();
     unsafe {
         let n = LOG_LEN.min(out.len());
         for i in 0..n {
@@ -378,11 +429,13 @@ pub fn serial_log_snapshot(out: &mut [u8]) -> usize {
 
 /// Bytes currently retained in the serial log ring.
 pub fn serial_log_len() -> usize {
+    let _serial = SerialGuard::lock();
     unsafe { LOG_LEN }
 }
 
 /// Clear the serial log ring (tests / new listen window).
 pub fn serial_log_clear() {
+    let _serial = SerialGuard::lock();
     unsafe {
         LOG_HEAD = 0;
         LOG_LEN = 0;
@@ -428,7 +481,11 @@ pub fn spa_guest_log_snapshot_of(slot_idx: usize, out: &mut [u8]) -> usize {
     if slot_idx >= crate::guest::slot::MAX_GUESTS {
         return 0;
     }
-    // SAFETY: the index is inside the per-guest bank. One writer at a time.
+    let _serial = SerialGuard::lock();
+    spa_guest_log_snapshot_of_locked(slot_idx, out)
+}
+
+fn spa_guest_log_snapshot_of_locked(slot_idx: usize, out: &mut [u8]) -> usize {
     unsafe {
         let n = (*SPA_GUEST_LOG_LEN.p_of(slot_idx)).min(out.len());
         for i in 0..n {
@@ -441,11 +498,17 @@ pub fn spa_guest_log_snapshot_of(slot_idx: usize, out: &mut [u8]) -> usize {
 
 /// Copy the current slot's SPA guest COM1 log (oldest → newest).
 pub fn spa_guest_log_snapshot(out: &mut [u8]) -> usize {
-    spa_guest_log_snapshot_of(crate::guest::slot::current(), out)
+    let _serial = SerialGuard::lock();
+    spa_guest_log_snapshot_of_locked(crate::guest::slot::current(), out)
 }
 
 /// Drop the SPA guest log (tests / guest-UEFI reset).
 pub fn spa_guest_log_clear() {
+    let _serial = SerialGuard::lock();
+    spa_guest_log_clear_locked();
+}
+
+fn spa_guest_log_clear_locked() {
     unsafe {
         (*SPA_GUEST_LOG_HEAD.p()) = 0;
         (*SPA_GUEST_LOG_LEN.p()) = 0;
@@ -459,6 +522,11 @@ pub fn spa_guest_log_push_for_test(byte: u8) {
 
 /// Bytes waiting in the guest UART TX ring.
 pub fn guest_tx_len() -> usize {
+    let _serial = SerialGuard::lock();
+    guest_tx_len_locked()
+}
+
+fn guest_tx_len_locked() -> usize {
     unsafe { GUEST_TX_LEN }
 }
 
@@ -466,8 +534,11 @@ pub fn guest_tx_len() -> usize {
 /// the oldest, without removing them. The watchdog uses this when core 0
 /// has stopped taking exits.
 pub fn guest_tx_copy_at(skip: usize, out: &mut [u8]) -> usize {
-    // SAFETY: the ring is only written on the core that holds the monitor.
-    // The watchdog calls this when that core has stopped.
+    let Some(_serial) = SerialGuard::try_lock() else {
+        return 0;
+    };
+    // SAFETY: SerialLock held, or we already returned. The watchdog calls
+    // this when core 0 has stopped and must not wait on the lock.
     unsafe {
         let len = GUEST_TX_LEN;
         if skip >= len || out.is_empty() {
@@ -484,7 +555,8 @@ pub fn guest_tx_copy_at(skip: usize, out: &mut [u8]) -> usize {
 
 /// Free bytes in the guest UART TX ring.
 pub fn guest_tx_room() -> usize {
-    GUEST_TX_CAP.saturating_sub(guest_tx_len())
+    let _serial = SerialGuard::lock();
+    GUEST_TX_CAP.saturating_sub(guest_tx_len_locked())
 }
 
 /// Pure form of the guest THRE level: room for one more `tx_loadsz` burst
@@ -514,11 +586,12 @@ pub fn set_com2_fifo_for_test(on: bool) {
 
 /// Drop queued guest UART bytes (tests / guest-UEFI reset).
 pub fn guest_tx_clear() {
+    let _serial = SerialGuard::lock();
     unsafe {
         GUEST_TX_HEAD = 0;
         GUEST_TX_LEN = 0;
     }
-    spa_guest_log_clear();
+    spa_guest_log_clear_locked();
 }
 
 fn guest_tx_port_thre(live: bool, base: u16) -> bool {
@@ -623,10 +696,11 @@ pub fn set_guest_tx_test_ring_full(on: bool) {
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn guest_tx_guest_lsr_thre() -> bool {
+    let _serial = SerialGuard::lock();
     if side_console() {
         // A guest that does not own COM2 writes lines into the side queue.
         // Its THRE follows that queue, not the owner's ring.
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
         return side_q_room() >= SIDE_QUEUE_THRE_ROOM;
     }
     if !linux_earlycon_share() {
@@ -642,9 +716,9 @@ pub fn guest_tx_guest_lsr_thre() -> bool {
         }
     }
     if guest_tx_sol_ready() {
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
     }
-    guest_tx_room_has_thre(guest_tx_room())
+    guest_tx_room_has_thre(GUEST_TX_CAP.saturating_sub(guest_tx_len_locked()))
 }
 
 fn guest_tx_write_ports(byte: u8) {
@@ -691,6 +765,11 @@ pub fn guest_tx_burst_for_window(fifo: bool, max_left: usize) -> usize {
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn drain_guest_tx(max: usize) -> usize {
+    let _serial = SerialGuard::lock();
+    drain_guest_tx_locked(max)
+}
+
+fn drain_guest_tx_locked(max: usize) -> usize {
     side_pump();
     let mut n = 0usize;
     let fifo = com2_fifo();
@@ -742,10 +821,15 @@ pub const GUEST_TX_FLUSH_SPINS: u32 = 2_000_000;
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn flush_guest_tx() -> usize {
+    let _serial = SerialGuard::lock();
+    flush_guest_tx_locked()
+}
+
+fn flush_guest_tx_locked() -> usize {
     let mut n = 0usize;
     let mut spins = 0u32;
-    while guest_tx_len() != 0 && spins < GUEST_TX_FLUSH_SPINS {
-        let moved = drain_guest_tx(GUEST_TX_CAP);
+    while guest_tx_len_locked() != 0 && spins < GUEST_TX_FLUSH_SPINS {
+        let moved = drain_guest_tx_locked(GUEST_TX_CAP);
         n += moved;
         if moved == 0 {
             spins += 1;
@@ -801,6 +885,11 @@ fn init_port(base: u16) -> u8 {
 /// `ogtFixune` / cmdline fragments). `ISO-INSTALL-OK` must use
 /// [`write_line_nowait`]. linux earlycon hush HV. Not `ISO-INSTALL-OK`.
 pub fn write_byte(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_byte_locked(byte);
+}
+
+fn write_byte_locked(byte: u8) {
     if linux_earlycon_share() {
         return;
     }
@@ -810,9 +899,9 @@ pub fn write_byte(byte: u8) {
     // `RayNu-F svc=` line). One guest: unchanged. The side line stays out
     // of the host serial ring.
     if crate::guest::slot::shared() {
-        let _ = drain_guest_tx(GUEST_TX_CAP);
-        if guest_tx_len() != 0 {
-            let _ = flush_guest_tx();
+        let _ = drain_guest_tx_locked(GUEST_TX_CAP);
+        if guest_tx_len_locked() != 0 {
+            let _ = flush_guest_tx_locked();
         }
     }
     // Translate `\n` → `\r\n` for typical serial terminals.
@@ -834,8 +923,13 @@ pub fn write_byte(byte: u8) {
 /// fragments) while HV `write_byte` ticks held THRE. Guest UART TX ring
 /// drain retries on later exits. Not `ISO-INSTALL-OK`.
 pub fn write_byte_nowait(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_byte_nowait_locked(byte);
+}
+
+fn write_byte_nowait_locked(byte: u8) {
     if crate::guest::slot::shared() {
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
     }
     if byte == b'\n' {
         guest_tx_ring_put(b'\r');
@@ -843,7 +937,7 @@ pub fn write_byte_nowait(byte: u8) {
     }
     guest_tx_ring_put(byte);
     log_push(byte);
-    let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+    let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
 }
 
 /// Guest COM1 / RayNu-F ConOut byte. Never the host serial ring.
@@ -852,9 +946,14 @@ pub fn write_byte_nowait(byte: u8) {
 /// and kept in that slot's SPA log. The console owner goes to COM2 and
 /// to its own SPA log. `GET /logs/guest` reads that log.
 pub fn write_guest_byte_nowait(byte: u8) {
+    let _serial = SerialGuard::lock();
+    write_guest_byte_nowait_locked(byte);
+}
+
+fn write_guest_byte_nowait_locked(byte: u8) {
     if side_console() {
         side_push(byte);
-        let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+        let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
         return;
     }
     if byte == b'\n' {
@@ -862,7 +961,7 @@ pub fn write_guest_byte_nowait(byte: u8) {
     }
     guest_tx_ring_put(byte);
     spa_guest_log_push(byte);
-    let _ = drain_guest_tx(GUEST_TX_DRAIN_CHUNK);
+    let _ = drain_guest_tx_locked(GUEST_TX_DRAIN_CHUNK);
 }
 
 /// How long one direct COM2 byte waits for THRE. A 16-byte FIFO at 115200
@@ -961,30 +1060,46 @@ unsafe fn write_raw_port(base: u16, byte: u8, live: bool) {
 
 /// Write a UTF-8 string (bytes as-is) to diagnostic UARTs.
 pub fn write_str(s: &str) {
+    let _serial = SerialGuard::lock();
+    write_str_locked(s);
+}
+
+fn write_str_locked(s: &str) {
     for &b in s.as_bytes() {
-        write_byte(b);
+        write_byte_locked(b);
     }
 }
 
 /// Write a string plus newline.
 pub fn write_line(s: &str) {
-    write_str(s);
-    write_byte(b'\n');
+    let _serial = SerialGuard::lock();
+    write_line_locked(s);
+}
+
+fn write_line_locked(s: &str) {
+    write_str_locked(s);
+    write_byte_locked(b'\n');
 }
 
 /// Guest-visible string during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). linux unhandled nowait stop.
 pub fn write_str_nowait(s: &str) {
+    let _serial = SerialGuard::lock();
+    write_str_nowait_locked(s);
+}
+
+fn write_str_nowait_locked(s: &str) {
     for &b in s.as_bytes() {
-        write_byte_nowait(b);
+        write_byte_nowait_locked(b);
     }
 }
 
 /// Guest-visible line during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). Used for `RAYNU-V-M7-ISO-INSTALL-OK`.
 pub fn write_line_nowait(s: &str) {
-    write_str_nowait(s);
-    write_byte_nowait(b'\n');
+    let _serial = SerialGuard::lock();
+    write_str_nowait_locked(s);
+    write_byte_nowait_locked(b'\n');
 }
 
 /// Revive diagnostic UART liveness without reprogramming baud/FIFO.
@@ -993,7 +1108,8 @@ pub fn write_line_nowait(s: &str) {
 /// clears liveness on THR timeout (guest UART nowait; do not clear COM2_LIVE).
 /// Full [`init`] can glitch SOL mid-session; this only flips the flags.
 pub fn revive_ports() {
-    // SAFETY: single-threaded boot / post-EBS HV.
+    let _serial = SerialGuard::lock();
+    // SAFETY: SerialLock held.
     unsafe {
         COM1_LIVE = true;
         COM2_LIVE = true;
@@ -1005,6 +1121,7 @@ pub fn revive_ports() {
 /// Missing UARTs often return LSR `0xFF`; those reads are ignored. Host/CI
 /// tests have no port I/O and always return `None`.
 pub fn try_read_byte() -> Option<u8> {
+    let _serial = SerialGuard::lock();
     #[cfg(target_os = "uefi")]
     {
         // SAFETY: port I/O to fixed legacy UART bases; no memory aliasing.
@@ -1079,6 +1196,13 @@ unsafe fn inb(port: u16) -> u8 {
 #[cfg(test)]
 mod serial_test {
     use super::*;
+
+    #[test]
+    fn guest_tx_copy_at_returns_zero_when_the_lock_is_held() {
+        let _held = SerialGuard::lock();
+        let mut out = [0u8; 4];
+        assert_eq!(guest_tx_copy_at(0, &mut out), 0);
+    }
 
     #[test]
     fn marker_is_stable() {

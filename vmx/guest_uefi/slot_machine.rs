@@ -7,7 +7,9 @@ pub unsafe fn arm_e4_resume(
     life: *mut crate::vmx::lifecycle::VmxLifecycle,
     resume: extern "C" fn() -> !,
 ) {
-    E4_ALLOC = alloc;
+    let _ept = crate::memory::ept::with_ept_alloc(|| unsafe {
+        E4_ALLOC = alloc;
+    });
     E4_LIFE = life;
     E4_RESUME = resume as usize as u64;
     let mut rsp: u64;
@@ -16,7 +18,20 @@ pub unsafe fn arm_e4_resume(
 }
 
 pub fn e4_alloc() -> *mut FrameAllocator {
-    unsafe { E4_ALLOC }
+    crate::memory::ept::with_ept_alloc(|| unsafe { E4_ALLOC })
+}
+
+/// Run `f` on the boot `FrameAllocator` while `EptAllocLock` is held.
+/// The lock drops when `f` returns, before a caller registers the HPA.
+pub fn with_e4_alloc<R>(f: impl FnOnce(&mut FrameAllocator) -> R) -> Option<R> {
+    crate::memory::ept::with_ept_alloc(|| {
+        let alloc = unsafe { E4_ALLOC };
+        if alloc.is_null() {
+            None
+        } else {
+            Some(f(unsafe { &mut *alloc }))
+        }
+    })
 }
 
 pub fn e4_life() -> *mut crate::vmx::lifecycle::VmxLifecycle {

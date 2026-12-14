@@ -283,11 +283,7 @@ pub(super) unsafe fn ept_split_2m_trap_4k(gpa: u64) -> bool {
     let pt_hpa = match slot_pool_page() {
         Some(p) => p,
         None => {
-            let alloc = e4_alloc();
-            if alloc.is_null() {
-                return false;
-            }
-            let Some(p) = alloc_phys(&mut *alloc) else {
+            let Some(p) = with_e4_alloc(|alloc| alloc_phys(alloc)).flatten() else {
                 return false;
             };
             p

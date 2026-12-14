@@ -487,6 +487,13 @@ pub fn slot_launch_block(slot: usize) -> Option<crate::vmx::guest_uefi::guest_sc
 /// Drop bookkeeping for every unit of `slot`. The caller has already
 /// recalled any core that still holds a VMCS.
 pub fn release_slot_units(slot: usize) {
+    let before = queue_counts();
+    release_slot_units_with_before(slot, &before);
+}
+
+/// Same as [`release_slot_units`], with queue lengths taken before any
+/// recall moved those units back to core 0.
+pub fn release_slot_units_with_before(slot: usize, before: &[u8; MAX_CORES]) {
     use crate::guest::slot;
     for v in 0..slot::MAX_VCPUS {
         let u = slot::unit(slot, v);
@@ -495,6 +502,130 @@ pub fn release_slot_units(slot: usize) {
         slot::set_vcpu_up(slot, v, false);
     }
     slot::set_slot_vcpu(slot, 0);
+    rebalance_after_release(before);
+}
+
+/// Queue lengths by core. Only a launched vCPU counts. An off unit stays
+/// assigned to core 0, and counting it would make core 0 look full.
+pub fn queue_counts() -> [u8; MAX_CORES] {
+    use crate::guest::slot;
+    let mut counts = [0u8; MAX_CORES];
+    for s in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s) {
+            continue;
+        }
+        for v in 0..slot::MAX_VCPUS {
+            if !slot::vcpu_up(s, v) {
+                continue;
+            }
+            let core = assigned(slot::unit(s, v));
+            if core < MAX_CORES {
+                counts[core] = counts[core].saturating_add(1);
+            }
+        }
+    }
+    counts
+}
+
+/// Donor core for a vacated non-zero core. The watchdog is neither donor
+/// nor target. A donor must already hold more than one unit.
+pub fn pick_rebalance(counts: &[u8], vacated: usize, watchdog: Option<usize>) -> Option<usize> {
+    if vacated == 0 || watchdog == Some(vacated) {
+        return None;
+    }
+    if counts.get(vacated).copied().unwrap_or(1) != 0 {
+        return None;
+    }
+    let mut donor = None;
+    let mut best = 1u8;
+    for (core, &n) in counts.iter().enumerate() {
+        if core == vacated || watchdog == Some(core) {
+            continue;
+        }
+        if n > best {
+            donor = Some(core);
+            best = n;
+        }
+    }
+    donor
+}
+
+fn rebalance_after_release(before: &[u8; MAX_CORES]) {
+    if this_core() != 0 {
+        return;
+    }
+    let mut after = queue_counts();
+    let watchdog = watchdog_core(cores_online());
+    for vacated in 1..MAX_CORES {
+        if before[vacated] == 0 || after[vacated] != 0 {
+            continue;
+        }
+        let Some(donor) = pick_rebalance(&after, vacated, watchdog) else {
+            continue;
+        };
+        // Core 0's VMCS is current on this path. `offload` moves an excess
+        // core-0 unit on the next `Pick::Switch`, after that VMCS is saved.
+        if donor == 0 {
+            continue;
+        }
+        let Some(unit) = live_donor_unit(donor) else {
+            continue;
+        };
+        #[cfg(target_os = "uefi")]
+        unsafe {
+            recall_unit(unit);
+        }
+        set_home(unit, NO_CORE);
+        assign_unit(unit, vacated);
+        wake_core(vacated);
+        after[donor] = after[donor].saturating_sub(1);
+        after[vacated] = after[vacated].saturating_add(1);
+    }
+}
+
+/// A launched vCPU on `donor`. vCPU 0 moves only once Linux is up and no
+/// home or AP request is waiting, the same rule as [`offload`].
+fn live_donor_unit(donor: usize) -> Option<usize> {
+    use crate::guest::slot;
+    for s in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s) {
+            continue;
+        }
+        for v in 0..slot::MAX_VCPUS {
+            if !slot::vcpu_up(s, v) {
+                continue;
+            }
+            let unit = slot::unit(s, v);
+            if assigned(unit) != donor {
+                continue;
+            }
+            if v == 0 && !bsp_rebalance_ok(s) {
+                continue;
+            }
+            return Some(unit);
+        }
+    }
+    None
+}
+
+fn bsp_rebalance_ok(slot: usize) -> bool {
+    #[cfg(target_os = "uefi")]
+    {
+        crate::vmx::guest_uefi::bsp_past_firmware(slot)
+            && !home_req_pending(slot)
+            && !crate::devices::lapic_virt::ap_request_pending_on(slot)
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = slot;
+        false
+    }
+}
+
+/// `MONITOR`/`MWAIT` is safe only when no guest LAPIC deadline is armed.
+/// Host `RFLAGS.IF` is 0, so MWAIT on the mailbox does not wake for a timer.
+pub fn mwait_allowed(has_mwait: bool, deadline: Option<u64>) -> bool {
+    has_mwait && deadline.is_none()
 }
 
 /// COM2: this start or relaunch is refused.

@@ -4,7 +4,7 @@
 //! Tampered audit log collapses the [A] pillar (ADR-002).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Host / CI marker when the M5.3 audit integrity gate passes.
 pub const M5_AUDIT_OK_MARKER: &str = "RAYNU-V-M5-AUDIT-OK";
@@ -750,21 +750,38 @@ pub(crate) fn event_discriminant(event: AuditEvent) -> u64 {
 /// Host `cargo test` runs cases in parallel — `record_event` takes a spinlock.
 struct BootRing(UnsafeCell<AuditRing>);
 
-// SAFETY: exclusive access is enforced by `BOOT_RING_LOCK` in `record_event`.
+// SAFETY: exclusive access is enforced by AuditLock in `with_boot_ring`.
 // KANI-TARGET: strengthen Sync story when Proven Core audit lands (M5.3+).
 unsafe impl Sync for BootRing {}
 
 static BOOT_RING: BootRing = BootRing(UnsafeCell::new(AuditRing::new()));
-static BOOT_RING_LOCK: AtomicBool = AtomicBool::new(false);
+/// AuditLock (ADR-027 order 6). A ticket, held across the COM mirror so
+/// SerialLock (order 7) is taken only inside this hold.
+static AUDIT_NEXT: AtomicU32 = AtomicU32::new(0);
+static AUDIT_OWNER: AtomicU32 = AtomicU32::new(0);
+
+struct AuditGuard;
+
+impl AuditGuard {
+    fn lock() -> Self {
+        let ticket = AUDIT_NEXT.fetch_add(1, Ordering::AcqRel);
+        while AUDIT_OWNER.load(Ordering::Acquire) != ticket {
+            core::hint::spin_loop();
+        }
+        AuditGuard
+    }
+}
+
+impl Drop for AuditGuard {
+    fn drop(&mut self) {
+        AUDIT_OWNER.fetch_add(1, Ordering::Release);
+    }
+}
 
 pub(crate) fn with_boot_ring<R>(f: impl FnOnce(&mut AuditRing) -> R) -> R {
-    while BOOT_RING_LOCK.swap(true, Ordering::Acquire) {
-        core::hint::spin_loop();
-    }
-    // SAFETY: lock held; exclusive mutable access to the ring.
-    let out = unsafe { f(&mut *BOOT_RING.0.get()) };
-    BOOT_RING_LOCK.store(false, Ordering::Release);
-    out
+    let _audit = AuditGuard::lock();
+    // SAFETY: AuditLock held; exclusive mutable access to the ring.
+    unsafe { f(&mut *BOOT_RING.0.get()) }
 }
 
 /// Record an event into the boot ring (spinlock; overflow returns without panic).
@@ -772,11 +789,14 @@ pub(crate) fn with_boot_ring<R>(f: impl FnOnce(&mut AuditRing) -> R) -> R {
 /// On UEFI firmware, also mirrors a one-line summary to COM1 so iDRAC Virtual
 /// Console / SOL capture sees audit activity (see `docs/runbooks/idrac_logging.md`).
 pub fn record_event(event: AuditEvent) {
-    let _ = with_boot_ring(|ring| ring.append(event).map(|_| ()));
+    let _ = with_boot_ring(|ring| {
+        let appended = ring.append(event).map(|_| ());
+        #[cfg(target_os = "uefi")]
+        mirror_audit_to_com1(event);
+        appended
+    });
     crate::audit::persist::stage_boot_ring();
     crate::mgmt::host_clock::audit_stamp_once();
-    #[cfg(target_os = "uefi")]
-    mirror_audit_to_com1(event);
 }
 
 /// Encode the boot ring. Called with the staged-image lock held, not this one.
