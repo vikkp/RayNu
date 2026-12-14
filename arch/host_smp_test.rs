@@ -212,12 +212,17 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
     let frame = only.find("sub rsp, 384").expect("frame");
     let xadd = only.find("lock xadd").expect("xadd");
     assert!(frame < xadd, "ExitFrame is saved before the monitor ticket");
-    let home = only.find("sub rsp, 40").expect("home");
-    let rcx = only.find("lea rcx, [rsp + 40]").expect("rcx");
+    let pre = only.find("mov [rsp + 120], rax").expect("pre-lock tsc");
+    assert!(frame < pre && pre < xadd, "TSC is sampled before the ticket");
+    let post = only.rfind("mov rax, [rsp + 120]").expect("land tsc");
+    let rcx = only.find("mov rcx, rsp").expect("rcx");
+    let home = only.find("sub rsp, 32").expect("home");
+    let call = only.find("call {cont}").expect("call");
     assert!(
-        xadd < home && home < rcx,
-        "the UEFI frame pointer is RCX, above the 32-byte home space"
+        xadd < post && post < rcx && rcx < home && home < call,
+        "Win64 passes the frame in RCX over 32 bytes of home space"
     );
+    assert!(only.contains("ud2"), "the landing does not return into the frame");
     assert!(
         !only.contains("slot_rax") && !only.contains("SAVED_RAX"),
         "landing does not store the 15 GPRs into the global SAVED_* image"

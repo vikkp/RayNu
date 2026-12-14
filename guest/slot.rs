@@ -58,10 +58,12 @@ static CORE_SLOT: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =
 #[cfg(not(test))]
 static CORE_VCPU: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =
     [const { AtomicUsize::new(0) }; crate::arch::host_smp::MAX_CORES];
-/// vCPU last chosen for a slot that is not this core's current pair.
-/// `set_slot_vcpu` writes it. `set_current` copies it onto this core.
+/// vCPU this core last chose for each slot. Per core, so two cores running
+/// different vCPUs of one slot do not share the word `set_current` copies.
 #[cfg(not(test))]
-static SLOT_VCPU: [AtomicUsize; MAX_GUESTS] = [const { AtomicUsize::new(0) }; MAX_GUESTS];
+static CORE_SLOT_VCPU: [[AtomicUsize; MAX_GUESTS]; crate::arch::host_smp::MAX_CORES] = [const {
+    [const { AtomicUsize::new(0) }; MAX_GUESTS]
+}; crate::arch::host_smp::MAX_CORES];
 
 // Host tests run on many threads. A thread-local keeps one test's slot
 // selection out of another's.
@@ -97,7 +99,7 @@ fn core_ix() -> usize {
 fn load_cur_vcpu(slot: usize) -> usize {
     #[cfg(not(test))]
     {
-        SLOT_VCPU[slot].load(Ordering::Relaxed)
+        CORE_SLOT_VCPU[core_ix()][slot].load(Ordering::Relaxed)
     }
     #[cfg(test)]
     {
@@ -108,9 +110,10 @@ fn load_cur_vcpu(slot: usize) -> usize {
 fn store_cur_vcpu(slot: usize, v: usize) {
     #[cfg(not(test))]
     {
-        SLOT_VCPU[slot].store(v, Ordering::Relaxed);
-        if CORE_SLOT[core_ix()].load(Ordering::Relaxed) == slot {
-            CORE_VCPU[core_ix()].store(v, Ordering::Relaxed);
+        let ix = core_ix();
+        CORE_SLOT_VCPU[ix][slot].store(v, Ordering::Relaxed);
+        if CORE_SLOT[ix].load(Ordering::Relaxed) == slot {
+            CORE_VCPU[ix].store(v, Ordering::Relaxed);
         }
     }
     #[cfg(test)]
@@ -190,13 +193,18 @@ pub fn set_current_vcpu(v: usize) -> usize {
 }
 
 /// Run `f` with `slot` and `vcpu` selected, then restore both words.
+///
+/// The saved vCPU is written after the saved slot is current again, so the
+/// restore does not land on the temporary slot.
 #[inline]
 pub fn with_vcpu<R>(slot: usize, vcpu: usize, f: impl FnOnce() -> R) -> R {
-    let prev_slot = set_current(slot);
-    let prev_vcpu = set_current_vcpu(vcpu);
+    let prev_slot = current();
+    let prev_vcpu = current_vcpu();
+    set_current(slot);
+    set_current_vcpu(vcpu);
     let r = f();
-    set_current_vcpu(prev_vcpu);
     set_current(prev_slot);
+    set_current_vcpu(prev_vcpu);
     r
 }
 
@@ -256,22 +264,26 @@ pub fn set_current(slot: usize) -> usize {
     {
         let ix = core_ix();
         CORE_SLOT[ix].store(slot, Ordering::Relaxed);
-        CORE_VCPU[ix].store(SLOT_VCPU[slot].load(Ordering::Relaxed), Ordering::Relaxed);
+        CORE_VCPU[ix].store(CORE_SLOT_VCPU[ix][slot].load(Ordering::Relaxed), Ordering::Relaxed);
     }
     #[cfg(test)]
     CURRENT.with(|c| c.set(slot));
     prev
 }
 
-/// Run `f` with `slot` selected, then restore the slot that was current.
+/// Run `f` with `slot` selected, then restore this core's slot and vCPU.
 ///
 /// Host-side code (the management plane, the uplink receive path) uses this
-/// to reach a guest that is not the one that took the VM exit.
+/// to reach a guest that is not the one that took the VM exit. The vCPU is
+/// restored after the slot, same as [`with_vcpu`].
 #[inline]
 pub fn with_slot<R>(slot: usize, f: impl FnOnce() -> R) -> R {
-    let prev = set_current(slot);
+    let prev_slot = current();
+    let prev_vcpu = current_vcpu();
+    set_current(slot);
     let r = f();
-    set_current(prev);
+    set_current(prev_slot);
+    set_current_vcpu(prev_vcpu);
     r
 }
 
@@ -626,9 +638,11 @@ mod tests {
         );
         assert!(src.contains("static CORE_SLOT: [AtomicUsize;"));
         assert!(src.contains("static CORE_VCPU: [AtomicUsize;"));
+        assert!(src.contains("static CORE_SLOT_VCPU: [[AtomicUsize; MAX_GUESTS];"));
         assert!(src.contains("std::thread_local!"));
     }
 
+    #[test]
     fn with_slot_restores_the_slot_that_was_current() {
         assert_eq!(current(), 0);
         let inner = with_slot(3, || {
@@ -691,6 +705,21 @@ mod tests {
         assert_eq!(unsafe { *C.p() }, 30);
         assert_ne!(C.p_at(0, 0), C.p_at(0, 1));
         set_current_vcpu(0);
+    }
+
+    #[test]
+    fn with_vcpu_restore_leaves_the_temporary_slots_vcpu() {
+        set_current(0);
+        set_current_vcpu(1);
+        set_slot_vcpu(2, 2);
+        with_vcpu(2, 3, || {
+            assert_eq!((current(), current_vcpu()), (2, 3));
+        });
+        assert_eq!(current(), 0);
+        assert_eq!(current_vcpu(), 1);
+        assert_eq!(slot_vcpu(2), 3, "restore must not write the saved vCPU onto slot 2");
+        set_current_vcpu(0);
+        set_slot_vcpu(2, 0);
     }
 
     #[test]

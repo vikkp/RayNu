@@ -109,16 +109,25 @@ static MSR_FW_OK: AtomicBool = AtomicBool::new(false);
 
 /// Per-vCPU MSR shadows. Index is `slot * MAX_VCPUS + vcpu`.
 const SHADOW_N: usize = crate::guest::slot::MAX_UNITS;
-const APIC_UNSET: u64 = u64::MAX;
 static SHADOW_SPEC_CTRL: [AtomicU64; SHADOW_N] = [const { AtomicU64::new(0) }; SHADOW_N];
-static SHADOW_APIC_BASE: [AtomicU64; SHADOW_N] = [const { AtomicU64::new(APIC_UNSET) }; SHADOW_N];
-static SHADOW_APIC_SET: [AtomicBool; SHADOW_N] = [const { AtomicBool::new(false) }; SHADOW_N];
 
 /// `IA32_APIC_BASE`: enable bit 11, BSP flag bit 8 set only on vCPU 0.
-fn apic_base_default(vcpu: usize) -> u64 {
+const fn apic_base_default(vcpu: usize) -> u64 {
     let bsp = if vcpu == 0 { 1u64 << 8 } else { 0 };
     0xFEE0_0000 | (1 << 11) | bsp
 }
+
+const fn init_shadow_apic() -> [AtomicU64; SHADOW_N] {
+    let mut out = [const { AtomicU64::new(0) }; SHADOW_N];
+    let mut i = 0;
+    while i < SHADOW_N {
+        out[i] = AtomicU64::new(apic_base_default(i % crate::guest::slot::MAX_VCPUS));
+        i += 1;
+    }
+    out
+}
+
+static SHADOW_APIC_BASE: [AtomicU64; SHADOW_N] = init_shadow_apic();
 
 fn shadow_ix() -> usize {
     #[cfg(kani)]
@@ -206,13 +215,7 @@ pub fn shadow_read(index: u32) -> u64 {
     let ix = shadow_ix();
     match index {
         MSR_SPEC_CTRL => SHADOW_SPEC_CTRL[ix].load(Ordering::Relaxed),
-        MSR_APIC_BASE => {
-            if SHADOW_APIC_SET[ix].load(Ordering::Relaxed) {
-                SHADOW_APIC_BASE[ix].load(Ordering::Relaxed)
-            } else {
-                apic_base_default(ix % crate::guest::slot::MAX_VCPUS)
-            }
-        }
+        MSR_APIC_BASE => SHADOW_APIC_BASE[ix].load(Ordering::Relaxed),
         _ => 0,
     }
 }
@@ -226,7 +229,6 @@ pub fn shadow_write(index: u32, value: u64) {
         }
         MSR_APIC_BASE => {
             SHADOW_APIC_BASE[ix].store(value, Ordering::Relaxed);
-            SHADOW_APIC_SET[ix].store(true, Ordering::Relaxed);
         }
         _ => {}
     }

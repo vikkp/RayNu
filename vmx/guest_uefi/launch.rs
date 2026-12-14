@@ -1104,7 +1104,8 @@ pub(super) unsafe fn vw(field: u64, value: u64) -> Result<(), LaunchError> {
 /// GPRs then XMMs saved on this core's `HOST_RSP` before the monitor lock.
 ///
 /// `gpr[0..15]` is RAX, RBX, RCX, RDX, RSI, RDI, RBP, R8–R15. `gpr[15]`
-/// is padding so `xmm` stays 16-byte aligned. 384 bytes.
+/// holds the pre-lock TSC until the ticket is held, and keeps `xmm`
+/// 16-byte aligned. 384 bytes.
 #[cfg(target_os = "uefi")]
 #[repr(C, align(16))]
 pub(super) struct ExitFrame {
@@ -1156,6 +1157,12 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
         "movdqu [rsp + 336], xmm13",
         "movdqu [rsp + 352], xmm14",
         "movdqu [rsp + 368], xmm15",
+        // Pre-lock TSC lives in the frame pad. No shared static is touched
+        // until the ticket is held, so lock_wait_max_us sees the wait.
+        "rdtsc",
+        "shl rdx, 32",
+        "or rax, rdx",
+        "mov [rsp + 120], rax",
         "mov eax, 1",
         "lock xadd dword ptr [rip + {mon_next}], eax",
         "2:",
@@ -1164,17 +1171,16 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
         "pause",
         "jmp 2b",
         "3:",
-        "rdtsc",
-        "shl rdx, 32",
-        "or rax, rdx",
+        "mov rax, [rsp + 120]",
         "mov [rip + {land_tsc}], rax",
-        // x86_64-unknown-uefi is the Windows ABI: arg0 is RCX, the caller
-        // leaves 32 bytes of home space, and RSP is 8 (mod 16) on entry
-        // (as after a `call`). The ExitFrame stays at [rsp+40], above that
-        // home space, so the prologue cannot overwrite the saved GPRs.
-        "sub rsp, 40",
-        "lea rcx, [rsp + 40]",
-        "jmp {cont}",
+        // Win64: arg0 is RCX. HOST_RSP is 16-byte aligned, and `sub rsp, 384`
+        // keeps it so. `call` then pushes the return address and enters
+        // guest_uefi_vmexit with RSP 8 (mod 16). The 32-byte home space sits
+        // below the ExitFrame, so the prologue cannot overwrite gpr[0..3].
+        "mov rcx, rsp",
+        "sub rsp, 32",
+        "call {cont}",
+        "ud2",
         osfxsr = const crate::arch::cpu::CR4_OSFXSR,
         cont = sym guest_uefi_vmexit,
         mon_next = sym crate::arch::host_smp::MON_NEXT,
@@ -1270,20 +1276,6 @@ pub(super) unsafe extern "C" fn guest_uefi_vmresume() -> ! {
         "mov byte ptr [rip + {last_holder}], al",
         "mov rax, [rip + {slot_rax}]",
         "mov [rsp], rax",
-        "mov rbx, [rip + {slot_rbx}]",
-        "mov rcx, [rip + {slot_rcx}]",
-        "mov rdx, [rip + {slot_rdx}]",
-        "mov rsi, [rip + {slot_rsi}]",
-        "mov rdi, [rip + {slot_rdi}]",
-        "mov rbp, [rip + {slot_rbp}]",
-        "mov r8, [rip + {slot_r8}]",
-        "mov r9, [rip + {slot_r9}]",
-        "mov r10, [rip + {slot_r10}]",
-        "mov r11, [rip + {slot_r11}]",
-        "mov r12, [rip + {slot_r12}]",
-        "mov r13, [rip + {slot_r13}]",
-        "mov r14, [rip + {slot_r14}]",
-        "mov r15, [rip + {slot_r15}]",
         "mov byte ptr [rip + {mon_holder}], 0xff",
         "lock inc dword ptr [rip + {mon_owner}]",
         "mov rax, [rsp]",
@@ -1437,20 +1429,6 @@ pub(super) unsafe extern "C" fn guest_uefi_vmlaunch() -> ! {
         "mov byte ptr [rip + {last_holder}], al",
         "mov rax, [rip + {slot_rax}]",
         "mov [rsp], rax",
-        "mov rbx, [rip + {slot_rbx}]",
-        "mov rcx, [rip + {slot_rcx}]",
-        "mov rdx, [rip + {slot_rdx}]",
-        "mov rsi, [rip + {slot_rsi}]",
-        "mov rdi, [rip + {slot_rdi}]",
-        "mov rbp, [rip + {slot_rbp}]",
-        "mov r8, [rip + {slot_r8}]",
-        "mov r9, [rip + {slot_r9}]",
-        "mov r10, [rip + {slot_r10}]",
-        "mov r11, [rip + {slot_r11}]",
-        "mov r12, [rip + {slot_r12}]",
-        "mov r13, [rip + {slot_r13}]",
-        "mov r14, [rip + {slot_r14}]",
-        "mov r15, [rip + {slot_r15}]",
         "mov byte ptr [rip + {mon_holder}], 0xff",
         "lock inc dword ptr [rip + {mon_owner}]",
         "mov rax, [rsp]",
