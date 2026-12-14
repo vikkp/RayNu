@@ -465,6 +465,12 @@ pub(super) struct SavedXmm(pub(super) [u8; 256]);
 #[cfg(target_os = "uefi")]
 pub(super) static mut SAVED_XMM: SavedXmm = SavedXmm([0; 256]);
 
+/// Per-vCPU copy of the exit frame, written only while the monitor is held.
+#[cfg(target_os = "uefi")]
+pub(super) static EXIT_GPRS: PerVcpuCell<[u64; 15]> = per_vcpu_cell!([0; 15]);
+#[cfg(target_os = "uefi")]
+pub(super) static EXIT_XMM: PerVcpuCell<[u8; 256]> = per_vcpu_cell!([0; 256]);
+
 pub(super) static SAVED_VMCS: PerVcpuCell<u64> = per_vcpu_cell!(0);
 /// GDT and TSS pages handed to an AP's `setup_guest_uefi_vmcs`.
 /// `install_host_tss` ignores them once the host TSS is installed.

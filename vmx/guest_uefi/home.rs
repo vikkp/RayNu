@@ -56,18 +56,52 @@ fn note_vmcall_err(nr: u64, err: crate::sched::hypercall::HypercallError) {
         crate::sched::hypercall::HypercallError::UnknownNr => "UnknownNr",
         crate::sched::hypercall::HypercallError::InvalidArg => "InvalidArg",
     };
-    serial::write_str("boot: B23 vmcall slot=");
-    write_dec(slot::current() as u64);
-    serial::write_str(" nr=");
-    write_dec(nr);
-    serial::write_str(" err=");
-    serial::write_line(name);
+    serial::write_str_nowait("boot: B23 vmcall slot=");
+    write_dec_nowait(slot::current() as u64);
+    serial::write_str_nowait(" nr=");
+    write_dec_nowait(nr);
+    serial::write_str_nowait(" err=");
+    serial::write_line_nowait(name);
+}
+
+/// Copy the on-stack exit frame into the per-vCPU cell and the handler image.
+///
+/// `frame` arrives in RCX (UEFI C ABI). The 32-byte home space sits below it.
+///
+/// The monitor ticket is already held. `enter_hardware` has named this core's
+/// slot and vCPU.
+#[cfg(target_os = "uefi")]
+unsafe fn copy_exit_frame(frame: *mut ExitFrame) {
+    let f = &*frame;
+    SAVED_RAX = f.gpr[0];
+    SAVED_RBX = f.gpr[1];
+    SAVED_RCX = f.gpr[2];
+    SAVED_RDX = f.gpr[3];
+    SAVED_RSI = f.gpr[4];
+    SAVED_RDI = f.gpr[5];
+    SAVED_RBP = f.gpr[6];
+    SAVED_R8 = f.gpr[7];
+    SAVED_R9 = f.gpr[8];
+    SAVED_R10 = f.gpr[9];
+    SAVED_R11 = f.gpr[10];
+    SAVED_R12 = f.gpr[11];
+    SAVED_R13 = f.gpr[12];
+    SAVED_R14 = f.gpr[13];
+    SAVED_R15 = f.gpr[14];
+    let gprs = [
+        f.gpr[0], f.gpr[1], f.gpr[2], f.gpr[3], f.gpr[4], f.gpr[5], f.gpr[6], f.gpr[7], f.gpr[8],
+        f.gpr[9], f.gpr[10], f.gpr[11], f.gpr[12], f.gpr[13], f.gpr[14],
+    ];
+    *EXIT_GPRS.p() = gprs;
+    *EXIT_XMM.p() = f.xmm;
+    core::ptr::addr_of_mut!(SAVED_XMM).write(SavedXmm(f.xmm));
 }
 
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.
 #[cfg(target_os = "uefi")]
-pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
+pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
     crate::arch::host_smp::monitor_enter();
+    copy_exit_frame(frame);
     crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
     let core_now = crate::arch::host_smp::this_core();
     if crate::arch::host_smp::running_remote(core_now)

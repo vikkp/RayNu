@@ -5,6 +5,8 @@
 //! M3.1: CPUID leaf-1 hides VMX. M3.9: classify guest RDMSR/WRMSR so the
 //! VMM can emulate via VMCS fields, host passthrough, shadows, or `#GP`.
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
 use crate::arch::cpu::{
     self, CPUID_ECX_TSC_DEADLINE, CPUID_ECX_VMX, CPUID_ECX_X2APIC, CPUID_EDX_APIC,
     CPUID_LEAF7_EBX_CLFLUSHOPT, CPUID_LEAF7_EBX_CLWB, CPUID_LEAF7_ECX_LA57,
@@ -100,15 +102,51 @@ pub struct CpuidRegs {
 }
 
 /// Set when leaf 1 was filtered with VMX hidden from the guest.
-static mut CPUID_FILTER_OK: bool = false;
+static CPUID_FILTER_OK: AtomicBool = AtomicBool::new(false);
 
 /// Set when at least one allow-listed MSR was emulated (M3.9).
-static mut MSR_FW_OK: bool = false;
+static MSR_FW_OK: AtomicBool = AtomicBool::new(false);
 
-/// Guest MSR shadows (not in the VMCS). Syscall MSRs are host-passthrough.
-static mut SHADOW_SPEC_CTRL: u64 = 0;
-/// Guest IA32_APIC_BASE (do not touch host APIC).
-static mut SHADOW_APIC_BASE: u64 = 0xFEE0_0000 | (1 << 11);
+/// Per-vCPU MSR shadows. Index is `slot * MAX_VCPUS + vcpu`.
+const SHADOW_N: usize = crate::guest::slot::MAX_UNITS;
+static SHADOW_SPEC_CTRL: [AtomicU64; SHADOW_N] = [const { AtomicU64::new(0) }; SHADOW_N];
+
+/// `IA32_APIC_BASE`: enable bit 11, BSP flag bit 8 set only on vCPU 0.
+const fn apic_base_default(vcpu: usize) -> u64 {
+    let bsp = if vcpu == 0 { 1u64 << 8 } else { 0 };
+    0xFEE0_0000 | (1 << 11) | bsp
+}
+
+const fn init_shadow_apic() -> [AtomicU64; SHADOW_N] {
+    let mut out = [const { AtomicU64::new(0) }; SHADOW_N];
+    let mut i = 0;
+    while i < SHADOW_N {
+        out[i] = AtomicU64::new(apic_base_default(i % crate::guest::slot::MAX_VCPUS));
+        i += 1;
+    }
+    out
+}
+
+static SHADOW_APIC_BASE: [AtomicU64; SHADOW_N] = init_shadow_apic();
+
+fn shadow_ix() -> usize {
+    #[cfg(kani)]
+    {
+        0
+    }
+    #[cfg(not(kani))]
+    {
+        let u = crate::guest::slot::unit(
+            crate::guest::slot::current(),
+            crate::guest::slot::current_vcpu(),
+        );
+        if u < SHADOW_N {
+            u
+        } else {
+            0
+        }
+    }
+}
 
 /// INVARIANTS:
 ///   - Sensitive host MSRs (FEATURE_CONTROL, VMX caps) → InjectGp
@@ -172,40 +210,36 @@ pub fn classify_msr(index: u32, access: MsrAccess) -> MsrAction {
     }
 }
 
-/// Read a shadowed MSR value.
+/// Read a shadowed MSR value for the current `(slot, vcpu)`.
 pub fn shadow_read(index: u32) -> u64 {
-    // SAFETY: single-threaded VMEXIT path.
-    unsafe {
-        match index {
-            MSR_SPEC_CTRL => SHADOW_SPEC_CTRL,
-            MSR_APIC_BASE => SHADOW_APIC_BASE,
-            _ => 0,
-        }
+    let ix = shadow_ix();
+    match index {
+        MSR_SPEC_CTRL => SHADOW_SPEC_CTRL[ix].load(Ordering::Relaxed),
+        MSR_APIC_BASE => SHADOW_APIC_BASE[ix].load(Ordering::Relaxed),
+        _ => 0,
     }
 }
 
-/// Write a shadowed MSR value.
+/// Write a shadowed MSR value for the current `(slot, vcpu)`.
 pub fn shadow_write(index: u32, value: u64) {
-    // SAFETY: single-threaded VMEXIT path.
-    unsafe {
-        match index {
-            MSR_SPEC_CTRL => SHADOW_SPEC_CTRL = value,
-            MSR_APIC_BASE => SHADOW_APIC_BASE = value,
-            _ => {}
+    let ix = shadow_ix();
+    match index {
+        MSR_SPEC_CTRL => {
+            SHADOW_SPEC_CTRL[ix].store(value, Ordering::Relaxed);
         }
+        MSR_APIC_BASE => {
+            SHADOW_APIC_BASE[ix].store(value, Ordering::Relaxed);
+        }
+        _ => {}
     }
 }
 
 pub fn note_msr_emulated() {
-    // SAFETY: single-threaded VMEXIT / test path.
-    unsafe {
-        MSR_FW_OK = true;
-    }
+    MSR_FW_OK.store(true, Ordering::Relaxed);
 }
 
 pub fn msr_firewall_ok() -> bool {
-    // SAFETY: written on BSP VMEXIT path; read for gate / tests.
-    unsafe { MSR_FW_OK }
+    MSR_FW_OK.load(Ordering::Relaxed)
 }
 
 /// Emulate guest CPUID: host result, then policy filters.
@@ -250,16 +284,12 @@ pub fn filter_cpuid(leaf: u32, subleaf: u32) -> CpuidRegs {
 
 fn note_leaf1_filtered(ecx: u32) {
     if (ecx & CPUID_ECX_VMX) == 0 {
-        // SAFETY: single-threaded VMEXIT / test path.
-        unsafe {
-            CPUID_FILTER_OK = true;
-        }
+        CPUID_FILTER_OK.store(true, Ordering::Relaxed);
     }
 }
 
 pub fn cpuid_filter_ok() -> bool {
-    // SAFETY: written on BSP VMEXIT path; read after filter completes.
-    unsafe { CPUID_FILTER_OK }
+    CPUID_FILTER_OK.load(Ordering::Relaxed)
 }
 
 /// True if ECX.VMX is clear in a filtered leaf-1 result.

@@ -91,6 +91,16 @@ fn filter_leaf0_passthrough_vendor() {
 }
 
 #[test]
+fn apic_base_bsp_bit_follows_the_vcpu() {
+    use crate::guest::slot::with_vcpu;
+    let bsp = shadow_read(MSR_APIC_BASE);
+    assert_eq!(bsp & (1 << 8), 1 << 8, "vCPU 0 is the BSP");
+    let ap = with_vcpu(0, 1, || shadow_read(MSR_APIC_BASE));
+    assert_eq!(ap & (1 << 8), 0, "vCPU 1 is not the BSP");
+    assert_eq!(ap & (1 << 11), 1 << 11);
+}
+
+#[test]
 fn filter_leaf7_hides_la57() {
     let r = filter_cpuid(7, 0);
     assert_eq!(r.ecx & crate::arch::cpu::CPUID_LEAF7_ECX_LA57, 0);

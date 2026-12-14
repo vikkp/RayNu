@@ -264,7 +264,7 @@ fn recall_saves_once_and_a_remote_vcpu0_takes_stop() {
     assert!(save < clear, "context is saved before VMCLEAR");
     let halt = g.find("fn ap_halt_pause(").expect("halt");
     assert!(g[halt..halt + 800].contains("remote_recall_and_park(true)"));
-    let exit = g.find("fn guest_uefi_vmexit()").expect("exit");
+    let exit = g.find("fn guest_uefi_vmexit(").expect("exit");
     assert!(g[exit..exit + 1500].contains("remote_recall_and_park(false)"));
     let smp = include_str!("../arch/host_smp.rs");
     let hand = smp.find("fn ap_hand_home(").expect("hand");

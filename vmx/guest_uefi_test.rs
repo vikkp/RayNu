@@ -3783,7 +3783,7 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
         assert!(inject.contains(skip), "{skip}");
     }
     // The exit path buckets Linux exits and ticks the trace; Stop prints it.
-    let exit = src.split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit()").unwrap().1;
+    let exit = src.split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit(").unwrap().1;
     assert!(exit.contains("note_linux_exit_kind(reason & 0xFFFF, pace_exit);"));
     assert!(exit.contains("net_trace_tick(reason & 0xFFFF, rip);"));
     let stop = src.split_once("unsafe fn raynu_f_stop(why: &str)").unwrap().1;
@@ -3831,7 +3831,7 @@ fn idt_vectoring_reinjects_a_lost_external_interrupt_and_the_trace_shows_eois() 
         );
     }
     let src = super::GUEST_UEFI_SRC;
-    let exit = src.split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit()").unwrap().1;
+    let exit = src.split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit(").unwrap().1;
     let exit = exit.split_once("net_trace_tick(reason & 0xFFFF, rip);").unwrap().0;
     assert!(
         exit.contains("ops::vmread(IDT_VECTORING_INFO)"),
@@ -3936,7 +3936,7 @@ fn sipi_entry_and_mirror_masks_and_ap_state() {
 #[test]
 fn console_exits_take_the_gate1_path() {
     let g = super::GUEST_UEFI_SRC;
-    let exit = g.find("fn guest_uefi_vmexit()").expect("vmexit");
+    let exit = g.find("fn guest_uefi_vmexit(").expect("vmexit");
     let body = &g[exit..exit + 2500];
     assert!(
         !body.contains("linux_com_fast"),
