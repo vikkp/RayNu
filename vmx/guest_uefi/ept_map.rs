@@ -407,40 +407,38 @@ pub(super) unsafe fn arm_e11_framebuffer() {
 
 /// Register the HPA before a leaf PTE is written.
 ///
-/// The hole-zero page and the 2 MiB UC sink (`HOLE_ZERO_HPA`, `SINK_HPA`,
-/// both 2 MiB aligned) are the shared read-only platform sinks. Every other
-/// span, including leftover-DRAM slabs and the GOP `hpa0`/`hpa1` frames, is
-/// exclusive to this slot. Overlap with another slot does not write the PTE.
+/// Each slot owns its own `SINK_HPA` and `HOLE_ZERO_HPA` (both `PerGuest`,
+/// 2 MiB aligned). A 4 KiB leaf inside either window is recorded as that
+/// slot's one exclusive 2 MiB span, so an IOAPIC or xAPIC split stays one
+/// row. Overlap with another slot does not write the PTE.
 #[cfg(target_os = "uefi")]
 fn admit_hpa(hpa: u64, bytes: u64) -> bool {
     const TWO_M: u64 = 2 * 1024 * 1024;
     let slot = crate::guest::slot::current() as u8;
     let sink = SINK_HPA.load(Ordering::Acquire);
     let zero = HOLE_ZERO_HPA.load(Ordering::Acquire);
-    let (reg_hpa, reg_bytes, class) = if sink != 0
+    let (reg_hpa, reg_bytes) = if sink != 0
         && sink & (TWO_M - 1) == 0
         && hpa >= sink
         && hpa.saturating_add(bytes) <= sink.saturating_add(TWO_M)
     {
-        (
-            sink,
-            TWO_M,
-            crate::memory::ept::HpaSpanClass::SharedReadOnly,
-        )
+        (sink, TWO_M)
     } else if zero != 0
         && zero & (TWO_M - 1) == 0
         && hpa >= zero
         && hpa.saturating_add(bytes) <= zero.saturating_add(TWO_M)
     {
-        (
-            zero,
-            TWO_M,
-            crate::memory::ept::HpaSpanClass::SharedReadOnly,
-        )
+        (zero, TWO_M)
     } else {
-        (hpa, bytes, crate::memory::ept::HpaSpanClass::Exclusive)
+        (hpa, bytes)
     };
-    crate::memory::ept::register_hpa_span(slot, reg_hpa, reg_bytes, class).is_ok()
+    crate::memory::ept::register_hpa_span(
+        slot,
+        reg_hpa,
+        reg_bytes,
+        crate::memory::ept::HpaSpanClass::Exclusive,
+    )
+    .is_ok()
 }
 
 /// Map a 2 MiB EPT leaf for `gpa` to `hpa` (outside Proven Core).

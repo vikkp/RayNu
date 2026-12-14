@@ -279,6 +279,12 @@ pub(super) unsafe fn launch_uefi(
         };
         *slot = f;
     }
+    if !b23_claim_exclusive(ram_hpa, GUEST_UEFI_LOW_RAM_BYTES)
+        || !b23_claim_exclusive(fw_hpa, fw_len)
+    {
+        serial::write_line("boot: guest-UEFI HPA span overlap (low RAM or flash)");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
     let eptp = match ept_hw::build_firmware_alias_ept(
         gpa,
         fw_hpa,
@@ -969,15 +975,71 @@ unsafe fn b23_owner(vmcs: u64) -> (usize, usize) {
 
 /// The VMCS `setup_guest_uefi_vmcs` just programmed is the live `VmcsRegion`.
 #[cfg(target_os = "uefi")]
-unsafe fn b23_bind_vmcs(vmcs: u64, host_rip: u64, host_rsp: u64) {
+pub(super) unsafe fn b23_bind_vmcs(vmcs: u64, host_rip: u64, host_rsp: u64) -> bool {
     if vmcs == 0 {
-        return;
+        return false;
     }
     // SAFETY: `vmcs` is the 4 KiB region `prepare_vmcs_region` just wrote.
     // KANI-TARGET: VMCS revision dword read (outside Proven Core).
     let rev = core::ptr::read_volatile(vmcs as *const u32) & 0x7fff_ffff;
     let (slot_n, vcpu) = b23_owner(vmcs);
-    let _ = crate::vmx::vmcs::live_bind(slot_n, vcpu, vmcs, rev, host_rip, host_rsp);
+    crate::vmx::vmcs::live_bind(slot_n, vcpu, vmcs, rev, host_rip, host_rsp).is_ok()
+}
+
+/// Record `[hpa, hpa+bytes)` as this slot's exclusive span. False on overlap.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_claim_exclusive(hpa: u64, bytes: u64) -> bool {
+    hpa != 0
+        && bytes != 0
+        && crate::memory::ept::register_hpa_span(
+            crate::guest::slot::current() as u8,
+            hpa,
+            bytes,
+            crate::memory::ept::HpaSpanClass::Exclusive,
+        )
+        .is_ok()
+}
+
+/// After Stop dropped this slot, put the retained machine back in the registry.
+///
+/// The EPT tables are still the ones `build_firmware_alias_ept` and the
+/// report-RAM pre-map wrote. Low RAM, flash, this slot's sink and hole-zero
+/// pages, the GOP frames, and each pre-mapped report-RAM chunk are exclusive.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_reregister_retained() -> bool {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let ram = RAM_HPA.load(Ordering::Acquire);
+    let flash = FLASH_HPA.load(Ordering::Acquire);
+    let flash_len = FLASH_LEN.load(Ordering::Acquire);
+    let sink = SINK_HPA.load(Ordering::Acquire);
+    let zero = HOLE_ZERO_HPA.load(Ordering::Acquire);
+    if ram != 0 && !b23_claim_exclusive(ram, GUEST_UEFI_LOW_RAM_BYTES) {
+        return false;
+    }
+    if flash != 0 && flash_len != 0 && !b23_claim_exclusive(flash, flash_len) {
+        return false;
+    }
+    if sink != 0 && !b23_claim_exclusive(sink, TWO_M) {
+        return false;
+    }
+    if zero != 0 && !b23_claim_exclusive(zero, TWO_M) {
+        return false;
+    }
+    let (h0, h1) = crate::mgmt::fb_console::slot_hpas(crate::guest::slot::current());
+    if h0 != 0 && !b23_claim_exclusive(h0, TWO_M) {
+        return false;
+    }
+    if h1 != 0 && !b23_claim_exclusive(h1, TWO_M) {
+        return false;
+    }
+    for i in 0..REPORT_RAM_ARRAY {
+        let hpa = REPORT_RAM_HPA[i].load(Ordering::Acquire);
+        let gpa = REPORT_RAM_GPA[i].load(Ordering::Acquire);
+        if hpa != 0 && gpa != u64::MAX && !b23_claim_exclusive(hpa, TWO_M) {
+            return false;
+        }
+    }
+    true
 }
 
 /// VMLAUNCH / VMRESUME of the current `(slot, vcpu)`.

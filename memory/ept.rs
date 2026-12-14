@@ -705,13 +705,11 @@ pub fn prop_violation_preserves_exclusive() -> bool {
 
 /// How a live HPA span may be shared.
 ///
-/// [`HpaSpanClass::Exclusive`] is one guest slot's RAM (frame-allocator
-/// pages or a leftover-DRAM bump chunk, including the GOP framebuffer).
-/// [`HpaSpanClass::SharedReadOnly`] is the documented platform-sink
-/// exception: the hole-zero page and the UC sink window. Two slots may
-/// both register a shared span that overlaps. An exclusive span must not
-/// overlap any other slot's span. The live caller (`vmx/guest_uefi/ept_map.rs`)
-/// passes `SharedReadOnly` only for those two windows.
+/// [`HpaSpanClass::Exclusive`] is one guest slot's RAM: frame-allocator
+/// pages, a leftover-DRAM bump chunk, the GOP framebuffer, and that slot's
+/// own sink and hole-zero pages. [`HpaSpanClass::SharedReadOnly`] overlaps
+/// another slot only when both spans are this class. The live guest path
+/// registers sinks and hole-zero pages as exclusive, one 2 MiB span per slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HpaSpanClass {
     Exclusive,
@@ -749,8 +747,10 @@ impl HpaSpanRec {
     }
 }
 
-/// Rows for both product guests' 2 MiB leftover chunks plus 4 KiB splits.
-const SPAN_CAP: usize = 1024;
+/// Rows after adjacent same-slot spans are coalesced. A contiguous 2 GiB
+/// report-RAM slab is one row, not 1,008. 4,096 covers both product guests
+/// even when a few windows stay separate (low RAM, flash, sink, GOP).
+const SPAN_CAP: usize = 4096;
 
 struct SpanLock {
     flag: AtomicBool,
@@ -820,20 +820,96 @@ fn covers(rec: &HpaSpanRec, slot: u8, hpa: u64, bytes: u64, class: HpaSpanClass)
         }
 }
 
+/// Fold `[hpa, end)` into every same-`(slot, class)` row it touches, including
+/// a left neighbor (`rec` ends where this span starts) and a right neighbor
+/// (this span ends where `rec` starts). Bridged neighbors become one row.
+fn coalesce_same(
+    table: &mut [HpaSpanRec; SPAN_CAP],
+    slot: u8,
+    class: HpaSpanClass,
+    hpa: u64,
+    end: u64,
+) -> bool {
+    let mut lo = hpa;
+    let mut hi = end;
+    loop {
+        let mut grew = false;
+        for rec in table.iter() {
+            if !rec.used || rec.slot != slot || rec.class != class {
+                continue;
+            }
+            let Some(rec_end) = rec.hpa.checked_add(rec.bytes) else {
+                continue;
+            };
+            if rec_end >= lo && hi >= rec.hpa {
+                if rec.hpa < lo {
+                    lo = rec.hpa;
+                    grew = true;
+                }
+                if rec_end > hi {
+                    hi = rec_end;
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let mut first = None;
+    for (i, rec) in table.iter().enumerate() {
+        if !rec.used || rec.slot != slot || rec.class != class {
+            continue;
+        }
+        let Some(rec_end) = rec.hpa.checked_add(rec.bytes) else {
+            continue;
+        };
+        if rec.hpa >= lo && rec_end <= hi {
+            first = Some(i);
+            break;
+        }
+    }
+    let Some(first) = first else {
+        return false;
+    };
+    for (i, rec) in table.iter_mut().enumerate() {
+        if i == first {
+            rec.hpa = lo;
+            rec.bytes = hi - lo;
+            rec.slot = slot;
+            rec.class = class;
+            rec.used = true;
+            continue;
+        }
+        if !rec.used || rec.slot != slot || rec.class != class {
+            continue;
+        }
+        let Some(rec_end) = rec.hpa.checked_add(rec.bytes) else {
+            continue;
+        };
+        if rec.hpa >= lo && rec_end <= hi {
+            *rec = HpaSpanRec::empty();
+        }
+    }
+    true
+}
+
 /// Register `[hpa, hpa+bytes)` for `slot` before a hardware EPT leaf is written.
 ///
-/// Same-slot re-registration of a covered span is idempotent. Overlap with
-/// another slot fails closed ([`HpaSpanError::Overlap`]) unless both spans
-/// are [`HpaSpanClass::SharedReadOnly`].
+/// Same-slot re-registration of a covered span is idempotent. Adjacent
+/// same-`(slot, class)` spans coalesce, so a run of 2 MiB report-RAM pages
+/// is one row. Overlap with another slot fails closed
+/// ([`HpaSpanError::Overlap`]) unless both spans are
+/// [`HpaSpanClass::SharedReadOnly`].
 pub fn register_hpa_span(
     slot: u8,
     hpa: u64,
     bytes: u64,
     class: HpaSpanClass,
 ) -> Result<(), HpaSpanError> {
-    if range_end(hpa, bytes).is_none() {
+    let Some(end) = range_end(hpa, bytes) else {
         return Err(HpaSpanError::Empty);
-    }
+    };
     SPANS.with(|table| {
         for rec in table.iter() {
             if covers(rec, slot, hpa, bytes, class) {
@@ -852,8 +928,9 @@ pub fn register_hpa_span(
             }
             return Err(HpaSpanError::Overlap);
         }
-        // Same slot, same range, already covered above. A same-slot overlap
-        // that is not covered still gets its own row (the guest owns both).
+        if coalesce_same(table, slot, class, hpa, end) {
+            return Ok(());
+        }
         for rec in table.iter_mut() {
             if !rec.used {
                 *rec = HpaSpanRec {

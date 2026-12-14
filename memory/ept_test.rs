@@ -176,3 +176,22 @@ fn hpa_span_overlap_stop_and_reregister() {
     unregister_hpa_slot(1);
     assert_eq!(hpa_span_count_for_test(), 0);
 }
+
+#[test]
+fn two_guests_coalesce_a_thousand_report_ram_pages() {
+    let _g = span_lock();
+    reset_hpa_spans_for_test();
+    let two_m = 2 * 1024 * 1024;
+    let base0 = 0x2_0000_0000u64;
+    let base1 = base0 + 1008 * two_m + two_m;
+    for i in 0..1008u64 {
+        register_hpa_span(0, base0 + i * two_m, two_m, HpaSpanClass::Exclusive).unwrap();
+        register_hpa_span(1, base1 + i * two_m, two_m, HpaSpanClass::Exclusive).unwrap();
+    }
+    register_hpa_span(0, base0 + 4096, 4096, HpaSpanClass::Exclusive).unwrap();
+    assert!(hpa_span_count_for_test() < 16);
+    assert_eq!(
+        register_hpa_span(1, base0, two_m, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+}

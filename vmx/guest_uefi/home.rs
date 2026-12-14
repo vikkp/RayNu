@@ -31,7 +31,7 @@ pub(super) unsafe fn take_core0_home() {
 /// short COM2 line. The guest RIP advances by the exit instruction length
 /// and the guest resumes. RayNu-F port `0x5246` is not this path.
 #[cfg(target_os = "uefi")]
-unsafe fn handle_vmcall() -> bool {
+pub(super) unsafe fn handle_vmcall() -> bool {
     let nr = SAVED_RAX;
     let arg0 = SAVED_RDI;
     let (rax, err) = crate::sched::hypercall::vmcall_guest_rax(nr, arg0);
@@ -67,8 +67,8 @@ fn note_vmcall_err(nr: u64, err: crate::sched::hypercall::HypercallError) {
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.
 #[cfg(target_os = "uefi")]
 pub unsafe extern "C" fn guest_uefi_vmexit() -> ! {
-    crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
     crate::arch::host_smp::monitor_enter();
+    crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
     let core_now = crate::arch::host_smp::this_core();
     if crate::arch::host_smp::running_remote(core_now)
         && crate::arch::host_smp::recall_waiting(core_now)

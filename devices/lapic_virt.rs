@@ -432,6 +432,18 @@ fn accept_icr_low_uniprocessor(val: u32) {
     if mode != 0 || vector < 32 || !to_self {
         return;
     }
+    let s = slot::current();
+    if crate::sched::ipi::validate_guest_ipi(
+        s as u64,
+        s as u64,
+        0,
+        slot::vcpus().max(1) as u32,
+        vector,
+    )
+    .is_err()
+    {
+        return;
+    }
     // SAFETY: VMEXIT path.
     // KANI-TARGET: virtual LAPIC self-IPI latch (outside Proven Core).
     unsafe {
