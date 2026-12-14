@@ -1,0 +1,882 @@
+#[allow(unused_imports)]
+use super::*;
+
+/// Stage a resolved FAT file into pool pages and `load_pe32plus`. Shared by
+/// the ISO El Torito path and the F7 disk ESP path.
+///
+/// `file_path` publishes LoadedImage `FilePath` as that Media/FilePath node.
+/// Shim opens `grubx64.efi` in the same directory. `None` leaves FilePath as
+/// the device path (Alpine GRUB finds the volume by `DeviceHandle`).
+/// `append_kernel_serial` is the library CD only. A disk boot does not amend
+/// the installed kernel line.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_stage_bootloader_from_volume<R: crate::raynu_f::fat::VolumeRead>(
+    vol: &crate::raynu_f::fat::FatVolume,
+    reader: &R,
+    entry: crate::raynu_f::fat::FatEntry,
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    ram_hpa: u64,
+    kind: &str,
+    note: &str,
+    file_path: Option<&[u8]>,
+    append_kernel_serial: bool,
+) -> Option<u64> {
+    let size = u64::from(entry.size);
+    // SAFETY: BSP-only firmware state; guest not yet launched.
+    // KANI-TARGET: RayNu-F bootloader stage (outside Proven Core).
+    let st = unsafe { &mut *RAYNU_F_STATE.p() };
+    let mem = SlabMem {
+        hpa: ram_hpa,
+        len: GUEST_UEFI_LOW_RAM_BYTES,
+    };
+    let file_pages = (size + 4095) / 4096;
+    let (s1, file_gpa) = st.pool.allocate_pages(
+        crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
+        crate::raynu_f::memory::EFI_LOADER_DATA,
+        file_pages,
+        0,
+    );
+    if s1 != 0 {
+        serial::write_line("boot: RayNu-F WARN no pool pages for BOOTX64.EFI (test app stays)");
+        return None;
+    }
+    let mut tmp = [0u8; 4096];
+    let mut off = 0u64;
+    while off < size {
+        let chunk = ((size - off).min(4096)) as usize;
+        match crate::raynu_f::fat::read_chain(
+            vol,
+            reader,
+            entry.first_cluster,
+            off,
+            &mut tmp[..chunk],
+        ) {
+            Ok(n) if n == chunk => {}
+            _ => {
+                serial::write_line("boot: RayNu-F WARN BOOTX64.EFI read failed (test app stays)");
+                return None;
+            }
+        }
+        if crate::raynu_f::GuestMem::write(&mem, file_gpa + off, &tmp[..chunk]) != chunk {
+            serial::write_line("boot: RayNu-F WARN staging write failed (test app stays)");
+            return None;
+        }
+        off += chunk as u64;
+    }
+    let mut hdr = [0u8; 4096];
+    let take = (size as usize).min(hdr.len());
+    if crate::raynu_f::GuestMem::read(&mem, file_gpa, &mut hdr[..take]) != take {
+        return None;
+    }
+    let pe = match crate::raynu_f::parse_pe32plus(&hdr[..take]) {
+        Ok(p) => p,
+        Err(_) => {
+            serial::write_line("boot: RayNu-F BOOTX64.EFI is not PE32+ x64 (test app stays)");
+            return None;
+        }
+    };
+    let img_pages = (u64::from(pe.size_of_image) + 4095) / 4096;
+    let (s2, img_gpa) = st.pool.allocate_pages(
+        crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
+        crate::raynu_f::memory::EFI_LOADER_CODE,
+        img_pages,
+        0,
+    );
+    if s2 != 0 {
+        serial::write_line("boot: RayNu-F WARN no pool pages for the image (test app stays)");
+        return None;
+    }
+    let loaded = match crate::raynu_f::pe::load_pe32plus_guest(
+        &mem,
+        file_gpa,
+        size,
+        img_gpa,
+        img_pages * 4096,
+    ) {
+        Ok(l) => l,
+        Err(_) => {
+            serial::write_line("boot: RayNu-F WARN BOOTX64.EFI load failed (test app stays)");
+            return None;
+        }
+    };
+    st.image_base = loaded.load_base;
+    st.image_size = u64::from(loaded.size_of_image);
+    st.image_entry = loaded.entry;
+    st.image_handle = crate::raynu_f::protocol::HANDLE_IMAGE;
+    st.image_file_path = 0;
+    // Survives LoadImage. The shim is entered by VMLAUNCH; StartImage is
+    // GRUB, then the kernel. Only the library CD amends the kernel line.
+    st.append_kernel_serial = append_kernel_serial;
+    if let Some(path) = file_path {
+        st.note_staged_loader(path);
+        match raynu_f_alloc_file_path(st, &mem, path) {
+            Some(gpa) => {
+                st.image_file_path = gpa;
+                serial::write_str("boot: RayNu-F LoadedImage FilePath ");
+                for &b in path {
+                    serial::write_byte(b);
+                }
+                if path == b"\\EFI\\BOOT\\BOOTX64.EFI" {
+                    serial::write_line(" (Ubuntu shim; not ISO-INSTALL-OK)");
+                } else {
+                    serial::write_line(" (disk; not ISO-INSTALL-OK)");
+                }
+            }
+            None => {
+                serial::write_line(
+                    "boot: RayNu-F WARN LoadedImage FilePath not published (shim may not find grubx64.efi)",
+                );
+            }
+        }
+    }
+    if !crate::raynu_f::publish_loaded_image(st, &mem, 0) {
+        serial::write_line(
+            "boot: RayNu-F WARN LoadedImage publish failed (loader may not find its volume)",
+        );
+    }
+    serial::write_str("boot: RayNu-F ");
+    serial::write_str(kind);
+    serial::write_str(" bootloader staged base=0x");
+    write_hex(loaded.load_base);
+    serial::write_str(" entry=0x");
+    write_hex(loaded.entry);
+    serial::write_str(" size=");
+    write_dec(u64::from(loaded.size_of_image));
+    serial::write_str(" relocs=");
+    write_dec(u64::from(loaded.relocs_applied));
+    serial::write_str(" ");
+    serial::write_line(note);
+    let _ = layout;
+    Some(loaded.entry)
+}
+
+/// Blocking COM2 line. `gpt_err` 1–9 are [`crate::raynu_f::gpt::GptError`];
+/// 10 is an ESP sector short read; 11 is a FAT BPB that did not parse.
+/// Nowait USB diags are flushed first so they are not stuck behind this line.
+#[cfg(target_os = "uefi")]
+pub(super) fn raynu_f_disk_gpt_miss(code: u64) {
+    let _ = serial::flush_guest_tx();
+    serial::write_str(
+        "boot: RayNu-F no GPT / no ESP / no FAT on install disk (F7; not ISO-INSTALL-OK) gpt_err=",
+    );
+    write_dec(code);
+    serial::write_byte(b'\n');
+}
+
+/// Directory lookup of the ESP menu file. Does not read the file body.
+/// An Ubuntu loader reports `\EFI\ubuntu\grub.cfg` when that file is present.
+#[cfg(target_os = "uefi")]
+pub(super) fn raynu_f_note_esp_grub_cfg<R: crate::raynu_f::fat::VolumeRead>(
+    vol: &crate::raynu_f::fat::FatVolume,
+    r: &R,
+    loader: &[u8],
+) {
+    let file = |path: &[u8]| match crate::raynu_f::fat::resolve_path(vol, r, path) {
+        Ok(e) if !e.is_dir() => Some(e),
+        _ => None,
+    };
+    let ubuntu = file(crate::raynu_f::fat::GRUB_CFG_PATH_UBUNTU);
+    let boot = file(crate::raynu_f::fat::GRUB_CFG_PATH_BOOT);
+    let alpine = file(crate::raynu_f::fat::GRUB_CFG_PATH_ALPINE);
+    match crate::raynu_f::fat::pick_grub_cfg_for_loader(
+        loader,
+        ubuntu.as_ref(),
+        boot.as_ref(),
+        alpine.as_ref(),
+    ) {
+        Some((path, bytes)) => {
+            serial::write_str("boot: RayNu-F grubcfg=yes path=");
+            for &b in path {
+                serial::write_byte(b);
+            }
+            serial::write_str(" bytes=");
+            write_dec(u64::from(bytes));
+            serial::write_line(" (F7 disk; not ISO-INSTALL-OK)");
+            if bytes > 0 && bytes <= 160 {
+                if let Some(ent) = file(path) {
+                    let mut body = [0u8; 160];
+                    let n = bytes as usize;
+                    if let Ok(got) = crate::raynu_f::fat::read_chain(
+                        vol,
+                        r,
+                        ent.first_cluster,
+                        0,
+                        &mut body[..n],
+                    ) {
+                        if got == n {
+                            serial::write_str("boot: RayNu-F grubcfg body=");
+                            for &b in &body[..n] {
+                                let c = match b {
+                                    b'\n' | b'\r' | b'\t' => b' ',
+                                    0x20..=0x7e => b,
+                                    _ => b'.',
+                                };
+                                serial::write_byte(c);
+                            }
+                            serial::write_line(" (F7 disk; not ISO-INSTALL-OK)");
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            serial::write_line("boot: RayNu-F grubcfg=no (F7 disk; not ISO-INSTALL-OK)");
+        }
+    }
+}
+
+
+/// F7: mount the GPT ESP on the install disk and stage its loader.
+/// Ubuntu: `\EFI\ubuntu\grubx64.efi` with that path as LoadedImage `FilePath`.
+/// `9abd4870` staged the shim instead; its buffer `LoadImage` left GRUB at
+/// `grub>`. The shim is the fallback when `grubx64.efi` is absent. Alpine:
+/// `\EFI\BOOT\BOOTX64.EFI`, else `\EFI\alpine\grubx64.efi`, with no FilePath
+/// node. Publishes a
+/// Hardware/Vendor whole-disk path on `HANDLE_DISK` (not Media/HardDrive —
+/// GRUB `efidisk` would skip that as a partition child). `None` leaves
+/// El Torito / test app.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_stage_disk_bootloader(
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    ram_hpa: u64,
+) -> Option<u64> {
+    let disk = DiskFatVol { base: 0 };
+    let written = crate::devices::guest_virtio_blk::disk_bytes_written() != 0
+        || crate::mgmt::disk_persist::persist_lun_sticky_keep();
+    let esp = match crate::raynu_f::find_esp_skip_array_crc(&disk) {
+        Ok(e) => e,
+        Err(e) => {
+            if written {
+                raynu_f_disk_gpt_miss(u64::from(e.code()));
+            }
+            return None;
+        }
+    };
+    serial::write_str("boot: RayNu-F GPT ESP lba=");
+    write_dec(esp.start_lba);
+    serial::write_str(" sectors=");
+    write_dec(esp.size_lba());
+    serial::write_str(" part=");
+    write_dec(u64::from(esp.partition_number));
+    serial::write_line(" (F7; not ISO-INSTALL-OK)");
+    let fat_off = esp.start_lba.saturating_mul(512);
+    let vol_reader = DiskFatVol { base: fat_off };
+    let mut boot = [0u8; 512];
+    if !crate::raynu_f::fat::VolumeRead::read_at(&vol_reader, 0, &mut boot) {
+        raynu_f_disk_gpt_miss(10);
+        return None;
+    }
+    let vol = match crate::raynu_f::fat::parse_bpb(&boot) {
+        Ok(v) => v,
+        Err(_) => {
+            raynu_f_disk_gpt_miss(11);
+            return None;
+        }
+    };
+    // SAFETY: BSP-only firmware state; guest not yet launched.
+    // KANI-TARGET: RayNu-F disk FS mount (outside Proven Core).
+    {
+        let st = unsafe { &mut *RAYNU_F_STATE.p() };
+        st.fs.volume = Some(vol);
+        st.fat_volume_off = fat_off;
+        st.fat_media_id = crate::raynu_f::MEDIA_ID_DISK;
+        st.file_proto_base = layout.file_proto_base;
+        st.sfs = layout.sfs;
+        st.loaded_image_proto = layout.loaded_image;
+        st.system_table = layout.system_table;
+    }
+    let choice = crate::raynu_f::fat::pick_disk_bootloader(|p| {
+        matches!(
+            crate::raynu_f::fat::resolve_path(&vol, &vol_reader, p),
+            Ok(e) if !e.is_dir()
+        )
+    });
+    let Some(choice) = choice else {
+        serial::write_line(
+            "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the disk ESP (F7; not ISO-INSTALL-OK)",
+        );
+        return None;
+    };
+    let entry = match crate::raynu_f::fat::resolve_path(&vol, &vol_reader, choice.path) {
+        Ok(e) if !e.is_dir() => e,
+        _ => {
+            serial::write_line(
+                "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the disk ESP (F7; not ISO-INSTALL-OK)",
+            );
+            return None;
+        }
+    };
+    let path = choice.path;
+    serial::write_str("boot: RayNu-F found ");
+    for &b in path {
+        serial::write_byte(b);
+    }
+    serial::write_str(" bytes=");
+    write_dec(u64::from(entry.size));
+    serial::write_line(" (F7 disk; not ISO-INSTALL-OK)");
+    raynu_f_note_esp_grub_cfg(&vol, &vol_reader, path);
+    {
+        let st = unsafe { &mut *RAYNU_F_STATE.p() };
+        let mem = SlabMem {
+            hpa: ram_hpa,
+            len: GUEST_UEFI_LOW_RAM_BYTES,
+        };
+        let spec = crate::raynu_f::diskboot::F7DiskPublish {
+            whole_path_gpa: layout.device_path,
+            media_gpa: layout.media_disk,
+            blockio_disk: layout.blockio_disk,
+            sfs: layout.sfs,
+            disk_bytes: crate::devices::guest_virtio_blk::disk_bytes(),
+        };
+        if crate::raynu_f::diskboot::publish_f7_disk(
+            st,
+            &mem,
+            &esp,
+            choice.publish_file_path,
+            &spec,
+        ) {
+            serial::write_line(
+                "boot: RayNu-F disk whole-disk path (F7; not ISO-INSTALL-OK)",
+            );
+            if choice.publish_file_path {
+                serial::write_str("boot: RayNu-F ESP handle part=");
+                write_dec(u64::from(esp.partition_number));
+                serial::write_str(" lba=");
+                write_dec(esp.start_lba);
+                serial::write_str(" sectors=");
+                write_dec(esp.size_lba());
+                serial::write_line(" (GRUB hd0,gpt1; not ISO-INSTALL-OK)");
+            }
+        } else if choice.publish_file_path {
+            serial::write_line(
+                "boot: RayNu-F WARN ESP handle not published (GRUB may stay at grub>)",
+            );
+        }
+    }
+    let file_path = if choice.publish_file_path { Some(path) } else { None };
+    let loaded = raynu_f_stage_bootloader_from_volume(
+        &vol,
+        &vol_reader,
+        entry,
+        layout,
+        ram_hpa,
+        "disk",
+        "(F7; not ISO-INSTALL-OK)",
+        file_path,
+        false,
+    )?;
+    RAYNU_F_STAGED_FROM_DISK.store(true, Ordering::Release);
+    crate::devices::guest_serial_answer::begin_second_boot();
+    Some(loaded)
+}
+
+/// `VolumeRead` over the library ISO on the spare. `base` is the El Torito
+/// FAT image, in bytes from the start of the file.
+#[cfg(target_os = "uefi")]
+pub(super) struct LibraryIsoVol {
+    base: u64,
+}
+
+#[cfg(target_os = "uefi")]
+impl crate::raynu_f::fat::VolumeRead for LibraryIsoVol {
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+        crate::mgmt::iso_library::read_bytes(self.base.saturating_add(off), buf)
+    }
+}
+
+/// One 2048-byte sector of the chosen library ISO.
+#[cfg(target_os = "uefi")]
+pub(super) fn library_iso_sector(lba: u32, buf: &mut [u8]) -> bool {
+    if buf.len() < crate::mgmt::el_torito::ISO_SECTOR {
+        return false;
+    }
+    let off = u64::from(lba).saturating_mul(crate::mgmt::el_torito::ISO_SECTOR as u64);
+    crate::mgmt::iso_library::read_bytes(off, &mut buf[..crate::mgmt::el_torito::ISO_SECTOR])
+}
+
+/// F5 for the Guests-chosen library file. El Torito and `\EFI\BOOT\BOOTX64.EFI`
+/// come from that file. The Cruzer Alpine image stays unread on this path.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_stage_library_bootloader(
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    ram_hpa: u64,
+) -> Option<u64> {
+    serial::write_line(
+        "boot: RayNu-F library CD (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
+    );
+    let et = match crate::mgmt::el_torito::parse_el_torito_read(library_iso_sector) {
+        Ok(v) => v,
+        Err(_) => {
+            serial::write_line(
+                "boot: RayNu-F no El Torito catalog in the library ISO (test app stays)",
+            );
+            return None;
+        }
+    };
+    let fat_off = u64::from(et.load_lba) * crate::mgmt::el_torito::ISO_SECTOR as u64;
+    let mut boot = [0u8; 512];
+    let vol_reader = LibraryIsoVol { base: fat_off };
+    if !crate::raynu_f::fat::VolumeRead::read_at(&vol_reader, 0, &mut boot) {
+        serial::write_line("boot: RayNu-F El Torito extent outside the library ISO (test app stays)");
+        return None;
+    }
+    let vol = match crate::raynu_f::fat::parse_bpb(&boot) {
+        Ok(v) => v,
+        Err(_) => {
+            serial::write_str("boot: RayNu-F library El Torito image is not FAT lba=");
+            write_dec(u64::from(et.load_lba));
+            serial::write_line(" (test app stays)");
+            return None;
+        }
+    };
+    // SAFETY: BSP-only firmware state; guest not yet launched.
+    // KANI-TARGET: RayNu-F library FS mount (outside Proven Core).
+    {
+        let st = unsafe { &mut *RAYNU_F_STATE.p() };
+        st.fs.volume = Some(vol);
+        st.fat_volume_off = fat_off;
+        st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
+        st.file_proto_base = layout.file_proto_base;
+        st.sfs = layout.sfs;
+        st.loaded_image_proto = layout.loaded_image;
+        st.system_table = layout.system_table;
+        let _ = st.protocols.install(
+            crate::raynu_f::HANDLE_CD,
+            crate::raynu_f::protocol::GUID_SIMPLE_FILE_SYSTEM,
+            layout.sfs,
+        );
+        let mut dp = [0u8; crate::raynu_f::protocol::DEVICE_PATH_BYTES];
+        crate::raynu_f::protocol::encode_cd_device_path(
+            1,
+            u64::from(et.load_lba),
+            u64::from(et.sector_count),
+            &mut dp,
+        );
+        let mem_dp = SlabMem {
+            hpa: ram_hpa,
+            len: GUEST_UEFI_LOW_RAM_BYTES,
+        };
+        if crate::raynu_f::GuestMem::write(&mem_dp, layout.device_path, &dp) == dp.len() {
+            st.device_path = layout.device_path;
+            st.device_handle = crate::raynu_f::HANDLE_CD;
+            let _ = st.protocols.install(
+                crate::raynu_f::HANDLE_CD,
+                crate::raynu_f::protocol::GUID_DEVICE_PATH,
+                layout.device_path,
+            );
+        }
+    }
+    serial::write_str("boot: RayNu-F FAT ESP mounted lba=");
+    write_dec(u64::from(et.load_lba));
+    serial::write_str(" efi=");
+    write_dec(et.efi as u64);
+    serial::write_line(" (library ISO; not ISO-INSTALL-OK)");
+    let entry = match crate::raynu_f::fat::resolve_path(
+        &vol,
+        &vol_reader,
+        b"\\EFI\\BOOT\\BOOTX64.EFI",
+    ) {
+        Ok(e) => e,
+        Err(_) => {
+            serial::write_line(
+                "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the library ISO (test app stays)",
+            );
+            return None;
+        }
+    };
+    serial::write_str("boot: RayNu-F found \\EFI\\BOOT\\BOOTX64.EFI bytes=");
+    write_dec(u64::from(entry.size));
+    serial::write_line(" (library ISO; not ISO-INSTALL-OK)");
+    raynu_f_stage_bootloader_from_volume(
+        &vol,
+        &vol_reader,
+        entry,
+        layout,
+        ram_hpa,
+        "ISO",
+        "(library ISO; not ISO-INSTALL-OK)",
+        Some(b"\\EFI\\BOOT\\BOOTX64.EFI"),
+        true,
+    )
+}
+
+/// F5: mount the FAT ESP inside the retained ISO's El Torito boot image and
+/// stage its `\EFI\BOOT\BOOTX64.EFI` as the guest image. Returns the loaded
+/// entry point on success; `None` leaves the built-in test app as the guest.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_stage_iso_bootloader(
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    ram_hpa: u64,
+) -> Option<u64> {
+    if crate::mgmt::iso_library::present_as_cd() {
+        return raynu_f_stage_library_bootloader(layout, ram_hpa);
+    }
+    let iso = raynu_f_cd_bytes()?;
+    let et = match crate::mgmt::el_torito::parse_el_torito(iso) {
+        Ok(v) => v,
+        Err(_) => {
+            serial::write_line("boot: RayNu-F no El Torito catalog in ISO (test app stays)");
+            return None;
+        }
+    };
+    let fat_off = u64::from(et.load_lba) * crate::mgmt::el_torito::ISO_SECTOR as u64;
+    let mut boot = [0u8; 512];
+    let vol_reader = IsoFatVol { iso, base: fat_off };
+    if !crate::raynu_f::fat::VolumeRead::read_at(&vol_reader, 0, &mut boot) {
+        serial::write_line("boot: RayNu-F El Torito extent outside ISO (test app stays)");
+        return None;
+    }
+    let vol = match crate::raynu_f::fat::parse_bpb(&boot) {
+        Ok(v) => v,
+        Err(_) => {
+            serial::write_str("boot: RayNu-F El Torito image is not FAT lba=");
+            write_dec(u64::from(et.load_lba));
+            serial::write_line(" (test app stays)");
+            return None;
+        }
+    };
+    // SAFETY: BSP-only firmware state; guest not yet launched.
+    // KANI-TARGET: RayNu-F FS mount (outside Proven Core).
+    {
+        let st = unsafe { &mut *RAYNU_F_STATE.p() };
+        st.fs.volume = Some(vol);
+        st.fat_volume_off = fat_off;
+        st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
+        st.file_proto_base = layout.file_proto_base;
+        st.sfs = layout.sfs;
+        st.loaded_image_proto = layout.loaded_image;
+        st.system_table = layout.system_table;
+        let _ = st.protocols.install(
+            crate::raynu_f::HANDLE_CD,
+            crate::raynu_f::protocol::GUID_SIMPLE_FILE_SYSTEM,
+            layout.sfs,
+        );
+        // A loader reads LoadedImage->DeviceHandle and its device path to find the
+        // volume it booted from; publish a well-formed Media/CD-ROM path.
+        let mut dp = [0u8; crate::raynu_f::protocol::DEVICE_PATH_BYTES];
+        crate::raynu_f::protocol::encode_cd_device_path(
+            1,
+            u64::from(et.load_lba),
+            u64::from(et.sector_count),
+            &mut dp,
+        );
+        let mem_dp = SlabMem { hpa: ram_hpa, len: GUEST_UEFI_LOW_RAM_BYTES };
+        if crate::raynu_f::GuestMem::write(&mem_dp, layout.device_path, &dp) == dp.len() {
+            st.device_path = layout.device_path;
+            st.device_handle = crate::raynu_f::HANDLE_CD;
+            let _ = st.protocols.install(
+                crate::raynu_f::HANDLE_CD,
+                crate::raynu_f::protocol::GUID_DEVICE_PATH,
+                layout.device_path,
+            );
+        }
+    }
+    serial::write_str("boot: RayNu-F FAT ESP mounted lba=");
+    write_dec(u64::from(et.load_lba));
+    serial::write_str(" efi=");
+    write_dec(et.efi as u64);
+    serial::write_line(" (F5; not ISO-INSTALL-OK)");
+
+    let entry = match crate::raynu_f::fat::resolve_path(
+        &vol,
+        &vol_reader,
+        b"\\EFI\\BOOT\\BOOTX64.EFI",
+    ) {
+        Ok(e) => e,
+        Err(_) => {
+            serial::write_line(
+                "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the ESP (test app stays)",
+            );
+            return None;
+        }
+    };
+    serial::write_str("boot: RayNu-F found \\EFI\\BOOT\\BOOTX64.EFI bytes=");
+    write_dec(u64::from(entry.size));
+    serial::write_line(" (F5; not ISO-INSTALL-OK)");
+    raynu_f_stage_bootloader_from_volume(
+        &vol,
+        &vol_reader,
+        entry,
+        layout,
+        ram_hpa,
+        "ISO",
+        "(F5; not ISO-INSTALL-OK)",
+        None,
+        false,
+    )
+}
+
+/// M8.9.5 / ADR-021 D7: when this Start carries a saved NIC, publish its
+/// address as a systemd credential (`network.network.10-raynu`) in SMBIOS
+/// Type 11 and point the configuration table at it. PID 1 imports the
+/// credential and `systemd-network-generator` writes
+/// `/run/systemd/network/10-raynu.network` before networkd starts. A Start
+/// with no saved NIC publishes nothing and the table count stays zero.
+#[cfg(target_os = "uefi")]
+pub(super) fn raynu_f_publish_guest_address(layout: &crate::raynu_f::FirmwareImageLayout, img: &mut [u8]) {
+    let Some(nic) = crate::mgmt::guest_nic_start::armed_start() else {
+        return;
+    };
+    let Some(cred) = crate::mgmt::guest_addr::network_credential(&nic) else {
+        serial::write_line("boot: M8.9 WARN smbios credential not built (no address on this Start)");
+        return;
+    };
+    // Iron `d588148f`: the credential was imported (`systemd-creds list`,
+    // 103 B) but Ubuntu ships the generator disabled, so no `.network` was
+    // written. The second string is a `sysinit.target` drop-in that wants it.
+    let mut dropin = [0u8; crate::mgmt::guest_addr::GENERATOR_DROPIN_CREDENTIAL_CAP];
+    let Some(dn) = crate::mgmt::guest_addr::generator_dropin_credential(&mut dropin) else {
+        serial::write_line("boot: M8.9 WARN smbios drop-in credential not built");
+        return;
+    };
+    match crate::raynu_f::publish_smbios(img, layout, &[cred.string_bytes(), &dropin[..dn]]) {
+        Ok(table_len) => {
+            serial::write_str("boot: M8.9 smbios type11 network.network.10-raynu table=");
+            write_dec(table_len as u64);
+            serial::write_str(" file=");
+            write_dec(cred.file_len as u64);
+            serial::write_line(" + unit-dropin sysinit.target~10-raynu (this boot only; disk unchanged)");
+        }
+        Err(_) => serial::write_line("boot: M8.9 WARN smbios publish failed (credential too long)"),
+    }
+}
+
+/// B4 power button plus the B8 MADT on the EFI configuration table.
+#[cfg(target_os = "uefi")]
+pub(super) fn raynu_f_publish_acpi(layout: &crate::raynu_f::FirmwareImageLayout, img: &mut [u8]) {
+    match crate::raynu_f::publish_acpi(img, layout) {
+        Ok(gpa) => {
+            serial::write_str("boot: B4 acpi rsdp gpa=0x");
+            write_hex(gpa);
+            serial::write_line(" (power button, PCI0 IRQ 11, MADT local APIC and I/O APIC)");
+            if slot::vcpus() > 1 {
+                serial::write_str_nowait("boot: B7 acpi madt local_apics=");
+                write_dec_nowait(slot::vcpus() as u64);
+                serial::write_byte_nowait(b'\n');
+            }
+        }
+        Err(_) => serial::write_line("boot: B4 WARN acpi publish failed"),
+    }
+}
+
+/// Raise SCI once the guest has enabled the power button. When the guest
+/// finishes `_S5`, stop it or boot it again. Stop remains the hard path.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b4_service() {
+    let pm1_en = crate::devices::guest_platform::pm1_enable();
+    if crate::mgmt::guest_power::arm_sci(pm1_en) {
+        crate::devices::guest_irq::raise_gsi(crate::mgmt::guest_power::SCI_GSI);
+        serial::write_line_nowait("boot: B4 sci");
+    } else if crate::mgmt::guest_power::drop_sci(pm1_en) {
+        crate::devices::guest_irq::lower_gsi(crate::mgmt::guest_power::SCI_GSI);
+    }
+    let Some(ask) = crate::mgmt::guest_power::take_s5() else {
+        return;
+    };
+    match ask {
+        crate::mgmt::guest_power::PowerAsk::Shutdown => {
+            serial::write_line_nowait("boot: B4 power off");
+            // The operator asked for this. The row reads stopped and the
+            // guest is not booted again until Start.
+            crate::mgmt::perc_boot_choice::note_guest_off();
+            raynu_f_stop("acpi-s5");
+        }
+        crate::mgmt::guest_power::PowerAsk::Reboot => {
+            serial::write_line_nowait("boot: B4 power cycle");
+            raynu_f_on_guest_reset(crate::devices::guest_platform::ResetSrc::Acpi);
+        }
+    }
+}
+
+/// F4: fill in real media geometry and publish `BlockIo` on the CD and disk
+/// handles so a loader can find them the architected way.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_publish_block_devices(
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    img: &mut [u8],
+) {
+    let iso_bytes = if crate::mgmt::iso_library::present_as_cd() {
+        crate::mgmt::iso_library::held_bytes()
+    } else {
+        raynu_f_cd_bytes().map_or(0, |b| b.len() as u64)
+    };
+    let disk_bytes = crate::devices::guest_virtio_blk::disk_bytes();
+    let media_cd = crate::raynu_f::BlockMedia::cd(iso_bytes);
+    let media_disk = crate::raynu_f::BlockMedia::disk(disk_bytes);
+    crate::raynu_f::write_block_media(
+        img,
+        crate::raynu_f::tables::IMAGE_MEDIA_CD_OFF,
+        &media_cd,
+    );
+    crate::raynu_f::write_block_media(
+        img,
+        crate::raynu_f::tables::IMAGE_MEDIA_DISK_OFF,
+        &media_disk,
+    );
+    // SAFETY: BSP-only firmware state; guest not yet launched (see decl).
+    // KANI-TARGET: RayNu-F block device publish (outside Proven Core).
+    let st = unsafe { &mut *RAYNU_F_STATE.p() };
+    st.media_cd = media_cd;
+    st.media_disk = media_disk;
+    st.blockio_cd = layout.blockio_cd;
+    st.blockio_disk = layout.blockio_disk;
+    st.read_blocks = Some(raynu_f_read_backing);
+    st.write_blocks = Some(raynu_f_write_backing);
+    let _ = st
+        .protocols
+        .install(crate::raynu_f::HANDLE_CD, crate::raynu_f::GUID_BLOCK_IO, layout.blockio_cd);
+    let _ = st.protocols.install(
+        crate::raynu_f::HANDLE_DISK,
+        crate::raynu_f::GUID_BLOCK_IO,
+        layout.blockio_disk,
+    );
+    serial::write_str("boot: RayNu-F BlockIo cd_bytes=");
+    write_dec(iso_bytes);
+    serial::write_str(" cd_last_lba=");
+    write_dec(media_cd.last_block);
+    serial::write_str(" disk_bytes=");
+    write_dec(disk_bytes);
+    serial::write_str(" disk_last_lba=");
+    write_dec(media_disk.last_block);
+    serial::write_line(" (F4; not ISO-INSTALL-OK)");
+}
+
+/// Load the guest GPRs from the saved slots and VMLAUNCH (first entry does
+/// not pass through `guest_uefi_vmresume`, so RCX/RDX must be set here).
+#[cfg(target_os = "uefi")]
+#[unsafe(naked)]
+pub(super) unsafe extern "C" fn raynu_f_vmlaunch() -> ! {
+    core::arch::naked_asm!(
+        // Copy the holder before guest RAX is loaded. `mov al` after
+        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "mov al, byte ptr [rip + {mon_holder}]",
+        "mov byte ptr [rip + {last_holder}], al",
+        "mov rax, [rip + {slot_rax}]",
+        "mov rbx, [rip + {slot_rbx}]",
+        "mov rcx, [rip + {slot_rcx}]",
+        "mov rdx, [rip + {slot_rdx}]",
+        "mov rsi, [rip + {slot_rsi}]",
+        "mov rdi, [rip + {slot_rdi}]",
+        "mov rbp, [rip + {slot_rbp}]",
+        "mov r8, [rip + {slot_r8}]",
+        "mov r9, [rip + {slot_r9}]",
+        "mov r10, [rip + {slot_r10}]",
+        "mov r11, [rip + {slot_r11}]",
+        "mov r12, [rip + {slot_r12}]",
+        "mov r13, [rip + {slot_r13}]",
+        "mov r14, [rip + {slot_r14}]",
+        "mov r15, [rip + {slot_r15}]",
+        "mov byte ptr [rip + {mon_holder}], 0xff",
+        "lock inc dword ptr [rip + {mon_owner}]",
+        "vmlaunch",
+        "mov eax, 1",
+        "lock xadd dword ptr [rip + {mon_next}], eax",
+        "2:",
+        "cmp dword ptr [rip + {mon_owner}], eax",
+        "je 3f",
+        "pause",
+        "jmp 2b",
+        "3:",
+        "sub rsp, 40",
+        "call {claim}",
+        "add rsp, 40",
+        "jmp {fail}",
+        slot_rax = sym SAVED_RAX,
+        slot_rbx = sym SAVED_RBX,
+        slot_rcx = sym SAVED_RCX,
+        slot_rdx = sym SAVED_RDX,
+        slot_rsi = sym SAVED_RSI,
+        slot_rdi = sym SAVED_RDI,
+        slot_rbp = sym SAVED_RBP,
+        slot_r8 = sym SAVED_R8,
+        slot_r9 = sym SAVED_R9,
+        slot_r10 = sym SAVED_R10,
+        slot_r11 = sym SAVED_R11,
+        slot_r12 = sym SAVED_R12,
+        slot_r13 = sym SAVED_R13,
+        slot_r14 = sym SAVED_R14,
+        slot_r15 = sym SAVED_R15,
+        fail = sym raynu_f_launch_failed,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
+        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
+        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        claim = sym crate::arch::host_smp::claim_holder,
+    );
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe extern "C" fn raynu_f_launch_failed() -> ! {
+    crate::arch::host_smp::monitor_reenter();
+    let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF) as u32;
+    RAYNU_F_MODE.store(false, Ordering::Release);
+    serial::write_str("boot: RayNu-F VMLAUNCH failed insn_error=0x");
+    write_hex_u32(ierr);
+    serial::write_line(" (F2b; guest-state or control check)");
+    leave_to_e4();
+}
+
+/// F2b stop: summarize and leave to E4. Not `ISO-INSTALL-OK`.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
+    // A non-zero core posts the stop and returns the VMCS. Core 0 runs
+    // this function again and prints the summary once.
+    if crate::arch::host_smp::this_core() != 0 {
+        hand_back_to_core0(false);
+    }
+    crate::mgmt::fb_console::clear_fb(slot::current());
+    RAYNU_F_MODE.store(false, Ordering::Release);
+    note_firmware_phase(slot::current(), false);
+    crate::mgmt::guest_stop::note_raynu_f(
+        why,
+        ops::vmread(EXIT_REASON).unwrap_or(0) as u32,
+        ops::vmread(GUEST_RIP).unwrap_or(0),
+        u64::from(RAYNU_F_EXITS.load(Ordering::Acquire)),
+        u64::from(RAYNU_F_EXIT_CAP),
+        ops::vmread(VM_EXIT_INTR_INFO).unwrap_or(0),
+    );
+    serial::write_str("boot: RayNu-F stop ");
+    serial::write_str(why);
+    serial::write_str(" exits=");
+    write_dec(u64::from(RAYNU_F_EXITS.load(Ordering::Acquire)));
+    serial::write_str(" wall_ms=");
+    write_dec(raynu_f_wall_elapsed_ms(
+        RAYNU_F_LAUNCH_TSC.load(Ordering::Acquire),
+        cpu::rdtsc(),
+        crate::boot::raynu_f_flag::tsc_hz(),
+    ));
+    serial::write_str(" svc=");
+    write_dec(u64::from(RAYNU_F_CALLS.load(Ordering::Acquire)));
+    serial::write_str(" svc_err=");
+    write_dec(u64::from(RAYNU_F_SVC_ERRS.load(Ordering::Acquire)));
+    serial::write_str(" conout_ok=");
+    write_dec(u64::from(RAYNU_F_CONOUT_LOGGED.load(Ordering::Acquire)));
+    // SAFETY: BSP-only firmware state; the guest is stopped (see decl).
+    // KANI-TARGET: RayNu-F stop summary read (outside Proven Core).
+    let st = unsafe { &*RAYNU_F_STATE.p().cast_const() };
+    serial::write_str(" blk_rd=");
+    write_dec(u64::from(st.block_reads));
+    serial::write_str(" blk_wr=");
+    write_dec(u64::from(st.block_writes));
+    serial::write_str(" allocs=");
+    write_dec(u64::from(st.pool.allocs));
+    serial::write_str(" free_pages=");
+    write_dec(st.pool.free_pages() as u64);
+    serial::write_line(" (F2b; not ISO-INSTALL-OK)");
+    let (tx, rx, sent, held) = crate::devices::guest_virtio_net::net_counts();
+    serial::write_str("boot: M8.9 net tx=");
+    write_dec(u64::from(tx));
+    serial::write_str(" rx=");
+    write_dec(u64::from(rx));
+    serial::write_str(" sent=");
+    write_dec(u64::from(sent));
+    serial::write_str(" held=");
+    write_dec(u64::from(held));
+    serial::write_line(" (not ISO-INSTALL-OK)");
+    net_trace_on_stop();
+    // The trace goes through the guest UART ring and no VM exit drains it
+    // once the guest is off — iron `99f003c1` printed `post-tx stop ms=1`
+    // and lost the rest of the line.
+    let _ = serial::flush_guest_tx();
+    leave_to_e4();
+}

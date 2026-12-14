@@ -703,7 +703,7 @@ pub fn prop_perc_spa_choice() -> bool {
     let html = include_str!("../assets/webui.html");
     let main = include_str!("../src/main.rs");
     let answer = include_str!("../devices/guest_serial_answer.rs");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     http.contains("perc_choice_rest")
         && http.contains("PercSpaChoice")
         && html.contains("spare-list")

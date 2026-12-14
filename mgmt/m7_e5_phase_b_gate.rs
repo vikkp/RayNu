@@ -92,7 +92,7 @@ pub fn prop_rest_iso0_start_queues_shell() -> bool {
 pub fn phase_b_surface_present() -> bool {
     let api = include_str!("api.rs");
     let launch = include_str!("../vmx/launch.rs");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let flag = include_str!("../boot/raynu_f_flag.rs");
     let spa = include_str!("spa_launch.rs");
     let html = include_str!("../assets/webui.html");

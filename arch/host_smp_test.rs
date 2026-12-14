@@ -202,7 +202,7 @@ fn ticket_lock_counts_exactly() {
 
 #[test]
 fn monitor_stubs_take_the_lock_around_the_registers() {
-    let src = include_str!("../vmx/guest_uefi.rs");
+    let src = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let land = src
         .find("fn guest_uefi_vmexit_landing")
         .expect("landing");
@@ -298,7 +298,7 @@ fn core0_checkpoints_are_in_exit_order() {
     let p6 = leave_body.rfind("note_exit_phase(6)").expect("phase 6");
     assert!(p5 < spin && spin < p6, "a stack mismatch stays on phase 5");
 
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let exit = guest.find("fn guest_uefi_vmexit()").expect("exit");
     let head = &guest[exit..exit + 2500];
     let observed = head.find("note_core0_exit(").expect("reason");
@@ -347,7 +347,7 @@ fn exits_stay_on_core0_until_a_vcpu_is_placed() {
 
 #[test]
 fn on_ap_wake_calls_enter_guest_while_it_holds() {
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let wake = g.find("pub unsafe fn on_ap_wake(").expect("wake");
     let body = &g[wake..wake + 500];
     let acq = body.find("acquire()").expect("acquire");
@@ -472,7 +472,7 @@ fn placement_transitions_keep_i1_through_i3() {
         }
         assert!(!loaded[0] || home.iter().any(|h| *h == 0) || assigned.iter().any(|a| *a == 0));
     }
-    let src = include_str!("../vmx/guest_uefi.rs");
+    let src = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let sched = include_str!("../vmx/guest_sched.rs");
     let coexist = include_str!("../mgmt/host_nic_coexist.rs");
     for name in [
@@ -502,7 +502,7 @@ fn placement_transitions_keep_i1_through_i3() {
 
 #[test]
 fn ept_edits_flush_on_every_core() {
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert_eq!(
         g.matches("host_smp::invept_everywhere()").count(),
         8,
@@ -536,7 +536,7 @@ fn firmware_on_any_slot_suppresses_the_stall_pulse() {
     assert!(!stall_report_due(false, true, 1, 2, 8, false));
     let src = include_str!("host_smp.rs");
     assert!(src.contains("any_firmware_phase()"));
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert!(g.contains("note_firmware_phase(slot::current(), true)"));
     assert!(g.contains("note_firmware_phase(slot::current(), false)"));
 }
@@ -550,7 +550,7 @@ fn wait_sample_names_the_waiter_and_the_previous_holder() {
     assert!(src.contains("prev_h="));
     assert!(src.contains("prev_rip="));
     assert!(!src.contains("wait_h="));
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert!(g.contains("LAST_RELEASED_HOLDER"));
     let mut rest = g;
     let mut stubs = 0;
@@ -583,7 +583,7 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
     assert_eq!(slot, 1);
     assert_eq!(req, REQ_LEAVE);
     assert!(!home_req_pending(1));
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let at = g.find("take_home_req()").expect("take");
     let body = &g[at..at + 500];
     assert!(body.contains("set_current(s)"), "core 0 switches to the slot first");
@@ -653,7 +653,7 @@ fn waited_2s_line_is_written_during_the_wait() {
         &buf[..n],
         b"boot: B21 core 1 waited 2 s for core 3 (ADR-024; not ISO-INSTALL-OK)\r\n"
     );
-    let g = include_str!("../vmx/guest_uefi.rs");
+    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let start = g.find("fn yield_monitor_until").expect("yield");
     let body = &g[start..start + 1600];
     let wait = body.find("while !done()").expect("loop");

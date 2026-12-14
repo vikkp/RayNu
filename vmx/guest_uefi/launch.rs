@@ -1,0 +1,1609 @@
+#[allow(unused_imports)]
+use super::*;
+
+/// Launch retained ESP `OVMF.fd` on a private VMCS + EPT.
+///
+/// INVARIANTS:
+/// - Refuses when [`ovmf_esp::bytes_present`] is false (fixtures stay out)
+/// - Does not write the E4 SHELL VMCS or EPT
+/// - Host `cargo test` never executes `ops::vmlaunch`
+/// - On VMLAUNCH instruction failure, logs and returns (host stays alive)
+///
+/// On successful entry, HOST_RIP logs the first VMEXIT, prints the marker
+/// when the exit is not a VM-entry failure, VMCLEARs the private VMCS, and
+/// resumes the E4 SHELL path on the original stack.
+pub unsafe fn run_retained_ovmf_vmlaunch(
+    alloc: &mut FrameAllocator,
+) -> Result<(), GuestUefiLaunchError> {
+    if !ovmf_esp::bytes_present() {
+        return Err(GuestUefiLaunchError::MissingEspFirmware);
+    }
+    let Some(bytes) = ovmf_esp::retained_bytes() else {
+        return Err(GuestUefiLaunchError::MissingEspFirmware);
+    };
+    if bytes.len() < MIN_REAL_OVMF_BYTES || !ovmf_esp::accept_real_ovmf_bytes(bytes) {
+        return Err(GuestUefiLaunchError::MissingEspFirmware);
+    }
+    let Some((gpa, _pad)) = flash_window_gpa_and_pad(bytes.len() as u64) else {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    if !alias_ept_covers_reset(gpa, GUEST_UEFI_FLASH_WINDOW) {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
+    let map_len = GUEST_UEFI_FLASH_WINDOW;
+
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = (
+            alloc,
+            GUEST_UEFI_PRIVATE_VMCS_ID,
+            E5_OVMF_VMLAUNCH_RESIDUAL_NOTE,
+        );
+        return Err(GuestUefiLaunchError::PrivateVmcsNotLaunched);
+    }
+
+    #[cfg(target_os = "uefi")]
+    {
+        match launch_uefi(alloc, bytes, gpa, map_len) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Product-ISO virtio-blk backing. No-op when the window is idle or a disk
+/// is already attached. `warn` prints only when this call is the last chance.
+/// The window is also armed by the latched PERC image (iron `ac1f8619`: no
+/// ESP ISO, no attach, `disk_bytes=0`, GRUB `EFI_NO_MEDIA` at LBA 0).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn attach_product_iso_install_disk(alloc: &mut FrameAllocator, warn: bool) {
+    if !crate::devices::ide_cdrom::product_iso_window_armed() {
+        return;
+    }
+    if crate::devices::guest_virtio_blk::disk_bytes() != 0 {
+        return;
+    }
+    if let Some(lun_bytes) = crate::mgmt::durable_lun::take_durable_lun_install_disk() {
+        let tail = crate::mgmt::perc_boot_choice::armed_tail();
+        let bytes = tail.map(|(_, disk)| disk).unwrap_or(lun_bytes);
+        let keep = if tail.is_some() {
+            false
+        } else {
+            crate::mgmt::disk_persist::persist_lun_keep()
+        };
+        crate::mgmt::disk_persist::set_install_disk_keep(keep);
+        if crate::devices::guest_virtio_blk::attach_lun(bytes as usize, !keep) {
+            if crate::mgmt::megaraid::perc_image_boot_latched() {
+                // Remember which span of the spare this is, so a later
+                // Start of the same disk in this slot is not a re-bind.
+                let _ = crate::devices::guest_virtio_blk::bind_perc_span(
+                    tail.map_or(0, |(off, _)| off),
+                    bytes,
+                    keep,
+                );
+            }
+            serial::write_str("boot: Stage 46 virtio-blk install disk bytes=");
+            write_dec(crate::devices::guest_virtio_blk::disk_bytes());
+            serial::write_str(" keep=");
+            write_dec(u64::from(keep));
+            if let Some((spare_off, _)) = tail {
+                serial::write_str(" tail_off=");
+                write_dec(spare_off);
+                serial::write_line(
+                    " (free tail; 8 GiB window is not vda; not ISO-INSTALL-OK)",
+                );
+                return;
+            }
+            if crate::mgmt::nvme::nvme_io_ready() {
+                serial::write_line(" (durable LUN nvme; not ISO-INSTALL-OK)");
+            } else {
+                serial::write_line(" (durable LUN usb; not ISO-INSTALL-OK)");
+            }
+            return;
+        }
+    }
+    let nested = guest_uefi_host_hypervisor_present();
+    let Some((frame, disk_bytes)) = try_alloc_product_iso_install_disk(alloc, nested) else {
+        if warn {
+            serial::write_line("boot: WARN — Stage 46 virtio-blk install disk alloc failed");
+        }
+        return;
+    };
+    let keep = crate::mgmt::disk_persist::take_install_disk_keep();
+    // SAFETY: exclusive persist / leftover / FrameAllocator pages; guest-UEFI
+    // owns them until stop. keep=1 must not zero an installed GPT.
+    // KANI-TARGET: product ISO virtio-blk attach (outside Proven Core).
+    let _ = if keep {
+        crate::devices::guest_virtio_blk::attach_disk_keep(frame.to_phys(), disk_bytes)
+    } else {
+        crate::devices::guest_virtio_blk::attach_disk(frame.to_phys(), disk_bytes)
+    };
+    serial::write_str("boot: Stage 46 virtio-blk install disk bytes=");
+    write_dec(crate::devices::guest_virtio_blk::disk_bytes());
+    serial::write_str(" keep=");
+    write_dec(u64::from(keep));
+    if nested {
+        serial::write_line(" (not ISO-INSTALL-OK)");
+    } else {
+        serial::write_line(" (leftover DRAM; durable LUN not ready; not ISO-INSTALL-OK)");
+    }
+}
+
+/// Nested TCG / VMXON-SKIP: attach persist only when it already looks installed.
+/// Empty persist/LUN stays unattached (Alpine install needs VMLAUNCH).
+/// File RAM (`MODE=keep`) and DurableLun (`MODE=lunkeep`/`usbkeep`) share this
+/// path. Not nested-OK. Not iron persist OK.
+#[cfg(target_os = "uefi")]
+pub unsafe fn attach_persist_keep_on_vmx_skip(alloc: &mut FrameAllocator) {
+    if crate::mgmt::durable_lun::durable_lun_install_reserved() {
+        #[cfg(feature = "uefi-bin")]
+        crate::mgmt::durable_lun::durable_lun_serial_peek("skip");
+        let keep = crate::mgmt::disk_persist::persist_lun_keep();
+        if !keep {
+            return;
+        }
+        let _ = crate::mgmt::iso_install::present_boot_iso();
+        attach_product_iso_install_disk(alloc, true);
+        if crate::devices::guest_virtio_blk::disk_bytes() != 0 {
+            return;
+        }
+        let Some(bytes) = crate::mgmt::durable_lun::take_durable_lun_install_disk() else {
+            return;
+        };
+        let _ = crate::devices::guest_virtio_blk::attach_lun(bytes as usize, false);
+        serial::write_str("boot: Stage 46 virtio-blk install disk bytes=");
+        write_dec(crate::devices::guest_virtio_blk::disk_bytes());
+        serial::write_line(" keep=1 (durable LUN skip; not ISO-INSTALL-OK)");
+        return;
+    }
+    let Some((hpa, bytes)) = crate::mgmt::disk_persist::persist_install_disk_region() else {
+        return;
+    };
+    // SAFETY: persist HPA is identity-mapped leftover / file-RAM from handoff.
+    // KANI-TARGET: skip-path persist peek (outside Proven Core).
+    let keep = unsafe { crate::mgmt::disk_persist::persist_hpa_looks_installed(hpa, bytes) };
+    if !keep {
+        return;
+    }
+    // Guest-UEFI present happens on VMLAUNCH. Skip-path still needs the
+    // product ISO window armed so virtio-blk attach is allowed.
+    let _ = crate::mgmt::iso_install::present_boot_iso();
+    attach_product_iso_install_disk(alloc, true);
+    if crate::devices::guest_virtio_blk::disk_bytes() != 0 {
+        return;
+    }
+    let Some((hpa, bytes)) = crate::mgmt::disk_persist::take_persist_install_disk() else {
+        return;
+    };
+    // SAFETY: exclusive persist HPA; skip-path keep must not zero GPT.
+    // KANI-TARGET: skip-path persist keep-attach (outside Proven Core).
+    let _ = crate::devices::guest_virtio_blk::attach_disk_keep(hpa, bytes);
+    serial::write_str("boot: Stage 46 virtio-blk install disk bytes=");
+    write_dec(crate::devices::guest_virtio_blk::disk_bytes());
+    serial::write_line(" keep=1 (VMXON-SKIP; not ISO-INSTALL-OK)");
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn launch_uefi(
+    alloc: &mut FrameAllocator,
+    bytes: &[u8],
+    gpa: u64,
+    fw_len: u64,
+) -> Result<(), GuestUefiLaunchError> {
+    if !crate::arch::host_smp::assert_core0("launch_uefi") {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
+    capture_host_xsave_before_guest_uefi();
+    guest_uefi_mtrr_reset();
+    // Iron `6334704`: hold after FIX WB still ASSERT `mtrrv=0`
+    // `pde8000=0x80000083` `flushjnz=0`. Variable-UC mix is not the
+    // RefreshGcd failure. Admit the 2GiB hole. Iron `e368e86` PAT-UC
+    // VGA still ASSERTed; `fd041bb` CpuDxe UC'd `mtrr268`. Hold FIX WB.
+    guest_uefi_mtrr_set_admit_uc(true);
+    serial::write_line("boot: guest-UEFI MTRR UC admitted (GCD)");
+    serial::write_line("boot: guest-UEFI MTRR VGA FIX WB hold armed (GCD)");
+    let pages = (fw_len + 4095) / 4096;
+    let Some(fw_frame) = alloc.allocate_contiguous(pages) else {
+        serial::write_line("boot: guest-UEFI no frames for retained OVMF copy");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    let fw_hpa = fw_frame.to_phys();
+    let pad = (fw_len as usize).saturating_sub(bytes.len());
+    // SAFETY: exclusive 4 MiB guest-private flash copy; pad is in-range.
+    // KANI-TARGET: pad CODE-only OVMF into 4MiB window (outside Proven Core).
+    unsafe {
+        core::ptr::write_bytes(fw_hpa as *mut u8, 0xFF, (pages * 4096) as usize);
+    }
+    // Empty VARS `_FVH` at 0xFFC00000 so PEI does not parse erased NOR.
+    // Matches Debian OVMF_VARS_4M.fd prefix; remainder stays 0xFF.
+    let vars_n = if pad > 0 {
+        // SAFETY: pad bytes are the leading range of the exclusive 4 MiB copy.
+        // KANI-TARGET: stamp empty VARS into CODE-only pad (outside Proven Core).
+        let pad_slice = unsafe { core::slice::from_raw_parts_mut(fw_hpa as *mut u8, pad) };
+        u32::from(stamp_empty_ovmf_vars(pad_slice))
+    } else {
+        0
+    };
+    // SAFETY: CODE image fits after `pad` in the exclusive 4 MiB copy.
+    // KANI-TARGET: copy CODE-only OVMF after VARS pad (outside Proven Core).
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), (fw_hpa as *mut u8).add(pad), bytes.len());
+    }
+    // SAFETY: exclusive guest-private firmware copy; the retain buffer is
+    // a different range. Do **not** remap `cmp bx, 0x1237` — PEI captures
+    // HostBridgeDevId from i440FX DID `0x1237` at `00:00.0` (stock QEMU
+    // PlatformMemMapInitialization). `remap_i440fx_did_imm` stays in-tree
+    // for the Stage 43 source gate; maybe_remap_guest_ram is not called.
+    // KANI-TARGET: guest-private OVMF copy (outside Proven Core).
+    let remap_n = 0u32;
+    let _ = crate::boot::ovmf_esp::remap_i440fx_did_imm;
+    serial::write_str("boot: guest-UEFI 4MiB flash pad=0x");
+    write_hex(pad as u64);
+    serial::write_byte(b'\n');
+    serial::write_str("boot: guest-UEFI empty VARS _FVH n=");
+    write_dec(vars_n as u64);
+    serial::write_byte(b'\n');
+    serial::write_str("boot: guest-UEFI ovmf remap i440FX DID->virtio n=");
+    write_dec(remap_n as u64);
+    serial::write_byte(b'\n');
+
+    let ram_pages = GUEST_UEFI_LOW_RAM_BYTES / 4096;
+    let Some(ram_frame) = alloc.allocate_contiguous_aligned(ram_pages, 512) else {
+        serial::write_line("boot: guest-UEFI no 32MiB RAM slab");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    let ram_hpa = ram_frame.to_phys();
+    core::ptr::write_bytes(ram_hpa as *mut u8, 0, GUEST_UEFI_LOW_RAM_BYTES as usize);
+    RAM_HPA.store(ram_hpa, Ordering::Release);
+    FLASH_HPA.store(fw_hpa, Ordering::Release);
+    FLASH_LEN.store(fw_len, Ordering::Release);
+    // Report-RAM then takes every 2 MiB block. Iron `cc85e795` asked for
+    // the 2 MiB host stack after that and `allocate_contiguous` failed, so
+    // VMLAUNCH never ran. Reserve the stack while a contiguous run remains.
+    let Some((guard, host_rsp)) = reserve_guest_uefi_host_stack(alloc) else {
+        serial::write_line("boot: guest-UEFI no frames for host stack");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    HOST_RSP_SHARED.store(host_rsp, Ordering::Release);
+    crate::arch::host_smp::note_core0_stack(host_rsp);
+
+    let ept_need = frames_required_firmware_alias(gpa, fw_len);
+    if ept_need > 8 {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
+    let mut ept_frames = [0u64; 8];
+    for slot in ept_frames.iter_mut().take(ept_need) {
+        let Some(f) = alloc_phys(alloc) else {
+            serial::write_line("boot: guest-UEFI no EPT table frames");
+            return Err(GuestUefiLaunchError::LaunchSetupFailed);
+        };
+        *slot = f;
+    }
+    let eptp = match ept_hw::build_firmware_alias_ept(
+        gpa,
+        fw_hpa,
+        fw_len,
+        ram_hpa,
+        &mut ept_frames[..ept_need],
+    ) {
+        Ok(v) => v,
+        Err(_) => {
+            serial::write_line("boot: guest-UEFI alias EPT build failed");
+            return Err(GuestUefiLaunchError::LaunchSetupFailed);
+        }
+    };
+    let pml4 = ept_frames[0];
+    if !ept_hw::gpa_is_mapped(pml4, GUEST_UEFI_RESET_VECTOR_GPA)
+        || !ept_hw::gpa_is_mapped(pml4, gpa)
+        || !ept_hw::gpa_is_mapped(pml4, 0)
+        || !ept_hw::gpa_is_mapped(pml4, GUEST_UEFI_LOW_RAM_BYTES - 4096)
+    {
+        serial::write_line("boot: guest-UEFI alias EPT walk failed");
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
+    crate::devices::guest_platform::reset();
+    EPT_PML4.store(pml4, Ordering::Release);
+    if let Some(sink_frame) = alloc.allocate_contiguous_aligned(512, 512) {
+        let sink_hpa = sink_frame.to_phys();
+        core::ptr::write_bytes(sink_hpa as *mut u8, 0, 2 * 1024 * 1024);
+        // SAFETY: exclusive 2 MiB sink; HPET sits at 0xFED00000 in this page.
+        // KANI-TARGET: live HPET in guest-UEFI sink (outside Proven Core).
+        let hpet_ok = crate::devices::guest_platform::hpet_init_sink(unsafe {
+            core::slice::from_raw_parts_mut(sink_hpa as *mut u8, 2 * 1024 * 1024)
+        });
+        SINK_HPA.store(sink_hpa, Ordering::Release);
+        // Iron f93caee: hole RO used SINK_HPA (live HPET). Firmware read
+        // HPET as PTEs then leftover CR2 0x9896808086 RIP 0x300001
+        // poison fill. Dedicated zero 2MiB; never hpet_init_sink.
+        if let Some(zero_frame) = alloc.allocate_contiguous_aligned(512, 512) {
+            let hole_zero = zero_frame.to_phys();
+            core::ptr::write_bytes(hole_zero as *mut u8, 0, 2 * 1024 * 1024);
+            debug_assert!(hole_zero != sink_hpa);
+            HOLE_ZERO_HPA.store(hole_zero, Ordering::Release);
+            serial::write_str("boot: guest-UEFI hole-zero hpa=0x");
+            write_hex(hole_zero);
+            serial::write_line(" (not HPET sink)");
+        } else {
+            serial::write_line("boot: guest-UEFI WARN — no hole-zero frame (will not RO-sink onto HPET)");
+        }
+        // Arm the product ISO window *before* disk attach. Iron COM2: first
+        // attach was a no-op (window idle), then report-RAM ate the 512 MiB
+        // pool and the late attach got 1 MiB.
+        let _ = crate::mgmt::iso_install::present_boot_iso();
+        // Reserve the install disk first (before scratch *and* report-RAM).
+        // Do not invent HPA on GPA miss (ADR-004).
+        attach_product_iso_install_disk(alloc, false);
+        let mut scratch_n = 0u64;
+        let mut scratch0 = 0u64;
+        for i in 0..GUEST_UEFI_MMIO_SCRATCH_SLOTS {
+            if let Some(scratch_frame) = alloc.allocate_contiguous_aligned(512, 512) {
+                let scratch_hpa = scratch_frame.to_phys();
+                core::ptr::write_bytes(scratch_hpa as *mut u8, 0, 2 * 1024 * 1024);
+                MMIO_SCRATCH_HPA[i].store(scratch_hpa, Ordering::Release);
+                MMIO_SCRATCH_GPA[i].store(u64::MAX, Ordering::Release);
+                if i == 0 {
+                    scratch0 = scratch_hpa;
+                }
+                scratch_n += 1;
+            } else {
+                break;
+            }
+        }
+        if scratch0 != 0 {
+            serial::write_str("boot: guest-UEFI mmio scratch_hpa=0x");
+            write_hex(scratch0);
+            serial::write_str(" pool=");
+            write_dec(scratch_n);
+            serial::write_byte(b'\n');
+        }
+        // Iron fad19b2: CMOS 2GiB then EPT unbacked report-RAM gpa=0x7bddd000.
+        // Preallocate 2MiB WB frames; map on EPT. GPA need not equal HPA
+        // (ADR-004). Separate from UC scratch. Do not identity-map 2GiB.
+        let mut report_n = 0u64;
+        let mut extra_n = 0u64;
+        let report_slots = report_ram_slots_alloc();
+        for i in 0..report_slots {
+            let (report_hpa, extra) =
+                if let Some(report_frame) = alloc.allocate_contiguous_aligned(512, 512) {
+                    (report_frame.to_phys(), false)
+                } else if let Some(h) = crate::boot::handoff::take_report_ram_extra_2m() {
+                    extra_n += 1;
+                    (h, true)
+                } else {
+                    break;
+                };
+            if !extra {
+                core::ptr::write_bytes(report_hpa as *mut u8, 0, 2 * 1024 * 1024);
+            }
+            REPORT_RAM_HPA[i].store(report_hpa, Ordering::Release);
+            REPORT_RAM_GPA[i].store(u64::MAX, Ordering::Release);
+            report_n += 1;
+        }
+        if report_n != 0 {
+            serial::write_str("boot: guest-UEFI report-RAM pool=");
+            write_dec(report_n);
+            if extra_n != 0 {
+                serial::write_str(" extra=");
+                write_dec(extra_n);
+                serial::write_str(" no-zero");
+            }
+            serial::write_byte(b'\n');
+        }
+        // Do not 2MiB-sink 0xFEE00000: OVMF GetApicVersion() reads 0 and
+        // DebugAssert (iron ad78f12, seven RDMSR 0x1B, then ret=0x6e8946).
+        // Iron cc7d78a: 4G identity then EPT violation gpa=0xC01DF1B7
+        // (PCI hole). PDPT[3] already exists for flash; link empty PDs for
+        // 1–3GiB so later 4G walks can 2MiB-scratch. Do not pre-sink
+        // 0xC0000000 (iron 577c9eb PT stores must persist).
+        for i in 1u64..=2 {
+            if let Some(pd) = alloc_phys(alloc) {
+                let _ = ept_link_empty_pd(i as usize, pd);
+            }
+        }
+        // report-RAM EPT pre-map: product ISO fills `[32MiB, 2GiB)` WB
+        // leaves from leftover HPA so Linux `init_mem_mapping` after PAT
+        // is not ~1000 EPT misses (iron `113a08a`). The PERC spare image
+        // counts as product media too (iron `250dc961`, bare Lexar ESP);
+        // iso=0 with no spare stays lazy.
+        if guest_uefi_report_ram_should_premap(crate::mgmt::iso_install::product_guest_ram_armed())
+        {
+            let mut pre = 0u64;
+            for i in 0..report_n as usize {
+                let Some(gpa) = guest_uefi_report_ram_premap_gpa(i, report_n as usize) else {
+                    break;
+                };
+                let hpa = REPORT_RAM_HPA[i].load(Ordering::Acquire);
+                if hpa == 0 {
+                    break;
+                }
+                REPORT_RAM_GPA[i].store(gpa, Ordering::Release);
+                if ept_map_2m_hpa_mt(gpa, hpa, false, true, GUEST_UEFI_EPT_MT_WB, false, false) {
+                    pre += 1;
+                } else {
+                    REPORT_RAM_GPA[i].store(u64::MAX, Ordering::Release);
+                }
+            }
+            if pre != 0 {
+                crate::arch::host_smp::invept_everywhere();
+                REPORT_RAM_MAPS.store(pre as u32, Ordering::Release);
+                serial::write_str("boot: guest-UEFI report-RAM EPT pre-map n=");
+                write_dec(pre);
+                serial::write_byte(b'\n');
+            }
+        }
+        arm_e11_framebuffer();
+        // Stage 46: present the retained product ISO before the HPET 2 MiB
+        // leaf so IOAPIC can be a 4 KiB trap instead of sink zeros.
+        let _ = crate::mgmt::iso_install::present_boot_iso();
+        // Present EPT leaves so early hole walks do not EPT-fault.
+        // Iron 5837243: pre-scratch of 0xC0000000..0xC0E00000 plus a
+        // read-walk of 0xC1000000..0xC3A00000 filled pool=32; cap at
+        // 0xC3C00000 then sink; RIP 0x3d00001. Only pre-scratch the
+        // known PT-store GPA. Hole reads are R-only dedicated zero (not HPET
+        // SINK_HPA; iron f93caee). Do not bulk 2–4GiB (73576cc).
+        let _ = ept_map_2m_scratch(0x8000_0000);
+        // Installed-disk Linux has no product ISO. A 2 MiB sink at
+        // 0xFEC00000 drops IOAPIC routing, so virtio INTx never arrives
+        // and poll_idle never sees a timer. Trap the 4 KiB for every boot.
+        let mut hpet_2m = true;
+        if let Some(pt) = alloc_phys(alloc) {
+            if ept_install_ioapic_trap(pt) {
+                hpet_2m = false;
+                serial::write_line(
+                    "boot: guest-UEFI IOAPIC trap 4K (Stage 46; not ISO-INSTALL-OK)",
+                );
+            }
+        }
+        if hpet_2m {
+            for &mm in &[0xFEC0_0000u64, 0xFED0_0000] {
+                if ept_map_2m_sink(mm) {
+                    SINK_MAPS.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+        serial::write_str("boot: guest-UEFI platform sink_hpa=0x");
+        write_hex(sink_hpa);
+        serial::write_str(" maps=");
+        write_dec(SINK_MAPS.load(Ordering::Acquire) as u64);
+        serial::write_str(" live HPET=");
+        write_dec(hpet_ok as u64);
+        serial::write_byte(b'\n');
+        if let (Some(pt), Some(lapic)) = (alloc_phys(alloc), alloc_phys(alloc)) {
+            core::ptr::write_bytes(lapic as *mut u8, 0, 4096);
+            // SAFETY: exclusive 4KiB xAPIC image; not host LAPIC.
+            // KANI-TARGET: guest-UEFI xAPIC 4K fill (outside Proven Core).
+            crate::devices::lapic_virt::fill_xapic_page(unsafe {
+                core::slice::from_raw_parts_mut(lapic as *mut u8, 4096)
+            });
+            // A RAM image of the APIC accepts INIT_COUNT and then never
+            // counts. Iron `9a7cc63b` polled that idle timer, so `timeout`
+            // never ran. Trap for the installed disk too.
+            if ept_install_xapic_4k(pt, lapic, true) {
+                serial::write_line(
+                    "boot: guest-UEFI xAPIC 4K trap (Stage 46; not ISO-INSTALL-OK)",
+                );
+            } else {
+                serial::write_line("boot: guest-UEFI WARN — xAPIC 4K EPT map failed");
+            }
+        } else {
+            serial::write_line("boot: guest-UEFI WARN — no xAPIC 4K frames");
+        }
+    } else {
+        serial::write_line("boot: guest-UEFI no 2MiB platform sink — CMOS/fw_cfg still live");
+    }
+
+    let Some(vmcs) = alloc_phys(alloc) else {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    let Some(gdt) = alloc_phys(alloc) else {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    let Some(tss) = alloc_phys(alloc) else {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    };
+    let io_a = alloc_phys(alloc);
+    let io_b = alloc_phys(alloc);
+    let msr_bmp = alloc_phys(alloc);
+
+    *SAVED_VMCS.p() = vmcs;
+    store_ap_vmcs_pages(0, || alloc_phys(alloc));
+    let _ = GUEST_UEFI_PRIVATE_VMCS_ID;
+
+    serial::write_str("boot: guest-UEFI private VMCS=0x");
+    write_hex(vmcs);
+    serial::write_str(" EPTP=0x");
+    write_hex(eptp);
+    serial::write_str(" alias_gpa=0x");
+    write_hex(gpa);
+    serial::write_str(" fw_hpa=0x");
+    write_hex(fw_hpa);
+    serial::write_str(" bytes=");
+    write_dec(fw_len);
+    serial::write_byte(b'\n');
+    serial::write_str("boot: guest-UEFI host stack top=0x");
+    write_hex(host_rsp);
+    serial::write_str(" pages=");
+    write_dec(GUEST_UEFI_HOST_STACK_PAGES);
+    serial::write_str(" guard=0x");
+    write_hex(guard);
+    serial::write_line(" (guest-UEFI host stack guard; not ISO-INSTALL-OK)");
+
+    let _ = crate::mgmt::iso_install::present_boot_iso();
+    if crate::devices::ide_cdrom::present_placeholder_if_idle() {
+        serial::write_str("boot: guest-UEFI CD GuestVisible iso=");
+        write_dec(crate::devices::ide_cdrom::retained_iso_id());
+        serial::write_str(" bytes=");
+        write_dec(crate::devices::ide_cdrom::retained_len() as u64);
+        serial::write_byte(b'\n');
+        if crate::devices::ide_cdrom::retained_len() > crate::devices::ide_cdrom::GUEST_CD_ISO_CAP
+        {
+            serial::write_line(
+                "boot: guest-UEFI product ISO window (Stage 46; not ISO-INSTALL-OK)",
+            );
+        } else if crate::devices::ide_cdrom::product_iso_window_armed() {
+            serial::write_line(
+                "boot: guest-UEFI product guest from the PERC image (no ESP ISO; lab stub CD; not ISO-INSTALL-OK)",
+            );
+        }
+    }
+    attach_product_iso_install_disk(alloc, true);
+    if crate::devices::guest_virtio_blk::present() {
+        if crate::devices::guest_virtio_blk::queues_armed() {
+            serial::write_line(
+                "boot: guest-UEFI virtio-pci queues (Stage 46; not ISO-INSTALL-OK)",
+            );
+            if crate::devices::guest_virtio_blk::iso_visible() {
+                serial::write_line(
+                    "boot: Stage 46 virtio-iso 00:03.0 read-only (not ISO-INSTALL-OK)",
+                );
+            }
+        } else {
+            serial::write_line("boot: guest-UEFI virtio-blk empty CD→disk order");
+        }
+    }
+    if crate::devices::guest_platform::e820_splits_gcd_mid_gap() {
+        serial::write_line("boot: guest-UEFI e820 mid-gap reserved (GCD)");
+    }
+    if crate::devices::guest_platform::e820_splits_vga_below_1m() {
+        serial::write_line(
+            "boot: guest-UEFI fw_cfg etc/e820 offered (PEI FindFile or CMOS HOBs)",
+        );
+    }
+    serial::write_line(
+        "boot: guest-UEFI PEI 00:00.0 DID i440FX 0x1237 (MemMap VGA HOB)",
+    );
+    if crate::devices::guest_platform::platform_reports_2g_lowmem() {
+        serial::write_line("boot: guest-UEFI CMOS LowMemory 2GiB (GCD)");
+    }
+
+    if let Err(e) = setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, io_a, io_b, msr_bmp) {
+        serial::write_str("boot: guest-UEFI VMCS setup failed: ");
+        serial::write_line(match e {
+            LaunchError::EptUnsupported => "EptUnsupported",
+            LaunchError::PrepareFailed => "PrepareFailed",
+            LaunchError::ClearFailed => "ClearFailed",
+            LaunchError::PtrldFailed => "PtrldFailed",
+            LaunchError::VmwriteFailed { .. } => "VmwriteFailed",
+            LaunchError::LaunchFailed { .. } => "LaunchFailed",
+            LaunchError::CpuidExitingUnsupported => "CpuidExitingUnsupported",
+        });
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
+
+    if phase_b_skip_ovmf_to_e4_now() {
+        serial::write_line(M7_E5_PHASE_B_SKIP_OVMF_OK_MARKER);
+        serial::write_line(M7_E5_PHASE_B_SKIP_OVMF_NOTE);
+        crate::mgmt::iso_install::phase_b_continue_e4_for_spa();
+        leave_to_e4();
+    }
+
+    serial::write_line("boot: guest-UEFI VMLAUNCH → reset vector 0xFFFF_FFF0");
+    crate::arch::host_smp::monitor_leave();
+    crate::arch::host_smp::release();
+    match ops::vmlaunch() {
+        Ok(()) => {
+            crate::arch::host_smp::acquire();
+            crate::arch::host_smp::monitor_reenter();
+            serial::write_line("boot: ERROR — guest-UEFI VMLAUNCH returned Ok");
+            Err(GuestUefiLaunchError::LaunchSetupFailed)
+        }
+        Err(_) => {
+            crate::arch::host_smp::acquire();
+            crate::arch::host_smp::monitor_reenter();
+            let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF) as u32;
+            LAST_INSN_ERROR.store(ierr, Ordering::Release);
+            serial::write_str("boot: guest-UEFI VMLAUNCH failed insn_error=0x");
+            write_hex_u32(ierr);
+            serial::write_byte(b'\n');
+            if ierr == 7 {
+                serial::write_line("boot: hint: error 7 = invalid VMX control field(s)");
+            } else if ierr == 8 {
+                serial::write_line("boot: hint: error 8 = invalid host-state");
+            }
+            let _ = ops::vmclear(vmcs);
+            Err(GuestUefiLaunchError::LaunchSetupFailed)
+        }
+    }
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn setup_guest_uefi_vmcs(
+    vmcs: u64,
+    host_rsp: u64,
+    gdt: u64,
+    tss: u64,
+    eptp: u64,
+    io_a: Option<u64>,
+    io_b: Option<u64>,
+    msr_bmp: Option<u64>,
+) -> Result<(), LaunchError> {
+    let (gdt_base, gdt_limit, tr, tr_base) = install_host_tss(gdt, tss)?;
+    let use_true = true_ctl_msrs_supported();
+    let pin_msr = if use_true {
+        IA32_VMX_TRUE_PINBASED_CTLS
+    } else {
+        IA32_VMX_PINBASED_CTLS
+    };
+    let proc_msr = if use_true {
+        IA32_VMX_TRUE_PROCBASED_CTLS
+    } else {
+        IA32_VMX_PROCBASED_CTLS
+    };
+    let exit_msr = if use_true {
+        IA32_VMX_TRUE_EXIT_CTLS
+    } else {
+        IA32_VMX_EXIT_CTLS
+    };
+    let entry_msr = if use_true {
+        IA32_VMX_TRUE_ENTRY_CTLS
+    } else {
+        IA32_VMX_ENTRY_CTLS
+    };
+
+    let pin = adjust_vmx_controls(
+        PIN_BASED_EXTERNAL_INTERRUPT_EXITING | PIN_BASED_VMX_PREEMPTION_TIMER,
+        pin_msr,
+    );
+    // Same wanted bits as E4, plus CR8 load/store exiting so Linux
+    // `write_cr8`/`read_cr8` syncs `lapic_virt` TPR (no VMCS GUEST_CR8).
+    // Do not OR CR8 bits into the E4 SHELL VMCS. Then drop unconditional
+    // I/O if bitmaps won (SDM: the two I/O-exit controls must not both be 1).
+    let mut primary = adjust_vmx_controls(
+        CPU_BASED_HLT_EXITING
+            | CPU_BASED_CR8_LOAD_EXITING
+            | CPU_BASED_CR8_STORE_EXITING
+            | CPU_BASED_USE_IO_BITMAPS
+            | CPU_BASED_UNCONDITIONAL_IO
+            | CPU_BASED_USE_MSR_BITMAPS
+            | CPU_BASED_ACTIVATE_SECONDARY,
+        proc_msr,
+    );
+    if primary & CPU_BASED_USE_IO_BITMAPS != 0 {
+        primary &= !CPU_BASED_UNCONDITIONAL_IO;
+    }
+    if primary & CPU_BASED_USE_TPR_SHADOW != 0 {
+        serial::write_line("boot: guest-UEFI WARN — TPR shadow forced (no virt-APIC; CR8 may not exit)");
+    }
+    if primary & CPU_BASED_CR8_LOAD_EXITING == 0
+        || primary & CPU_BASED_CR8_STORE_EXITING == 0
+    {
+        serial::write_line("boot: guest-UEFI WARN — CR8 load/store exiting not allowed");
+    }
+    if primary & CPU_BASED_ACTIVATE_SECONDARY == 0 {
+        serial::write_line("boot: guest-UEFI secondary controls not allowed");
+        return Err(LaunchError::EptUnsupported);
+    }
+    let exit_wanted = VM_EXIT_HOST_ADDR_SPACE_SIZE
+        | VM_EXIT_ACK_INTERRUPT_ON_EXIT
+        | VM_EXIT_SAVE_IA32_EFER
+        | VM_EXIT_LOAD_IA32_EFER
+        | VM_EXIT_SAVE_IA32_PAT
+        | VM_EXIT_LOAD_IA32_PAT;
+    let entry_wanted = VM_ENTRY_LOAD_IA32_EFER | VM_ENTRY_LOAD_IA32_PAT; // no IA-32e — real mode
+    let exit_ctls = adjust_vmx_controls(exit_wanted, exit_msr);
+    let entry_ctls = adjust_vmx_controls(entry_wanted, entry_msr);
+    if entry_ctls & VM_ENTRY_IA32E_MODE != 0 {
+        serial::write_line(
+            "boot: guest-UEFI ERROR — IA-32e entry forced (need unrestricted real mode)",
+        );
+        return Err(LaunchError::EptUnsupported);
+    }
+    // Iron COM2: host CPUID advertises INVPCID/XSAVES/RDTSCP (Xeon Silver
+    // 4110); OVMF then executes them. Without these bits the insn #UD at
+    // RIP 0x109D, DebugLib dumps COM1, CpuDeadLoop, pci_ide=0. Nested
+    // QEMU CPUID often lacks them, so BOTH-OK never saw this. Same bits
+    // as the E4 SHELL VMCS (launch.rs).
+    let secondary = adjust_vmx_controls(
+        SECONDARY_ENABLE_EPT
+            | GUEST_UEFI_UNRESTRICTED_GUEST
+            | SECONDARY_ENABLE_RDTSCP
+            | SECONDARY_ENABLE_INVPCID
+            | SECONDARY_ENABLE_XSAVES,
+        IA32_VMX_PROCBASED_CTLS2,
+    );
+    if secondary & SECONDARY_ENABLE_EPT == 0 {
+        serial::write_line("boot: guest-UEFI EPT not allowed");
+        return Err(LaunchError::EptUnsupported);
+    }
+    if secondary & GUEST_UEFI_UNRESTRICTED_GUEST == 0 {
+        serial::write_line("boot: guest-UEFI unrestricted guest not allowed");
+        return Err(LaunchError::EptUnsupported);
+    }
+    if secondary & SECONDARY_ENABLE_RDTSCP == 0 {
+        serial::write_line("boot: guest-UEFI WARN — RDTSCP not allowed; OVMF may #UD");
+    }
+    if secondary & SECONDARY_ENABLE_INVPCID == 0 {
+        serial::write_line("boot: guest-UEFI WARN — INVPCID not allowed; OVMF may #UD");
+    }
+    if secondary & SECONDARY_ENABLE_XSAVES == 0 {
+        serial::write_line("boot: guest-UEFI WARN — XSAVES not allowed; OVMF may #UD");
+    }
+
+    if primary & CPU_BASED_USE_IO_BITMAPS != 0 {
+        let (Some(a), Some(b)) = (io_a, io_b) else {
+            return Err(LaunchError::PrepareFailed);
+        };
+        core::ptr::write_bytes(a as *mut u8, 0xFF, 4096);
+        core::ptr::write_bytes(b as *mut u8, 0xFF, 4096);
+    }
+    if primary & CPU_BASED_USE_MSR_BITMAPS != 0 {
+        let Some(bmp) = msr_bmp else {
+            return Err(LaunchError::PrepareFailed);
+        };
+        core::ptr::write_bytes(bmp as *mut u8, 0xFF, 4096);
+    }
+
+    let host_cr0 = cpu::read_cr0();
+    let host_cr3 = cpu::read_cr3();
+    let host_cr4 = cpu::read_cr4();
+    let efer = cpu::rdmsr(IA32_EFER);
+    let host_pat = cpu::rdmsr(IA32_PAT);
+    let guest_pat = if host_pat != 0 {
+        host_pat
+    } else {
+        IA32_PAT_RESET
+    };
+    let idtr = cpu::sidt();
+    let cs = cpu::read_cs();
+    let ss = cpu::read_ss();
+    let ds = cpu::read_ds();
+    let es = cpu::read_es();
+    let fs = cpu::read_fs();
+    let gs = cpu::read_gs();
+    let fs_base = cpu::rdmsr(IA32_FS_BASE);
+    let gs_base = cpu::rdmsr(IA32_GS_BASE);
+    let sysenter_cs = cpu::rdmsr(IA32_SYSENTER_CS) as u32;
+    let sysenter_esp = cpu::rdmsr(IA32_SYSENTER_ESP);
+    let sysenter_eip = cpu::rdmsr(IA32_SYSENTER_EIP);
+
+    let guest_cr0 = guest_cr0_real();
+    let guest_cr4 = apply_guest_cr4_write(guest_cr4_real());
+
+    prepare_vmcs_region(vmcs)?;
+    ops::vmclear(vmcs).map_err(|_| LaunchError::ClearFailed)?;
+    prepare_vmcs_region(vmcs)?;
+
+    let host_rip = guest_uefi_vmexit_landing as *const () as u64;
+
+    match ops::vmptrld_and_vmwrite(vmcs, VMCS_LINK_POINTER, !0u64) {
+        Ok(()) => {}
+        Err(_) => {
+            return Err(LaunchError::VmwriteFailed {
+                field: VMCS_LINK_POINTER,
+            })
+        }
+    }
+
+    vw(PIN_BASED_VM_EXEC_CONTROL, pin as u64)?;
+    if pin & PIN_BASED_VMX_PREEMPTION_TIMER != 0 {
+        vw(VMX_PREEMPTION_TIMER_VALUE, VMX_PREEMPTION_TIMER_TICKS)?;
+        PREEMPT_RELOAD.store(VMX_PREEMPTION_TIMER_TICKS as u32, Ordering::Release);
+        // SAFETY: VMX-root on a CPU that advertised VMX; IA32_VMX_MISC is
+        // architectural (SDM A.6). KANI-TARGET: guest-UEFI timer rate read
+        // (outside Proven Core).
+        let shift = (unsafe { cpu::rdmsr(IA32_VMX_MISC) } & 0x1F) as u32;
+        PREEMPT_SHIFT.store(shift, Ordering::Release);
+        serial::write_str("boot: guest-UEFI VMX preemption timer for live HPET shift=");
+        write_dec(u64::from(shift));
+        serial::write_str(" pace_ticks=");
+        write_dec(u64::from(guest_uefi_uart_pace_ticks(
+            crate::boot::raynu_f_flag::tsc_hz(),
+            shift,
+        )));
+        serial::write_line(" (guest UART line-rate pace; not ISO-INSTALL-OK)");
+    }
+    vw(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, primary as u64)?;
+    vw(VM_EXIT_CONTROLS, exit_ctls as u64)?;
+    vw(VM_ENTRY_CONTROLS, entry_ctls as u64)?;
+    // Catch #UD/#DF/#GP/#PF. #UD: iron 0ca02e6 XSAVE without OSXSAVE
+    // dumped COM1 in the guest; intercept so we can set OSXSAVE and retry.
+    // #PF: iron d5fceb1 err=0 CR2 0x80B000 MEMFD after CpuDxe; identity-map NP.
+    const UEFI_EXC_BITMAP: u32 = (1 << 6) | (1 << 8) | (1 << 13) | (1 << 14);
+    vw(EXCEPTION_BITMAP, UEFI_EXC_BITMAP as u64)?;
+    vw(PAGE_FAULT_ERROR_CODE_MASK, 0)?;
+    vw(PAGE_FAULT_ERROR_CODE_MATCH, 0)?;
+    vw(CR3_TARGET_COUNT, 0)?;
+    vw(VM_EXIT_MSR_STORE_COUNT, 0)?;
+    vw(VM_EXIT_MSR_LOAD_COUNT, 0)?;
+    vw(VM_ENTRY_MSR_LOAD_COUNT, 0)?;
+    vw(VM_ENTRY_INTERRUPTION_INFO, 0)?;
+    vw(CR0_GUEST_HOST_MASK, 0)?;
+    // Host-own CR4.VMXE (E4 Linux path) and CR4.OSXSAVE (iron 0ca02e6).
+    // OVMF SEC `mov cr4, 0x640` clears VMXE; CpuDxe `mov cr4, 0x668` clears OSXSAVE.
+    vw(CR4_GUEST_HOST_MASK, GUEST_UEFI_CR4_HOST_OWNED)?;
+    vw(CR0_READ_SHADOW, 0)?;
+    vw(CR4_READ_SHADOW, guest_cr4_read_shadow(guest_cr4))?;
+    vw(SECONDARY_VM_EXEC_CONTROL, secondary as u64)?;
+    vw(EPT_POINTER, eptp)?;
+    if primary & CPU_BASED_USE_MSR_BITMAPS != 0 {
+        if let Some(bmp) = msr_bmp {
+            vw(MSR_BITMAP, bmp)?;
+        }
+    }
+    if primary & CPU_BASED_USE_IO_BITMAPS != 0 {
+        if let (Some(a), Some(b)) = (io_a, io_b) {
+            vw(IO_BITMAP_A, a)?;
+            vw(IO_BITMAP_B, b)?;
+        }
+    }
+
+    // Real-mode reset (SDM 9.1.4) + unrestricted guest.
+    const AR_CODE16: u64 = 0x009B;
+    const AR_DATA16: u64 = 0x0093;
+    const AR_TR16: u64 = 0x008B;
+    const AR_LDTR_UNUSABLE: u64 = 1 << 16;
+
+    vw(GUEST_CS_SELECTOR, GUEST_UEFI_RESET_CS as u64)?;
+    vw(GUEST_SS_SELECTOR, 0)?;
+    vw(GUEST_DS_SELECTOR, 0)?;
+    vw(GUEST_ES_SELECTOR, 0)?;
+    vw(GUEST_FS_SELECTOR, 0)?;
+    vw(GUEST_GS_SELECTOR, 0)?;
+    vw(GUEST_LDTR_SELECTOR, 0)?;
+    vw(GUEST_TR_SELECTOR, 0)?;
+
+    vw(GUEST_CS_BASE, 0xFFFF_0000)?;
+    vw(GUEST_SS_BASE, 0)?;
+    vw(GUEST_DS_BASE, 0)?;
+    vw(GUEST_ES_BASE, 0)?;
+    vw(GUEST_FS_BASE, 0)?;
+    vw(GUEST_GS_BASE, 0)?;
+    vw(GUEST_LDTR_BASE, 0)?;
+    vw(GUEST_TR_BASE, 0)?;
+    vw(GUEST_GDTR_BASE, 0)?;
+    vw(GUEST_IDTR_BASE, 0)?;
+
+    vw(GUEST_CS_LIMIT, 0xFFFF)?;
+    vw(GUEST_SS_LIMIT, 0xFFFF)?;
+    vw(GUEST_DS_LIMIT, 0xFFFF)?;
+    vw(GUEST_ES_LIMIT, 0xFFFF)?;
+    vw(GUEST_FS_LIMIT, 0xFFFF)?;
+    vw(GUEST_GS_LIMIT, 0xFFFF)?;
+    vw(GUEST_LDTR_LIMIT, 0xFFFF)?;
+    vw(GUEST_TR_LIMIT, 0xFFFF)?;
+    vw(GUEST_GDTR_LIMIT, 0xFFFF)?;
+    vw(GUEST_IDTR_LIMIT, 0xFFFF)?;
+
+    vw(GUEST_CS_ACCESS_RIGHTS, AR_CODE16)?;
+    vw(GUEST_SS_ACCESS_RIGHTS, AR_DATA16)?;
+    vw(GUEST_DS_ACCESS_RIGHTS, AR_DATA16)?;
+    vw(GUEST_ES_ACCESS_RIGHTS, AR_DATA16)?;
+    vw(GUEST_FS_ACCESS_RIGHTS, AR_DATA16)?;
+    vw(GUEST_GS_ACCESS_RIGHTS, AR_DATA16)?;
+    vw(GUEST_LDTR_ACCESS_RIGHTS, AR_LDTR_UNUSABLE)?;
+    vw(GUEST_TR_ACCESS_RIGHTS, AR_TR16)?;
+
+    vw(GUEST_CR0, guest_cr0)?;
+    vw(GUEST_CR3, 0)?;
+    vw(GUEST_CR4, guest_cr4)?;
+    vw(GUEST_DR7, 0x400)?;
+    vw(GUEST_IA32_EFER, 0)?;
+    // VMCLEAR leaves GUEST_IA32_PAT=0. Iron 44c56db dumped pat=0x0 after
+    // GetAllMtrrs (lastmsr=0x23f): PA0=UC vs MTRR WB RAM. Iron COM2
+    // 1a93cb8 proved PAT WB (`pat=0x7010600070406`); remaining ASSERT
+    // is NP mid-gap vs MTRR WB. E4 launch.rs writes PAT when SAVE/LOAD
+    // PAT is set; guest-UEFI RDMSR 0x277 is also VmcsPat, so the field
+    // must be the SDM reset even if LOAD_PAT is not forced.
+    vw(GUEST_IA32_PAT, guest_pat)?;
+    vw(GUEST_RSP, 0)?;
+    vw(GUEST_RIP, GUEST_UEFI_RESET_RIP)?;
+    vw(GUEST_RFLAGS, 0x2)?;
+    vw(GUEST_ACTIVITY_STATE, 0)?;
+    vw(GUEST_INTERRUPTIBILITY_STATE, 0)?;
+    vw(GUEST_PENDING_DBG_EXCEPTIONS, 0)?;
+    vw(GUEST_IA32_SYSENTER_CS, 0)?;
+    vw(GUEST_IA32_SYSENTER_ESP, 0)?;
+    vw(GUEST_IA32_SYSENTER_EIP, 0)?;
+
+    vw(HOST_ES_SELECTOR, (es & 0xF8) as u64)?;
+    vw(HOST_CS_SELECTOR, (cs & 0xF8) as u64)?;
+    vw(HOST_SS_SELECTOR, (ss & 0xF8) as u64)?;
+    vw(HOST_DS_SELECTOR, (ds & 0xF8) as u64)?;
+    vw(HOST_FS_SELECTOR, (fs & 0xF8) as u64)?;
+    vw(HOST_GS_SELECTOR, (gs & 0xF8) as u64)?;
+    vw(HOST_TR_SELECTOR, (tr & 0xF8) as u64)?;
+    vw(HOST_CR0, host_cr0)?;
+    vw(HOST_CR3, host_cr3)?;
+    vw(HOST_CR4, host_cr4)?;
+    vw(HOST_FS_BASE, fs_base)?;
+    vw(HOST_GS_BASE, gs_base)?;
+    vw(HOST_TR_BASE, tr_base)?;
+    vw(HOST_GDTR_BASE, gdt_base)?;
+    vw(HOST_IDTR_BASE, idtr.base)?;
+    vw(HOST_IA32_SYSENTER_CS, sysenter_cs as u64)?;
+    vw(HOST_IA32_SYSENTER_ESP, sysenter_esp)?;
+    vw(HOST_IA32_SYSENTER_EIP, sysenter_eip)?;
+    vw(HOST_IA32_EFER, efer)?;
+    if exit_ctls & VM_EXIT_LOAD_IA32_PAT != 0 {
+        vw(HOST_IA32_PAT, guest_pat)?;
+    }
+    serial::write_str("boot: guest-UEFI IA32_PAT guest=0x");
+    write_hex(guest_pat);
+    serial::write_str(" host=0x");
+    write_hex(host_pat);
+    serial::write_str(" entry=0x");
+    write_hex(u64::from(entry_ctls));
+    serial::write_byte(b'\n');
+    vw(HOST_RSP, host_rsp)?;
+    vw(HOST_RIP, host_rip)?;
+
+    let _ = gdt_limit;
+    Ok(())
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn guest_cr0_real() -> u64 {
+    let fixed0 = cpu::rdmsr(IA32_VMX_CR0_FIXED0);
+    let fixed1 = cpu::rdmsr(IA32_VMX_CR0_FIXED1);
+    // Unrestricted guest: PE and PG in FIXED0 are not enforced.
+    let mut cr0 = 0x6000_0010u64; // CD | NW | ET
+    cr0 |= fixed0 & !0x8000_0001;
+    cr0 &= fixed1;
+    cr0
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn guest_cr4_real() -> u64 {
+    let fixed0 = cpu::rdmsr(IA32_VMX_CR4_FIXED0);
+    let fixed1 = cpu::rdmsr(IA32_VMX_CR4_FIXED1);
+    fixed0 & fixed1
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn vw(field: u64, value: u64) -> Result<(), LaunchError> {
+    ops::vmwrite(field, value).map_err(|_| LaunchError::VmwriteFailed { field })
+}
+
+/// HOST_RIP trampoline — save guest GPRs before Rust clobbers them.
+#[cfg(target_os = "uefi")]
+#[unsafe(naked)]
+pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
+    core::arch::naked_asm!(
+        "push rax",
+        "push rdx",
+        "rdtsc",
+        "shl rdx, 32",
+        "or rax, rdx",
+        "push rax",
+        "mov eax, 1",
+        "lock xadd dword ptr [rip + {mon_next}], eax",
+        "2:",
+        "cmp dword ptr [rip + {mon_owner}], eax",
+        "je 3f",
+        "pause",
+        "jmp 2b",
+        "3:",
+        "pop rax",
+        "mov [rip + {land_tsc}], rax",
+        "pop rdx",
+        "pop rax",
+        "mov [rip + {slot_rax}], rax",
+        "mov [rip + {slot_rbx}], rbx",
+        "mov [rip + {slot_rcx}], rcx",
+        "mov [rip + {slot_rdx}], rdx",
+        "mov [rip + {slot_rsi}], rsi",
+        "mov [rip + {slot_rdi}], rdi",
+        "mov [rip + {slot_rbp}], rbp",
+        "mov [rip + {slot_r8}], r8",
+        "mov [rip + {slot_r9}], r9",
+        "mov [rip + {slot_r10}], r10",
+        "mov [rip + {slot_r11}], r11",
+        "mov [rip + {slot_r12}], r12",
+        "mov [rip + {slot_r13}], r13",
+        "mov [rip + {slot_r14}], r14",
+        "mov [rip + {slot_r15}], r15",
+        "mov rax, cr4",
+        "or rax, {osfxsr}",
+        "mov cr4, rax",
+        "lea rax, [rip + {xmm}]",
+        "movdqu [rax], xmm0",
+        "movdqu [rax + 16], xmm1",
+        "movdqu [rax + 32], xmm2",
+        "movdqu [rax + 48], xmm3",
+        "movdqu [rax + 64], xmm4",
+        "movdqu [rax + 80], xmm5",
+        "movdqu [rax + 96], xmm6",
+        "movdqu [rax + 112], xmm7",
+        "movdqu [rax + 128], xmm8",
+        "movdqu [rax + 144], xmm9",
+        "movdqu [rax + 160], xmm10",
+        "movdqu [rax + 176], xmm11",
+        "movdqu [rax + 192], xmm12",
+        "movdqu [rax + 208], xmm13",
+        "movdqu [rax + 224], xmm14",
+        "movdqu [rax + 240], xmm15",
+        "jmp {cont}",
+        slot_rax = sym SAVED_RAX,
+        slot_rbx = sym SAVED_RBX,
+        slot_rcx = sym SAVED_RCX,
+        slot_rdx = sym SAVED_RDX,
+        slot_rsi = sym SAVED_RSI,
+        slot_rdi = sym SAVED_RDI,
+        slot_rbp = sym SAVED_RBP,
+        slot_r8 = sym SAVED_R8,
+        slot_r9 = sym SAVED_R9,
+        slot_r10 = sym SAVED_R10,
+        slot_r11 = sym SAVED_R11,
+        slot_r12 = sym SAVED_R12,
+        slot_r13 = sym SAVED_R13,
+        slot_r14 = sym SAVED_R14,
+        slot_r15 = sym SAVED_R15,
+        xmm = sym SAVED_XMM,
+        osfxsr = const crate::arch::cpu::CR4_OSFXSR,
+        cont = sym guest_uefi_vmexit,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        land_tsc = sym crate::arch::host_smp::LAND_TSC,
+    );
+}
+
+/// Enter the current vCPU. An AP's first entry is `VMLAUNCH` (ADR-023);
+/// every later entry is `VMRESUME`.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn enter_guest() -> ! {
+    crate::arch::host_smp::monitor_leave();
+    if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
+        guest_uefi_vmlaunch()
+    } else {
+        guest_uefi_vmresume()
+    }
+}
+
+#[cfg(target_os = "uefi")]
+#[unsafe(naked)]
+pub(super) unsafe extern "C" fn guest_uefi_vmresume() -> ! {
+    core::arch::naked_asm!(
+        "lea rax, [rip + {xmm}]",
+        "movdqu xmm0, [rax]",
+        "movdqu xmm1, [rax + 16]",
+        "movdqu xmm2, [rax + 32]",
+        "movdqu xmm3, [rax + 48]",
+        "movdqu xmm4, [rax + 64]",
+        "movdqu xmm5, [rax + 80]",
+        "movdqu xmm6, [rax + 96]",
+        "movdqu xmm7, [rax + 112]",
+        "movdqu xmm8, [rax + 128]",
+        "movdqu xmm9, [rax + 144]",
+        "movdqu xmm10, [rax + 160]",
+        "movdqu xmm11, [rax + 176]",
+        "movdqu xmm12, [rax + 192]",
+        "movdqu xmm13, [rax + 208]",
+        "movdqu xmm14, [rax + 224]",
+        "movdqu xmm15, [rax + 240]",
+        // Copy the holder before guest RAX is loaded. `mov al` after
+        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "mov al, byte ptr [rip + {mon_holder}]",
+        "mov byte ptr [rip + {last_holder}], al",
+        "mov rax, [rip + {slot_rax}]",
+        "mov rbx, [rip + {slot_rbx}]",
+        "mov rcx, [rip + {slot_rcx}]",
+        "mov rdx, [rip + {slot_rdx}]",
+        "mov rsi, [rip + {slot_rsi}]",
+        "mov rdi, [rip + {slot_rdi}]",
+        "mov rbp, [rip + {slot_rbp}]",
+        "mov r8, [rip + {slot_r8}]",
+        "mov r9, [rip + {slot_r9}]",
+        "mov r10, [rip + {slot_r10}]",
+        "mov r11, [rip + {slot_r11}]",
+        "mov r12, [rip + {slot_r12}]",
+        "mov r13, [rip + {slot_r13}]",
+        "mov r14, [rip + {slot_r14}]",
+        "mov r15, [rip + {slot_r15}]",
+        "mov byte ptr [rip + {mon_holder}], 0xff",
+        "lock inc dword ptr [rip + {mon_owner}]",
+        "vmresume",
+        "mov eax, 1",
+        "lock xadd dword ptr [rip + {mon_next}], eax",
+        "2:",
+        "cmp dword ptr [rip + {mon_owner}], eax",
+        "je 3f",
+        "pause",
+        "jmp 2b",
+        "3:",
+        "sub rsp, 40",
+        "call {claim}",
+        "add rsp, 40",
+        "jmp {fail}",
+        slot_rax = sym SAVED_RAX,
+        slot_rbx = sym SAVED_RBX,
+        slot_rcx = sym SAVED_RCX,
+        slot_rdx = sym SAVED_RDX,
+        slot_rsi = sym SAVED_RSI,
+        slot_rdi = sym SAVED_RDI,
+        slot_rbp = sym SAVED_RBP,
+        slot_r8 = sym SAVED_R8,
+        slot_r9 = sym SAVED_R9,
+        slot_r10 = sym SAVED_R10,
+        slot_r11 = sym SAVED_R11,
+        slot_r12 = sym SAVED_R12,
+        slot_r13 = sym SAVED_R13,
+        slot_r14 = sym SAVED_R14,
+        slot_r15 = sym SAVED_R15,
+        xmm = sym SAVED_XMM,
+        fail = sym guest_uefi_resume_failed,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
+        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
+        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        claim = sym crate::arch::host_smp::claim_holder,
+    );
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe extern "C" fn guest_uefi_resume_failed() -> ! {
+    crate::arch::host_smp::monitor_reenter();
+    let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF);
+    serial::write_str_nowait("boot: guest-UEFI VMRESUME failed insn_error=");
+    write_dec_nowait(ierr);
+    serial::write_byte_nowait(b'\n');
+    leave_to_e4();
+}
+
+#[cfg(target_os = "uefi")]
+#[unsafe(naked)]
+pub(super) unsafe extern "C" fn guest_uefi_vmlaunch() -> ! {
+    core::arch::naked_asm!(
+        "lea rax, [rip + {xmm}]",
+        "movdqu xmm0, [rax]",
+        "movdqu xmm1, [rax + 16]",
+        "movdqu xmm2, [rax + 32]",
+        "movdqu xmm3, [rax + 48]",
+        "movdqu xmm4, [rax + 64]",
+        "movdqu xmm5, [rax + 80]",
+        "movdqu xmm6, [rax + 96]",
+        "movdqu xmm7, [rax + 112]",
+        "movdqu xmm8, [rax + 128]",
+        "movdqu xmm9, [rax + 144]",
+        "movdqu xmm10, [rax + 160]",
+        "movdqu xmm11, [rax + 176]",
+        "movdqu xmm12, [rax + 192]",
+        "movdqu xmm13, [rax + 208]",
+        "movdqu xmm14, [rax + 224]",
+        "movdqu xmm15, [rax + 240]",
+        // Copy the holder before guest RAX is loaded. `mov al` after
+        // `slot_rax` replaces the guest's return byte (GRUB's PIT status).
+        "mov al, byte ptr [rip + {mon_holder}]",
+        "mov byte ptr [rip + {last_holder}], al",
+        "mov rax, [rip + {slot_rax}]",
+        "mov rbx, [rip + {slot_rbx}]",
+        "mov rcx, [rip + {slot_rcx}]",
+        "mov rdx, [rip + {slot_rdx}]",
+        "mov rsi, [rip + {slot_rsi}]",
+        "mov rdi, [rip + {slot_rdi}]",
+        "mov rbp, [rip + {slot_rbp}]",
+        "mov r8, [rip + {slot_r8}]",
+        "mov r9, [rip + {slot_r9}]",
+        "mov r10, [rip + {slot_r10}]",
+        "mov r11, [rip + {slot_r11}]",
+        "mov r12, [rip + {slot_r12}]",
+        "mov r13, [rip + {slot_r13}]",
+        "mov r14, [rip + {slot_r14}]",
+        "mov r15, [rip + {slot_r15}]",
+        "mov byte ptr [rip + {mon_holder}], 0xff",
+        "lock inc dword ptr [rip + {mon_owner}]",
+        "vmlaunch",
+        "mov eax, 1",
+        "lock xadd dword ptr [rip + {mon_next}], eax",
+        "2:",
+        "cmp dword ptr [rip + {mon_owner}], eax",
+        "je 3f",
+        "pause",
+        "jmp 2b",
+        "3:",
+        "sub rsp, 40",
+        "call {claim}",
+        "add rsp, 40",
+        "jmp {fail}",
+        slot_rax = sym SAVED_RAX,
+        slot_rbx = sym SAVED_RBX,
+        slot_rcx = sym SAVED_RCX,
+        slot_rdx = sym SAVED_RDX,
+        slot_rsi = sym SAVED_RSI,
+        slot_rdi = sym SAVED_RDI,
+        slot_rbp = sym SAVED_RBP,
+        slot_r8 = sym SAVED_R8,
+        slot_r9 = sym SAVED_R9,
+        slot_r10 = sym SAVED_R10,
+        slot_r11 = sym SAVED_R11,
+        slot_r12 = sym SAVED_R12,
+        slot_r13 = sym SAVED_R13,
+        slot_r14 = sym SAVED_R14,
+        slot_r15 = sym SAVED_R15,
+        xmm = sym SAVED_XMM,
+        fail = sym guest_uefi_launch_failed,
+        mon_owner = sym crate::arch::host_smp::MON_OWNER,
+        mon_next = sym crate::arch::host_smp::MON_NEXT,
+        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
+        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
+        claim = sym crate::arch::host_smp::claim_holder,
+    );
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe extern "C" fn guest_uefi_launch_failed() -> ! {
+    crate::arch::host_smp::monitor_reenter();
+    let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF);
+    serial::write_str_nowait("boot: B7 vcpu ");
+    write_dec_nowait(slot::current_vcpu() as u64);
+    serial::write_str_nowait(" VMLAUNCH failed insn_error=");
+    write_dec_nowait(ierr);
+    serial::write_byte_nowait(b'\n');
+    leave_to_e4();
+}
+
+/// TSC offset VMCS field (SDM Appendix B). Not in the clone list.
+#[cfg(target_os = "uefi")]
+pub(super) const VMCS_TSC_OFFSET: u64 = 0x2010;
+
+/// Zeroed AP VMCS pages and two scratch pages, or nothing when the pool
+/// cannot hold them. A short pool leaves the slot at one vCPU.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn store_ap_vmcs_pages(slot_n: usize, mut next: impl FnMut() -> Option<u64>) {
+    let n = slot::MAX_VCPUS - 1 + 2;
+    let mut pages = [0u64; slot::MAX_VCPUS - 1 + 2];
+    for p in pages.iter_mut().take(n) {
+        let Some(pa) = next() else {
+            return;
+        };
+        // SAFETY: `pa` is a fresh 4 KiB frame from the caller's pool.
+        // KANI-TARGET: AP VMCS page zero (outside Proven Core).
+        core::ptr::write_bytes(pa as *mut u8, 0, 4096);
+        *p = pa;
+    }
+    for v in 1..slot::MAX_VCPUS {
+        // SAFETY: the bank entry is this slot's AP VMCS word.
+        // KANI-TARGET: AP VMCS word store (outside Proven Core).
+        *SAVED_VMCS.p_at(slot_n, v) = pages[v - 1];
+    }
+    // SAFETY: scratch belongs to this slot; the guest is not running it.
+    // KANI-TARGET: AP scratch pages (outside Proven Core).
+    let scratch = AP_SCRATCH.p_of(slot_n);
+    (*scratch)[0] = pages[slot::MAX_VCPUS - 1];
+    (*scratch)[1] = pages[slot::MAX_VCPUS];
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn apply_vcpus_for_start() {
+    let s = slot::current();
+    let want = crate::boot::raynu_f_flag::lab_vcpus().max(crate::mgmt::guest_cpu::armed()) as usize;
+    let mut n = want.clamp(1, slot::MAX_VCPUS);
+    let cap = crate::mgmt::guest_cpu::cpu_max() as usize;
+    if n > cap {
+        if (crate::boot::raynu_f_flag::lab_vcpus() as usize) > cap {
+            serial::write_str_nowait("boot: B21 guest slot ");
+            write_dec_nowait(s as u64);
+            serial::write_str_nowait(" asked for ");
+            write_dec_nowait(want as u64);
+            serial::write_str_nowait(" vCPUs; ");
+            write_dec_nowait(cap as u64);
+            serial::write_line_nowait(" host cores online");
+        }
+        n = cap.max(1);
+    }
+    let pages_ok = (1..n).all(|v| unsafe { *SAVED_VMCS.p_at(s, v) != 0 });
+    if n > 1 && (!guest_sched::can_share() || !pages_ok) {
+        n = 1;
+    }
+    slot::set_vcpus(n);
+    if n > 1 {
+        serial::write_str_nowait("boot: B7 guest slot ");
+        write_dec_nowait(s as u64);
+        serial::write_str_nowait(" vcpus=");
+        write_dec_nowait(n as u64);
+        if crate::arch::host_smp::cores_online() > 1 {
+            serial::write_line_nowait(
+                " (vCPUs are placed on host cores as they start; ADR-024; not ISO-INSTALL-OK)",
+            );
+        } else {
+            serial::write_line_nowait(
+                " (vCPUs share one host core; ADR-023; not ISO-INSTALL-OK)",
+            );
+        }
+    }
+}
+
+/// Drop every AP back to off and make the BSP VMCS current.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn smp_collapse() {
+    if !crate::arch::host_smp::assert_core0("smp_collapse") {
+        return;
+    }
+    let s = slot::current();
+    if slot::vcpus() == 1 && slot::current_vcpu() == 0 {
+        return;
+    }
+    let mut homes = [0usize; slot::MAX_VCPUS];
+    let mut n_homes = 0usize;
+    for v in 1..slot::MAX_VCPUS {
+        let home = crate::arch::host_smp::assigned(slot::unit(s, v));
+        if home != 0 && !homes[..n_homes].contains(&home) {
+            homes[n_homes] = home;
+            n_homes += 1;
+        }
+    }
+    if n_homes > 0 {
+        recall_cores(&homes[..n_homes]);
+    }
+    for v in 1..slot::MAX_VCPUS {
+        if AP_STATE.at(s, v).load(Ordering::Acquire) != AP_OFF {
+            let vmcs = *SAVED_VMCS.p_at(s, v);
+            if vmcs != 0 {
+                let _ = ops::vmclear(vmcs);
+            }
+            AP_STATE.at(s, v).store(AP_OFF, Ordering::Release);
+            crate::arch::host_smp::assign_unit(slot::unit(s, v), 0);
+            AP_NEEDS_LAUNCH.at(s, v).store(false, Ordering::Release);
+            AP_SAW_EXIT.at(s, v).store(false, Ordering::Release);
+            AP_SAW_LONG.at(s, v).store(false, Ordering::Release);
+        }
+    }
+    slot::clear_aps(s);
+    if slot::current_vcpu() != 0 {
+        slot::set_current_vcpu(0);
+        let bsp = *SAVED_VMCS.p();
+        if bsp != 0 && ops::vmptrld(bsp).is_err() {
+            serial::write_line_nowait(
+                "boot: B7 collapse VMPTRLD refused the BSP VMCS (ADR-023; not ISO-INSTALL-OK)",
+            );
+        }
+    }
+}
+
+/// A non-zero core cannot stop or reset the guest. It posts that slot's
+/// [`host_smp::post_home_req`] and parks. Core 0 switches to the slot first.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn hand_back_to_core0(reset: bool) -> ! {
+    let req = if reset {
+        crate::arch::host_smp::REQ_RESET
+    } else {
+        crate::arch::host_smp::REQ_LEAVE
+    };
+    crate::arch::host_smp::post_home_req(slot::current(), req);
+    remote_recall_and_park(false)
+}
+
+/// VMCLEAR the VMCS this core loaded, then sleep until core 0 hands it a unit.
+///
+/// `already_saved` is set when the caller ran `switch_out` (halt-pause).
+/// A recall from an exit, and Service, still have the guest image only in
+/// the exit stub, so it is copied into the slot context before VMCLEAR.
+#[cfg(target_os = "uefi")]
+pub unsafe fn remote_recall_and_park(already_saved: bool) -> ! {
+    let core = crate::arch::host_smp::this_core();
+    if crate::arch::host_smp::take_loaded(core) {
+        let u = slot::unit(slot::current(), slot::current_vcpu());
+        if guest_sched::save_context_before_clear(already_saved) {
+            guest_sched::switch_out(u, false, cpu::rdtsc());
+        }
+        let vmcs = slot_vmcs();
+        if vmcs != 0 {
+            let _ = ops::vmclear(vmcs);
+        }
+        crate::arch::host_smp::set_home(u, crate::arch::host_smp::NO_CORE);
+        crate::arch::host_smp::assign_unit(u, 0);
+    }
+    crate::arch::host_smp::finish_recall(core);
+    loop {
+        yield_monitor_until(None, || {
+            crate::arch::host_smp::wait_mailbox(core);
+            true
+        });
+        if crate::arch::host_smp::recall_waiting(core) {
+            crate::arch::host_smp::finish_recall(core);
+            continue;
+        }
+        let _ = guest_sched::launch_on_core(core);
+    }
+}
+
+/// The mailbox woke this core. The caller does not hold the monitor.
+#[cfg(target_os = "uefi")]
+pub unsafe fn on_ap_wake(core: usize) {
+    if !crate::arch::host_smp::remote_placed()
+        && !crate::arch::host_smp::recall_waiting(core)
+    {
+        return;
+    }
+    crate::arch::host_smp::acquire();
+    if !guest_sched::launch_on_core(core) {
+        crate::arch::host_smp::release();
+    }
+}
+
+/// Point the current VMCS at this core's host stack.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn bind_host_rsp() -> bool {
+    let core = crate::arch::host_smp::this_core();
+    // A VMCS that last ran on another core still names that core's stack.
+    // Core 0 included: `leave_hardware` compares `HOST_RSP` with
+    // `stack_top_of(0)` and spins on `wrong host stack` when they differ.
+    let top = crate::arch::host_smp::stack_top_of(core);
+    if top == 0 {
+        return true;
+    }
+    ops::vmwrite(HOST_RSP, top).is_ok()
+}
+
+/// A halted vCPU's core waits outside the monitor, then enters it again.
+#[cfg(target_os = "uefi")]
+pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
+    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
+    let slice = hz / 5_000;
+    let start = cpu::rdtsc();
+    let deadline = crate::devices::lapic_virt::next_deadline_tsc();
+    yield_monitor_until(None, || {
+        crate::arch::host_smp::recall_waiting(core)
+            || deadline.is_some_and(|d| cpu::rdtsc() >= d)
+            || cpu::rdtsc().wrapping_sub(start) >= slice
+    });
+    slot::set_current(slot::unit_slot(unit));
+    slot::set_current_vcpu(slot::unit_vcpu(unit));
+    if crate::arch::host_smp::recall_waiting(core) {
+        remote_recall_and_park(true);
+    }
+    if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
+        // 1-tick paced exit: the interrupt injects on the next preemption.
+        LAPIC_WAKE_PACE.store(true, Ordering::Release);
+    }
+    guest_sched::reenter(unit)
+}
+
+/// Give the monitor to other cores until `done()`, then take it back with
+/// this core's guest context as it was. The only place a handler drops the lock.
+///
+/// # Safety
+/// Caller holds the monitor and is on the exit path.
+#[cfg(target_os = "uefi")]
+pub unsafe fn yield_monitor_until(wait_core: Option<usize>, mut done: impl FnMut() -> bool) {
+    let s = slot::current();
+    let v = slot::current_vcpu();
+    let gpr = saved_gprs();
+    let xmm = saved_xmm();
+    let spec = msr_firewall::shadow_read(msr_firewall::MSR_SPEC_CTRL);
+    let apic = msr_firewall::shadow_read(msr_firewall::MSR_APIC_BASE);
+    let core = crate::arch::host_smp::this_core();
+    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1);
+    let start = cpu::rdtsc();
+    let mut late = false;
+    crate::arch::host_smp::release();
+    while !done() {
+        if crate::arch::host_smp::waited_2s_due(
+            cpu::rdtsc().wrapping_sub(start),
+            hz,
+            late,
+        ) {
+            late = true;
+            let mut buf = [0u8; 96];
+            let n = crate::arch::host_smp::format_waited_2s(
+                core,
+                wait_core.unwrap_or(0xff),
+                &mut buf,
+            );
+            let n = n.min(buf.len());
+            let _ = serial::com2_bytes_direct(&buf[..n]);
+        }
+        core::hint::spin_loop();
+    }
+    crate::arch::host_smp::acquire();
+    load_saved_gprs(&gpr);
+    load_saved_xmm(&xmm);
+    slot::set_current(s);
+    slot::set_current_vcpu(v);
+    msr_firewall::shadow_write(msr_firewall::MSR_SPEC_CTRL, spec);
+    msr_firewall::shadow_write(msr_firewall::MSR_APIC_BASE, apic);
+    crate::arch::host_smp::take_pending_invept();
+}
+
+/// Wait until each core has VMCLEARed the VMCS it holds. Restores the
+/// register image and the current slot around the wait.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn recall_cores(homes: &[usize]) {
+    for &home in homes {
+        if home == 0 || home == crate::arch::host_smp::this_core() {
+            continue;
+        }
+        crate::arch::host_smp::request_recall(home);
+        yield_monitor_until(Some(home), || crate::arch::host_smp::recall_finished(home));
+    }
+}
+
+/// Home a vCPU that just came up. vCPU 0 stays on core 0. A later vCPU is
+/// VMCLEARed here and launched by the core [`place_vcpu`] chose.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
+    let u = slot::unit(s, v);
+    let online = crate::arch::host_smp::cores_online();
+    if v == 0 || online <= 1 {
+        crate::arch::host_smp::assign_unit(u, 0);
+        return;
+    }
+    let mut loads = [0u8; crate::arch::host_smp::MAX_CORES];
+    for s2 in 0..slot::MAX_GUESTS {
+        if !slot::is_on(s2) {
+            continue;
+        }
+        for v2 in 0..slot::MAX_VCPUS {
+            if s2 == s && v2 == v {
+                continue;
+            }
+            if !slot::vcpu_up(s2, v2) {
+                continue;
+            }
+            let c = crate::arch::host_smp::assigned(slot::unit(s2, v2));
+            if c < loads.len() {
+                loads[c] = loads[c].saturating_add(1);
+            }
+        }
+    }
+    let core = crate::arch::host_smp::place_vcpu(v, &loads, online);
+    if core == 0 || ops::vmclear(vmcs).is_err() {
+        crate::arch::host_smp::assign_unit(u, 0);
+        if core != 0 {
+            serial::write_line_nowait(
+                "boot: B21 VMCLEAR refused the vCPU; it stays on core 0 (ADR-024; not ISO-INSTALL-OK)",
+            );
+        }
+        return;
+    }
+    crate::arch::host_smp::assign_unit(u, core);
+    crate::arch::host_smp::poke_core(core);
+    serial::write_str_nowait("boot: B21 vcpu ");
+    write_dec_nowait(v as u64);
+    serial::write_str_nowait(" on host core ");
+    write_dec_nowait(core as u64);
+    serial::write_line_nowait(" (ADR-024; not ISO-INSTALL-OK)");
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ap_init(v: usize) {
+    if !crate::arch::host_smp::assert_core0("ap_init") {
+        return;
+    }
+    let s = slot::current();
+    let home = crate::arch::host_smp::assigned(slot::unit(s, v));
+    if home != 0 {
+        recall_cores(&[home]);
+    }
+    if AP_STATE.at(s, v).load(Ordering::Acquire) == AP_RUNNING {
+        slot::set_vcpu_up(s, v, false);
+        let vmcs = *SAVED_VMCS.p_at(s, v);
+        if vmcs != 0 {
+            let _ = ops::vmclear(vmcs);
+        }
+    }
+    AP_STATE.at(s, v).store(ap_state_step(AP_STATE.at(s, v).load(Ordering::Acquire), true, false), Ordering::Release);
+    serial::write_str_nowait("boot: B7 vcpu ");
+    write_dec_nowait(v as u64);
+    serial::write_line_nowait(" init");
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ap_fail(sender: u64, v: usize) {
+    if sender != 0 {
+        let _ = ops::vmptrld(sender);
+    }
+    AP_STATE.at(slot::current(), v).store(AP_OFF, Ordering::Release);
+    serial::write_str_nowait("boot: B7 vcpu ");
+    write_dec_nowait(v as u64);
+    serial::write_line_nowait(" start failed (ADR-023; not ISO-INSTALL-OK)");
+}

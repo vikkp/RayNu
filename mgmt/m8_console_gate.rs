@@ -48,13 +48,13 @@ pub fn console_surface_present() -> bool {
         && include_str!("../assets/webui.html").contains("g-keys")
         && include_str!("../assets/webui.html").contains("/logs/guest")
         && include_str!("../assets/webui.html").contains("not VNC")
-        && include_str!("../vmx/guest_uefi.rs")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC
             .contains("RayNu-F SOL RX to guest COM1 (GRUB serial)")
-        && include_str!("../vmx/guest_uefi.rs").contains("RayNu-F GRUB 16550 not stub LSR")
-        && include_str!("../vmx/guest_uefi.rs").contains("poll_host_rx_paced")
-        && !include_str!("../vmx/guest_uefi.rs")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("RayNu-F GRUB 16550 not stub LSR")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("poll_host_rx_paced")
+        && !crate::vmx::guest_uefi::GUEST_UEFI_SRC
             .contains("maybe_tick_standing_spa();\n    crate::devices::guest_uart::poll_host_rx();")
-        && !include_str!("../vmx/guest_uefi.rs").contains("::poll_host_rx()")
+        && !crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("::poll_host_rx()")
         && include_str!("../devices/guest_uart.rs").contains("fn host_rx_ready(")
         && include_str!("../devices/guest_uart.rs").contains("fn take_host_rx(")
         && include_str!("../devices/guest_uart.rs").contains("fn poll_host_rx_paced(")

@@ -360,7 +360,7 @@ pub fn ovmf_atapi_surface_present() -> bool {
     let spa = include_str!("../assets/webui.html");
     let adr = include_str!("../docs/adr/ADR-014.md");
     let qemu = include_str!("../tools/qemu-boot-test.sh");
-    let guest = include_str!("../vmx/guest_uefi.rs");
+    let guest = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let launch = include_str!("../vmx/launch.rs");
     let gpt = include_str!("../vmx/guest_pt.rs");
     let ide = include_str!("../devices/ide_cdrom.rs");
@@ -511,17 +511,17 @@ pub fn ovmf_atapi_surface_present() -> bool {
         && include_str!("../devices/guest_virtio_blk.rs").contains("virtio shared INTx")
         && include_str!("../devices/guest_virtio_blk.rs").contains("virtio shared INTx hold")
         && include_str!("../devices/guest_virtio_blk.rs").contains("fn virtio_live_avail_idx")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump again")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio MMIO heartbeat kick")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump PIT")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump INTx")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump notify reset")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump PIT hold")
-        && include_str!("../vmx/guest_uefi.rs").contains("virtio stall dump PIT paced")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn guest_uefi_virtio_stall_dump_reset_on_notify")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn guest_uefi_virtio_stall_dump_pit_hold")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn guest_uefi_virtio_stall_dump_pit_paced")
-        && include_str!("../vmx/guest_uefi.rs").contains("fn guest_uefi_virtio_stall_probe")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump again")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio MMIO heartbeat kick")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump PIT")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump INTx")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump notify reset")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump PIT hold")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("virtio stall dump PIT paced")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn guest_uefi_virtio_stall_dump_reset_on_notify")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn guest_uefi_virtio_stall_dump_pit_hold")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn guest_uefi_virtio_stall_dump_pit_paced")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("fn guest_uefi_virtio_stall_probe")
         && include_str!("../devices/guest_virtio_blk.rs").contains("fn virtio_ring_live")
         && include_str!("../devices/guest_virtio_blk.rs").contains("fn virtio_xlate_fail_count")
         && include_str!("../devices/guest_uart.rs").contains("fn inject_sysrq")
@@ -645,7 +645,7 @@ pub fn ovmf_atapi_surface_present() -> bool {
         && include_str!("../devices/guest_acpi.rs").contains("DSDT PCI0 _CRS")
         && include_str!("../devices/guest_acpi.rs").contains("ACPI tables ZONE_FSEG")
         && include_str!("../devices/guest_acpi.rs").contains("FSEG dest holds ACPI tables")
-        && include_str!("../vmx/guest_uefi.rs").contains("FSEG dest holds ACPI tables")
+        && crate::vmx::guest_uefi::GUEST_UEFI_SRC.contains("FSEG dest holds ACPI tables")
         && include_str!("../devices/ide_cdrom.rs").contains("fn linux_hides_duplicate_slot0_ide")
         && include_str!("../devices/ide_cdrom.rs").contains("linux hides duplicate slot0 IDE")
         && include_str!("../devices/ide_cdrom.rs").contains("fn linux_hides_piix_ide")

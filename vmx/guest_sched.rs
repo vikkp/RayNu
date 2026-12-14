@@ -331,7 +331,7 @@ pub fn home_vcpu(up_mask: u8, assigned: &[u8]) -> Option<usize> {
 }
 
 #[cfg(target_os = "uefi")]
-pub(super) use hw::*;
+pub(crate) use hw::*;
 
 #[cfg(target_os = "uefi")]
 mod hw {
