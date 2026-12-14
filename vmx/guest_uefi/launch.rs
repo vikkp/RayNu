@@ -1168,7 +1168,12 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
         "shl rdx, 32",
         "or rax, rdx",
         "mov [rip + {land_tsc}], rax",
-        "mov rdi, rsp",
+        // x86_64-unknown-uefi is the Windows ABI: arg0 is RCX, the caller
+        // leaves 32 bytes of home space, and RSP is 8 (mod 16) on entry
+        // (as after a `call`). The ExitFrame stays at [rsp+40], above that
+        // home space, so the prologue cannot overwrite the saved GPRs.
+        "sub rsp, 40",
+        "lea rcx, [rsp + 40]",
         "jmp {cont}",
         osfxsr = const crate::arch::cpu::CR4_OSFXSR,
         cont = sym guest_uefi_vmexit,

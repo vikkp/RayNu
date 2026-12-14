@@ -212,6 +212,12 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
     let frame = only.find("sub rsp, 384").expect("frame");
     let xadd = only.find("lock xadd").expect("xadd");
     assert!(frame < xadd, "ExitFrame is saved before the monitor ticket");
+    let home = only.find("sub rsp, 40").expect("home");
+    let rcx = only.find("lea rcx, [rsp + 40]").expect("rcx");
+    assert!(
+        xadd < home && home < rcx,
+        "the UEFI frame pointer is RCX, above the 32-byte home space"
+    );
     assert!(
         !only.contains("slot_rax") && !only.contains("SAVED_RAX"),
         "landing does not store the 15 GPRs into the global SAVED_* image"

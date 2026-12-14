@@ -66,6 +66,8 @@ fn note_vmcall_err(nr: u64, err: crate::sched::hypercall::HypercallError) {
 
 /// Copy the on-stack exit frame into the per-vCPU cell and the handler image.
 ///
+/// `frame` arrives in RCX (UEFI C ABI). The 32-byte home space sits below it.
+///
 /// The monitor ticket is already held. `enter_hardware` has named this core's
 /// slot and vCPU.
 #[cfg(target_os = "uefi")]
