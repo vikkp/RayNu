@@ -745,7 +745,10 @@ pub(super) unsafe fn raynu_f_publish_block_devices(
 /// not pass through `guest_uefi_vmresume`, so RCX/RDX must be set here).
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn raynu_f_vmlaunch(_frame: *const ExitFrame) -> ! {
+pub(super) unsafe extern "C" fn raynu_f_vmlaunch(
+    _frame: *const ExitFrame,
+    _lock: *const crate::arch::host_smp::GuestTicketLock,
+) -> ! {
     core::arch::naked_asm!(
         "sub rsp, 384",
         "xor eax, eax",
@@ -755,10 +758,10 @@ pub(super) unsafe extern "C" fn raynu_f_vmlaunch(_frame: *const ExitFrame) -> ! 
         "add rax, 16",
         "cmp rax, 384",
         "jb 8b",
-        "mov al, byte ptr [rip + {mon_holder}]",
-        "mov byte ptr [rip + {last_holder}], al",
-        "mov byte ptr [rip + {mon_holder}], 0xff",
-        "lock inc dword ptr [rip + {mon_owner}]",
+        "mov al, byte ptr [rdx + 8]",
+        "mov byte ptr [rdx + 9], al",
+        "mov byte ptr [rdx + 8], 0xff",
+        "lock inc dword ptr [rdx + 4]",
         "mov rax, [rsp]",
         "mov rbx, [rsp + 8]",
         "mov rcx, [rsp + 16]",
@@ -791,30 +794,17 @@ pub(super) unsafe extern "C" fn raynu_f_vmlaunch(_frame: *const ExitFrame) -> ! 
         "movdqu xmm14, [rsp + 352]",
         "movdqu xmm15, [rsp + 368]",
         "vmlaunch",
-        "mov eax, 1",
-        "lock xadd dword ptr [rip + {mon_next}], eax",
-        "2:",
-        "cmp dword ptr [rip + {mon_owner}], eax",
-        "je 3f",
-        "pause",
-        "jmp 2b",
-        "3:",
         "sub rsp, 40",
-        "call {claim}",
+        "call {reacquire}",
         "add rsp, 40",
         "jmp {fail}",
-        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
-        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
-        claim = sym crate::arch::host_smp::claim_holder,
+        reacquire = sym crate::arch::host_smp::reacquire_after_entry_fail,
         fail = sym raynu_f_launch_failed,
     )
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe extern "C" fn raynu_f_launch_failed() -> ! {
-    crate::arch::host_smp::monitor_reenter();
     let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF) as u32;
     RAYNU_F_MODE.store(false, Ordering::Release);
     serial::write_str("boot: RayNu-F VMLAUNCH failed insn_error=0x");

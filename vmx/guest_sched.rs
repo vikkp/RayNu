@@ -651,7 +651,7 @@ mod hw {
             crate::arch::host_smp::request_recall(core);
             // SAFETY: caller holds the monitor on the exit path.
             unsafe {
-                super::super::yield_monitor_until(Some(core), || {
+                super::super::yield_guest_until(Some(core), || {
                     crate::arch::host_smp::recall_finished(core)
                 });
             }
@@ -683,8 +683,15 @@ mod hw {
             return true;
         }
         let now = cpu::rdtsc();
+        let cur = slot::unit_slot(cu);
         switch_out(cu, false, now);
+        crate::arch::host_smp::offload(cu);
+        if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()) == Some(cur) {
+            crate::arch::host_smp::release_guest(cur);
+        }
         let v = crate::arch::host_smp::home_unit_for(slot_n);
+        crate::arch::host_smp::acquire_guest(slot_n);
+        slot::set_current(slot_n);
         switch_in(slot::unit(slot_n, v), cpu::rdtsc())
     }
 
@@ -936,8 +943,21 @@ mod hw {
                 return None;
             }
         }
-        load_fresh_cpu_state(s);
         Some(Start { auto, reason })
+    }
+
+    /// Release `GuestLock` of `cu`'s slot before taking `next`'s slot.
+    unsafe fn handoff_slot(cu: usize, next: usize) {
+        let old = slot::unit_slot(cu);
+        let new = slot::unit_slot(next);
+        if old == new {
+            return;
+        }
+        if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()) == Some(old) {
+            crate::arch::host_smp::release_guest(old);
+        }
+        crate::arch::host_smp::acquire_guest(new);
+        slot::set_current(new);
     }
 
     /// Boot the slot [`prepare_start`] readied. Ends in VM entry.
@@ -976,7 +996,11 @@ mod hw {
         };
         slot::set_current(s);
         match prepare_start() {
-            Some(start) => launch(start),
+            Some(start) => {
+                crate::arch::host_smp::acquire_guest(s);
+                load_fresh_cpu_state(s);
+                launch(start)
+            }
             None => {
                 slot::set_current(prev);
             }
@@ -1009,6 +1033,7 @@ mod hw {
             }
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
+                handoff_slot(cu, next);
                 if !switch_in(next, now) {
                     super::super::remote_recall_and_park(true);
                 }
@@ -1029,7 +1054,19 @@ mod hw {
         }) else {
             return false;
         };
+        let s = slot::unit_slot(unit);
+        let v = slot::unit_vcpu(unit);
+        crate::arch::host_smp::acquire_guest(s);
+        if crate::arch::host_smp::recall_waiting(core)
+            || crate::arch::host_smp::assigned(unit) != core
+            || !slot::is_on(s)
+            || !slot::vcpu_up(s, v)
+        {
+            crate::arch::host_smp::release_guest(s);
+            return false;
+        }
         if !switch_in(unit, cpu::rdtsc()) {
+            crate::arch::host_smp::release_guest(s);
             return false;
         }
         resume(false)
@@ -1055,17 +1092,25 @@ mod hw {
         let cu = cur_unit();
         if let Some(s) = pending_start(slot::current()) {
             let now = cpu::rdtsc();
+            let cur_slot = slot::unit_slot(cu);
             switch_out(cu, idle, now);
-            // The new guest's first lines are written straight to COM2.
-            // Whatever this guest still has queued goes out first.
+            crate::arch::host_smp::offload(cu);
             let _ = serial::flush_guest_tx();
+            if crate::arch::host_smp::held_slot(core_now) == Some(cur_slot) {
+                crate::arch::host_smp::release_guest(cur_slot);
+            }
             slot::set_current(s);
             if let Some(start) = prepare_start() {
+                crate::arch::host_smp::acquire_guest(s);
+                load_fresh_cpu_state(s);
                 launch(start)
             }
-            // The new slot could not boot. Give the CPU back.
-            if switch_in(cu, cpu::rdtsc()) {
-                super::super::enter_guest()
+            if crate::arch::host_smp::assigned(cu) == 0 {
+                crate::arch::host_smp::acquire_guest(cur_slot);
+                slot::set_current(cur_slot);
+                if switch_in(cu, cpu::rdtsc()) {
+                    super::super::enter_guest()
+                }
             }
             super::super::leave_to_e4()
         }
@@ -1089,6 +1134,7 @@ mod hw {
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
                 crate::arch::host_smp::offload(cu);
+                handoff_slot(cu, next);
                 if !switch_in(next, now) {
                     serial::write_line_nowait(
                         "boot: guest switch failed: VMPTRLD refused the next guest's VMCS",
@@ -1173,6 +1219,9 @@ mod hw {
     }
 
     unsafe fn other(u: usize, now: u64) -> Other {
+        if crate::arch::host_smp::assigned(u) != crate::arch::host_smp::this_core() {
+            return Other::default();
+        }
         let s = slot::unit_slot(u);
         let v = slot::unit_vcpu(u);
         if crate::arch::host_smp::home_req_pending(s) {
@@ -1186,10 +1235,12 @@ mod hw {
         let work = halted
             && (slot::take_wake_vcpu(s, v)
                 || (v == 0 && crate::devices::lapic_virt::ap_request_pending_on(s))
-                || slot::with_vcpu(s, v, || {
-                    (v == 0 && crate::mgmt::perc_boot_choice::stop_pending())
-                        || super::super::guest_irq_waiting(now)
-                }));
+                || (s == slot::current()
+                    && slot::with_vcpu(s, v, || {
+                        (v == 0 && crate::mgmt::perc_boot_choice::stop_pending())
+                            || super::super::guest_irq_waiting(now)
+                    }))
+                || (s != slot::current() && super::super::guest_irq_waiting_ro(now)));
         Other {
             on: true,
             halted,
@@ -1237,6 +1288,13 @@ mod hw {
         // unit words. set_on(false) is the on-bit only.
         recall_and_release(cur);
         slot::set_on(cur, false);
+        let vmcs_cur = super::super::slot_vmcs();
+        if vmcs_cur != 0 {
+            let _ = ops::vmclear(vmcs_cur);
+        }
+        if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()) == Some(cur) {
+            crate::arch::host_smp::release_guest(cur);
+        }
         if !was_on && !failed_launch {
             return true;
         }
@@ -1301,7 +1359,10 @@ mod hw {
         }
         let now = cpu::rdtsc();
         let home_v = select_home_vcpu(next);
+        crate::arch::host_smp::acquire_guest(next);
+        slot::set_current(next);
         if !switch_in(slot::unit(next, home_v), now) {
+            crate::arch::host_smp::release_guest(next);
             // The remaining guest keeps its units and its on-bit. Idling
             // here is what restarted slot 0 after Stop of slot 1.
             crate::arch::host_smp::report_switch_kept(next, home_v);

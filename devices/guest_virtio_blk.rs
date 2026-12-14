@@ -44,8 +44,8 @@
 //! (non-contiguous HPA) are not overrun. Not the M4.3 virtio-mmio probe.
 //! Not ISO-INSTALL-OK.
 
-use crate::guest::slot::PerGuest;
-use crate::per_guest;
+use crate::guest::slot::{PerGuest, PerGuestCell};
+use crate::{per_guest, per_guest_cell};
 use crate::devices::guest_platform::{
     boot_order_cd_then_disk, pci_bdf, pci_cfg_offset, HOST_BRIDGE_DEVICE, HOST_BRIDGE_VENDOR,
     PCI_HEADER_MULTIFUNCTION,
@@ -293,6 +293,9 @@ static PERC_SPAN_OFF: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(u64::MAX))
 static LUN_ATTACHED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static DISK_ATTACHED_KEEP: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static BYTES_WRITTEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static BLK_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static BLK_RECHECK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static BLK_DISCARD: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static ISO_PTR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static ISO_LEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static ISO_READ: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
@@ -1928,12 +1931,40 @@ fn write_u16(translate: &impl Fn(u64) -> Option<u64>, gpa: u64, val: u16) -> boo
 }
 
 struct XferBounce([u8; VIRTIO_XFER_CHUNK]);
-static mut XFER_BOUNCE: XferBounce = XferBounce([0; VIRTIO_XFER_CHUNK]);
+static XFER_BOUNCE: PerGuestCell<XferBounce> = per_guest_cell!(XferBounce([0; VIRTIO_XFER_CHUNK]));
 
 fn xfer_bounce_ptr() -> *mut u8 {
-    // SAFETY: one virtio drain runs at a time. Host tests use
-    // `--test-threads=1`. `addr_of_mut` avoids a `static mut` reference.
-    unsafe { core::ptr::addr_of_mut!(XFER_BOUNCE.0) as *mut u8 }
+    // SAFETY: the cell is this slot's bounce. Two slots do not share it.
+    // KANI-TARGET: virtio data bounce (outside Proven Core).
+    unsafe { (*XFER_BOUNCE.p()).0.as_mut_ptr() }
+}
+
+/// The completion still belongs to the slot that started the I/O.
+pub fn completion_still_live(slot: usize, snap_gen: u64) -> bool {
+    crate::guest::slot::is_on(slot) && crate::guest::slot::slot_gen(slot) == snap_gen
+}
+
+/// Run `f` outside `GuestLock` when this core holds one. `false` means the
+/// slot stopped or restarted and the completion must be discarded.
+fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let core = crate::arch::host_smp::this_core();
+    let Some(s) = crate::arch::host_smp::held_slot(core) else {
+        return (f(), true);
+    };
+    let v = crate::guest::slot::current_vcpu();
+    let gen = crate::guest::slot::slot_gen(s);
+    crate::arch::host_smp::release_guest(s);
+    let out = f();
+    crate::arch::host_smp::acquire_guest(s);
+    crate::guest::slot::set_current(s);
+    crate::guest::slot::set_current_vcpu(v);
+    // SAFETY: this core's INVEPT bit. No guest VMCS is loaded.
+    unsafe { crate::arch::host_smp::take_pending_invept() };
+    let live = completion_still_live(s, gen);
+    if !live {
+        BLK_DISCARD.store(true, Ordering::Release);
+    }
+    (out, live)
 }
 
 fn xfer_data_seg(
@@ -1947,7 +1978,6 @@ fn xfer_data_seg(
     device_write: bool,
     allow_lun: bool,
 ) -> (u8, u32) {
-    let _perc = crate::mgmt::perc_lock::Guard::lock();
     let n = len as usize;
     let bounce = xfer_bounce_ptr();
     let mut done = 0usize;
@@ -1960,7 +1990,11 @@ fn xfer_data_seg(
         // (outside Proven Core).
         let buf = unsafe { core::slice::from_raw_parts_mut(bounce, take) };
         if device_write {
-            let status = blk_sector_rw_with(disk, ty, sec, buf, allow_lun);
+            let (status, live) =
+                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun));
+            if !live {
+                return (VIRTIO_BLK_S_OK, 0);
+            }
             if status != VIRTIO_BLK_S_OK {
                 return (status, wrote);
             }
@@ -1968,7 +2002,11 @@ fn xfer_data_seg(
                 return (VIRTIO_BLK_S_IOERR, wrote);
             }
         } else if read_bytes(translate, gpa + done as u64, buf) {
-            let status = blk_sector_rw_with(disk, ty, sec, buf, allow_lun);
+            let (status, live) =
+                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun));
+            if !live {
+                return (VIRTIO_BLK_S_OK, 0);
+            }
             if status != VIRTIO_BLK_S_OK {
                 return (status, wrote);
             }
@@ -1998,6 +2036,17 @@ fn process_blk_queue(
     if qsize == 0 {
         return (0, 0, 0);
     }
+    if BLK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        BLK_RECHECK.store(true, Ordering::Release);
+        return (0, 0, 0);
+    }
+    struct ClearFlight;
+    impl Drop for ClearFlight {
+        fn drop(&mut self) {
+            BLK_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let _clear = ClearFlight;
     let Some(avail_idx) = read_u16(translate, avail_gpa + 2) else {
         XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
         return (0, 0, 0);
@@ -2126,6 +2175,9 @@ fn process_blk_queue(
             } else {
                 written = written.saturating_add(req_bytes);
             }
+        }
+        if BLK_DISCARD.swap(false, Ordering::AcqRel) {
+            break;
         }
         if status_gpa != 0 {
             if !write_bytes(translate, status_gpa, &[status]) {

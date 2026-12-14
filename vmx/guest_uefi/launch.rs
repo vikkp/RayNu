@@ -607,17 +607,21 @@ pub(super) unsafe fn launch_uefi(
     if !b23_note_enter() {
         return Err(GuestUefiLaunchError::LaunchSetupFailed);
     }
+    let boot_slot = slot::current();
+    if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()).is_none() {
+        crate::arch::host_smp::acquire_guest(boot_slot);
+    }
     crate::arch::host_smp::monitor_leave();
-    crate::arch::host_smp::release();
+    crate::arch::host_smp::release_ticket_after_leave(boot_slot);
     match ops::vmlaunch() {
         Ok(()) => {
-            crate::arch::host_smp::acquire();
+            crate::arch::host_smp::acquire_guest(boot_slot);
             crate::arch::host_smp::monitor_reenter();
             serial::write_line("boot: ERROR — guest-UEFI VMLAUNCH returned Ok");
             Err(GuestUefiLaunchError::LaunchSetupFailed)
         }
         Err(_) => {
-            crate::arch::host_smp::acquire();
+            crate::arch::host_smp::acquire_guest(boot_slot);
             crate::arch::host_smp::monitor_reenter();
             let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF) as u32;
             LAST_INSN_ERROR.store(ierr, Ordering::Release);
@@ -1142,22 +1146,11 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
         "movdqu [rsp + 336], xmm13",
         "movdqu [rsp + 352], xmm14",
         "movdqu [rsp + 368], xmm15",
-        // Pre-lock TSC lives in the frame pad. No shared static is touched
-        // until the ticket is held, so lock_wait_max_us sees the wait.
+        // Pre-lock TSC lives in the frame pad. The landing takes no ticket.
         "rdtsc",
         "shl rdx, 32",
         "or rax, rdx",
         "mov [rsp + 120], rax",
-        "mov eax, 1",
-        "lock xadd dword ptr [rip + {mon_next}], eax",
-        "2:",
-        "cmp dword ptr [rip + {mon_owner}], eax",
-        "je 3f",
-        "pause",
-        "jmp 2b",
-        "3:",
-        "mov rax, [rsp + 120]",
-        "mov [rip + {land_tsc}], rax",
         // Win64: arg0 is RCX. HOST_RSP is 16-byte aligned, and `sub rsp, 384`
         // keeps it so. `call` then pushes the return address and enters
         // guest_uefi_vmexit with RSP 8 (mod 16). The 32-byte home space sits
@@ -1168,9 +1161,6 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
         "ud2",
         osfxsr = const crate::arch::cpu::CR4_OSFXSR,
         cont = sym guest_uefi_vmexit,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        land_tsc = sym crate::arch::host_smp::LAND_TSC,
     );
 }
 
@@ -1181,18 +1171,21 @@ pub(super) unsafe fn enter_guest() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
-    crate::arch::host_smp::monitor_leave();
+    let lock = crate::arch::host_smp::monitor_leave();
     let frame = exit_frame_ptr();
     if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
-        guest_uefi_vmlaunch(frame)
+        guest_uefi_vmlaunch(frame, lock)
     } else {
-        guest_uefi_vmresume(frame)
+        guest_uefi_vmresume(frame, lock)
     }
 }
 
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn guest_uefi_vmresume(_frame: *const ExitFrame) -> ! {
+pub(super) unsafe extern "C" fn guest_uefi_vmresume(
+    _frame: *const ExitFrame,
+    _lock: *const crate::arch::host_smp::GuestTicketLock,
+) -> ! {
     core::arch::naked_asm!(
         "sub rsp, 384",
         "xor eax, eax",
@@ -1202,10 +1195,10 @@ pub(super) unsafe extern "C" fn guest_uefi_vmresume(_frame: *const ExitFrame) ->
         "add rax, 16",
         "cmp rax, 384",
         "jb 8b",
-        "mov al, byte ptr [rip + {mon_holder}]",
-        "mov byte ptr [rip + {last_holder}], al",
-        "mov byte ptr [rip + {mon_holder}], 0xff",
-        "lock inc dword ptr [rip + {mon_owner}]",
+        "mov al, byte ptr [rdx + 8]",
+        "mov byte ptr [rdx + 9], al",
+        "mov byte ptr [rdx + 8], 0xff",
+        "lock inc dword ptr [rdx + 4]",
         "mov rax, [rsp]",
         "mov rbx, [rsp + 8]",
         "mov rcx, [rsp + 16]",
@@ -1238,30 +1231,17 @@ pub(super) unsafe extern "C" fn guest_uefi_vmresume(_frame: *const ExitFrame) ->
         "movdqu xmm14, [rsp + 352]",
         "movdqu xmm15, [rsp + 368]",
         "vmresume",
-        "mov eax, 1",
-        "lock xadd dword ptr [rip + {mon_next}], eax",
-        "2:",
-        "cmp dword ptr [rip + {mon_owner}], eax",
-        "je 3f",
-        "pause",
-        "jmp 2b",
-        "3:",
         "sub rsp, 40",
-        "call {claim}",
+        "call {reacquire}",
         "add rsp, 40",
         "jmp {fail}",
-        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
-        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
-        claim = sym crate::arch::host_smp::claim_holder,
+        reacquire = sym crate::arch::host_smp::reacquire_after_entry_fail,
         fail = sym guest_uefi_resume_failed,
     )
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe extern "C" fn guest_uefi_resume_failed() -> ! {
-    crate::arch::host_smp::monitor_reenter();
     let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF);
     serial::write_str_nowait("boot: guest-UEFI VMRESUME failed insn_error=");
     write_dec_nowait(ierr);
@@ -1271,7 +1251,10 @@ pub(super) unsafe extern "C" fn guest_uefi_resume_failed() -> ! {
 
 #[cfg(target_os = "uefi")]
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn guest_uefi_vmlaunch(_frame: *const ExitFrame) -> ! {
+pub(super) unsafe extern "C" fn guest_uefi_vmlaunch(
+    _frame: *const ExitFrame,
+    _lock: *const crate::arch::host_smp::GuestTicketLock,
+) -> ! {
     core::arch::naked_asm!(
         "sub rsp, 384",
         "xor eax, eax",
@@ -1281,10 +1264,10 @@ pub(super) unsafe extern "C" fn guest_uefi_vmlaunch(_frame: *const ExitFrame) ->
         "add rax, 16",
         "cmp rax, 384",
         "jb 8b",
-        "mov al, byte ptr [rip + {mon_holder}]",
-        "mov byte ptr [rip + {last_holder}], al",
-        "mov byte ptr [rip + {mon_holder}], 0xff",
-        "lock inc dword ptr [rip + {mon_owner}]",
+        "mov al, byte ptr [rdx + 8]",
+        "mov byte ptr [rdx + 9], al",
+        "mov byte ptr [rdx + 8], 0xff",
+        "lock inc dword ptr [rdx + 4]",
         "mov rax, [rsp]",
         "mov rbx, [rsp + 8]",
         "mov rcx, [rsp + 16]",
@@ -1317,30 +1300,17 @@ pub(super) unsafe extern "C" fn guest_uefi_vmlaunch(_frame: *const ExitFrame) ->
         "movdqu xmm14, [rsp + 352]",
         "movdqu xmm15, [rsp + 368]",
         "vmlaunch",
-        "mov eax, 1",
-        "lock xadd dword ptr [rip + {mon_next}], eax",
-        "2:",
-        "cmp dword ptr [rip + {mon_owner}], eax",
-        "je 3f",
-        "pause",
-        "jmp 2b",
-        "3:",
         "sub rsp, 40",
-        "call {claim}",
+        "call {reacquire}",
         "add rsp, 40",
         "jmp {fail}",
-        mon_holder = sym crate::arch::host_smp::MON_HOLDER,
-        last_holder = sym crate::arch::host_smp::LAST_RELEASED_HOLDER,
-        mon_owner = sym crate::arch::host_smp::MON_OWNER,
-        mon_next = sym crate::arch::host_smp::MON_NEXT,
-        claim = sym crate::arch::host_smp::claim_holder,
+        reacquire = sym crate::arch::host_smp::reacquire_after_entry_fail,
         fail = sym guest_uefi_launch_failed,
     )
 }
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe extern "C" fn guest_uefi_launch_failed() -> ! {
-    crate::arch::host_smp::monitor_reenter();
     let ierr = ops::vmread(VM_INSTRUCTION_ERROR).unwrap_or(0xFFFF);
     serial::write_str_nowait("boot: B7 vcpu ");
     write_dec_nowait(slot::current_vcpu() as u64);
@@ -1504,11 +1474,9 @@ pub unsafe fn remote_recall_and_park(already_saved: bool) -> ! {
         crate::arch::host_smp::assign_unit(u, 0);
     }
     crate::arch::host_smp::finish_recall(core);
+    crate::arch::host_smp::release_held_if_any();
     loop {
-        yield_monitor_until(None, || {
-            crate::arch::host_smp::wait_mailbox(core);
-            true
-        });
+        crate::arch::host_smp::wait_mailbox(core);
         if crate::arch::host_smp::recall_waiting(core) {
             crate::arch::host_smp::finish_recall(core);
             continue;
@@ -1525,10 +1493,7 @@ pub unsafe fn on_ap_wake(core: usize) {
     {
         return;
     }
-    crate::arch::host_smp::acquire();
-    if !guest_sched::launch_on_core(core) {
-        crate::arch::host_smp::release();
-    }
+    let _ = guest_sched::launch_on_core(core);
 }
 
 /// Point the current VMCS at this core's host stack.
@@ -1556,7 +1521,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let start = cpu::rdtsc();
     let deadline = crate::devices::lapic_virt::next_deadline_tsc();
     let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
-    yield_monitor_until(None, || {
+    yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
             || (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
             || cpu::rdtsc().wrapping_sub(start) >= slice
@@ -1573,50 +1538,13 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     guest_sched::reenter(unit)
 }
 
-/// Give the monitor to other cores until `done()`, then take it back with
-/// this core's guest context as it was. The only place a handler drops the lock.
+/// Drop `GuestLock` until `done()`, then take the same slot back.
 ///
 /// # Safety
-/// Caller holds the monitor and is on the exit path.
+/// Caller is on the exit path. A held slot is released for the wait.
 #[cfg(target_os = "uefi")]
-pub unsafe fn yield_monitor_until(wait_core: Option<usize>, mut done: impl FnMut() -> bool) {
-    let s = slot::current();
-    let v = slot::current_vcpu();
-    let gpr = saved_gprs();
-    let xmm = saved_xmm();
-    let spec = msr_firewall::shadow_read(msr_firewall::MSR_SPEC_CTRL);
-    let apic = msr_firewall::shadow_read(msr_firewall::MSR_APIC_BASE);
-    let core = crate::arch::host_smp::this_core();
-    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1);
-    let start = cpu::rdtsc();
-    let mut late = false;
-    crate::arch::host_smp::release();
-    while !done() {
-        if crate::arch::host_smp::waited_2s_due(
-            cpu::rdtsc().wrapping_sub(start),
-            hz,
-            late,
-        ) {
-            late = true;
-            let mut buf = [0u8; 96];
-            let n = crate::arch::host_smp::format_waited_2s(
-                core,
-                wait_core.unwrap_or(0xff),
-                &mut buf,
-            );
-            let n = n.min(buf.len());
-            let _ = serial::com2_bytes_direct(&buf[..n]);
-        }
-        core::hint::spin_loop();
-    }
-    crate::arch::host_smp::acquire();
-    load_saved_gprs(&gpr);
-    load_saved_xmm(&xmm);
-    slot::set_current(s);
-    slot::set_current_vcpu(v);
-    msr_firewall::shadow_write(msr_firewall::MSR_SPEC_CTRL, spec);
-    msr_firewall::shadow_write(msr_firewall::MSR_APIC_BASE, apic);
-    crate::arch::host_smp::take_pending_invept();
+pub unsafe fn yield_guest_until(wait_core: Option<usize>, done: impl FnMut() -> bool) {
+    crate::arch::host_smp::yield_guest_until(wait_core, done);
 }
 
 /// Wait until each core has VMCLEARed the VMCS it holds. Restores the
@@ -1628,7 +1556,7 @@ pub(super) unsafe fn recall_cores(homes: &[usize]) {
             continue;
         }
         crate::arch::host_smp::request_recall(home);
-        yield_monitor_until(Some(home), || crate::arch::host_smp::recall_finished(home));
+        yield_guest_until(Some(home), || crate::arch::host_smp::recall_finished(home));
     }
 }
 

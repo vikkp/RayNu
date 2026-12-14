@@ -329,8 +329,8 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
-    crate::arch::host_smp::monitor_leave();
-    raynu_f_vmlaunch(exit_frame_ptr());
+    let lock = crate::arch::host_smp::monitor_leave();
+    raynu_f_vmlaunch(exit_frame_ptr(), lock);
 }
 
 /// F6-prep: give RayNu-F's allocator the report-RAM that is already

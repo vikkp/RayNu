@@ -158,11 +158,19 @@ pub(super) unsafe fn clamp_firmware_preempt() {
     }
 }
 
+/// Read-only sibling of [`guest_irq_waiting`]. Does not poll the timer,
+/// so a core that does not hold this slot's lock can ask it.
+pub(super) fn guest_irq_waiting_ro(now: u64) -> bool {
+    crate::devices::lapic_virt::next_deadline_tsc().is_some_and(|d| now >= d)
+        || crate::devices::lapic_virt::has_pending_irr()
+        || crate::devices::lapic_virt::nmi_pending()
+        || crate::devices::guest_irq::has_deliverable()
+}
+
 /// Something is waiting for the current slot's halted guest: a LAPIC timer
 /// that ran out, a latched interrupt, or its nominal HPET/PIT tick. No
 /// port I/O and no VMCS access; the scheduler asks this for a guest that
 /// is off the CPU.
-#[cfg(target_os = "uefi")]
 pub(super) fn guest_irq_waiting(now: u64) -> bool {
     let _ = crate::devices::lapic_virt::poll_timer_expiry();
     if crate::devices::lapic_virt::has_pending_irr()

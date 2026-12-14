@@ -3942,7 +3942,7 @@ fn console_exits_take_the_gate1_path() {
         !body.contains("linux_com_fast"),
         "gate 1 answered COM on the normal exit path"
     );
-    assert!(body.contains("maybe_tick_standing_spa()"));
+    assert!(body.contains("tick_spa_outside_guest_lock()"));
 }
 
 #[test]
