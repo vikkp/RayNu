@@ -9,6 +9,9 @@
 //! M3.13 adds a durable **range** registry for the precise identity window
 //! (`ept_hw::PRECISE_BYTES`) so every mapped GPA span is claimed.
 
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::memory::ept_hw::{self, PRECISE_BYTES};
 use crate::memory::PhysFrame;
 
@@ -698,6 +701,198 @@ pub fn prop_violation_preserves_exclusive() -> bool {
         && map.owner_of(f0) == Some(g0)
         && map.owner_of(f1) == Some(g1)
         && map.len() == 2
+}
+
+/// How a live HPA span may be shared.
+///
+/// [`HpaSpanClass::Exclusive`] is one guest slot's RAM (frame-allocator
+/// pages or a leftover-DRAM bump chunk, including the GOP framebuffer).
+/// [`HpaSpanClass::SharedReadOnly`] is the documented platform-sink
+/// exception: the hole-zero page and the UC sink window. Two slots may
+/// both register a shared span that overlaps. An exclusive span must not
+/// overlap any other slot's span. The live caller (`vmx/guest_uefi/ept_map.rs`)
+/// passes `SharedReadOnly` only for those two windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HpaSpanClass {
+    Exclusive,
+    SharedReadOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HpaSpanError {
+    /// Zero length, a zero HPA, or a wrapping end.
+    Empty,
+    /// The span overlaps another slot and is not a shared-RO pair.
+    Overlap,
+    /// The registry has no free row. The caller must not write the PTE.
+    Full,
+}
+
+#[derive(Clone, Copy)]
+struct HpaSpanRec {
+    used: bool,
+    slot: u8,
+    class: HpaSpanClass,
+    hpa: u64,
+    bytes: u64,
+}
+
+impl HpaSpanRec {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            slot: 0,
+            class: HpaSpanClass::Exclusive,
+            hpa: 0,
+            bytes: 0,
+        }
+    }
+}
+
+/// Rows for both product guests' 2 MiB leftover chunks plus 4 KiB splits.
+const SPAN_CAP: usize = 1024;
+
+struct SpanLock {
+    flag: AtomicBool,
+    value: UnsafeCell<[HpaSpanRec; SPAN_CAP]>,
+}
+
+impl SpanLock {
+    const fn new() -> Self {
+        Self {
+            flag: AtomicBool::new(false),
+            value: UnsafeCell::new([HpaSpanRec::empty(); SPAN_CAP]),
+        }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut [HpaSpanRec; SPAN_CAP]) -> R) -> R {
+        while self
+            .flag
+            .compare_exchange_weak(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        struct Unlock<'a>(&'a AtomicBool);
+        impl Drop for Unlock<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        let _unlock = Unlock(&self.flag);
+        // SAFETY: this flag is the only lock, and this caller holds it.
+        // KANI-TARGET: HPA span registry
+        f(unsafe { &mut *self.value.get() })
+    }
+}
+
+// SAFETY: the flag is the mutual exclusion for the span table.
+// KANI-TARGET: HPA span registry
+unsafe impl Sync for SpanLock {}
+
+static SPANS: SpanLock = SpanLock::new();
+
+fn range_end(hpa: u64, bytes: u64) -> Option<u64> {
+    if bytes == 0 || hpa == 0 {
+        return None;
+    }
+    hpa.checked_add(bytes)
+}
+
+fn overlaps(a: u64, a_bytes: u64, b: u64, b_bytes: u64) -> bool {
+    let Some(ae) = a.checked_add(a_bytes) else {
+        return true;
+    };
+    let Some(be) = b.checked_add(b_bytes) else {
+        return true;
+    };
+    a < be && b < ae
+}
+
+fn covers(rec: &HpaSpanRec, slot: u8, hpa: u64, bytes: u64, class: HpaSpanClass) -> bool {
+    rec.used
+        && rec.slot == slot
+        && rec.class == class
+        && rec.hpa <= hpa
+        && match (rec.hpa.checked_add(rec.bytes), hpa.checked_add(bytes)) {
+            (Some(end), Some(hend)) => hend <= end,
+            _ => false,
+        }
+}
+
+/// Register `[hpa, hpa+bytes)` for `slot` before a hardware EPT leaf is written.
+///
+/// Same-slot re-registration of a covered span is idempotent. Overlap with
+/// another slot fails closed ([`HpaSpanError::Overlap`]) unless both spans
+/// are [`HpaSpanClass::SharedReadOnly`].
+pub fn register_hpa_span(
+    slot: u8,
+    hpa: u64,
+    bytes: u64,
+    class: HpaSpanClass,
+) -> Result<(), HpaSpanError> {
+    if range_end(hpa, bytes).is_none() {
+        return Err(HpaSpanError::Empty);
+    }
+    SPANS.with(|table| {
+        for rec in table.iter() {
+            if covers(rec, slot, hpa, bytes, class) {
+                return Ok(());
+            }
+        }
+        for rec in table.iter() {
+            if !rec.used || rec.slot == slot {
+                continue;
+            }
+            if !overlaps(rec.hpa, rec.bytes, hpa, bytes) {
+                continue;
+            }
+            if rec.class == HpaSpanClass::SharedReadOnly && class == HpaSpanClass::SharedReadOnly {
+                continue;
+            }
+            return Err(HpaSpanError::Overlap);
+        }
+        // Same slot, same range, already covered above. A same-slot overlap
+        // that is not covered still gets its own row (the guest owns both).
+        for rec in table.iter_mut() {
+            if !rec.used {
+                *rec = HpaSpanRec {
+                    used: true,
+                    slot,
+                    class,
+                    hpa,
+                    bytes,
+                };
+                return Ok(());
+            }
+        }
+        Err(HpaSpanError::Full)
+    })
+}
+
+/// Drop every span registered for `slot` (guest stop / teardown).
+pub fn unregister_hpa_slot(slot: u8) {
+    SPANS.with(|table| {
+        for rec in table.iter_mut() {
+            if rec.used && rec.slot == slot {
+                *rec = HpaSpanRec::empty();
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+pub fn reset_hpa_spans_for_test() {
+    SPANS.with(|table| {
+        for rec in table.iter_mut() {
+            *rec = HpaSpanRec::empty();
+        }
+    });
+}
+
+#[cfg(test)]
+pub fn hpa_span_count_for_test() -> usize {
+    SPANS.with(|table| table.iter().filter(|r| r.used).count())
 }
 
 #[cfg(test)]

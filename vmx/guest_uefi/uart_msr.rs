@@ -683,6 +683,7 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
+    b23_drop_slot(slot::current());
     smp_collapse();
     // The guest in the current slot is done. While another guest is on,
     // the CPU goes to it and this does not return (ADR-022).

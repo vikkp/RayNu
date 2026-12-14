@@ -92,7 +92,11 @@ pub(crate) unsafe fn vmclear_current_vmcs() -> bool {
     let vmcs = slot_vmcs();
     // SAFETY: the slot VMCS is the HV-owned identity-mapped page.
     // KANI-TARGET: offload VMCLEAR (outside Proven Core).
-    vmcs != 0 && ops::vmclear(vmcs).is_ok()
+    let ok = vmcs != 0 && ops::vmclear(vmcs).is_ok();
+    if ok {
+        crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
+    }
+    ok
 }
 
 /// The current slot's VMCS, or 0 when the slot has no machine.
@@ -637,8 +641,4 @@ pub(super) fn write_dec_nowait(mut n: u64) {
         serial::write_byte_nowait(b);
     }
 }
-
-/// Guest scheduler: N guest slots on one CPU (ADR-022).
-#[path = "../guest_sched.rs"]
-pub mod guest_sched;
 

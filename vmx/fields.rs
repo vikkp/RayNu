@@ -204,6 +204,8 @@ pub const EXIT_REASON_INTERRUPT_WINDOW: u32 = 7;
 pub const EXIT_REASON_CPUID: u32 = 10;
 /// Basic exit reason: HLT.
 pub const EXIT_REASON_HLT: u32 = 12;
+/// Basic exit reason: VMCALL (SDM Vol. 3D Appendix C).
+pub const EXIT_REASON_VMCALL: u32 = 18;
 /// Basic exit reason: control-register access.
 pub const EXIT_REASON_CR_ACCESS: u32 = 28;
 /// Basic exit reason: I/O instruction.

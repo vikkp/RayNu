@@ -598,6 +598,7 @@ pub(super) unsafe fn launch_uefi(
     }
 
     serial::write_line("boot: guest-UEFI VMLAUNCH → reset vector 0xFFFF_FFF0");
+    b23_note_enter();
     crate::arch::host_smp::monitor_leave();
     crate::arch::host_smp::release();
     match ops::vmlaunch() {
@@ -620,6 +621,8 @@ pub(super) unsafe fn launch_uefi(
             } else if ierr == 8 {
                 serial::write_line("boot: hint: error 8 = invalid host-state");
             }
+            crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
+            crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
             let _ = ops::vmclear(vmcs);
             Err(GuestUefiLaunchError::LaunchSetupFailed)
         }
@@ -947,8 +950,51 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
     vw(HOST_RSP, host_rsp)?;
     vw(HOST_RIP, host_rip)?;
 
+    b23_bind_vmcs(vmcs, host_rip, host_rsp);
     let _ = gdt_limit;
     Ok(())
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn b23_owner(vmcs: u64) -> (usize, usize) {
+    for s in 0..slot::MAX_GUESTS {
+        for v in 0..slot::MAX_VCPUS {
+            if *SAVED_VMCS.p_at(s, v) == vmcs {
+                return (s, v);
+            }
+        }
+    }
+    (slot::current(), slot::current_vcpu())
+}
+
+/// The VMCS `setup_guest_uefi_vmcs` just programmed is the live `VmcsRegion`.
+#[cfg(target_os = "uefi")]
+unsafe fn b23_bind_vmcs(vmcs: u64, host_rip: u64, host_rsp: u64) {
+    if vmcs == 0 {
+        return;
+    }
+    // SAFETY: `vmcs` is the 4 KiB region `prepare_vmcs_region` just wrote.
+    // KANI-TARGET: VMCS revision dword read (outside Proven Core).
+    let rev = core::ptr::read_volatile(vmcs as *const u32) & 0x7fff_ffff;
+    let (slot_n, vcpu) = b23_owner(vmcs);
+    let _ = crate::vmx::vmcs::live_bind(slot_n, vcpu, vmcs, rev, host_rip, host_rsp);
+}
+
+/// VMLAUNCH / VMRESUME of the current `(slot, vcpu)`.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_note_enter() {
+    let s = slot::current();
+    let v = slot::current_vcpu();
+    let _ = crate::vmx::vmcs::live_on_launch(s, v);
+    crate::sched::vcpu::live_enter(s, v);
+}
+
+/// Stop / teardown: drop this slot's VMCS records, vCPUs, and HPA spans.
+#[cfg(target_os = "uefi")]
+pub(super) fn b23_drop_slot(slot_n: usize) {
+    crate::memory::ept::unregister_hpa_slot(slot_n as u8);
+    crate::vmx::vmcs::live_drop_slot(slot_n);
+    crate::sched::vcpu::live_stop_slot(slot_n);
 }
 
 #[cfg(target_os = "uefi")]
@@ -1061,6 +1107,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
 /// every later entry is `VMRESUME`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn enter_guest() -> ! {
+    b23_note_enter();
     crate::arch::host_smp::monitor_leave();
     if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
         guest_uefi_vmlaunch()
@@ -1349,6 +1396,7 @@ pub(super) unsafe fn smp_collapse() {
             let vmcs = *SAVED_VMCS.p_at(s, v);
             if vmcs != 0 {
                 let _ = ops::vmclear(vmcs);
+                crate::vmx::vmcs::live_on_vmclear(s, v);
             }
             AP_STATE.at(s, v).store(AP_OFF, Ordering::Release);
             crate::arch::host_smp::assign_unit(slot::unit(s, v), 0);
@@ -1398,6 +1446,7 @@ pub unsafe fn remote_recall_and_park(already_saved: bool) -> ! {
         let vmcs = slot_vmcs();
         if vmcs != 0 {
             let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(slot::current(), slot::current_vcpu());
         }
         crate::arch::host_smp::set_home(u, crate::arch::host_smp::NO_CORE);
         crate::arch::host_smp::assign_unit(u, 0);
@@ -1465,6 +1514,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
         // 1-tick paced exit: the interrupt injects on the next preemption.
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
     }
+    crate::sched::vcpu::live_halt(slot::unit_slot(unit), slot::unit_vcpu(unit));
     guest_sched::reenter(unit)
 }
 
@@ -1565,6 +1615,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
         }
         return;
     }
+    crate::vmx::vmcs::live_on_vmclear(s, v);
     crate::arch::host_smp::assign_unit(u, core);
     crate::arch::host_smp::poke_core(core);
     serial::write_str_nowait("boot: B21 vcpu ");
@@ -1589,6 +1640,7 @@ pub(super) unsafe fn ap_init(v: usize) {
         let vmcs = *SAVED_VMCS.p_at(s, v);
         if vmcs != 0 {
             let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(s, v);
         }
     }
     AP_STATE.at(s, v).store(ap_state_step(AP_STATE.at(s, v).load(Ordering::Acquire), true, false), Ordering::Release);

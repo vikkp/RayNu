@@ -3767,7 +3767,10 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
         .split_once("unsafe fn try_inject_guest_irq()")
         .map(|(_, rest)| rest)
         .unwrap();
-    let inject = inject.split_once("\nunsafe fn set_guest_uefi_interrupt_window").unwrap().0;
+    let inject = inject
+        .split_once("fn set_guest_uefi_interrupt_window")
+        .unwrap()
+        .0;
     for skip in [
         "INJECT_SKIP[INJECT_SKIP_EXC]",
         "INJECT_SKIP[INJECT_SKIP_UNARMED]",

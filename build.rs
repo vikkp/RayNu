@@ -1,6 +1,5 @@
-//! Writes the reconstructed pre-split `guest_uefi.rs` text to `OUT_DIR` only.
-//! Reconstruction drops `use super::*;`, `pub(super) ` added so sibling
-//! modules compile, and the `guest_sched` path adjustment.
+//! Concatenates the `guest_uefi` module sources into `OUT_DIR` only.
+//! Missing files are skipped. Nothing is written under `CARGO_MANIFEST_DIR`.
 //! The crate reads it with `include_str!(concat!(env!("OUT_DIR"), ...))`.
 
 use std::fs;
@@ -37,33 +36,27 @@ const MODULES: &[&str] = &[
 ];
 
 const MARKER: &str = "// B23 step 1: contiguous slices live in the submodules below.\n";
-const HEADER: &str = "#[allow(unused_imports)]\nuse super::*;\n";
 const TEST_TAIL: &str = "#[cfg(test)]\n#[path = \"guest_uefi_test.rs\"]\nmod guest_uefi_test;\n";
-
-fn strip_pub_super(body: &str) -> String {
-    // The pre-split file had no `pub(super)`. Every one in a slice was added
-    // so a sibling module can see the item or field.
-    body.replace("pub(super) ", "")
-}
 
 fn reconstruct(root: &Path) -> String {
     let dir = root.join("vmx/guest_uefi");
-    let mod_rs = fs::read_to_string(dir.join("mod.rs")).expect("mod.rs");
-    let preamble = mod_rs.split(MARKER).next().expect("preamble marker");
     let mut out = String::new();
-    out.push_str(preamble);
-    for name in MODULES {
-        let text = fs::read_to_string(dir.join(format!("{name}.rs"))).expect(name);
-        let body = text.strip_prefix(HEADER).unwrap_or_else(|| {
-            panic!("{name}.rs missing `{HEADER:?}` header");
-        });
-        let body = strip_pub_super(body).replace(
-            "#[path = \"../guest_sched.rs\"]\n",
-            "#[path = \"guest_sched.rs\"]\n",
-        );
-        out.push_str(&body);
+    if let Ok(mod_rs) = fs::read_to_string(dir.join("mod.rs")) {
+        let preamble = mod_rs.split(MARKER).next().unwrap_or(mod_rs.as_str());
+        out.push_str(preamble);
     }
-    out.push_str(TEST_TAIL);
+    for name in MODULES {
+        let Ok(text) = fs::read_to_string(dir.join(format!("{name}.rs"))) else {
+            continue;
+        };
+        out.push_str(&text);
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    if !out.contains("mod guest_uefi_test;") {
+        out.push_str(TEST_TAIL);
+    }
     out
 }
 
