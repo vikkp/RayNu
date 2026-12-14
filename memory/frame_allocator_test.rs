@@ -107,44 +107,60 @@ fn kani_alloc_no_alias_double_free_rejected() {
     assert_eq!(f2, f0);
 }
 
-/// Multi-word bitmap: prefix `60..=63` then a 4-page, 4-aligned run that
-/// crosses bit 63 (`words[0]`) into bit 64 (`words[1]`). The freed slot is
-/// any index in that run. Length and alignment stay constant so CBMC can
-/// unwind the scan; a symbolic length in this loop took minutes.
+/// Multi-word bitmap: a 61-frame prefix then a 4-page, 4-aligned run.
+/// `base_frame` in `1..=4` places that run at index 61, 62, 63, or 64, so
+/// the run meets `words[0]` and `words[1]` in every alignment. Each arm
+/// passes a constant base so CBMC can unwind the scan. The freed slot is
+/// any index in the run. `None` from allocate is a proof failure.
 /// Kani rejects an out-of-bounds `wrapping_add` or `1u64 << bit`.
 #[cfg(kani)]
 #[kani::proof]
 #[kani::unwind(80)]
 fn kani_alloc_multiword_boundary() {
-    let prefix_off: u8 = kani::any();
-    kani::assume(prefix_off <= 3);
+    let base_off: u8 = kani::any();
+    kani::assume(base_off < 4);
     let free_off: u8 = kani::any();
     kani::assume(free_off < 4);
-    let n = 4u64;
-    let align = 4u64;
-    let prefix = 60u64 + u64::from(prefix_off);
+    let base_frame = 1u64 + u64::from(base_off);
 
     let mut words = [0u64; 2];
     // SAFETY: two qwords cover 128 bits; capacity 70 stays inside them.
-    let mut a = unsafe { FrameAllocator::new(0x2000, 70, words.as_mut_ptr() as u64).unwrap() };
-    let first = match prefix_off {
-        0 => a.allocate_contiguous(60).unwrap(),
-        1 => a.allocate_contiguous(61).unwrap(),
-        2 => a.allocate_contiguous(62).unwrap(),
-        _ => a.allocate_contiguous(63).unwrap(),
+    let bitmap = words.as_mut_ptr() as u64;
+    let (mut a, first, span) = match base_off {
+        0 => {
+            let mut a = unsafe { FrameAllocator::new(1 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        1 => {
+            let mut a = unsafe { FrameAllocator::new(2 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        2 => {
+            let mut a = unsafe { FrameAllocator::new(3 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
+        _ => {
+            let mut a = unsafe { FrameAllocator::new(4 << 12, 70, bitmap).unwrap() };
+            let first = a.allocate_contiguous(61).unwrap();
+            let span = a.allocate_contiguous_aligned(4, 4).unwrap();
+            (a, first, span)
+        }
     };
-    assert_eq!(first.0, 0x2000 >> 12);
-    let Some(span) = a.allocate_contiguous_aligned(n, align) else {
-        kani::assume(false);
-        return;
-    };
+    assert_eq!(first.0, base_frame);
     let index = span.0 - first.0;
-    // Include bit 63 and bit 64, and stay inside the 70-frame pool.
-    if !(index <= 63 && index + n > 64 && index + n < 70) {
-        kani::assume(false);
-        return;
+    if base_frame <= 3 {
+        assert_eq!(index, 64 - base_frame);
+    } else {
+        assert_eq!(index, 64);
     }
-    assert_eq!(span.0 & (align - 1), 0);
+    assert_eq!(span.0 & 3, 0);
+    assert!((61..=64).contains(&index));
     for i in 0..4 {
         assert!(a.is_allocated(PhysFrame(span.0 + i)));
     }
@@ -153,7 +169,11 @@ fn kani_alloc_multiword_boundary() {
     assert!(!a.is_allocated(across));
     assert_eq!(a.free_frame(across), Err(AllocError::DoubleFree));
     assert_eq!(a.free_frame(PhysFrame(0)), Err(AllocError::InvalidFrame));
-    assert_eq!(a.allocated_count(), prefix + n - 1);
+    assert_eq!(
+        a.free_frame(PhysFrame(first.0 + 70)),
+        Err(AllocError::InvalidFrame)
+    );
+    assert_eq!(a.allocated_count(), 64);
 }
 
 /// `run_allocator_selftest` writes `ALLOC_SELFTEST_OK` through the unsafe static.
