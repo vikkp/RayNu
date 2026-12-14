@@ -142,9 +142,10 @@ impl<T> Lock<T> {
     }
 }
 
-// SAFETY: the flag is the mutual exclusion for `value`.
+// SAFETY: the flag is the mutual exclusion for `value`. `T: Send` so a
+// reference can move to another thread while the lock is held.
 // KANI-TARGET: live vCPU table
-unsafe impl<T> Sync for Lock<T> {}
+unsafe impl<T: Send> Sync for Lock<T> {}
 
 static LIVE: Lock<[Cell; LIVE_N]> = Lock::new([Cell::empty(); LIVE_N]);
 
@@ -254,11 +255,11 @@ fn say_running(slot: usize, vcpu: usize) {
     if SAID.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
         return;
     }
-    crate::boot::serial::write_str("boot: B23 vcpu running slot=");
+    crate::boot::serial::write_str_nowait("boot: B23 vcpu running slot=");
     write_u(slot as u64);
-    crate::boot::serial::write_str(" vcpu=");
+    crate::boot::serial::write_str_nowait(" vcpu=");
     write_u(vcpu as u64);
-    crate::boot::serial::write_byte(b'\n');
+    crate::boot::serial::write_byte_nowait(b'\n');
 }
 
 #[cfg(not(target_os = "uefi"))]
@@ -267,7 +268,7 @@ fn say_running(_slot: usize, _vcpu: usize) {}
 #[cfg(target_os = "uefi")]
 fn write_u(mut n: u64) {
     if n == 0 {
-        crate::boot::serial::write_byte(b'0');
+        crate::boot::serial::write_byte_nowait(b'0');
         return;
     }
     let mut buf = [0u8; 20];
@@ -278,7 +279,7 @@ fn write_u(mut n: u64) {
         n /= 10;
     }
     for &b in &buf[i..] {
-        crate::boot::serial::write_byte(b);
+        crate::boot::serial::write_byte_nowait(b);
     }
 }
 

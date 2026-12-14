@@ -184,9 +184,10 @@ pub(super) unsafe fn ept_install_xapic_4k(pt_hpa: u64, lapic_hpa: u64, trap: boo
             continue;
         }
         let hpa = if i == 0 { lapic_hpa } else { zero_hpa };
-        if admit_hpa(hpa, 4096) {
-            core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
+        if !admit_hpa(hpa, 4096) {
+            return false;
         }
+        core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
     crate::arch::host_smp::invept_everywhere();
@@ -228,9 +229,10 @@ pub(super) unsafe fn ept_install_ioapic_trap(pt_hpa: u64) -> bool {
     let pt = pt_hpa as *mut u64;
     for i in 1..512u64 {
         let hpa = sink + i * 4096;
-        if admit_hpa(hpa, 4096) {
-            core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
+        if !admit_hpa(hpa, 4096) {
+            return false;
         }
+        core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, 0));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
     crate::arch::host_smp::invept_everywhere();
@@ -303,9 +305,10 @@ pub(super) unsafe fn ept_split_2m_trap_4k(gpa: u64) -> bool {
             continue;
         }
         let hpa = hpa_2m + i * 4096;
-        if admit_hpa(hpa, 4096) {
-            core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, mt));
+        if !admit_hpa(hpa, 4096) {
+            return false;
         }
+        core::ptr::write_volatile(pt.add(i as usize), crate::memory::ept_hw::ept_leaf_4k(hpa, mt));
     }
     core::ptr::write_volatile((pd as *mut u64).add(pd_i), crate::memory::ept_hw::ept_link(pt_hpa));
     crate::arch::host_smp::invept_everywhere();
@@ -497,8 +500,11 @@ pub(super) unsafe fn ept_map_2m_hpa_mt(
         }
     }
     if e2 & 0b111 != 0 {
-        if !replace || e2 == want {
+        if e2 == want {
             return admit_hpa(hpa, 2 * 1024 * 1024);
+        }
+        if !replace {
+            return true;
         }
     }
     if !admit_hpa(hpa, 2 * 1024 * 1024) {

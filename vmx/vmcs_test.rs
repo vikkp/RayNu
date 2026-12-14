@@ -52,3 +52,15 @@ fn live_bind_launch_clear_relaunch() {
         Err(VmcsError::BadIndex)
     );
 }
+
+#[test]
+fn live_set_host_rsp_tracks_the_bound_region() {
+    let _g = lock();
+    reset_live_for_test();
+    assert_eq!(live_set_host_rsp(0, 0, 0x1000), Err(VmcsError::NotBound));
+    assert_eq!(live_set_host_rsp(0, 0, 0), Err(VmcsError::BadHost));
+    assert_eq!(live_set_host_rsp(4, 0, 0x1000), Err(VmcsError::BadIndex));
+    live_bind(0, 1, 0x3000, 0x1a, 0x1000, 0x2000).unwrap();
+    live_set_host_rsp(0, 1, 0x9000).unwrap();
+    assert_eq!(live_host_rsp_for_test(0, 1), Some(0x9000));
+}

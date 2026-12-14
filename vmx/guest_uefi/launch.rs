@@ -604,7 +604,9 @@ pub(super) unsafe fn launch_uefi(
     }
 
     serial::write_line("boot: guest-UEFI VMLAUNCH → reset vector 0xFFFF_FFF0");
-    b23_note_enter();
+    if !b23_note_enter() {
+        return Err(GuestUefiLaunchError::LaunchSetupFailed);
+    }
     crate::arch::host_smp::monitor_leave();
     crate::arch::host_smp::release();
     match ops::vmlaunch() {
@@ -956,7 +958,9 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
     vw(HOST_RSP, host_rsp)?;
     vw(HOST_RIP, host_rip)?;
 
-    b23_bind_vmcs(vmcs, host_rip, host_rsp);
+    if !b23_bind_vmcs(vmcs, host_rip, host_rsp) {
+        return Err(LaunchError::VmwriteFailed { field: HOST_RIP });
+    }
     let _ = gdt_limit;
     Ok(())
 }
@@ -1004,7 +1008,8 @@ pub(super) fn b23_claim_exclusive(hpa: u64, bytes: u64) -> bool {
 ///
 /// The EPT tables are still the ones `build_firmware_alias_ept` and the
 /// report-RAM pre-map wrote. Low RAM, flash, this slot's sink and hole-zero
-/// pages, the GOP frames, and each pre-mapped report-RAM chunk are exclusive.
+/// pages, the GOP frames, each pre-mapped report-RAM chunk, and each live
+/// MMIO scratch page are exclusive.
 #[cfg(target_os = "uefi")]
 pub(super) fn b23_reregister_retained() -> bool {
     const TWO_M: u64 = 2 * 1024 * 1024;
@@ -1039,16 +1044,30 @@ pub(super) fn b23_reregister_retained() -> bool {
             return false;
         }
     }
+    for i in 0..GUEST_UEFI_MMIO_SCRATCH_SLOTS {
+        let hpa = MMIO_SCRATCH_HPA[i].load(Ordering::Acquire);
+        let gpa = MMIO_SCRATCH_GPA[i].load(Ordering::Acquire);
+        if hpa != 0 && gpa != u64::MAX && !b23_claim_exclusive(hpa, TWO_M) {
+            return false;
+        }
+    }
     true
 }
 
 /// VMLAUNCH / VMRESUME of the current `(slot, vcpu)`.
+///
+/// False when the VMCS is not bound or the host state is refused. Callers
+/// must not execute `VMLAUNCH` / `VMRESUME` after that.
 #[cfg(target_os = "uefi")]
-pub(super) fn b23_note_enter() {
+pub(super) fn b23_note_enter() -> bool {
     let s = slot::current();
     let v = slot::current_vcpu();
-    let _ = crate::vmx::vmcs::live_on_launch(s, v);
+    if crate::vmx::vmcs::live_on_launch(s, v).is_err() {
+        serial::write_line_nowait("boot: B23 vmcs launch refused (not bound or bad host)");
+        return false;
+    }
     crate::sched::vcpu::live_enter(s, v);
+    true
 }
 
 /// Stop / teardown: drop this slot's VMCS records, vCPUs, and HPA spans.
@@ -1169,7 +1188,9 @@ pub unsafe extern "C" fn guest_uefi_vmexit_landing() -> ! {
 /// every later entry is `VMRESUME`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn enter_guest() -> ! {
-    b23_note_enter();
+    if !b23_note_enter() {
+        leave_to_e4();
+    }
     crate::arch::host_smp::monitor_leave();
     if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
         guest_uefi_vmlaunch()
@@ -1552,7 +1573,10 @@ pub(super) unsafe fn bind_host_rsp() -> bool {
     if top == 0 {
         return true;
     }
-    ops::vmwrite(HOST_RSP, top).is_ok()
+    if ops::vmwrite(HOST_RSP, top).is_err() {
+        return false;
+    }
+    crate::vmx::vmcs::live_set_host_rsp(slot::current(), slot::current_vcpu(), top).is_ok()
 }
 
 /// A halted vCPU's core waits outside the monitor, then enters it again.

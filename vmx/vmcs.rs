@@ -90,10 +90,9 @@ impl VmcsRegion {
         if host_rip == 0 || host_rsp == 0 {
             return Err(VmcsError::BadHost);
         }
-        crate::audit_log!(crate::audit::AuditEvent::VmcsCreated {
-            vcpu_id: 0,
-            vmcs_id: phys,
-        });
+        // No audit event here. `vcpu_id: 0` would be wrong for slot 1 and
+        // for an AP. Slot build and AP start already record `VmcsCreated`
+        // with the real id. Stop then Start rebinds this same page.
         Ok(Self {
             handle: VmcsHandle { id: phys },
             revision,
@@ -201,9 +200,10 @@ impl<T> Lock<T> {
     }
 }
 
-// SAFETY: the flag is the mutual exclusion for `value`.
+// SAFETY: the flag is the mutual exclusion for `value`. `T: Send` so a
+// reference can move to another thread while the lock is held.
 // KANI-TARGET: live VMCS table
-unsafe impl<T> Sync for Lock<T> {}
+unsafe impl<T: Send> Sync for Lock<T> {}
 
 static LIVE: Lock<[LiveSlot; LIVE_N]> = Lock::new([LiveSlot::empty(); LIVE_N]);
 
@@ -289,6 +289,36 @@ pub fn live_is_launched(slot: usize, vcpu: usize) -> bool {
     LIVE.with(|slots| slots[i].bound && slots[i].region.is_launched())
 }
 
+/// Record the host stack this core just wrote into the current VMCS.
+///
+/// Core migration rewrites `HOST_RSP`. The launched-bit check reads the
+/// value stored here, so it has to follow the VMWRITE.
+pub fn live_set_host_rsp(slot: usize, vcpu: usize, host_rsp: u64) -> Result<(), VmcsError> {
+    if host_rsp == 0 {
+        return Err(VmcsError::BadHost);
+    }
+    let i = index(slot, vcpu)?;
+    LIVE.with(|slots| {
+        if !slots[i].bound {
+            return Err(VmcsError::NotBound);
+        }
+        slots[i].region.host_rsp = host_rsp;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+pub fn live_host_rsp_for_test(slot: usize, vcpu: usize) -> Option<u64> {
+    let i = index(slot, vcpu).ok()?;
+    LIVE.with(|slots| {
+        if slots[i].bound {
+            Some(slots[i].region.host_rsp())
+        } else {
+            None
+        }
+    })
+}
+
 pub fn live_bound_phys(slot: usize, vcpu: usize) -> Option<u64> {
     let i = index(slot, vcpu).ok()?;
     LIVE.with(|slots| {
@@ -307,12 +337,11 @@ fn say_launched(slot: usize, vcpu: usize) {
     if SAID.fetch_or(bit, Ordering::AcqRel) & bit != 0 {
         return;
     }
-    let serial = crate::boot::serial::write_str;
-    serial("boot: B23 vmcs launched slot=");
+    crate::boot::serial::write_str_nowait("boot: B23 vmcs launched slot=");
     write_u(slot as u64);
-    serial(" vcpu=");
+    crate::boot::serial::write_str_nowait(" vcpu=");
     write_u(vcpu as u64);
-    crate::boot::serial::write_byte(b'\n');
+    crate::boot::serial::write_byte_nowait(b'\n');
 }
 
 #[cfg(not(target_os = "uefi"))]
@@ -321,7 +350,7 @@ fn say_launched(_slot: usize, _vcpu: usize) {}
 #[cfg(target_os = "uefi")]
 fn write_u(mut n: u64) {
     if n == 0 {
-        crate::boot::serial::write_byte(b'0');
+        crate::boot::serial::write_byte_nowait(b'0');
         return;
     }
     let mut buf = [0u8; 20];
@@ -332,7 +361,7 @@ fn write_u(mut n: u64) {
         n /= 10;
     }
     for &b in &buf[i..] {
-        crate::boot::serial::write_byte(b);
+        crate::boot::serial::write_byte_nowait(b);
     }
 }
 
