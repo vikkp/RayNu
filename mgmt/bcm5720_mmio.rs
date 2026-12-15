@@ -1447,14 +1447,18 @@ pub enum EgressSend {
 /// Send `frame` on `01:00.1` without taking the APE phylock and without
 /// using the SPA DMA arena. Host builds report [`EgressSend::Held`].
 pub fn egress_send(frame: &[u8]) -> EgressSend {
-    let _nic = crate::devices::nic_lock::Guard::lock();
     if frame.len() < 14 {
         return EgressSend::Held;
     }
     #[cfg(feature = "uefi-bin")]
+    if !EGRESS_ARM_DONE.load(Ordering::Acquire) {
+        arm_egress_outside_guest_lock();
+    }
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    #[cfg(feature = "uefi-bin")]
     {
-        // SAFETY: BSP guest TX path. The egress arena is not the SPA arena.
-        // KANI-TARGET: rings_ready bar check (host), not this MMIO path.
+        // SAFETY: NicLock is held. The one-time chip reset already ran
+        // outside GuestLock. KANI-TARGET: rings_ready bar check (host).
         return unsafe { egress_send_uefi(frame) };
     }
     #[cfg(not(feature = "uefi-bin"))]
@@ -1467,6 +1471,10 @@ pub fn egress_send(frame: &[u8]) -> EgressSend {
 /// One Ethernet frame from function 1, without the SPA DMA arena.
 /// Host builds return `None`.
 pub fn egress_recv(out: &mut [u8]) -> Option<usize> {
+    #[cfg(feature = "uefi-bin")]
+    if !EGRESS_READY.load(Ordering::Acquire) {
+        return None;
+    }
     let _nic = crate::devices::nic_lock::Guard::lock();
     #[cfg(feature = "uefi-bin")]
     {
@@ -1483,16 +1491,52 @@ pub fn egress_recv(out: &mut [u8]) -> Option<usize> {
 
 #[cfg(feature = "uefi-bin")]
 static EGRESS_TRIED: AtomicBool = AtomicBool::new(false);
+/// The one-time `:39` chip reset has been attempted.
+#[cfg(feature = "uefi-bin")]
+static EGRESS_ARM_DONE: AtomicBool = AtomicBool::new(false);
+/// `EGRESS_NIC` is programmed. `egress_recv` stays out of `NicLock` until then.
+#[cfg(feature = "uefi-bin")]
+static EGRESS_READY: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "uefi-bin")]
 static mut EGRESS_DMA: DmaArena = DmaArena::zeroed();
 #[cfg(feature = "uefi-bin")]
 static mut EGRESS_NIC: Option<NicState> = None;
 
+/// Drop `GuestLock`, run the one-time `:39` reset under `NicLock` only,
+/// drop `NicLock`, then take `GuestLock` again. ADR-027 is
+/// `GuestLock` then `NicLock`. The reset is the ~198 ms busy-wait that
+/// used to sit inside Ubuntu's slot lock on the first `eth0` frame.
+#[cfg(feature = "uefi-bin")]
+fn arm_egress_outside_guest_lock() {
+    let core = crate::arch::host_smp::this_core();
+    let held = crate::arch::host_smp::held_slot(core);
+    let v = crate::guest::slot::current_vcpu();
+    if let Some(s) = held {
+        crate::arch::host_smp::release_guest(s);
+    }
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    // SAFETY: NicLock is held. `arm_egress` programs function 1 once.
+    unsafe {
+        if EGRESS_NIC.is_none() && !EGRESS_TRIED.swap(true, Ordering::AcqRel) {
+            arm_egress();
+            if EGRESS_NIC.is_some() {
+                EGRESS_READY.store(true, Ordering::Release);
+            }
+            EGRESS_ARM_DONE.store(true, Ordering::Release);
+        }
+    }
+    drop(_nic);
+    if let Some(s) = held {
+        crate::arch::host_smp::acquire_guest(s);
+        crate::guest::slot::set_current(s);
+        crate::guest::slot::set_current_vcpu(v);
+        // SAFETY: this core's pending INVEPT bit. No guest VMCS is loaded.
+        unsafe { crate::arch::host_smp::take_pending_invept(); }
+    }
+}
+
 #[cfg(feature = "uefi-bin")]
 unsafe fn egress_send_uefi(frame: &[u8]) -> EgressSend {
-    if EGRESS_NIC.is_none() && !EGRESS_TRIED.swap(true, Ordering::AcqRel) {
-        arm_egress();
-    }
     let Some(n) = EGRESS_NIC.as_mut() else {
         if !EGRESS_HELD_LOGGED.swap(true, Ordering::AcqRel) {
             egress_say("boot: M8.9 egress tx held (phylock stays with iDRAC; SPA port stays)\n");
