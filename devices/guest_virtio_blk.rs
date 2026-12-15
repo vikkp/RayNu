@@ -2358,15 +2358,26 @@ pub fn drain_queue(translate: impl Fn(u64) -> Option<u64>) -> u32 {
     let mut disk_n = drain_disk(&translate);
     drain_iso(&translate);
     drain_spare(&translate);
-    let pending = BLK_RECHECK_MASK.swap(0, Ordering::AcqRel);
-    if pending & BIT_DISK != 0 {
-        disk_n = drain_disk(&translate);
-    }
-    if pending & BIT_ISO != 0 {
-        drain_iso(&translate);
-    }
-    if pending & BIT_SPARE != 0 {
-        drain_spare(&translate);
+    // Eight passes is the cap. A guest that keeps posting kicks cannot
+    // hold this core inside the drain, and the mask stays put while
+    // another vCPU is still in `outside_guest_lock`.
+    for _ in 0..8 {
+        if BLK_IN_FLIGHT.load(Ordering::Acquire) {
+            break;
+        }
+        let pending = BLK_RECHECK_MASK.swap(0, Ordering::AcqRel);
+        if pending == 0 {
+            break;
+        }
+        if pending & BIT_DISK != 0 {
+            disk_n = disk_n.saturating_add(drain_disk(&translate));
+        }
+        if pending & BIT_ISO != 0 {
+            drain_iso(&translate);
+        }
+        if pending & BIT_SPARE != 0 {
+            drain_spare(&translate);
+        }
     }
     crate::devices::guest_virtio_net::drain(&translate);
     disk_n
