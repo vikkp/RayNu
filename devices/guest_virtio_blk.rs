@@ -124,6 +124,9 @@ std::thread_local! {
 }
 
 #[cfg(test)]
+pub(super) static TEST_BUMP_GEN_DURING_IO: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
 fn force_flush_fail_for_test(on: bool) {
     FORCE_FLUSH_FAIL.with(|c| c.set(on));
 }
@@ -1955,6 +1958,10 @@ fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
     let gen = crate::guest::slot::slot_gen(s);
     crate::arch::host_smp::release_guest(s);
     let out = f();
+    #[cfg(test)]
+    if TEST_BUMP_GEN_DURING_IO.swap(false, Ordering::AcqRel) {
+        crate::guest::slot::bump_slot_gen(s);
+    }
     crate::arch::host_smp::acquire_guest(s);
     crate::guest::slot::set_current(s);
     crate::guest::slot::set_current_vcpu(v);
@@ -2047,13 +2054,17 @@ fn process_blk_queue(
         }
     }
     let _clear = ClearFlight;
-    let Some(avail_idx) = read_u16(translate, avail_gpa + 2) else {
-        XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
-        return (0, 0, 0);
-    };
     let mut written = 0u32;
     let mut nreq = 0u16;
-    while *last_avail != avail_idx {
+    let mut avail_idx = 0u16;
+    loop {
+        BLK_RECHECK.store(false, Ordering::Release);
+        let Some(idx) = read_u16(translate, avail_gpa + 2) else {
+            XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
+            return (0, 0, 0);
+        };
+        avail_idx = idx;
+        while *last_avail != avail_idx {
         let slot = (*last_avail as usize) % (qsize as usize);
         let Some(head) = read_u16(translate, avail_gpa + 4 + (slot as u64) * 2) else {
             XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
@@ -2120,7 +2131,12 @@ fn process_blk_queue(
             status = VIRTIO_BLK_S_IOERR;
         } else if ty == VIRTIO_BLK_T_FLUSH {
             // Status is stored in the used ring only after this returns.
-            status = virtio_flush_status(readonly);
+            let (flushed, live) = outside_guest_lock(|| virtio_flush_status(readonly));
+            if !live {
+                let _ = BLK_DISCARD.swap(false, Ordering::AcqRel);
+                return (0, 0, 0);
+            }
+            status = flushed;
         } else if ty == VIRTIO_BLK_T_GET_ID {
             // virtio GET_ID. Empty serial is OK; IOERR hung some guests.
             status = VIRTIO_BLK_S_OK;
@@ -2149,6 +2165,9 @@ fn process_blk_queue(
             let mut byte_off = 0usize;
             status = VIRTIO_BLK_S_OK;
             for &(gpa, len, device_write) in segs[..nseg].iter() {
+                if BLK_DISCARD.load(Ordering::Acquire) {
+                    break;
+                }
                 let (st, w) = xfer_data_seg(
                     disk,
                     translate,
@@ -2177,7 +2196,7 @@ fn process_blk_queue(
             }
         }
         if BLK_DISCARD.swap(false, Ordering::AcqRel) {
-            break;
+            return (0, 0, 0);
         }
         if status_gpa != 0 {
             if !write_bytes(translate, status_gpa, &[status]) {
@@ -2209,6 +2228,10 @@ fn process_blk_queue(
             sector,
             any: true,
         };
+        }
+        if !BLK_RECHECK.swap(false, Ordering::AcqRel) {
+            break;
+        }
     }
     (written, nreq, avail_idx)
 }

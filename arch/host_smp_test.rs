@@ -18,6 +18,17 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn single_core_exit_slot_follows_the_current_guest() {
+    use crate::guest::slot;
+    let prev = slot::current();
+    set_cores_online_for_test(1);
+    slot::set_current(1);
+    assert_eq!(exit_slot(0), 1);
+    slot::set_current(prev);
+    set_cores_online_for_test(1);
+}
+
+#[test]
 fn queue_counts_ignores_off_slots() {
     use crate::guest::slot;
     let u = slot::unit(1, 0);

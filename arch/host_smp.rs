@@ -1153,6 +1153,12 @@ pub unsafe fn monitor_enter(land_tsc: u64) {
 #[cfg(target_os = "uefi")]
 pub unsafe extern "C" fn reacquire_after_entry_fail() {
     let core = this_core().min(MAX_CORES - 1);
+    if core < MAX_CORES && INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
+        crate::memory::ept_hw::invept_global();
+    }
+    if core < MAX_CORES {
+        IN_GUEST[core].store(false, Ordering::Release);
+    }
     let slot = exit_slot(core);
     acquire_guest(slot);
     monitor_reenter();
@@ -1184,7 +1190,10 @@ pub unsafe fn monitor_reenter() {
 }
 
 fn exit_slot(core: usize) -> usize {
-    if cores_online() <= 1 || core >= MAX_CORES {
+    if cores_online() <= 1 {
+        return crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
+    }
+    if core >= MAX_CORES {
         return 0;
     }
     let u = CORE_UNIT[core].load(Ordering::Acquire) as usize;
@@ -1336,6 +1345,13 @@ fn direct_fault_line(prefix: &[u8], core: usize, prev: u8) {
 unsafe fn leave_hardware(core: usize) {
     // 5 is before the host-stack check. A spin on a mismatch stays here.
     note_exit_phase(5);
+    let u = crate::guest::slot::unit(
+        crate::guest::slot::current(),
+        crate::guest::slot::current_vcpu(),
+    );
+    if core < MAX_CORES {
+        CORE_UNIT[core].store(u as u8, Ordering::Release);
+    }
     if cores_online() <= 1 {
         note_exit_phase(6);
         return;
@@ -1343,11 +1359,6 @@ unsafe fn leave_hardware(core: usize) {
     if INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
         crate::memory::ept_hw::invept_global();
     }
-    let u = crate::guest::slot::unit(
-        crate::guest::slot::current(),
-        crate::guest::slot::current_vcpu(),
-    );
-    CORE_UNIT[core].store(u as u8, Ordering::Release);
     let expect = stack_top_of(core);
     if expect != 0 {
         if let Ok(rsp) = crate::vmx::ops::vmread(crate::vmx::fields::HOST_RSP) {

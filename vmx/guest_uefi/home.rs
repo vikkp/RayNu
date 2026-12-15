@@ -36,7 +36,7 @@ pub(super) unsafe fn take_core0_home() {
     let on = guest_sched::adopt_for_home(s);
     slot::set_current(s);
     if !on {
-        return;
+        leave_to_e4();
     }
     if req == crate::arch::host_smp::REQ_RESET {
         raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);

@@ -943,6 +943,10 @@ mod hw {
                 return None;
             }
         }
+        #[cfg(target_os = "uefi")]
+        if !auto {
+            super::super::zero_slot_report_ram();
+        }
         Some(Start { auto, reason })
     }
 
@@ -1240,7 +1244,11 @@ mod hw {
                         (v == 0 && crate::mgmt::perc_boot_choice::stop_pending())
                             || super::super::guest_irq_waiting(now)
                     }))
-                || (s != slot::current() && super::super::guest_irq_waiting_ro(now)));
+                || (s != slot::current()
+                    && slot::with_vcpu(s, v, || {
+                        (v == 0 && crate::mgmt::perc_boot_choice::stop_pending())
+                            || super::super::guest_irq_waiting_ro(now)
+                    })));
         Other {
             on: true,
             halted,
@@ -1348,10 +1356,6 @@ mod hw {
             });
             return true;
         };
-        let vmcs = super::super::slot_vmcs();
-        if vmcs != 0 {
-            let _ = ops::vmclear(vmcs);
-        }
         serial::set_linux_earlycon_share(false);
         serial::set_linux_high_half(false);
         if slot::console_owner() == cur {
@@ -1362,9 +1366,8 @@ mod hw {
         crate::arch::host_smp::acquire_guest(next);
         slot::set_current(next);
         if !switch_in(slot::unit(next, home_v), now) {
-            crate::arch::host_smp::release_guest(next);
-            // The remaining guest keeps its units and its on-bit. Idling
-            // here is what restarted slot 0 after Stop of slot 1.
+            // Keep GuestLock[next]. resume() enters the guest and
+            // monitor_leave expects this slot's lock.
             crate::arch::host_smp::report_switch_kept(next, home_v);
             slot::set_current(next);
             return false;
