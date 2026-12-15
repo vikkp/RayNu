@@ -1502,10 +1502,11 @@ static mut EGRESS_DMA: DmaArena = DmaArena::zeroed();
 #[cfg(feature = "uefi-bin")]
 static mut EGRESS_NIC: Option<NicState> = None;
 
-/// Drop `GuestLock`, run the one-time `:39` reset under `NicLock` only,
-/// drop `NicLock`, then take `GuestLock` again. ADR-027 is
-/// `GuestLock` then `NicLock`. The reset is the ~198 ms busy-wait that
-/// used to sit inside Ubuntu's slot lock on the first `eth0` frame.
+/// Drop `GuestLock`, run the one-time `:39` reset with no lock held,
+/// then take `GuestLock` again. `poll_rx` takes `NicLock` before
+/// `egress_recv`, so the ~198 ms reset must not hold `NicLock` either.
+/// `EGRESS_READY` stays false until the reset returns, and a second
+/// sender waits on `EGRESS_ARM_DONE` outside `GuestLock`.
 #[cfg(feature = "uefi-bin")]
 fn arm_egress_outside_guest_lock() {
     let core = crate::arch::host_smp::this_core();
@@ -1514,18 +1515,21 @@ fn arm_egress_outside_guest_lock() {
     if let Some(s) = held {
         crate::arch::host_smp::release_guest(s);
     }
-    let _nic = crate::devices::nic_lock::Guard::lock();
-    // SAFETY: NicLock is held. `arm_egress` programs function 1 once.
-    unsafe {
-        if EGRESS_NIC.is_none() && !EGRESS_TRIED.swap(true, Ordering::AcqRel) {
+    if !EGRESS_TRIED.swap(true, Ordering::AcqRel) {
+        // SAFETY: sole armer. `EGRESS_READY` stays false until `EGRESS_NIC`
+        // is published, and other senders wait on `EGRESS_ARM_DONE`.
+        unsafe {
             arm_egress();
             if EGRESS_NIC.is_some() {
                 EGRESS_READY.store(true, Ordering::Release);
             }
-            EGRESS_ARM_DONE.store(true, Ordering::Release);
+        }
+        EGRESS_ARM_DONE.store(true, Ordering::Release);
+    } else {
+        while !EGRESS_ARM_DONE.load(Ordering::Acquire) {
+            core::hint::spin_loop();
         }
     }
-    drop(_nic);
     if let Some(s) = held {
         crate::arch::host_smp::acquire_guest(s);
         crate::guest::slot::set_current(s);
@@ -1660,6 +1664,9 @@ unsafe fn egress_phy_addr(mmio: u64) -> u32 {
 
 #[cfg(feature = "uefi-bin")]
 unsafe fn egress_wire_uefi() -> EgressWire {
+    if !EGRESS_READY.load(Ordering::Acquire) {
+        return EgressWire::default();
+    }
     let Some(n) = EGRESS_NIC.as_ref() else {
         return EgressWire::default();
     };
@@ -1925,9 +1932,11 @@ unsafe fn host_link_tick_uefi() {
             report_link(crate::mgmt::host_link::observe(0, mac, s));
         }
     }
-    if let Some(n) = EGRESS_NIC.as_ref() {
-        egress_link_tick(n.mmio);
-        return;
+    if EGRESS_READY.load(Ordering::Acquire) {
+        if let Some(n) = EGRESS_NIC.as_ref() {
+            egress_link_tick(n.mmio);
+            return;
+        }
     }
     if LINK_PEEK_BACKOFF.load(Ordering::Relaxed) > 0 {
         LINK_PEEK_BACKOFF.fetch_sub(1, Ordering::Relaxed);
@@ -3007,8 +3016,7 @@ unsafe fn peek_phy_bmsr(mmio: u64, func: u8) -> u16 {
 pub fn egress_armed() -> bool {
     #[cfg(feature = "uefi-bin")]
     {
-        // SAFETY: BSP tick. Presence only; the egress send path runs on this CPU too.
-        unsafe { EGRESS_NIC.is_some() }
+        EGRESS_READY.load(Ordering::Acquire)
     }
     #[cfg(not(feature = "uefi-bin"))]
     {
