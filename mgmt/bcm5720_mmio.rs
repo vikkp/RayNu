@@ -1667,6 +1667,7 @@ unsafe fn egress_wire_uefi() -> EgressWire {
     if !EGRESS_READY.load(Ordering::Acquire) {
         return EgressWire::default();
     }
+    let _nic = crate::devices::nic_lock::Guard::lock();
     let Some(n) = EGRESS_NIC.as_ref() else {
         return EgressWire::default();
     };
@@ -1933,10 +1934,14 @@ unsafe fn host_link_tick_uefi() {
         }
     }
     if EGRESS_READY.load(Ordering::Acquire) {
+        let _nic = crate::devices::nic_lock::Guard::lock();
         if let Some(n) = EGRESS_NIC.as_ref() {
             egress_link_tick(n.mmio);
             return;
         }
+    }
+    if EGRESS_TRIED.load(Ordering::Acquire) {
+        return;
     }
     if LINK_PEEK_BACKOFF.load(Ordering::Relaxed) > 0 {
         LINK_PEEK_BACKOFF.fetch_sub(1, Ordering::Relaxed);
