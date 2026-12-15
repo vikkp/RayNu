@@ -940,14 +940,37 @@ pub unsafe fn recall_unit(unit: usize) {
 
 /// Move `unit` off core 0 when [`offload_dest`] names a core.
 ///
-/// Called only from a core-0 `Pick::Switch`, after the unit is switched
-/// out and before the next unit is loaded. vCPU 0 moves only once Linux
-/// is up, nothing is latched for an AP, and no home request is waiting.
+/// Called from a core-0 switch, after the unit is switched out and before
+/// the next unit is loaded. vCPU 0 moves only once Linux is up, nothing is
+/// latched for an AP, and no home request is waiting.
 ///
 /// # Safety
 /// Core 0 holds the monitor. The unit's VMCS is current.
 #[cfg(target_os = "uefi")]
 pub unsafe fn offload(unit: usize) {
+    offload_inner(unit, 0);
+}
+
+/// Same as [`offload`], counting the slot core 0 is about to build.
+///
+/// `prepare_start` parks this core for the whole machine build. The
+/// incoming guest is not `is_on` yet, so the plain load count leaves
+/// Ubuntu's only unit on core 0 (`loads[2] + 1 >= loads[0]`). One extra
+/// on core 0 is that guest.
+///
+/// # Safety
+/// Same as [`offload`].
+#[cfg(target_os = "uefi")]
+pub unsafe fn offload_for_start(unit: usize) {
+    offload_inner(unit, 1);
+}
+
+/// `extra_core0_load` is added to `loads[0]` before [`offload_dest`].
+///
+/// # Safety
+/// Same as [`offload`].
+#[cfg(target_os = "uefi")]
+unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     use crate::guest::slot;
     if this_core() != 0 || cores_online() <= 1 || unit >= MAX_CORES {
         return;
@@ -978,6 +1001,7 @@ pub unsafe fn offload(unit: usize) {
             }
         }
     }
+    loads[0] = loads[0].saturating_add(extra_core0_load);
     let Some(core) = offload_dest(v, v != 0 || eligible_bsp, &loads, cores_online()) else {
         return;
     };

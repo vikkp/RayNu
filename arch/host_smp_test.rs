@@ -796,6 +796,16 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
 }
 
 #[test]
+fn offload_for_start_counts_the_slot_core0_is_about_to_boot() {
+    let mut loads = [0u8; 16];
+    loads[0] = 1;
+    loads[1] = 1;
+    let extra_core0_load = 1u8;
+    loads[0] = loads[0].saturating_add(extra_core0_load);
+    assert_eq!(offload_dest(0, true, &loads, 16), Some(2));
+}
+
+#[test]
 fn offload_leaves_core0_a_unit_and_holds_vcpu0_until_linux() {
     assert_eq!(offload_dest(0, true, &[1, 0, 0, 0], 4), None);
     assert_eq!(offload_dest(0, true, &[2, 0, 0, 0], 4), Some(1));

@@ -1098,11 +1098,11 @@ mod hw {
             let now = cpu::rdtsc();
             let cur_slot = slot::unit_slot(cu);
             switch_out(cu, idle, now);
-            crate::arch::host_smp::offload(cu);
-            let _ = serial::flush_guest_tx();
+            crate::arch::host_smp::offload_for_start(cu);
             if crate::arch::host_smp::held_slot(core_now) == Some(cur_slot) {
                 crate::arch::host_smp::release_guest(cur_slot);
             }
+            let _ = serial::flush_guest_tx();
             slot::set_current(s);
             if let Some(start) = prepare_start() {
                 crate::arch::host_smp::acquire_guest(s);
