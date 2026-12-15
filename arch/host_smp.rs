@@ -802,7 +802,9 @@ pub fn invept_owed_by_a_guest() -> bool {
     let me = this_core();
     let n = cores_online().min(MAX_CORES);
     (0..n).any(|c| {
-        c != me && IN_GUEST[c].load(Ordering::Acquire) && INVEPT_PENDING[c].load(Ordering::Acquire)
+        c != me
+            && IN_GUEST[c].load(Ordering::SeqCst)
+            && INVEPT_PENDING[c].load(Ordering::SeqCst)
     })
 }
 
@@ -824,8 +826,8 @@ pub unsafe fn invept_everywhere() {
         if c == me {
             continue;
         }
-        INVEPT_PENDING[c].store(true, Ordering::Release);
-        if IN_GUEST[c].load(Ordering::Acquire) {
+        INVEPT_PENDING[c].store(true, Ordering::SeqCst);
+        if IN_GUEST[c].load(Ordering::SeqCst) {
             poke_core(c);
             wait = true;
         }
@@ -1104,7 +1106,12 @@ pub unsafe fn monitor_leave() -> *const GuestTicketLock {
     let slot = crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
     note_hold(slot);
     if core < MAX_CORES {
-        IN_GUEST[core].store(true, Ordering::Release);
+        // SeqCst store, then the pending-bit swap: the core that posts
+        // INVEPT stores the bit before it loads IN_GUEST.
+        IN_GUEST[core].store(true, Ordering::SeqCst);
+        if INVEPT_PENDING[core].swap(false, Ordering::SeqCst) {
+            crate::memory::ept_hw::invept_global();
+        }
     }
     let lock = &GUEST_LOCKS[slot];
     let prev = lock.holder.load(Ordering::Acquire);
@@ -1355,9 +1362,6 @@ unsafe fn leave_hardware(core: usize) {
     if cores_online() <= 1 {
         note_exit_phase(6);
         return;
-    }
-    if INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
-        crate::memory::ept_hw::invept_global();
     }
     let expect = stack_top_of(core);
     if expect != 0 {

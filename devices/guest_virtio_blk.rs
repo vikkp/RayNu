@@ -50,7 +50,7 @@ use crate::devices::guest_platform::{
     boot_order_cd_then_disk, pci_bdf, pci_cfg_offset, HOST_BRIDGE_DEVICE, HOST_BRIDGE_VENDOR,
     PCI_HEADER_MULTIFUNCTION,
 };
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// QEMU / serial marker when guest-UEFI sees virtio-blk + CD→disk order.
 pub const M7_E5_OVMF_VIRTIO_OK_MARKER: &str = "RAYNU-V-M7-E5-OVMF-VIRTIO-OK";
@@ -125,6 +125,8 @@ std::thread_local! {
 
 #[cfg(test)]
 pub(super) static TEST_BUMP_GEN_DURING_IO: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_BUMP_RESET_DURING_IO: AtomicBool = AtomicBool::new(false);
 
 #[cfg(test)]
 fn force_flush_fail_for_test(on: bool) {
@@ -297,8 +299,24 @@ static LUN_ATTACHED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static DISK_ATTACHED_KEEP: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static BYTES_WRITTEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static BLK_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
-static BLK_RECHECK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// Disk, ISO, and spare notifies that arrived while a drain held the slot.
+static BLK_RECHECK_MASK: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
 static BLK_DISCARD: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static BLK_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+
+const BIT_DISK: u8 = 1;
+const BIT_ISO: u8 = 2;
+const BIT_SPARE: u8 = 4;
+
+enum DrainOutcome {
+    Done { written: u32, nreq: u16, avail: u16 },
+    Busy,
+    Discarded,
+}
+
+fn bump_blk_reset_gen() {
+    BLK_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+}
 static ISO_PTR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static ISO_LEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static ISO_READ: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
@@ -508,6 +526,7 @@ pub fn reset() {
     ISO_VISIBLE.store(false, Ordering::Release);
     ISO_OK.store(false, Ordering::Release);
     PEI_I440FX_DID.store(true, Ordering::Release);
+    bump_blk_reset_gen();
 }
 
 /// F7: clear virtio PCI/queue state for a guest reset while **keeping** the
@@ -524,6 +543,7 @@ pub fn reset_keep_disk() {
     ISO_READ.store(0, Ordering::Release);
     ISO_VISIBLE.store(false, Ordering::Release);
     PEI_I440FX_DID.store(true, Ordering::Release);
+    bump_blk_reset_gen();
     let _ = present();
 }
 
@@ -1418,6 +1438,7 @@ fn common_cfg_write_byte(v: &mut VirtioPci, off: u16, b: u8) {
         0x14 => {
             v.status = b;
             if v.status == 0 {
+                bump_blk_reset_gen();
                 v.queue_enable = 0;
                 v.last_avail = 0;
                 v.used_idx = 0;
@@ -1823,7 +1844,7 @@ pub fn process_blk_queue_in(
         }
     };
     let mut used_idx = 0u16;
-    process_blk_queue(
+    let outcome = process_blk_queue(
         qsize,
         last_avail,
         &mut used_idx,
@@ -1834,8 +1855,12 @@ pub fn process_blk_queue_in(
         &translate,
         false,
         &mut LastReq::default(),
-    )
-    .0
+        BIT_DISK,
+    );
+    match outcome {
+        DrainOutcome::Done { written, .. } => written,
+        DrainOutcome::Busy | DrainOutcome::Discarded => 0,
+    }
 }
 
 /// Walk a split virtqueue against a read-only backing (product ISO `/dev/vdb`).
@@ -1858,7 +1883,7 @@ pub fn process_iso_queue_in(
         }
     };
     let mut used_idx = 0u16;
-    process_blk_queue(
+    let outcome = process_blk_queue(
         qsize,
         last_avail,
         &mut used_idx,
@@ -1869,8 +1894,12 @@ pub fn process_iso_queue_in(
         &translate,
         true,
         &mut LastReq::default(),
-    )
-    .0
+        BIT_ISO,
+    );
+    match outcome {
+        DrainOutcome::Done { written, .. } => written,
+        DrainOutcome::Busy | DrainOutcome::Discarded => 0,
+    }
 }
 
 fn page_left(gpa: u64) -> usize {
@@ -1956,18 +1985,25 @@ fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
     };
     let v = crate::guest::slot::current_vcpu();
     let gen = crate::guest::slot::slot_gen(s);
+    let reset_gen = BLK_RESET_GEN.of(s).load(Ordering::Acquire);
     crate::arch::host_smp::release_guest(s);
     let out = f();
     #[cfg(test)]
-    if TEST_BUMP_GEN_DURING_IO.swap(false, Ordering::AcqRel) {
-        crate::guest::slot::bump_slot_gen(s);
+    {
+        if TEST_BUMP_GEN_DURING_IO.swap(false, Ordering::AcqRel) {
+            crate::guest::slot::bump_slot_gen(s);
+        }
+        if TEST_BUMP_RESET_DURING_IO.swap(false, Ordering::AcqRel) {
+            bump_blk_reset_gen();
+        }
     }
     crate::arch::host_smp::acquire_guest(s);
     crate::guest::slot::set_current(s);
     crate::guest::slot::set_current_vcpu(v);
     // SAFETY: this core's INVEPT bit. No guest VMCS is loaded.
     unsafe { crate::arch::host_smp::take_pending_invept() };
-    let live = completion_still_live(s, gen);
+    let live = completion_still_live(s, gen)
+        && BLK_RESET_GEN.of(s).load(Ordering::Acquire) == reset_gen;
     if !live {
         BLK_DISCARD.store(true, Ordering::Release);
     }
@@ -2039,32 +2075,40 @@ fn process_blk_queue(
     translate: &impl Fn(u64) -> Option<u64>,
     readonly: bool,
     last_req: &mut LastReq,
-) -> (u32, u16, u16) {
+    dev_bit: u8,
+) -> DrainOutcome {
     if qsize == 0 {
-        return (0, 0, 0);
+        return DrainOutcome::Done {
+            written: 0,
+            nreq: 0,
+            avail: 0,
+        };
     }
     if BLK_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-        BLK_RECHECK.store(true, Ordering::Release);
-        return (0, 0, 0);
+        BLK_RECHECK_MASK.fetch_or(dev_bit, Ordering::AcqRel);
+        return DrainOutcome::Busy;
     }
     struct ClearFlight;
     impl Drop for ClearFlight {
         fn drop(&mut self) {
             BLK_IN_FLIGHT.store(false, Ordering::Release);
+            BLK_DISCARD.store(false, Ordering::Release);
         }
     }
     let _clear = ClearFlight;
     let mut written = 0u32;
     let mut nreq = 0u16;
     let mut avail_idx = 0u16;
-    loop {
-        BLK_RECHECK.store(false, Ordering::Release);
-        let Some(idx) = read_u16(translate, avail_gpa + 2) else {
-            XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
-            return (0, 0, 0);
+    let Some(idx) = read_u16(translate, avail_gpa + 2) else {
+        XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
+        return DrainOutcome::Done {
+            written: 0,
+            nreq: 0,
+            avail: 0,
         };
-        avail_idx = idx;
-        while *last_avail != avail_idx {
+    };
+    avail_idx = idx;
+    while *last_avail != avail_idx {
         let slot = (*last_avail as usize) % (qsize as usize);
         let Some(head) = read_u16(translate, avail_gpa + 4 + (slot as u64) * 2) else {
             XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
@@ -2134,7 +2178,7 @@ fn process_blk_queue(
             let (flushed, live) = outside_guest_lock(|| virtio_flush_status(readonly));
             if !live {
                 let _ = BLK_DISCARD.swap(false, Ordering::AcqRel);
-                return (0, 0, 0);
+                return DrainOutcome::Discarded;
             }
             status = flushed;
         } else if ty == VIRTIO_BLK_T_GET_ID {
@@ -2196,7 +2240,7 @@ fn process_blk_queue(
             }
         }
         if BLK_DISCARD.swap(false, Ordering::AcqRel) {
-            return (0, 0, 0);
+            return DrainOutcome::Discarded;
         }
         if status_gpa != 0 {
             if !write_bytes(translate, status_gpa, &[status]) {
@@ -2228,12 +2272,43 @@ fn process_blk_queue(
             sector,
             any: true,
         };
-        }
-        if !BLK_RECHECK.swap(false, Ordering::AcqRel) {
-            break;
-        }
     }
-    (written, nreq, avail_idx)
+    DrainOutcome::Done {
+        written,
+        nreq,
+        avail: avail_idx,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn process_blk_queue_for_test(
+    qsize: u16,
+    last_avail: &mut u16,
+    used_idx: &mut u16,
+    desc_gpa: u64,
+    avail_gpa: u64,
+    used_gpa: u64,
+    disk: &mut [u8],
+    translate: &impl Fn(u64) -> Option<u64>,
+    readonly: bool,
+    last_req: &mut LastReq,
+) -> (u32, u16, u16) {
+    match process_blk_queue(
+        qsize,
+        last_avail,
+        used_idx,
+        desc_gpa,
+        avail_gpa,
+        used_gpa,
+        disk,
+        translate,
+        readonly,
+        last_req,
+        BIT_DISK,
+    ) {
+        DrainOutcome::Done { written, nreq, avail } => (written, nreq, avail),
+        DrainOutcome::Busy | DrainOutcome::Discarded => (0, 0, 0),
+    }
 }
 
 /// Bytes the guest read from the ISO virtio since last take (iron serial).
@@ -2280,9 +2355,19 @@ fn take_queue(v: &mut VirtioPci) -> (bool, bool, u16, u16, u16, u64, u64, u64) {
 /// (iron `9652262` / `34149809660`: apk overlay froze at virtio `n=1345`
 /// after a disk ISR ACK). virtio drain FLUSH. Not `ISO-INSTALL-OK`.
 pub fn drain_queue(translate: impl Fn(u64) -> Option<u64>) -> u32 {
-    let disk_n = drain_disk(&translate);
+    let mut disk_n = drain_disk(&translate);
     drain_iso(&translate);
     drain_spare(&translate);
+    let pending = BLK_RECHECK_MASK.swap(0, Ordering::AcqRel);
+    if pending & BIT_DISK != 0 {
+        disk_n = drain_disk(&translate);
+    }
+    if pending & BIT_ISO != 0 {
+        drain_iso(&translate);
+    }
+    if pending & BIT_SPARE != 0 {
+        drain_spare(&translate);
+    }
     crate::devices::guest_virtio_net::drain(&translate);
     disk_n
 }
@@ -2317,7 +2402,7 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
     let mut last_avail = last;
     let mut used_idx = used_i;
     let mut last_req = LastReq::default();
-    let (n, nreq, avail) = process_blk_queue(
+    let outcome = process_blk_queue(
         qsize,
         &mut last_avail,
         &mut used_idx,
@@ -2328,13 +2413,16 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
         translate,
         false,
         &mut last_req,
+        BIT_DISK,
     );
+    let DrainOutcome::Done { written, nreq, avail } = outcome else {
+        return 0;
+    };
     with_virtio(|v| {
         v.last_avail = last_avail;
         v.used_idx = used_idx;
         v.seen_avail = avail;
         note_last_req(v, &last_req);
-        // virtio drain FLUSH: used-idx moved even when OUT bytes are 0.
         if nreq > 0 {
             v.isr = 1;
         }
@@ -2342,10 +2430,10 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
     if notified || nreq > 0 {
         raise_blk(VirtioFn::Disk);
     }
-    if n > 0 {
-        BYTES_WRITTEN.fetch_add(u64::from(n), Ordering::AcqRel);
+    if written > 0 {
+        BYTES_WRITTEN.fetch_add(u64::from(written), Ordering::AcqRel);
     }
-    n
+    written
 }
 
 fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
@@ -2363,7 +2451,7 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         let mut last_avail = last;
         let mut used_idx = used_i;
         let mut last_req = LastReq::default();
-        let (n, nreq, avail_seen) = process_blk_queue(
+        let outcome = process_blk_queue(
             qsize,
             &mut last_avail,
             &mut used_idx,
@@ -2374,11 +2462,15 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
             translate,
             true,
             &mut last_req,
+            BIT_ISO,
         );
+        let DrainOutcome::Done { written, nreq, avail } = outcome else {
+            return;
+        };
         with_iso(|v| {
             v.last_avail = last_avail;
             v.used_idx = used_idx;
-            v.seen_avail = avail_seen;
+            v.seen_avail = avail;
             note_last_req(v, &last_req);
             if nreq > 0 {
                 v.isr = 1;
@@ -2387,8 +2479,8 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         if notified || nreq > 0 {
             raise_blk(VirtioFn::Iso);
         }
-        if n > 0 {
-            ISO_READ.fetch_add(u64::from(n), Ordering::AcqRel);
+        if written > 0 {
+            ISO_READ.fetch_add(u64::from(written), Ordering::AcqRel);
         }
         return;
     }
@@ -2404,7 +2496,7 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
     let mut last_avail = last;
     let mut used_idx = used_i;
     let mut last_req = LastReq::default();
-    let (n, nreq, avail_seen) = process_blk_queue(
+    let outcome = process_blk_queue(
         qsize,
         &mut last_avail,
         &mut used_idx,
@@ -2415,11 +2507,15 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         translate,
         true,
         &mut last_req,
+        BIT_ISO,
     );
+    let DrainOutcome::Done { written, nreq, avail } = outcome else {
+        return;
+    };
     with_iso(|v| {
         v.last_avail = last_avail;
         v.used_idx = used_idx;
-        v.seen_avail = avail_seen;
+        v.seen_avail = avail;
         note_last_req(v, &last_req);
         if nreq > 0 {
             v.isr = 1;
@@ -2428,8 +2524,8 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
     if notified || nreq > 0 {
         raise_blk(VirtioFn::Iso);
     }
-    if n > 0 {
-        ISO_READ.fetch_add(u64::from(n), Ordering::AcqRel);
+    if written > 0 {
+        ISO_READ.fetch_add(u64::from(written), Ordering::AcqRel);
     }
 }
 
@@ -2449,7 +2545,7 @@ fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
     let mut used_idx = used_i;
     let mut last_req = LastReq::default();
     PERC_XFER.store(true, Ordering::Release);
-    let (_n, nreq, avail_seen) = process_blk_queue(
+    let outcome = process_blk_queue(
         qsize,
         &mut last_avail,
         &mut used_idx,
@@ -2460,12 +2556,16 @@ fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
         translate,
         true,
         &mut last_req,
+        BIT_SPARE,
     );
     PERC_XFER.store(false, Ordering::Release);
+    let DrainOutcome::Done { nreq, avail, .. } = outcome else {
+        return;
+    };
     with_spare(|v| {
         v.last_avail = last_avail;
         v.used_idx = used_idx;
-        v.seen_avail = avail_seen;
+        v.seen_avail = avail;
         note_last_req(v, &last_req);
         if nreq > 0 {
             v.isr = 1;

@@ -4015,3 +4015,25 @@ fn lapic_deadline_clamps_preemption_and_wakes_a_halt_with_one_tick() {
     let arm = g.find("fn arm_preempt_on_resume()").expect("arm");
     assert!(g[arm..arm + 4000].contains("lapic_clamp_arm("));
 }
+
+#[test]
+fn mmio_insn_len_is_isolated_per_vcpu() {
+    use crate::guest::slot;
+    use core::sync::atomic::Ordering;
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    super::state::MMIO_INSN_LEN.store(4, Ordering::Release);
+    slot::set_current_vcpu(1);
+    super::state::MMIO_INSN_LEN.store(8, Ordering::Release);
+    assert_eq!(
+        super::state::MMIO_INSN_LEN.at(0, 0).load(Ordering::Acquire),
+        4
+    );
+    assert_eq!(
+        super::state::MMIO_INSN_LEN.at(0, 1).load(Ordering::Acquire),
+        8
+    );
+    super::state::MMIO_INSN_LEN.at(0, 0).store(0, Ordering::Release);
+    super::state::MMIO_INSN_LEN.at(0, 1).store(0, Ordering::Release);
+    slot::set_current_vcpu(0);
+}

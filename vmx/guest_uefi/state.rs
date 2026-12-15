@@ -19,10 +19,10 @@ pub(super) static FWCFG_OVERLAY_N: PerGuest<AtomicU64> = per_guest!(AtomicU64::n
 /// touch this buffer. fw_cfg identity overlay.
 #[cfg(target_os = "uefi")]
 pub(super) static FWCFG_OVERLAY_SAVED: PerGuestCell<[u8; GUEST_UEFI_FWCFG_IDENTITY_OVERLAY_CAP as usize]> = per_guest_cell!([0; GUEST_UEFI_FWCFG_IDENTITY_OVERLAY_CAP as usize]);
-/// Decoded MMIO instruction length for this exit. Zeroed at each
-/// [`guest_uefi_vmexit`] so HLT/INVD cannot skip a stale length.
-#[cfg(target_os = "uefi")]
-pub(super) static MMIO_INSN_LEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Decoded MMIO instruction length for this vCPU's exit. Another vCPU
+/// of the same slot must not clear it while this vCPU has dropped
+/// `GuestLock`. Zeroed for every vCPU at relaunch.
+pub(super) static MMIO_INSN_LEN: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
 pub(super) static EXIT_COUNT: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 pub(super) static NON_TF_EXITS: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 pub(super) static ALIVE_PRINTED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));

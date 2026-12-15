@@ -11,7 +11,7 @@
 
 use crate::guest::slot::{self, PerVcpu, PerVcpuCell};
 use crate::{per_vcpu, per_vcpu_cell};
-use core::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use crate::arch::apic::DEFAULT_APIC_PHYS;
 use crate::arch::cpu;
@@ -135,12 +135,21 @@ pub fn clamp_preempt_to_deadline(
 static APIC_ID: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_TPR: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_SVR: PerVcpuCell<u32> = per_vcpu_cell!(0xFF | SVR_ENABLED);
-static APIC_LVT_TIMER: PerVcpuCell<u32> = per_vcpu_cell!(LVT_MASKED | 0xEF);
+static APIC_LVT_TIMER: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED | 0xEF));
 static APIC_DIVIDE: PerVcpuCell<u32> = per_vcpu_cell!(0b0011); // ÷16 (Linux calibrate default)
-static APIC_INIT_COUNT: PerVcpuCell<u32> = per_vcpu_cell!(0);
+static APIC_INIT_COUNT: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
 /// In-service and request registers (8×32 = 256 vectors).
 static APIC_ISR: PerVcpuCell<[u32; 8]> = per_vcpu_cell!([0; 8]);
-static APIC_IRR: PerVcpuCell<[u32; 8]> = per_vcpu_cell!([0; 8]);
+static APIC_IRR: PerVcpu<[AtomicU32; 8]> = per_vcpu!([
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+    const { AtomicU32::new(0) },
+]);
 /// Host one-shot armed on behalf of guest (LVT unmasked + counting).
 static HOST_TIMER_FOR_GUEST: PerVcpuCell<bool> = per_vcpu_cell!(false);
 static GTIMER3_OK: PerVcpuCell<bool> = per_vcpu_cell!(false);
@@ -154,10 +163,10 @@ static TIMER_RELA_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
 /// TSC when INIT_COUNT was last written (countdown base).
 static TIMER_START_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
 /// TSC at which the current period expires. Periodic mode adds `k * period`.
-static TIMER_DEADLINE_TSC: PerVcpuCell<u64> = per_vcpu_cell!(0);
+static TIMER_DEADLINE_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
 /// The timer vector was latched and has not been EOI'd.
 static TIMER_OWED: PerVcpuCell<bool> = per_vcpu_cell!(false);
-static TIMER_RUNNING: PerVcpuCell<bool> = per_vcpu_cell!(false);
+static TIMER_RUNNING: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
 /// Last ICR high (destination). A following ICR low sends the IPI.
 static APIC_ICR_HIGH: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_LDR: PerVcpuCell<u32> = per_vcpu_cell!(0);
@@ -208,12 +217,12 @@ fn divide_value(dcr: u32) -> u32 {
 
 fn timer_should_deliver() -> bool {
     // SAFETY: VMEXIT path.
-    unsafe { ((*APIC_LVT_TIMER.p()) & LVT_MASKED) == 0 && ((*APIC_SVR.p()) & SVR_ENABLED) != 0 }
+    unsafe { (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_MASKED) == 0 && ((*APIC_SVR.p()) & SVR_ENABLED) != 0 }
 }
 
 fn lvt_timer_vector() -> u8 {
     // SAFETY: VMEXIT path.
-    unsafe { ((*APIC_LVT_TIMER.p()) & 0xFF) as u8 }
+    unsafe { (APIC_LVT_TIMER.load(Ordering::Acquire) & 0xFF) as u8 }
 }
 
 fn bit_set(regs: *mut [u32; 8], vec: u8) {
@@ -254,8 +263,35 @@ fn bit_is_set(regs: *const [u32; 8], vec: u8) -> bool {
     }
 }
 
+fn irr_or(slot: usize, vcpu: usize, vec: u8) {
+    let bit = 1u32 << (vec % 32);
+    APIC_IRR.at(slot, vcpu)[(vec / 32) as usize].fetch_or(bit, Ordering::Release);
+}
+
+fn irr_clear(slot: usize, vcpu: usize, vec: u8) {
+    let bit = 1u32 << (vec % 32);
+    APIC_IRR.at(slot, vcpu)[(vec / 32) as usize].fetch_and(!bit, Ordering::Release);
+}
+
+fn irr_highest(slot: usize, vcpu: usize) -> Option<u8> {
+    let words = APIC_IRR.at(slot, vcpu);
+    for i in (0..8).rev() {
+        let w = words[i].load(Ordering::Acquire);
+        if w != 0 {
+            let bit = 31 - w.leading_zeros();
+            return Some((i as u8) * 32 + bit as u8);
+        }
+    }
+    None
+}
+
+fn irr_is_set(slot: usize, vcpu: usize, vec: u8) -> bool {
+    let bit = 1u32 << (vec % 32);
+    APIC_IRR.at(slot, vcpu)[(vec / 32) as usize].load(Ordering::Acquire) & bit != 0
+}
+
 fn set_irr(vec: u8) {
-    bit_set(APIC_IRR.p(), vec)
+    irr_or(slot::current(), slot::current_vcpu(), vec)
 }
 
 /// Fixed ICR send aimed at this CPU. Linux 7 queues `process_srcu` from
@@ -327,7 +363,7 @@ fn post_remote(s: usize, v: usize, vector: u8, ipi: bool) {
     // bank entry; the target vCPU is not executing.
     // KANI-TARGET: remote LAPIC post (outside Proven Core).
     unsafe {
-        bit_set(APIC_IRR.p_at(s, v), vector);
+        irr_or(s, v, vector);
         if ipi {
             bit_set(SELF_IPI_MASK.p_at(s, v), vector);
         }
@@ -507,7 +543,7 @@ fn highest_self_ipi() -> Option<u8> {
     // SAFETY: VMEXIT path.
     unsafe {
         for i in (0..8).rev() {
-            let w = (*SELF_IPI_MASK.p())[i] & (*APIC_IRR.p())[i];
+            let w = (*SELF_IPI_MASK.p())[i] & APIC_IRR[i].load(Ordering::Acquire);
             if w != 0 {
                 let bit = 31 - w.leading_zeros();
                 return Some((i as u8) * 32 + bit as u8);
@@ -623,7 +659,7 @@ fn arm_guest_delivery_if_needed() {
         // A count of 1 at divide 1 can expire between the TSC sample in
         // start_countdown and a CUR_COUNT read. INIT_COUNT still says the
         // guest armed a timer.
-        if (*TIMER_RUNNING.p()) && timer_should_deliver() && (*APIC_INIT_COUNT.p()) != 0 {
+        if TIMER_RUNNING.load(Ordering::Acquire) && timer_should_deliver() && APIC_INIT_COUNT.load(Ordering::Acquire) != 0 {
             (*HOST_TIMER_FOR_GUEST.p()) = true;
             (*PENDING_VECTOR.p()) = Some(lvt_timer_vector());
         }
@@ -635,7 +671,7 @@ fn elapsed_counts() -> u64 {
     // SAFETY: VMEXIT path. The countdown words belong to this vCPU.
     // KANI-TARGET: LAPIC countdown from the TSC (outside Proven Core).
     unsafe {
-        if !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
+        if !TIMER_RUNNING.load(Ordering::Acquire) || APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
             return 0;
         }
         let elapsed_tsc = cpu::rdtsc().wrapping_sub((*TIMER_START_TSC.p()));
@@ -650,12 +686,12 @@ fn elapsed_counts() -> u64 {
 fn current_count_raw() -> u32 {
     // SAFETY: VMEXIT path.
     unsafe {
-        if !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
+        if !TIMER_RUNNING.load(Ordering::Acquire) || APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
             return 0;
         }
-        let init = (*APIC_INIT_COUNT.p()) as u64;
+        let init = APIC_INIT_COUNT.load(Ordering::Acquire) as u64;
         let elapsed = elapsed_counts();
-        if ((*APIC_LVT_TIMER.p()) & LVT_PERIODIC) != 0 {
+        if (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_PERIODIC) != 0 {
             if init == 0 {
                 return 0;
             }
@@ -692,7 +728,7 @@ fn read_reg(reg: u32) -> u32 {
             return (*APIC_ISR.p())[i];
         }
         if let Some(i) = irr_reg_index(reg) {
-            return (*APIC_IRR.p())[i];
+            return APIC_IRR[i].load(Ordering::Acquire);
         }
         match reg {
             REG_ID => (*APIC_ID.p()),
@@ -701,8 +737,8 @@ fn read_reg(reg: u32) -> u32 {
             REG_PPR => processor_priority(),
             REG_EOI => 0,
             REG_SVR => (*APIC_SVR.p()),
-            REG_LVT_TIMER => (*APIC_LVT_TIMER.p()),
-            REG_INIT_COUNT => (*APIC_INIT_COUNT.p()),
+            REG_LVT_TIMER => APIC_LVT_TIMER.load(Ordering::Acquire),
+            REG_INIT_COUNT => APIC_INIT_COUNT.load(Ordering::Acquire),
             REG_CUR_COUNT => current_count_raw(),
             REG_DIVIDE => (*APIC_DIVIDE.p()),
             REG_LDR => {
@@ -728,12 +764,12 @@ fn read_reg(reg: u32) -> u32 {
 fn start_countdown(val: u32) {
     // SAFETY: VMEXIT path.
     unsafe {
-        (*APIC_INIT_COUNT.p()) = val;
+        APIC_INIT_COUNT.store(val, Ordering::Release);
         if val == 0 {
-            (*TIMER_RUNNING.p()) = false;
+            TIMER_RUNNING.store(false, Ordering::Release);
             (*HOST_TIMER_FOR_GUEST.p()) = false;
             (*PENDING_VECTOR.p()) = None;
-            (*TIMER_DEADLINE_TSC.p()) = 0;
+            TIMER_DEADLINE_TSC.store(0, Ordering::Release);
             (*TIMER_OWED.p()) = false;
             return;
         }
@@ -744,9 +780,9 @@ fn start_countdown(val: u32) {
             divide_value((*APIC_DIVIDE.p())),
             crate::boot::raynu_f_flag::tsc_hz(),
         );
-        (*TIMER_DEADLINE_TSC.p()) = now.wrapping_add(period);
+        TIMER_DEADLINE_TSC.store(now.wrapping_add(period), Ordering::Release);
         (*TIMER_OWED.p()) = false;
-        (*TIMER_RUNNING.p()) = true;
+        TIMER_RUNNING.store(true, Ordering::Release);
         arm_guest_delivery_if_needed();
     }
 }
@@ -762,7 +798,7 @@ fn write_reg(reg: u32, val: u32) {
                 arm_guest_delivery_if_needed();
             }
             REG_LVT_TIMER => {
-                (*APIC_LVT_TIMER.p()) = val;
+                APIC_LVT_TIMER.store(val, Ordering::Release);
                 arm_guest_delivery_if_needed();
             }
             REG_DIVIDE => (*APIC_DIVIDE.p()) = val & 0b1011,
@@ -791,15 +827,15 @@ pub fn poll_timer_expiry() -> bool {
     // SAFETY: VMEXIT path. The deadline word is this vCPU's.
     // KANI-TARGET: LAPIC deadline poll (outside Proven Core).
     unsafe {
-        if !(*HOST_TIMER_FOR_GUEST.p()) || !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
+        if !(*HOST_TIMER_FOR_GUEST.p()) || !TIMER_RUNNING.load(Ordering::Acquire) || APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
             return false;
         }
-        let deadline = *TIMER_DEADLINE_TSC.p();
+        let deadline = TIMER_DEADLINE_TSC.load(Ordering::Acquire);
         if deadline != 0 {
             if cpu::rdtsc() < deadline {
                 return false;
             }
-        } else if elapsed_counts() < (*APIC_INIT_COUNT.p()) as u64 {
+        } else if elapsed_counts() < APIC_INIT_COUNT.load(Ordering::Acquire) as u64 {
             return false;
         }
     }
@@ -814,20 +850,22 @@ pub fn poll_timer_expiry() -> bool {
 pub fn force_firmware_lapic_timer_expiry() -> bool {
     // SAFETY: VMEXIT / host-test path.
     unsafe {
-        let masked = ((*APIC_LVT_TIMER.p()) & LVT_MASKED) != 0;
+        let masked = (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_MASKED) != 0;
         if masked {
-            (*APIC_LVT_TIMER.p()) =
-                ((*APIC_LVT_TIMER.p()) & !0xFF & !LVT_MASKED) | 0x20 | LVT_PERIODIC;
+            let next = (APIC_LVT_TIMER.load(Ordering::Acquire) & !0xFF & !LVT_MASKED)
+                | 0x20
+                | LVT_PERIODIC;
+            APIC_LVT_TIMER.store(next, Ordering::Release);
         } else {
-            (*APIC_LVT_TIMER.p()) = ((*APIC_LVT_TIMER.p()) & !LVT_MASKED) | LVT_PERIODIC;
+            APIC_LVT_TIMER.store((APIC_LVT_TIMER.load(Ordering::Acquire) & !LVT_MASKED) | LVT_PERIODIC, Ordering::Release);
         }
         (*APIC_SVR.p()) |= SVR_ENABLED;
-        if (*APIC_INIT_COUNT.p()) == 0 {
-            (*APIC_INIT_COUNT.p()) = 1;
+        if APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
+            APIC_INIT_COUNT.store(1, Ordering::Release);
         }
         (*TIMER_START_TSC.p()) = 0;
-        (*TIMER_DEADLINE_TSC.p()) = 0;
-        (*TIMER_RUNNING.p()) = true;
+        TIMER_DEADLINE_TSC.store(0, Ordering::Release);
+        TIMER_RUNNING.store(true, Ordering::Release);
         (*HOST_TIMER_FOR_GUEST.p()) = true;
         (*PENDING_VECTOR.p()) = Some(lvt_timer_vector());
     }
@@ -836,7 +874,7 @@ pub fn force_firmware_lapic_timer_expiry() -> bool {
 
 /// True when IRR holds a vector deliverable against the current PPR.
 pub fn has_deliverable_irr() -> bool {
-    let Some(vec) = highest_bit(APIC_IRR.p().cast_const()) else {
+    let Some(vec) = irr_highest(slot::current(), slot::current_vcpu()) else {
         return false;
     };
     let ppr = processor_priority() & 0xF0;
@@ -846,7 +884,7 @@ pub fn has_deliverable_irr() -> bool {
 /// True when IRR has any latched vector, ignoring TPR/PPR.
 /// firmware HLT ignores TPR. Not `ISO-INSTALL-OK`.
 pub fn has_pending_irr() -> bool {
-    highest_bit(APIC_IRR.p().cast_const()).is_some()
+    irr_highest(slot::current(), slot::current_vcpu()).is_some()
 }
 
 /// True when IRR holds `vec` (does not consult TPR/PPR).
@@ -855,7 +893,7 @@ pub fn has_irr_vec(vec: u8) -> bool {
     if vec < 16 {
         return false;
     }
-    bit_is_set(APIC_IRR.p().cast_const(), vec)
+    irr_is_set(slot::current(), slot::current_vcpu(), vec)
 }
 
 /// LVT timer vector is sitting in IRR. Does not consume it.
@@ -875,7 +913,7 @@ pub fn relatch_if_idle(now: u64) -> bool {
         if !timer_should_deliver() || timer_vector_pending() {
             return false;
         }
-        if (*APIC_INIT_COUNT.p()) == 0 || ((*TIMER_RUNNING.p()) && (*HOST_TIMER_FOR_GUEST.p())) {
+        if APIC_INIT_COUNT.load(Ordering::Acquire) == 0 || (TIMER_RUNNING.load(Ordering::Acquire) && (*HOST_TIMER_FOR_GUEST.p())) {
             return false;
         }
         // The guest EOI'd this vector and did not write INIT_COUNT again.
@@ -896,13 +934,13 @@ pub fn next_deadline_tsc() -> Option<u64> {
     // SAFETY: VMEXIT / host-test path. The deadline word is this vCPU's.
     // KANI-TARGET: LAPIC timer deadline read (outside Proven Core).
     unsafe {
-        if !(*TIMER_RUNNING.p()) || (*APIC_INIT_COUNT.p()) == 0 {
+        if !TIMER_RUNNING.load(Ordering::Acquire) || APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
             return None;
         }
-        if ((*APIC_LVT_TIMER.p()) & LVT_MASKED) != 0 {
+        if (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_MASKED) != 0 {
             return None;
         }
-        let d = *TIMER_DEADLINE_TSC.p();
+        let d = TIMER_DEADLINE_TSC.load(Ordering::Acquire);
         if d == 0 {
             None
         } else {
@@ -938,28 +976,28 @@ pub fn on_host_timer_fire() -> bool {
             (*GTIMER3_OK.p()) = true;
             (*GTIMER3_PRINT.p()) = true;
         }
-        if ((*APIC_LVT_TIMER.p()) & LVT_PERIODIC) != 0
-            && (*APIC_INIT_COUNT.p()) != 0
+        if (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_PERIODIC) != 0
+            && APIC_INIT_COUNT.load(Ordering::Acquire) != 0
             && timer_should_deliver()
         {
             let period = timer_period_tsc(
-                *APIC_INIT_COUNT.p(),
+                APIC_INIT_COUNT.load(Ordering::Acquire),
                 divide_value(*APIC_DIVIDE.p()),
                 crate::boot::raynu_f_flag::tsc_hz(),
             );
             let now = cpu::rdtsc();
-            let prev = *TIMER_DEADLINE_TSC.p();
+            let prev = TIMER_DEADLINE_TSC.load(Ordering::Acquire);
             let base = if prev == 0 { now } else { prev };
             let next = advance_periodic_deadline(base, now, period);
-            (*TIMER_DEADLINE_TSC.p()) = next;
+            TIMER_DEADLINE_TSC.store(next, Ordering::Release);
             // Phase base is one period before the new deadline, so the
             // count reads the remainder of this period.
             (*TIMER_START_TSC.p()) = next.wrapping_sub(period);
-            (*TIMER_RUNNING.p()) = true;
+            TIMER_RUNNING.store(true, Ordering::Release);
             arm_guest_delivery_if_needed();
         } else {
-            (*TIMER_RUNNING.p()) = false;
-            (*TIMER_DEADLINE_TSC.p()) = 0;
+            TIMER_RUNNING.store(false, Ordering::Release);
+            TIMER_DEADLINE_TSC.store(0, Ordering::Release);
         }
         true
     }
@@ -968,14 +1006,14 @@ pub fn on_host_timer_fire() -> bool {
 fn take_irr_vector(ignore_tpr: bool) -> Option<u32> {
     // SAFETY: VMEXIT path.
     unsafe {
-        let vec = highest_bit(APIC_IRR.p().cast_const())?;
+        let vec = irr_highest(slot::current(), slot::current_vcpu())?;
         if !ignore_tpr {
             let ppr = processor_priority() & 0xF0;
             if ((vec as u32) & 0xF0) <= ppr {
                 return None;
             }
         }
-        bit_clear(APIC_IRR.p(), vec);
+        irr_clear(slot::current(), slot::current_vcpu(), vec);
         bit_set(APIC_ISR.p(), vec);
         // Timer LVT vector (typically 0xEF) → M3.12 APIC-OK.
         if vec == lvt_timer_vector() || vec == 0xEF {
@@ -1010,7 +1048,7 @@ pub fn take_irr_vec(vec: u8, ignore_tpr: bool) -> Option<u32> {
     }
     // SAFETY: VMEXIT / host-test path.
     unsafe {
-        if !bit_is_set(APIC_IRR.p().cast_const(), vec) {
+        if !irr_is_set(slot::current(), slot::current_vcpu(), vec) {
             return None;
         }
         if !ignore_tpr {
@@ -1019,7 +1057,7 @@ pub fn take_irr_vec(vec: u8, ignore_tpr: bool) -> Option<u32> {
                 return None;
             }
         }
-        bit_clear(APIC_IRR.p(), vec);
+        irr_clear(slot::current(), slot::current_vcpu(), vec);
         bit_set(APIC_ISR.p(), vec);
         if vec == lvt_timer_vector() || vec == 0xEF {
             if !(*APIC_OK.p()) {
@@ -1125,11 +1163,11 @@ pub fn reset() {
         (*APIC_DFR.p()) = 0xFFFF_FFFF;
         (*APIC_TPR.p()) = 0;
         (*APIC_SVR.p()) = 0xFF | SVR_ENABLED;
-        (*APIC_LVT_TIMER.p()) = LVT_MASKED | 0xEF;
+        APIC_LVT_TIMER.store(LVT_MASKED | 0xEF, Ordering::Release);
         (*APIC_DIVIDE.p()) = 0b0011;
-        (*APIC_INIT_COUNT.p()) = 0;
+        APIC_INIT_COUNT.store(0, Ordering::Release);
         (*APIC_ISR.p()) = [0; 8];
-        (*APIC_IRR.p()) = [0; 8];
+        for w in APIC_IRR.iter() { w.store(0, Ordering::Release); }
         (*APIC_ICR_HIGH.p()) = 0;
         (*SELF_IPI_MASK.p()) = [0; 8];
         (*HOST_TIMER_FOR_GUEST.p()) = false;
@@ -1139,10 +1177,10 @@ pub fn reset() {
         (*APIC_OK_PRINT.p()) = false;
         (*PENDING_VECTOR.p()) = None;
         (*TIMER_START_TSC.p()) = 0;
-        (*TIMER_DEADLINE_TSC.p()) = 0;
+        TIMER_DEADLINE_TSC.store(0, Ordering::Release);
         (*TIMER_OWED.p()) = false;
         (*TIMER_RELA_TSC.p()) = 0;
-        (*TIMER_RUNNING.p()) = false;
+        TIMER_RUNNING.store(false, Ordering::Release);
     }
     NMI_PENDING.store(false, Ordering::Release);
     AP_INIT.store(false, Ordering::Release);

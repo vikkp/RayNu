@@ -476,7 +476,7 @@ fn ap_request_pending_reads_the_latches_and_leaves_them() {
 #[test]
 fn remote_lapic_writes_go_through_one_seam() {
     let src = include_str!("lapic_virt.rs");
-    assert_eq!(src.matches("APIC_IRR.p_at(").count(), 1);
+    assert_eq!(src.matches("irr_or(s, v, vector)").count(), 1);
     assert_eq!(src.matches("SELF_IPI_MASK.p_at(").count(), 1);
     let irq = include_str!("guest_irq.rs");
     let msix = include_str!("guest_msix.rs");

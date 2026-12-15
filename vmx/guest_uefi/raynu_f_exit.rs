@@ -5,7 +5,6 @@ use super::*;
 /// other exit is dumped and stopped. No OVMF heuristics run here.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64) -> ! {
-    crate::mgmt::maybe_tick_standing_spa();
     if guest_sched::take_stop_on_exit(
         crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core()),
         slot::current_vcpu(),

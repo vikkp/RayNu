@@ -717,7 +717,9 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     UART_PACE_EXITS.store(0, Ordering::Release);
     UART_PACE_LOG.store(false, Ordering::Release);
     IO_UNHANDLED_N.store(0, Ordering::Release);
-    MMIO_INSN_LEN.store(0, Ordering::Relaxed);
+    for v in 0..slot::MAX_VCPUS {
+        MMIO_INSN_LEN.at(slot::current(), v).store(0, Ordering::Release);
+    }
     FWCFG_OVERLAY_PENDING.store(false, Ordering::Release);
     FWCFG_OVERLAY_GPA.store(0, Ordering::Release);
     FWCFG_OVERLAY_N.store(0, Ordering::Release);

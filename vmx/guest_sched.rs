@@ -1115,6 +1115,13 @@ mod hw {
                 if switch_in(cu, cpu::rdtsc()) {
                     super::super::enter_guest()
                 }
+            } else if slot::is_on(cur_slot) {
+                let v = crate::arch::host_smp::home_unit_for(cur_slot);
+                crate::arch::host_smp::acquire_guest(cur_slot);
+                slot::set_current(cur_slot);
+                if switch_in(slot::unit(cur_slot, v), cpu::rdtsc()) {
+                    super::super::enter_guest()
+                }
             }
             super::super::leave_to_e4()
         }
@@ -1303,7 +1310,7 @@ mod hw {
         if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()) == Some(cur) {
             crate::arch::host_smp::release_guest(cur);
         }
-        if !was_on && !failed_launch {
+        if !was_on && !failed_launch && slot::first_on_except(cur).is_none() {
             return true;
         }
         let next = slot::first_on_except(cur);
