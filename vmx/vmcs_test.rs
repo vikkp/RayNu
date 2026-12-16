@@ -51,6 +51,7 @@ fn live_bind_launch_clear_relaunch() {
         live_bind(4, 0, 0x3000, 1, 1, 1),
         Err(VmcsError::BadIndex)
     );
+    reset_live_for_test();
 }
 
 #[test]
@@ -63,4 +64,5 @@ fn live_set_host_rsp_tracks_the_bound_region() {
     live_bind(0, 1, 0x3000, 0x1a, 0x1000, 0x2000).unwrap();
     live_set_host_rsp(0, 1, 0x9000).unwrap();
     assert_eq!(live_host_rsp_for_test(0, 1), Some(0x9000));
+    reset_live_for_test();
 }

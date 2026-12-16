@@ -355,7 +355,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | iron `b782dca9a1bd` / run `49352561672`; merge `732e6800` |
+| Commit | iron `cebb42413cdc` / run `49545626488`; merge `332e5112` |
 | Summary | **B22 lived** on `cebb42413cdc` / run `49545626488`. Gate 3 `lock_wait_max_us=48865`, Ubuntu `max_jitter_ms=37`, `stalls_gt_2s=0`. **I2 is in flight** on `cursor/w10-i2-all-ten-verus-cba6` (host-only Verus for the ten Proven Core modules). Not lived. `I3` and `I4` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. S1 stays 68 of 68. Wave 10 stays open. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | H3 lived. C4 carve and post-soak B5 power-cycle were not re-run. No doorbell. No format of UBUNTU0. |

@@ -262,6 +262,8 @@ fn vmcs_bind_and_live_table_match() {
         live_bind, live_drop_slot, live_is_launched, live_on_launch, live_on_vmclear,
         live_set_host_rsp, VmcsError, VmcsRegion,
     };
+    // `reset_live_for_test` is `#[cfg(test)]` on the library, so this
+    // integration crate cannot call it. `vmx/vmcs_test.rs` calls it.
 
     assert!(matches!(
         VmcsRegion::bind(0, 1, 1, 1),
@@ -320,6 +322,7 @@ fn vcpu_transitions_match_release_tear_down() {
     use r640_hypervisor::sched::vcpu::{
         live_enter, live_exit, live_state, live_stop, live_stop_slot, Vcpu, VcpuState,
     };
+    // `reset_live_for_test` is `#[cfg(test)]` on the library. `sched/vcpu_test.rs` calls it.
 
     let mut v = Vcpu::new(7);
     assert_eq!(v.state(), VcpuState::Created);
@@ -358,6 +361,7 @@ fn vcpu_transitions_match_release_tear_down() {
     model_has("theorem_vcpu_tear_down_running");
     model_has("theorem_vcpu_tear_down_refused_created");
     model_has("theorem_vcpu_live_enter_created_runs");
+    model_has("theorem_vcpu_live_enter_torndown_runs");
     model_has("theorem_vcpu_live_stop_slot");
 }
 
@@ -471,6 +475,7 @@ fn hpa_span_table_matches_live_register() {
     model_has("theorem_span_rejects_empty");
     model_has("theorem_span_cross_slot_overlap");
     model_has("theorem_span_same_slot_coalesce");
-    model_has("theorem_span_unregister_one_slot");
+    model_has("theorem_span_shared_ro_allows_overlap");
+    model_has("theorem_span_unregister_preserves_others");
     model_has("does not reject an unaligned HPA");
 }

@@ -60,26 +60,44 @@ pub fn validate_guest_ipi(
     Ok(())
 }
 
-pub fn theorem_ipi_cross_slot() {
-    let r = validate_guest_ipi(0, 1, 0, 2, 0x30);
-    assert(r == Err(IpiError::TargetNotOwned)) by (compute);
-    let t = validate_ipi_target(0, 1, 0);
-    assert(t == Err(IpiError::TargetNotOwned)) by (compute);
+pub fn theorem_ipi_cross_slot(
+    sender: u64,
+    target: u64,
+    vcpu: u32,
+    count: u32,
+    vector: u8,
+    apic: u32,
+)
+    requires
+        sender != target,
+        apic != 0xffff_ffff,
+{
+    let r = validate_guest_ipi(sender, target, vcpu, count, vector);
+    assert(r == Err(IpiError::TargetNotOwned));
+    let t = validate_ipi_target(sender, target, apic);
+    assert(t == Err(IpiError::TargetNotOwned));
 }
 
-pub fn theorem_ipi_kick_rejected() {
-    let kick = validate_guest_ipi(0, 0, 0, 2, KICK_VECTOR);
-    assert(kick == Err(IpiError::InvalidTarget)) by (compute);
-    let past = validate_guest_ipi(0, 0, 2, 2, 0x30);
-    assert(past == Err(IpiError::InvalidTarget)) by (compute);
-    let bcast = validate_ipi_target(0, 0, 0xffff_ffff);
-    assert(bcast == Err(IpiError::InvalidTarget)) by (compute);
+pub fn theorem_ipi_kick_rejected(guest: u64, vcpu: u32, count: u32, vector: u8, apic: u32)
+    requires
+        vcpu >= count || vector == KICK_VECTOR,
+        apic == 0xffff_ffff,
+{
+    let r = validate_guest_ipi(guest, guest, vcpu, count, vector);
+    assert(r == Err(IpiError::InvalidTarget));
+    let b = validate_ipi_target(guest, guest, apic);
+    assert(b == Err(IpiError::InvalidTarget));
 }
 
-pub fn theorem_ipi_same_slot_ok() {
-    let r = validate_guest_ipi(1, 1, 0, 1, 0x40);
+pub fn theorem_ipi_same_slot_ok(guest: u64, vcpu: u32, count: u32, vector: u8, apic: u32)
+    requires
+        vcpu < count,
+        vector != KICK_VECTOR,
+        apic != 0xffff_ffff,
+{
+    let r = validate_guest_ipi(guest, guest, vcpu, count, vector);
     assert(r == Ok(()));
-    let t = validate_ipi_target(3, 3, 1);
+    let t = validate_ipi_target(guest, guest, apic);
     assert(t == Ok(()));
 }
 

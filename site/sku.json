@@ -1282,7 +1282,7 @@
           "status": "in flight",
           "ships": "Final",
           "ref": "ADR-006",
-          "note": "Host-only Verus on `cursor/w10-i2-all-ten-verus-cba6`, PR #468, pin `0.2026.07.12.0b42f4c`. Ten modules. `214 verified, 0 errors`. Not lived until Senior and Nindak audit PR #468. `I3` and `I4` stay planned.",
+          "note": "Host-only Verus on `cursor/w10-i2-all-ten-verus-cba6`, PR #468, pin `0.2026.07.12.0b42f4c`. Ten modules. `242 verified, 0 errors`. Universal `Vec` postconditions. Not lived until Senior and Nindak audit PR #468. `I3` and `I4` stay planned.",
           "wave": "10"
         },
         {

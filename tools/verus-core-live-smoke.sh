@@ -88,6 +88,7 @@ for thm in \
   theorem_vcpu_tear_down_running \
   theorem_vcpu_tear_down_refused_created \
   theorem_vcpu_live_enter_created_runs \
+  theorem_vcpu_live_enter_torndown_runs \
   theorem_vcpu_live_stop_slot \
   theorem_inject_rejects_above_255 \
   theorem_inject_external_encoding \
@@ -99,7 +100,8 @@ for thm in \
   theorem_span_rejects_empty \
   theorem_span_cross_slot_overlap \
   theorem_span_same_slot_coalesce \
-  theorem_span_unregister_one_slot
+  theorem_span_shared_ro_allows_overlap \
+  theorem_span_unregister_preserves_others
 do
   if ! grep -q "$thm" "${srcs[@]}"; then
     echo "error: missing $thm" >&2

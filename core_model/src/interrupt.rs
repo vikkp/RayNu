@@ -49,11 +49,12 @@ pub fn prepare_external_inject(vector: u32) -> (r: Result<u32, InjectError>)
     }
 }
 
-pub fn theorem_inject_rejects_above_255() {
-    let hi = prepare_external_inject(256);
-    assert(hi == Err(InjectError::InvalidVector)) by (compute);
-    let max = prepare_external_inject(0xffff_ffff);
-    assert(max == Err(InjectError::InvalidVector)) by (compute);
+pub fn theorem_inject_rejects_above_255(vector: u32)
+    requires
+        vector > 255,
+{
+    let r = prepare_external_inject(vector);
+    assert(r == Err(InjectError::InvalidVector));
 }
 
 pub proof fn lemma_external_word(vector: u32)
@@ -106,14 +107,14 @@ pub proof fn lemma_external_word(vector: u32)
     ;
 }
 
-pub fn theorem_inject_external_encoding() {
-    let lo = prepare_external_inject(32);
-    assert(lo == Ok(32u32 | ((INTR_TYPE_EXTERNAL & 7) << 8) | INTR_INFO_VALID));
-    let top = prepare_external_inject(255);
-    assert(top == Ok(255u32 | ((INTR_TYPE_EXTERNAL & 7) << 8) | INTR_INFO_VALID));
+pub fn theorem_inject_external_encoding(vector: u32)
+    requires
+        vector <= 255,
+{
+    let r = prepare_external_inject(vector);
+    assert(r == Ok((vector as u32) | ((INTR_TYPE_EXTERNAL & 7) << 8) | INTR_INFO_VALID));
     proof {
-        lemma_external_word(32);
-        lemma_external_word(255);
+        lemma_external_word(vector);
     }
 }
 

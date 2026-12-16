@@ -51,20 +51,23 @@ pub fn vmcall_guest_rax(nr: u64, arg0: u64) -> (out: (u64, Option<HypercallError
     }
 }
 
-pub fn theorem_hypercall_nop() {
-    let r = dispatch(0, 0x1234);
-    assert(r == Ok(0)) by (compute);
-    let g = vmcall_guest_rax(0, 1);
-    assert(g == (0, None)) by (compute);
+pub fn theorem_hypercall_nop(arg0: u64) {
+    let r = dispatch(0, arg0);
+    assert(r == Ok(0));
+    let g = vmcall_guest_rax(0, arg0);
+    assert(g == (0, None));
 }
 
-pub fn theorem_hypercall_unknown() {
-    let r = dispatch(99, 0);
-    assert(r == Err(HypercallError::UnknownNr)) by (compute);
-    let g = vmcall_guest_rax(1, 0);
-    assert(g == (0xffff_ffff_ffff_ffff, Some(HypercallError::UnknownNr))) by (compute);
+pub fn theorem_hypercall_unknown(nr: u64, arg0: u64)
+    requires
+        nr != 0,
+{
+    let r = dispatch(nr, arg0);
+    assert(r == Err(HypercallError::UnknownNr));
+    let g = vmcall_guest_rax(nr, arg0);
+    assert(g == (0xffff_ffff_ffff_ffff, Some(HypercallError::UnknownNr)));
     let rax = rax_from_dispatch(Err(HypercallError::UnknownNr));
-    assert(rax == 0xffff_ffff_ffff_ffff) by (compute);
+    assert(rax == 0xffff_ffff_ffff_ffff);
 }
 
 } // verus!
