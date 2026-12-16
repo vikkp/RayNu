@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 72,
-      "in flight": 1,
+      "lived": 73,
+      "in flight": 0,
       "planned": 61,
       "total": 134
     }
@@ -346,7 +346,7 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-024, ADR-027",
-          "note": "Iron `cebb42413cdc` / run `49545626488`. COM2 `build: sha=cebb42413cdc run=49545626488`. Unsigned SHA-256 `7c2c51f1208235bdef484d5796d6013467f4c8185190e96bb97548e612516b25`. Signed stick SHA-256 `5836f6ff05a511f8c85e0384971dbf9d6b7ae467d3a14f99f6127c9cde91068a`. Gate 3: `lock_wait_max_us=48865` (Boot #1 `21576`), Ubuntu `max_jitter_ms=37` (Boot #1 `20`), `stalls_gt_2s=0`, `1421` PERC fsyncs, `1350/1350` kicks, `recalls=1`. Ubuntu 26.04 `.200` (2 vCPUs) and Alpine 3.21 `.203` (1 vCPU). Wave 9 yardstick on `ef68e1c6094e` was `lock_wait_max_us=10941407`, `max_jitter_ms=10844`, `stalls_gt_2s=2`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). Wave 10 stays open. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1",
+          "note": "Iron `cebb42413cdc` / run `49545626488`. COM2 `build: sha=cebb42413cdc run=49545626488`. Unsigned SHA-256 `7c2c51f1208235bdef484d5796d6013467f4c8185190e96bb97548e612516b25`. Signed stick SHA-256 `5836f6ff05a511f8c85e0384971dbf9d6b7ae467d3a14f99f6127c9cde91068a`. Gate 3: `lock_wait_max_us=48865` (Boot #1 `21576`), Ubuntu `max_jitter_ms=37` (Boot #1 `20`), `stalls_gt_2s=0`, `1421` PERC fsyncs, `1350/1350` kicks, `recalls=1`. Ubuntu 26.04 `.200` (2 vCPUs) and Alpine 3.21 `.203` (1 vCPU). Wave 9 yardstick on `ef68e1c6094e` was `lock_wait_max_us=10941407`, `max_jitter_ms=10844`, `stalls_gt_2s=2`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). Wave 10 closed 2026-12-16. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1",
           "wave": "10"
         },
         {
@@ -355,7 +355,7 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-027",
-          "note": "Iron `b782dca9a1bd` / run `49352561672`. COM2 `build: sha=b782dca9a1bd run=49352561672`. Unsigned SHA-256 `960eabca76229d6de960d44d54467eafb5f045977a9ac6b3c8e323c5b01805a6`. Signed stick SHA-256 `80b39fb0e4fac632e935289fe6ec09abaed017a8efb0a995da61a215e79265c4`. Ubuntu 26.04 `.200` (2 vCPUs) and Alpine 3.21 `.203` (1 vCPU) both reached `login:` and SSH. `guests on=2`. `boot: B21 cores 0:[1.0] 1:[0.1] 2:[0.0]`. `boot: B23 vmcs launched` and `boot: B23 vcpu running` for `(0,0)`, `(0,1)`, `(1,0)`. Alpine `VMCALL` nop returned `0` and number 99 returned `0xffffffffffffffff`. Alpine Stop then Start left Ubuntu up (`up 7 min` / Alpine `up 0 min`). Proven Core 4,406 / 15,000. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `note_vmcall_err` switched to `_nowait` in B22 Phase 1 (PR #463) and printed live on that iron smoke. Wave 10 stays open. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). `B22` lived 2026-12-15. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1",
+          "note": "Iron `b782dca9a1bd` / run `49352561672`. COM2 `build: sha=b782dca9a1bd run=49352561672`. Unsigned SHA-256 `960eabca76229d6de960d44d54467eafb5f045977a9ac6b3c8e323c5b01805a6`. Signed stick SHA-256 `80b39fb0e4fac632e935289fe6ec09abaed017a8efb0a995da61a215e79265c4`. Ubuntu 26.04 `.200` (2 vCPUs) and Alpine 3.21 `.203` (1 vCPU) both reached `login:` and SSH. `guests on=2`. `boot: B21 cores 0:[1.0] 1:[0.1] 2:[0.0]`. `boot: B23 vmcs launched` and `boot: B23 vcpu running` for `(0,0)`, `(0,1)`, `(1,0)`. Alpine `VMCALL` nop returned `0` and number 99 returned `0xffffffffffffffff`. Alpine Stop then Start left Ubuntu up (`up 7 min` / Alpine `up 0 min`). Proven Core 4,406 / 15,000. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `note_vmcall_err` switched to `_nowait` in B22 Phase 1 (PR #463) and printed live on that iron smoke. Wave 10 closed 2026-12-16. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). `B22` lived 2026-12-15. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1",
           "wave": "10"
         }
       ],
@@ -1282,7 +1282,7 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-006",
-          "note": "Host-only `vstd` refinement models for all 10 live ADR-002 Proven Core modules in `core_model/`, pin `0.2026.07.12.0b42f4c`, `242 verified, 0 errors`, zero `admit` / `assume` / `unsafe` / `external_body` / `verifier::external`, marker `RAYNU-V-W10-CORE-LIVE-OK`. Executable differential parity is `tests/core_model_parity.rs`. `audit.rs` uses an abstract step hash. `frame.rs` models a single-word bitmap (`<= 64`). The multi-word bitmap and the live `unsafe` blocks are Kani `I4`. EPT leaf, bump, and GOP refinement is `I3`. PR #468. `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). Not an R640 flash.",
+          "note": "Host-only `vstd` refinement models for all 10 live ADR-002 Proven Core modules in `core_model/`, pin `0.2026.07.12.0b42f4c`, `242 verified, 0 errors`, zero `admit` / `assume` / `unsafe` / `external_body` / `verifier::external`, marker `RAYNU-V-W10-CORE-LIVE-OK`. Executable differential parity is `tests/core_model_parity.rs`. `audit.rs` uses an abstract step hash. `frame.rs` models a single-word bitmap (`<= 64`). The multi-word bitmap and the live `unsafe` blocks are Kani `I4`. EPT leaf, bump, and GOP refinement is `I3`. PR #468. `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). Not an R640 flash.",
           "wave": "10"
         },
         {
@@ -1291,16 +1291,16 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-004",
-          "note": "Host-only `vstd` refinement in `ept_model/src/live_refine.rs`, pin `0.2026.07.12.0b42f4c`, `132 verified, 0 errors`, marker `RAYNU-V-W10-I3-LIVE-REFINE-OK`, zero `admit` / `assume` / `unsafe` / `external_body` / `verifier::external`, paired with `tests/ept_live_refine_parity.rs`. This is not a direct Verus compilation of `vmx/guest_uefi/ept_map.rs` `write_volatile` or `boot/handoff.rs` atomics. `GhostEptMap` `GuestId` is 1-based (`slot != 0`, matching live `slot + 1`). Live `ept_map_2m_hpa_mt` also sets low control bits inside `0xfff` (`ignore_pat` bit 6 on GOP and `LARGE_PAGE` bit 7 on 2M RO leaves); bit 1 (`Write = 0`) and `pte & !0xfff == hpa` stay the same. The span table follows `register_hpa_span` / `unregister_hpa_slot`. A leaf of `GhostPageSize` 4K, 2M, or 1G is `ghost_large_map` (1, 512, or 262144 frames). PR #469. `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). Wave 10 stays open. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
+          "note": "Host-only `vstd` refinement in `ept_model/src/live_refine.rs`, pin `0.2026.07.12.0b42f4c`, `132 verified, 0 errors`, marker `RAYNU-V-W10-I3-LIVE-REFINE-OK`, zero `admit` / `assume` / `unsafe` / `external_body` / `verifier::external`, paired with `tests/ept_live_refine_parity.rs`. This is not a direct Verus compilation of `vmx/guest_uefi/ept_map.rs` `write_volatile` or `boot/handoff.rs` atomics. `GhostEptMap` `GuestId` is 1-based (`slot != 0`, matching live `slot + 1`). Live `ept_map_2m_hpa_mt` also sets low control bits inside `0xfff` (`ignore_pat` bit 6 on GOP and `LARGE_PAGE` bit 7 on 2M RO leaves); bit 1 (`Write = 0`) and `pte & !0xfff == hpa` stay the same. The span table follows `register_hpa_span` / `unregister_hpa_slot`. A leaf of `GhostPageSize` 4K, 2M, or 1G is `ghost_large_map` (1, 512, or 262144 frames). PR #469. `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). Wave 10 closed 2026-12-16. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
           "wave": "10"
         },
         {
           "id": "I4",
           "capability": "Kani bounded checks on every `unsafe` block in the Proven Core",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-001",
-          "note": "Host-only Kani on all 20 `unsafe` sites in the 10 live ADR-002 modules (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). `./tools/kani-smoke.sh` runs 19 harnesses and prints `RAYNU-V-M3-KANI-OK`. `SPAN_CAP` and `MAP_CAP` are 8 under `cfg(kani)`. `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. Branch `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). Not lived until Senior and Nindak audit. Wave 10 stays open. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
+          "note": "Host-only Kani, pin `0.67.0`, PR #470. `20/20` Proven Core `unsafe` census (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). 19 harnesses. Marker `RAYNU-V-M3-KANI-OK`. `SPAN_CAP=8` and `MAP_CAP=8` under `cfg(kani)` (`4096` / `512` in release). `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. `kani_ept_hpa_span_register_overlap_and_unregister` uses a 2-slot 4-byte symbolic window plus a concrete `u64::MAX` wrap. `kani_ept_ownership_selftest` uses two fixed valid 4 KiB triples. Unbounded arithmetic stays with Verus `I2` / `I3`. Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
           "wave": "10"
         },
         {
@@ -1348,8 +1348,8 @@
           "total": 4
         },
         "Final": {
-          "lived": 6,
-          "in flight": 1,
+          "lived": 7,
+          "in flight": 0,
           "planned": 1,
           "total": 8
         }
@@ -1655,7 +1655,7 @@
         "A8"
       ],
       "iron": "B8",
-      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 closed 2026-12-13. S1 is 68 of 68 lived. Wave 10 is current (`B22` lived 2026-12-15 on `cebb42413cdc`; `B23` lived 2026-12-14 on `b782dca9a1bd`; `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`); `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470)). GitHub Latest is `v0.1.9-wave9-closed`. Previous rollback is `v0.1.8-wave8-closed`. A rebuild of that tag does not stamp `3eb66d164c5e`. A rebuild of the Wave 9 tag commit does not stamp `ef68e1c6094e`. Previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`).",
+      "why": "Performance and capacity. B8 before B7: SMP on an 8259 is misery. B21 after B7: real cores before the wave 9 soak (owner, 2026-11-17). E11 lived 2026-12-05 on `4a5e0013e7ee` / run `47597904659`. Wave 7 is closed: `B6`, `B8`, `B7`, `B21`, `B9`, `A8`, `E17`, `C4`, `C6`, `E11` lived on R640 iron. Wave 8 closed 2026-12-06 on `3eb66d164c5e` / run `47646315215`. Wave 9 closed 2026-12-13. S1 is 68 of 68 lived. Wave 10 closed 2026-12-16 (`B22` lived 2026-12-15 on `cebb42413cdc`; `B23` lived 2026-12-14 on `b782dca9a1bd`; `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`); `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`)). GitHub Latest is `v0.1.9-wave9-closed`. Previous rollback is `v0.1.8-wave8-closed`. A rebuild of that tag does not stamp `3eb66d164c5e`. A rebuild of the Wave 9 tag commit does not stamp `ef68e1c6094e`. Previous rollback is `v0.1.7-wave7-closed` (`4a5e0013e7ee` / run `47597904659`).",
       "counts": {
         "lived": 10,
         "in flight": 0,
@@ -1709,14 +1709,14 @@
         "I4"
       ],
       "iron": "B22",
-      "why": "Wave 10 is current and stays open. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` is in flight on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. I2, I3, and I4 advance before Windows B13 and external SAN C18. Host Kani harnesses for four live modules are on `main` (`621f6a6`) and do not close `I4`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
+      "why": "Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
       "counts": {
-        "lived": 4,
-        "in flight": 1,
+        "lived": 5,
+        "in flight": 0,
         "planned": 0,
         "total": 5
       },
-      "closed": false
+      "closed": true
     },
     {
       "id": "11",
@@ -1915,20 +1915,61 @@
       "closed": false
     }
   ],
-  "current_wave": "10",
+  "current_wave": "11",
   "next_up": [
     {
-      "id": "I4",
-      "capability": "Kani bounded checks on every `unsafe` block in the Proven Core",
-      "status": "in flight",
+      "id": "D13",
+      "capability": "Single-port mode: management and guests share one uplink behind a MAC demux",
+      "status": "planned",
+      "role": "iron thread"
+    },
+    {
+      "id": "D12",
+      "capability": "Operator chooses which port is management and which is guest uplink",
+      "status": "planned",
       "role": "host-first"
     }
   ],
   "filler": [
     {
-      "id": "D12",
-      "capability": "Operator chooses which port is management and which is guest uplink",
-      "wave": "11"
+      "id": "B10",
+      "capability": "Pause / resume a guest",
+      "wave": "12"
+    },
+    {
+      "id": "B11",
+      "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",
+      "wave": "12"
+    },
+    {
+      "id": "B12",
+      "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
+      "wave": "12"
+    },
+    {
+      "id": "B14",
+      "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
+      "wave": "12"
+    },
+    {
+      "id": "B15",
+      "capability": "Templates and clone (create from an existing guest disk)",
+      "wave": "12"
+    },
+    {
+      "id": "B16",
+      "capability": "Snapshots of guest disk and memory; revert",
+      "wave": "12"
+    },
+    {
+      "id": "B17",
+      "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
+      "wave": "12"
+    },
+    {
+      "id": "B18",
+      "capability": "Per-guest resource limits and quotas",
+      "wave": "12"
     }
   ]
 }

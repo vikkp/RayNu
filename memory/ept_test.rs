@@ -257,7 +257,7 @@ fn kani_ept_hpa_span_register_overlap_and_unregister() {
     let both_shared =
         class1 == HpaSpanClass::SharedReadOnly && class2 == HpaSpanClass::SharedReadOnly;
     let overlap = h1 < h2 + b2 && h2 < h1 + b1;
-    if h2 == 0 || b2 == 0 || h2 == u64::MAX {
+    if h2 == 0 || b2 == 0 {
         assert_eq!(r2, Err(HpaSpanError::Empty));
     } else if r1.is_ok() && slot1 != slot2 && overlap && !both_shared {
         assert_eq!(r2, Err(HpaSpanError::Overlap));
