@@ -1,6 +1,27 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Core 0 ticks the standing SPA with no `GuestLock` held.
+#[cfg(target_os = "uefi")]
+fn tick_spa_outside_guest_lock() {
+    if !crate::arch::host_smp::on_core0() {
+        return;
+    }
+    let core = crate::arch::host_smp::this_core();
+    let Some(s) = crate::arch::host_smp::held_slot(core) else {
+        crate::mgmt::maybe_tick_standing_spa();
+        return;
+    };
+    let v = slot::current_vcpu();
+    crate::arch::host_smp::release_guest(s);
+    crate::mgmt::maybe_tick_standing_spa();
+    crate::arch::host_smp::acquire_guest(s);
+    slot::set_current(s);
+    slot::set_current_vcpu(v);
+    // SAFETY: this core's pending INVEPT bit. The guest is not loaded.
+    unsafe { crate::arch::host_smp::take_pending_invept() };
+}
+
 /// A non-zero core parked a slot on core 0. Leave and reset switch onto
 /// that slot's VMCS first. Service is only cleared: the unit is already
 /// back on core 0's queue, and its next exit here runs `smp_service`.
@@ -15,7 +36,7 @@ pub(super) unsafe fn take_core0_home() {
     let on = guest_sched::adopt_for_home(s);
     slot::set_current(s);
     if !on {
-        return;
+        leave_to_e4();
     }
     if req == crate::arch::host_smp::REQ_RESET {
         raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
@@ -80,7 +101,7 @@ unsafe fn copy_exit_frame(frame: *mut ExitFrame) {
 /// HOST_RIP continuation for the private guest-UEFI VMCS. Not the E4 SHELL landing.
 #[cfg(target_os = "uefi")]
 pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
-    crate::arch::host_smp::monitor_enter();
+    crate::arch::host_smp::monitor_enter((*frame).gpr[15]);
     copy_exit_frame(frame);
     crate::sched::vcpu::live_exit(slot::current(), slot::current_vcpu());
     let core_now = crate::arch::host_smp::this_core();
@@ -112,10 +133,10 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
     // ADR-016 F2b: the RayNu-F test app owns the VMCS now — none of the OVMF
     // heuristics below apply to a guest whose firmware we authored.
     if RAYNU_F_MODE.load(Ordering::Acquire) {
-        crate::mgmt::maybe_tick_standing_spa();
+        tick_spa_outside_guest_lock();
         raynu_f_vmexit(reason, qual, rip, intr);
     }
-    crate::mgmt::maybe_tick_standing_spa();
+    tick_spa_outside_guest_lock();
     crate::arch::host_smp::note_exit_phase(2);
     // After EBS, RAYNU_F_MODE is clear and Linux owns this exit path.
     // SPA Stop is posted inside the tick above. Consume it here or the

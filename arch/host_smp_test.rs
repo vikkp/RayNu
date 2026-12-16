@@ -18,6 +18,17 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn single_core_exit_slot_follows_the_current_guest() {
+    use crate::guest::slot;
+    let prev = slot::current();
+    set_cores_online_for_test(1);
+    slot::set_current(1);
+    assert_eq!(exit_slot(0), 1);
+    slot::set_current(prev);
+    set_cores_online_for_test(1);
+}
+
+#[test]
 fn queue_counts_ignores_off_slots() {
     use crate::guest::slot;
     let u = slot::unit(1, 0);
@@ -253,33 +264,146 @@ fn boot_tables_reject_a_nonzero_1gib_page() {
 fn ticket_lock_counts_exactly() {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::thread;
+    use std::sync::Arc;
     reset_monitor_for_test();
-    assert_eq!(MON_NEXT.load(Ordering::Relaxed), 0);
-    assert_eq!(MON_OWNER.load(Ordering::Relaxed), 0);
+    set_test_core(0);
+    assert_eq!(GUEST_LOCKS[0].next.load(Ordering::Relaxed), 0);
+    assert_eq!(GUEST_LOCKS[0].owner.load(Ordering::Relaxed), 0);
     for _ in 0..1000 {
-        acquire();
-        release();
+        acquire_guest(0);
+        release_guest(0);
     }
-    assert_eq!(MON_NEXT.load(Ordering::Relaxed), 1000);
-    assert_eq!(MON_OWNER.load(Ordering::Relaxed), 1000);
+    assert_eq!(GUEST_LOCKS[0].next.load(Ordering::Relaxed), 1000);
+    assert_eq!(GUEST_LOCKS[0].owner.load(Ordering::Relaxed), 1000);
     reset_monitor_for_test();
-    let counter = AtomicU64::new(0);
+    let counter = Arc::new(AtomicU64::new(0));
     thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
+        for id in 0..4 {
+            let counter = Arc::clone(&counter);
+            scope.spawn(move || {
+                set_test_core(id);
                 for _ in 0..1000 {
-                    acquire();
+                    acquire_guest(0);
                     counter.fetch_add(1, Ordering::Relaxed);
-                    release();
+                    release_guest(0);
                 }
             });
         }
     });
     assert_eq!(counter.load(Ordering::Relaxed), 4000);
     assert_eq!(
-        MON_NEXT.load(Ordering::Relaxed),
-        MON_OWNER.load(Ordering::Relaxed)
+        GUEST_LOCKS[0].next.load(Ordering::Relaxed),
+        GUEST_LOCKS[0].owner.load(Ordering::Relaxed)
     );
+}
+
+#[test]
+fn disjoint_guest_locks_do_not_block_each_other() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    reset_monitor_for_test();
+    let gate = Arc::new(Barrier::new(2));
+    let entered = Arc::new(Barrier::new(2));
+    let a = {
+        let gate = Arc::clone(&gate);
+        let entered = Arc::clone(&entered);
+        thread::spawn(move || {
+            set_test_core(1);
+            gate.wait();
+            acquire_guest(0);
+            entered.wait();
+            assert_eq!(held_slot(1), Some(0));
+            assert_eq!(GUEST_LOCKS[0].holder.load(Ordering::Acquire), 1);
+            release_guest(0);
+            assert_eq!(held_slot(1), None);
+        })
+    };
+    let b = thread::spawn(move || {
+        set_test_core(2);
+        gate.wait();
+        acquire_guest(1);
+        entered.wait();
+        assert_eq!(held_slot(2), Some(1));
+        assert_eq!(GUEST_LOCKS[1].holder.load(Ordering::Acquire), 2);
+        release_guest(1);
+    });
+    a.join().unwrap();
+    b.join().unwrap();
+    assert_eq!(GUEST_LOCKS[0].last_holder.load(Ordering::Acquire), 1);
+    assert_eq!(GUEST_LOCKS[1].last_holder.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn one_slot_serializes_two_threads() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
+    use std::sync::Arc;
+    reset_monitor_for_test();
+    let turn = Arc::new(AtomicU64::new(0));
+    thread::scope(|scope| {
+        for core in [1usize, 2] {
+            let turn = Arc::clone(&turn);
+            scope.spawn(move || {
+                set_test_core(core);
+                acquire_guest(0);
+                let n = turn.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(GUEST_LOCKS[0].holder.load(Ordering::Acquire), core as u8);
+                assert_eq!(held_slot(core), Some(0));
+                assert!(n == 0 || n == 1);
+                for _ in 0..200 {
+                    core::hint::spin_loop();
+                }
+                release_guest(0);
+            });
+        }
+    });
+    assert_eq!(turn.load(Ordering::SeqCst), 2);
+    assert_eq!(GUEST_LOCKS[0].holder.load(Ordering::Acquire), NO_CORE);
+    assert_eq!(
+        GUEST_LOCKS[0].next.load(Ordering::Acquire),
+        GUEST_LOCKS[0].owner.load(Ordering::Acquire)
+    );
+    let last = GUEST_LOCKS[0].last_holder.load(Ordering::Acquire);
+    assert!(last == 1 || last == 2);
+}
+
+#[test]
+fn a_stale_slot_gen_discards_the_blk_completion() {
+    use crate::guest::slot;
+    slot::set_on(1, true);
+    let gen = slot::slot_gen(1);
+    assert!(crate::devices::guest_virtio_blk::completion_still_live(1, gen));
+    slot::bump_slot_gen(1);
+    assert!(!crate::devices::guest_virtio_blk::completion_still_live(1, gen));
+    slot::set_on(1, false);
+    assert!(!crate::devices::guest_virtio_blk::completion_still_live(1, gen));
+}
+
+#[test]
+fn yield_guest_drops_and_takes_the_same_slot() {
+    use crate::guest::slot;
+    reset_monitor_for_test();
+    set_test_core(1);
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    acquire_guest(0);
+    let mut saw_drop = false;
+    yield_guest_until(None, || {
+        if !saw_drop {
+            saw_drop = held_slot(1).is_none();
+        }
+        saw_drop
+    });
+    assert!(saw_drop);
+    assert_eq!(held_slot(1), Some(0));
+    assert_eq!(slot::current(), 0);
+    release_guest(0);
+    let mut spins = 0u8;
+    yield_guest_until(None, || {
+        spins = spins.saturating_add(1);
+        spins > 1
+    });
+    assert!(held_slot(1).is_none());
 }
 
 #[test]
@@ -292,16 +416,13 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
     let land_end = land_body.find("fn enter_guest").expect("enter");
     let only = &land_body[..land_end];
     let frame = only.find("sub rsp, 384").expect("frame");
-    let xadd = only.find("lock xadd").expect("xadd");
-    assert!(frame < xadd, "ExitFrame is saved before the monitor ticket");
+    assert!(!only.contains("lock xadd"), "the landing takes no ticket");
     let pre = only.find("mov [rsp + 120], rax").expect("pre-lock tsc");
-    assert!(frame < pre && pre < xadd, "TSC is sampled before the ticket");
-    let post = only.rfind("mov rax, [rsp + 120]").expect("land tsc");
     let rcx = only.find("mov rcx, rsp").expect("rcx");
     let home = only.find("sub rsp, 32").expect("home");
     let call = only.find("call {cont}").expect("call");
     assert!(
-        xadd < post && post < rcx && rcx < home && home < call,
+        frame < pre && pre < rcx && rcx < home && home < call,
         "Win64 passes the frame in RCX over 32 bytes of home space"
     );
     assert!(only.contains("ud2"), "the landing does not return into the frame");
@@ -314,12 +435,11 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
         "the landing stub does not call out over live guest XMM"
     );
     let enter = include_str!("host_smp.rs");
-    let ment = enter.find("fn monitor_enter()").expect("enter");
-    let ment_body = &enter[ment..ment + 500];
-    assert!(
-        ment_body.contains("MON_HOLDER.swap(core as u8"),
-        "monitor_enter stores the holder"
-    );
+    let ment = enter.find("fn monitor_enter(").expect("enter");
+    let ment_body = &enter[ment..ment + 700];
+    let flush = ment_body.find("invept_global()").expect("invept");
+    let take = ment_body.find("acquire_guest(slot)").expect("acquire");
+    assert!(flush < take, "INVEPT runs before GuestLock");
     for (needle, entry) in [
         ("fn guest_uefi_vmresume(", "\"vmresume\""),
         ("fn guest_uefi_vmlaunch(", "\"vmlaunch\""),
@@ -327,12 +447,12 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
     ] {
         let at = src.find(needle).unwrap_or_else(|| panic!("missing {needle}"));
         let body = &src[at..at + 4000];
-        let inc = body.find("lock inc dword ptr [rip + {mon_owner}]").expect(needle);
-        let clear = body.find("mov byte ptr [rip + {mon_holder}], 0xff").expect(needle);
+        let inc = body.find("lock inc dword ptr [rdx + 4]").expect(needle);
+        let clear = body.find("mov byte ptr [rdx + 8], 0xff").expect(needle);
         let reload = body.find("mov rcx, [rsp + 16]").expect(needle);
         assert!(clear < inc && inc < reload, "{needle} drops the ticket before rcx reload");
         let home = body.find("sub rsp, 40").expect(needle);
-        let call = body.find("call {claim}").expect(needle);
+        let call = body.find("call {reacquire}").expect(needle);
         assert!(inc < home && home < call, "{needle} re-acquires with home space");
         assert!(body.contains(entry), "{needle}");
         assert!(inc < body.find(entry).unwrap(), "{needle} releases before entry");
@@ -340,7 +460,7 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
     let exit = src.find("fn guest_uefi_vmexit(").expect("exit");
     let exit_head = &src[exit..exit + 240];
     assert!(
-        exit_head.contains("monitor_enter()"),
+        exit_head.contains("monitor_enter("),
         "vmexit starts in the monitor"
     );
     let enter = src.find("fn enter_guest()").expect("enter");
@@ -396,7 +516,7 @@ fn core0_checkpoints_are_in_exit_order() {
     let head = &guest[exit..exit + 2500];
     let observed = head.find("note_core0_exit(").expect("reason");
     let p1 = head.find("note_exit_phase(1)").expect("phase 1");
-    let tick = head.find("maybe_tick_standing_spa()").expect("tick");
+    let tick = head.find("tick_spa_outside_guest_lock()").expect("tick");
     let p2 = head.rfind("note_exit_phase(2)").expect("phase 2");
     assert!(observed < p1 && p1 < tick && tick < p2, "phase 1 stores reason and RIP");
     let dispatch = guest.find("the exit-reason dispatch returned").expect("dispatch");
@@ -443,40 +563,31 @@ fn on_ap_wake_calls_enter_guest_while_it_holds() {
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let wake = g.find("pub unsafe fn on_ap_wake(").expect("wake");
     let body = &g[wake..wake + 500];
-    let acq = body.find("acquire()").expect("acquire");
-    let launch = body.find("launch_on_core").expect("launch");
-    assert!(acq < launch, "on_ap_wake takes the ticket before launch");
+    assert!(body.contains("launch_on_core"), "on_ap_wake scans then launches");
+    assert!(!body.contains("acquire()"), "on_ap_wake does not take a global lock");
     let enter = g.find("unsafe fn enter_guest()").expect("enter");
     assert!(g[enter..enter + 240].contains("monitor_leave()"));
     let smp = include_str!("host_smp.rs");
     let leave = smp.find("fn monitor_leave()").expect("leave");
-    let lb = &smp[leave..leave + 800];
-    assert!(lb.contains("holder_is(core)"));
-    assert!(!lb.contains("swap(NO_CORE"), "leave does not clear the holder");
+    let lb = &smp[leave..leave + 900];
+    assert!(lb.contains("holder.load"));
+    assert!(lb.contains("NO_SLOT"), "leave clears the core's held slot");
+    assert!(!lb.contains("owner.fetch_add"), "the stub advances owner");
 }
 
 #[test]
 fn on_ap_wake_enter_guest_does_not_two_in_monitor() {
-    // Core 0 holds ticket 0 from boot. Its entry stub releases. on_ap_wake
-    // then acquire()s, and enter_guest's monitor_leave requires the holder
-    // to be that core. The old acquire left the holder at NO_CORE.
     reset_monitor_for_test();
-    MON_NEXT.store(1, Ordering::Relaxed);
-    MON_OWNER.store(0, Ordering::Relaxed);
-    MON_HOLDER.store(0, Ordering::Relaxed);
     set_test_core(0);
-    release();
-    assert!(!holder_is(0), "the entry stub clears the holder");
-    assert_eq!(MON_HOLDER.load(Ordering::Relaxed), NO_CORE);
+    acquire_guest(0);
+    release_guest(0);
+    assert_eq!(GUEST_LOCKS[0].holder.load(Ordering::Relaxed), NO_CORE);
     set_test_core(1);
-    acquire();
-    assert!(
-        holder_is(1),
-        "enter_guest would two_in_monitor"
-    );
-    release();
-    assert_eq!(MON_HOLDER.load(Ordering::Relaxed), NO_CORE);
-    assert_eq!(MON_OWNER.load(Ordering::Relaxed), 2);
+    acquire_guest(0);
+    assert!(holder_is(1, 0), "enter_guest sees this core as the holder");
+    release_guest(0);
+    assert_eq!(GUEST_LOCKS[0].holder.load(Ordering::Relaxed), NO_CORE);
+    assert_eq!(GUEST_LOCKS[0].owner.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -590,7 +701,7 @@ fn placement_transitions_keep_i1_through_i3() {
     assert!(src.contains("fn smp_service()"));
     let smp = src.find("fn smp_service()").expect("smp");
     assert!(src[smp..smp + 200].contains("on_core0()"));
-    assert!(src.contains("yield_monitor_until("));
+    assert!(src.contains("yield_guest_until("));
 }
 
 #[test]
@@ -644,7 +755,7 @@ fn wait_sample_names_the_waiter_and_the_previous_holder() {
     assert!(src.contains("prev_rip="));
     assert!(!src.contains("wait_h="));
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
-    assert!(g.contains("LAST_RELEASED_HOLDER"));
+    assert!(g.contains("byte ptr [rdx + 9]"), "entry stubs record last_holder");
     assert_eq!(
         g.matches("mov rcx, [rsp + 16]").count(),
         3,
@@ -682,6 +793,16 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
     let sched = include_str!("../vmx/guest_sched.rs");
     assert!(sched.contains("host_smp::offload("));
     assert!(sched.contains("home_unit_for("));
+}
+
+#[test]
+fn offload_for_start_counts_the_slot_core0_is_about_to_boot() {
+    let mut loads = [0u8; 16];
+    loads[0] = 1;
+    loads[1] = 1;
+    let extra_core0_load = 1u8;
+    loads[0] = loads[0].saturating_add(extra_core0_load);
+    assert_eq!(offload_dest(0, true, &loads, 16), Some(2));
 }
 
 #[test]
@@ -741,11 +862,11 @@ fn waited_2s_line_is_written_during_the_wait() {
         &buf[..n],
         b"boot: B21 core 1 waited 2 s for core 3 (ADR-024; not ISO-INSTALL-OK)\r\n"
     );
-    let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
-    let start = g.find("fn yield_monitor_until").expect("yield");
+    let g = include_str!("host_smp.rs");
+    let start = g.find("fn yield_guest_until").expect("yield");
     let body = &g[start..start + 1600];
     let wait = body.find("while !done()").expect("loop");
-    let retake = body.find("host_smp::acquire()").expect("retake");
+    let retake = body.find("acquire_guest(s)").expect("retake");
     assert!(wait < retake);
     let spinning = &body[wait..retake];
     assert!(spinning.contains("com2_bytes_direct"));

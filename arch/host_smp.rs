@@ -55,23 +55,47 @@ static LOW_BASE: AtomicU64 = AtomicU64::new(0);
 /// APIC id of each selected core, index 0 = BSP. Written by core 0 in the probe.
 static APIC_IDS: [AtomicU32; MAX_CORES] = [const { AtomicU32::new(0) }; MAX_CORES];
 
-/// Ticket lock. Core 0 holds ticket 0 from boot: `MON_OWNER` is 0 and the
-/// next ticket handed out is 1. Written by whichever core takes or drops it.
-/// While core 0 is the only taker, the exit count equals the ticket it holds,
-/// so a pulse with `o = x + 1` means that exit's `lock inc` has run.
-pub static MON_NEXT: AtomicU32 = AtomicU32::new(1);
-pub static MON_OWNER: AtomicU32 = AtomicU32::new(0);
-/// TSC at the last VM-exit landing. The landing stub writes it under the lock.
-pub static LAND_TSC: AtomicU64 = AtomicU64::new(0);
-/// Core that holds the ticket, [`NO_CORE`] when the ticket is free.
-/// [`acquire`] and [`claim_holder`] set it. [`release`] and the entry
-/// stubs clear it in the same step as the owner increment. Core 0 starts
-/// holding ticket 0, so this starts at 0.
-pub static MON_HOLDER: AtomicU8 = AtomicU8::new(0);
-/// Holder recorded by the release that woke the waiter. [`NO_CORE`] if the
-/// release had already cleared the byte before this store existed.
-pub static LAST_RELEASED_HOLDER: AtomicU8 = AtomicU8::new(NO_CORE);
-static ENTER_TSC: AtomicU64 = AtomicU64::new(0);
+/// No slot. [`CORE_HELD_SLOT`] uses this when the core holds no guest lock.
+pub const NO_SLOT: u8 = 0xFF;
+
+/// One guest slot's ticket. Cache-line aligned so two slots do not share a line.
+///
+/// `next` is +0, `owner` is +4, `holder` is +8, `last_holder` is +9.
+/// The entry stub releases through `RDX`: it copies `holder` to
+/// `last_holder`, stores `0xff` in `holder`, and `lock inc`s `owner`.
+#[repr(C, align(64))]
+pub struct GuestTicketLock {
+    pub next: AtomicU32,
+    pub owner: AtomicU32,
+    pub holder: AtomicU8,
+    pub last_holder: AtomicU8,
+    _pad: [u8; 54],
+}
+
+impl GuestTicketLock {
+    pub const fn new() -> Self {
+        Self {
+            next: AtomicU32::new(0),
+            owner: AtomicU32::new(0),
+            holder: AtomicU8::new(NO_CORE),
+            last_holder: AtomicU8::new(NO_CORE),
+            _pad: [0; 54],
+        }
+    }
+}
+
+const _: () = assert!(core::mem::offset_of!(GuestTicketLock, next) == 0);
+const _: () = assert!(core::mem::offset_of!(GuestTicketLock, owner) == 4);
+const _: () = assert!(core::mem::offset_of!(GuestTicketLock, holder) == 8);
+const _: () = assert!(core::mem::offset_of!(GuestTicketLock, last_holder) == 9);
+
+pub static GUEST_LOCKS: [GuestTicketLock; crate::guest::slot::MAX_GUESTS] =
+    [const { GuestTicketLock::new() }; crate::guest::slot::MAX_GUESTS];
+/// TSC when this core acquired the slot. One word per slot, not one global.
+pub static GUEST_ENTER_TSC: [AtomicU64; crate::guest::slot::MAX_GUESTS] =
+    [const { AtomicU64::new(0) }; crate::guest::slot::MAX_GUESTS];
+/// Slot this core holds, or [`NO_SLOT`]. A core never holds two.
+pub static CORE_HELD_SLOT: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(NO_SLOT) }; MAX_CORES];
 static HOLD_MAX: AtomicU64 = AtomicU64::new(0);
 static WAIT_MAX: AtomicU64 = AtomicU64::new(0);
 /// Exit reason and RIP last seen on each core. The wait snapshot is the
@@ -177,41 +201,96 @@ static RECALL_DONE: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(true) }; 
 /// This core has VMPTRLDed a guest VMCS it must VMCLEAR before the VMCS moves.
 static VMCS_LOADED: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
 
-/// Take the monitor. Fair: callers run in ticket order.
-/// The winner is [`MON_HOLDER`] until [`release`].
-pub fn acquire() {
-    let ticket = MON_NEXT.fetch_add(1, Ordering::AcqRel);
-    while MON_OWNER.load(Ordering::Acquire) != ticket {
+/// Slot this core holds, if any.
+pub fn held_slot(core: usize) -> Option<usize> {
+    if core >= MAX_CORES {
+        return None;
+    }
+    let s = CORE_HELD_SLOT[core].load(Ordering::Acquire);
+    if s == NO_SLOT || s as usize >= crate::guest::slot::MAX_GUESTS {
+        None
+    } else {
+        Some(s as usize)
+    }
+}
+
+/// Take `GuestLock[slot]`. Faults if this core already holds a slot.
+pub fn acquire_guest(slot: usize) {
+    let core = this_core().min(MAX_CORES - 1);
+    let slot = slot.min(crate::guest::slot::MAX_GUESTS - 1);
+    let held = CORE_HELD_SLOT[core].load(Ordering::Acquire);
+    if held != NO_SLOT {
+        direct_fault_line(b"boot: B22 core already holds a guest lock", core, held);
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    let lock = &GUEST_LOCKS[slot];
+    let ticket = lock.next.fetch_add(1, Ordering::AcqRel);
+    while lock.owner.load(Ordering::Acquire) != ticket {
         core::hint::spin_loop();
     }
-    claim_holder();
+    lock.holder.store(core as u8, Ordering::Release);
+    CORE_HELD_SLOT[core].store(slot as u8, Ordering::Release);
+    GUEST_ENTER_TSC[slot].store(cpu::rdtsc(), Ordering::Release);
 }
 
-/// Drop the monitor. The holder is cleared before the owner increment, so
-/// the next core cannot observe its ticket and then lose the holder byte.
-/// The entry stubs do these two stores after the last guest register load.
-pub fn release() {
-    let prev = MON_HOLDER.load(Ordering::Acquire);
-    LAST_RELEASED_HOLDER.store(prev, Ordering::Release);
-    MON_HOLDER.store(NO_CORE, Ordering::Release);
-    MON_OWNER.fetch_add(1, Ordering::Release);
+/// Drop `GuestLock[slot]`. Faults if this core does not hold it.
+pub fn release_guest(slot: usize) {
+    let core = this_core().min(MAX_CORES - 1);
+    let slot = slot.min(crate::guest::slot::MAX_GUESTS - 1);
+    if CORE_HELD_SLOT[core].load(Ordering::Acquire) != slot as u8 {
+        direct_fault_line(
+            b"boot: B22 release of a guest lock this core does not hold",
+            core,
+            CORE_HELD_SLOT[core].load(Ordering::Acquire),
+        );
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    let lock = &GUEST_LOCKS[slot];
+    if lock.holder.load(Ordering::Acquire) != core as u8 {
+        direct_fault_line(
+            b"boot: B22 guest lock holder is another core",
+            core,
+            lock.holder.load(Ordering::Acquire),
+        );
+        loop {
+            core::hint::spin_loop();
+        }
+    }
+    note_hold(slot);
+    lock.last_holder.store(core as u8, Ordering::Release);
+    lock.holder.store(NO_CORE, Ordering::Release);
+    CORE_HELD_SLOT[core].store(NO_SLOT, Ordering::Release);
+    lock.owner.fetch_add(1, Ordering::Release);
 }
 
-/// The ticket is already this core's. [`acquire`] and the entry-failure
-/// stubs call this. The landing stub does not: guest XMM is still live
-/// there, and a call would let the callee write the 32-byte home area.
-/// A failure stub reserves that area with `sub rsp, 40` (32-byte home
-/// plus 8 so the call is 16-byte aligned). [`monitor_enter`] stores the
-/// holder for a normal exit.
-#[inline(never)]
-pub extern "C" fn claim_holder() {
-    let core = this_core().min(MAX_CORES - 1) as u8;
-    MON_HOLDER.store(core, Ordering::Release);
+/// Drop whatever slot this core holds. The E4 idle loop calls this.
+pub fn release_held_if_any() {
+    if let Some(slot) = held_slot(this_core()) {
+        release_guest(slot);
+    }
 }
 
-/// `true` when `core` is the core recorded for the ticket now held.
-pub fn holder_is(core: usize) -> bool {
-    core < MAX_CORES && MON_HOLDER.load(Ordering::Acquire) == core as u8
+/// The entry stub already cleared `holder` and advanced `owner`.
+/// [`monitor_leave`] has cleared [`CORE_HELD_SLOT`]. This finishes a
+/// direct `VMLAUNCH` that does not go through that stub.
+pub fn release_ticket_after_leave(slot: usize) {
+    let slot = slot.min(crate::guest::slot::MAX_GUESTS - 1);
+    let lock = &GUEST_LOCKS[slot];
+    let prev = lock.holder.load(Ordering::Acquire);
+    lock.last_holder.store(prev, Ordering::Release);
+    lock.holder.store(NO_CORE, Ordering::Release);
+    lock.owner.fetch_add(1, Ordering::Release);
+}
+
+/// `true` when `core` holds `slot`.
+pub fn holder_is(core: usize, slot: usize) -> bool {
+    slot < crate::guest::slot::MAX_GUESTS
+        && core < MAX_CORES
+        && GUEST_LOCKS[slot].holder.load(Ordering::Acquire) == core as u8
 }
 
 /// Checkpoint on core 0's exit path. Core 1 reads it and does not take the lock.
@@ -387,9 +466,9 @@ pub fn emit_core0_pulse(_now: u64) {
     let n = format_b21_pulse(
         EXIT_PHASE.load(Ordering::Acquire),
         IN_GUEST[0].load(Ordering::Acquire),
-        MON_HOLDER.load(Ordering::Acquire),
-        MON_OWNER.load(Ordering::Acquire),
-        MON_NEXT.load(Ordering::Acquire),
+        pulse_holder(),
+        pulse_owner(),
+        pulse_next(),
         EXIT_REASON8.load(Ordering::Acquire),
         EXIT_RIP.load(Ordering::Acquire),
         exits,
@@ -723,7 +802,9 @@ pub fn invept_owed_by_a_guest() -> bool {
     let me = this_core();
     let n = cores_online().min(MAX_CORES);
     (0..n).any(|c| {
-        c != me && IN_GUEST[c].load(Ordering::Acquire) && INVEPT_PENDING[c].load(Ordering::Acquire)
+        c != me
+            && IN_GUEST[c].load(Ordering::SeqCst)
+            && INVEPT_PENDING[c].load(Ordering::SeqCst)
     })
 }
 
@@ -745,15 +826,15 @@ pub unsafe fn invept_everywhere() {
         if c == me {
             continue;
         }
-        INVEPT_PENDING[c].store(true, Ordering::Release);
-        if IN_GUEST[c].load(Ordering::Acquire) {
+        INVEPT_PENDING[c].store(true, Ordering::SeqCst);
+        if IN_GUEST[c].load(Ordering::SeqCst) {
             poke_core(c);
             wait = true;
         }
     }
     if wait {
         #[cfg(target_os = "uefi")]
-        crate::vmx::guest_uefi::yield_monitor_until(None, || !invept_owed_by_a_guest());
+        yield_guest_until(None, || !invept_owed_by_a_guest());
     }
 }
 
@@ -849,7 +930,7 @@ pub unsafe fn recall_unit(unit: usize) {
     let home = home_of(unit);
     if home != 0 && home != NO_CORE as usize {
         request_recall(home);
-        crate::vmx::guest_uefi::yield_monitor_until(Some(home), || recall_finished(home));
+        yield_guest_until(Some(home), || recall_finished(home));
         return;
     }
     if assigned(unit) != 0 {
@@ -859,14 +940,37 @@ pub unsafe fn recall_unit(unit: usize) {
 
 /// Move `unit` off core 0 when [`offload_dest`] names a core.
 ///
-/// Called only from a core-0 `Pick::Switch`, after the unit is switched
-/// out and before the next unit is loaded. vCPU 0 moves only once Linux
-/// is up, nothing is latched for an AP, and no home request is waiting.
+/// Called from a core-0 switch, after the unit is switched out and before
+/// the next unit is loaded. vCPU 0 moves only once Linux is up, nothing is
+/// latched for an AP, and no home request is waiting.
 ///
 /// # Safety
 /// Core 0 holds the monitor. The unit's VMCS is current.
 #[cfg(target_os = "uefi")]
 pub unsafe fn offload(unit: usize) {
+    offload_inner(unit, 0);
+}
+
+/// Same as [`offload`], counting the slot core 0 is about to build.
+///
+/// `prepare_start` parks this core for the whole machine build. The
+/// incoming guest is not `is_on` yet, so the plain load count leaves
+/// Ubuntu's only unit on core 0 (`loads[2] + 1 >= loads[0]`). One extra
+/// on core 0 is that guest.
+///
+/// # Safety
+/// Same as [`offload`].
+#[cfg(target_os = "uefi")]
+pub unsafe fn offload_for_start(unit: usize) {
+    offload_inner(unit, 1);
+}
+
+/// `extra_core0_load` is added to `loads[0]` before [`offload_dest`].
+///
+/// # Safety
+/// Same as [`offload`].
+#[cfg(target_os = "uefi")]
+unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     use crate::guest::slot;
     if this_core() != 0 || cores_online() <= 1 || unit >= MAX_CORES {
         return;
@@ -878,7 +982,7 @@ pub unsafe fn offload(unit: usize) {
     }
     let eligible_bsp = crate::vmx::guest_uefi::bsp_past_firmware(s)
         && !home_req_pending(s)
-        && !crate::devices::lapic_virt::ap_request_pending();
+        && !crate::devices::lapic_virt::ap_request_pending_on(s);
     if v == 0 && !eligible_bsp {
         return;
     }
@@ -897,6 +1001,7 @@ pub unsafe fn offload(unit: usize) {
             }
         }
     }
+    loads[0] = loads[0].saturating_add(extra_core0_load);
     let Some(core) = offload_dest(v, v != 0 || eligible_bsp, &loads, cores_online()) else {
         return;
     };
@@ -1010,52 +1115,59 @@ pub fn stack_top_of(core: usize) -> u64 {
     }
 }
 
-/// Last Rust before a guest entry. The entry stub releases the ticket.
-/// The holder stays this core until that release.
+/// Last Rust before a guest entry. The entry stub releases the ticket
+/// through the returned lock pointer. The holder byte stays this core
+/// until that stub runs.
 ///
 /// # Safety
-/// Caller holds the monitor and is about to enter a guest on this core.
-pub unsafe fn monitor_leave() {
+/// Caller holds `GuestLock` for the current slot and is about to enter.
+pub unsafe fn monitor_leave() -> *const GuestTicketLock {
     let core = this_core().min(MAX_CORES - 1);
     #[cfg(target_os = "uefi")]
     {
         leave_hardware(core);
     }
-    note_hold();
+    let slot = crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
+    note_hold(slot);
     if core < MAX_CORES {
-        IN_GUEST[core].store(true, Ordering::Release);
+        // SeqCst store, then the pending-bit swap: the core that posts
+        // INVEPT stores the bit before it loads IN_GUEST.
+        IN_GUEST[core].store(true, Ordering::SeqCst);
+        if INVEPT_PENDING[core].swap(false, Ordering::SeqCst) {
+            crate::memory::ept_hw::invept_global();
+        }
     }
-    let prev = MON_HOLDER.load(Ordering::Acquire);
-    if !holder_is(core) {
+    let lock = &GUEST_LOCKS[slot];
+    let prev = lock.holder.load(Ordering::Acquire);
+    if prev != core as u8 {
         two_in_monitor(core, prev);
     }
+    CORE_HELD_SLOT[core].store(NO_SLOT, Ordering::Release);
+    lock as *const GuestTicketLock
 }
 
-/// First line of `guest_uefi_vmexit`. The landing stub already took the
-/// ticket. This stores the holder. The landing stub does not call out.
+/// First line of `guest_uefi_vmexit`. The landing stub did not take a lock.
+/// `land_tsc` is the exit frame pad (`[rsp + 120]`).
+///
+/// INVEPT runs before `GuestLock`, so a core waiting on a flush is not
+/// stuck behind the slot lock.
 ///
 /// # Safety
 /// Caller is the exit handler on the core that just left the guest.
-pub unsafe fn monitor_enter() {
+pub unsafe fn monitor_enter(land_tsc: u64) {
     let core = this_core().min(MAX_CORES - 1);
-    let prev = MON_HOLDER.swap(core as u8, Ordering::AcqRel);
-    if prev != NO_CORE {
-        two_in_monitor(core, prev);
-    }
     if core < MAX_CORES && INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
-        // Before IN_GUEST is cleared, so a core waiting in
-        // invept_everywhere sees the flush happen first.
         crate::memory::ept_hw::invept_global();
     }
     if core < MAX_CORES {
         IN_GUEST[core].store(false, Ordering::Release);
     }
-    let land = LAND_TSC.load(Ordering::Acquire);
-    if land != 0 {
-        note_wait(cpu::rdtsc().wrapping_sub(land));
+    let slot = exit_slot(core);
+    acquire_guest(slot);
+    if land_tsc != 0 {
+        note_wait(slot, cpu::rdtsc().wrapping_sub(land_tsc));
     }
-    ENTER_TSC.store(cpu::rdtsc(), Ordering::Release);
-    if cores_online() == 1 {
+    if cores_online() <= 1 {
         return;
     }
     #[cfg(target_os = "uefi")]
@@ -1064,28 +1176,112 @@ pub unsafe fn monitor_enter() {
     }
 }
 
-/// `monitor_enter` without the wait sample. The fail path retook the
-/// lock and called [`claim_holder`], so the holder is already this core.
+/// VM-entry failed after the stub released the slot lock. Take it again
+/// from `CORE_UNIT` and restore host state. One acquire, no second release.
 ///
 /// # Safety
-/// Caller holds the monitor after a failed VM-entry.
+/// VMX root. This core holds no `GuestLock`.
+#[cfg(target_os = "uefi")]
+pub unsafe extern "C" fn reacquire_after_entry_fail() {
+    let core = this_core().min(MAX_CORES - 1);
+    if core < MAX_CORES && INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
+        crate::memory::ept_hw::invept_global();
+    }
+    if core < MAX_CORES {
+        IN_GUEST[core].store(false, Ordering::Release);
+    }
+    let slot = exit_slot(core);
+    acquire_guest(slot);
+    monitor_reenter();
+}
+
+/// After a failed VM-entry retook `GuestLock`. Does not take it again.
+///
+/// # Safety
+/// Caller holds the slot lock.
 pub unsafe fn monitor_reenter() {
     let core = this_core().min(MAX_CORES - 1);
-    let prev = MON_HOLDER.load(Ordering::Acquire);
+    let Some(slot) = held_slot(core) else {
+        two_in_monitor(core, NO_CORE);
+    };
+    let prev = GUEST_LOCKS[slot].holder.load(Ordering::Acquire);
     if prev != core as u8 {
         two_in_monitor(core, prev);
     }
     if core < MAX_CORES {
         IN_GUEST[core].store(false, Ordering::Release);
     }
-    ENTER_TSC.store(cpu::rdtsc(), Ordering::Release);
-    if cores_online() == 1 {
+    if cores_online() <= 1 {
         return;
     }
     #[cfg(target_os = "uefi")]
     {
         enter_hardware(core);
     }
+}
+
+fn exit_slot(core: usize) -> usize {
+    if cores_online() <= 1 {
+        return crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
+    }
+    if core >= MAX_CORES {
+        return 0;
+    }
+    let u = CORE_UNIT[core].load(Ordering::Acquire) as usize;
+    crate::guest::slot::unit_slot(u).min(crate::guest::slot::MAX_GUESTS - 1)
+}
+
+fn pulse_holder() -> u8 {
+    match held_slot(0) {
+        Some(s) => GUEST_LOCKS[s].holder.load(Ordering::Acquire),
+        None => NO_CORE,
+    }
+}
+
+fn pulse_owner() -> u32 {
+    match held_slot(0) {
+        Some(s) => GUEST_LOCKS[s].owner.load(Ordering::Acquire),
+        None => 0,
+    }
+}
+
+fn pulse_next() -> u32 {
+    match held_slot(0) {
+        Some(s) => GUEST_LOCKS[s].next.load(Ordering::Acquire),
+        None => 0,
+    }
+}
+
+/// Drop `GuestLock` while `done` is false, then take the same slot back.
+/// A core that holds nothing just waits. The 2 s line is the same text
+/// the old monitor wait printed.
+pub fn yield_guest_until(wait_core: Option<usize>, mut done: impl FnMut() -> bool) {
+    let core = this_core().min(MAX_CORES - 1);
+    let held = held_slot(core);
+    let v = crate::guest::slot::current_vcpu();
+    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1);
+    let start = cpu::rdtsc();
+    let mut late = false;
+    if let Some(s) = held {
+        release_guest(s);
+    }
+    while !done() {
+        if waited_2s_due(cpu::rdtsc().wrapping_sub(start), hz, late) {
+            late = true;
+            let mut buf = [0u8; 96];
+            let n = format_waited_2s(core, wait_core.unwrap_or(0xff), &mut buf);
+            let n = n.min(buf.len());
+            let _ = crate::boot::serial::com2_bytes_direct(&buf[..n]);
+        }
+        core::hint::spin_loop();
+    }
+    if let Some(s) = held {
+        acquire_guest(s);
+        crate::guest::slot::set_current(s);
+        crate::guest::slot::set_current_vcpu(v);
+    }
+    // SAFETY: a pending INVEPT is this core's bit. No guest is loaded.
+    unsafe { take_pending_invept() };
 }
 
 /// `wait_core` is the core that just finished waiting. `prev` is the core
@@ -1099,13 +1295,13 @@ pub fn sample_wait(waiter: u8, prev: u8, reason: u8, rip: u64) -> (u8, u8, u8, u
     }
 }
 
-fn note_wait(wait: u64) {
+fn note_wait(slot: usize, wait: u64) {
     let mut cur = WAIT_MAX.load(Ordering::Acquire);
     while wait > cur {
         match WAIT_MAX.compare_exchange(cur, wait, Ordering::AcqRel, Ordering::Acquire) {
             Ok(_) => {
                 let waiter = this_core().min(MAX_CORES - 1) as u8;
-                let prev = LAST_RELEASED_HOLDER.load(Ordering::Acquire);
+                let prev = GUEST_LOCKS[slot].last_holder.load(Ordering::Acquire);
                 let (reason, rip) = if (prev as usize) < MAX_CORES {
                     (
                         LAST_REASON[prev as usize].load(Ordering::Acquire),
@@ -1142,8 +1338,8 @@ pub fn wait_rip() -> u64 {
     WAIT_RIP.load(Ordering::Acquire)
 }
 
-fn note_hold() {
-    let enter = ENTER_TSC.load(Ordering::Acquire);
+fn note_hold(slot: usize) {
+    let enter = GUEST_ENTER_TSC[slot].load(Ordering::Acquire);
     if enter == 0 {
         return;
     }
@@ -1180,18 +1376,17 @@ fn direct_fault_line(prefix: &[u8], core: usize, prev: u8) {
 unsafe fn leave_hardware(core: usize) {
     // 5 is before the host-stack check. A spin on a mismatch stays here.
     note_exit_phase(5);
-    if cores_online() <= 1 {
-        note_exit_phase(6);
-        return;
-    }
-    if INVEPT_PENDING[core].swap(false, Ordering::AcqRel) {
-        crate::memory::ept_hw::invept_global();
-    }
     let u = crate::guest::slot::unit(
         crate::guest::slot::current(),
         crate::guest::slot::current_vcpu(),
     );
-    CORE_UNIT[core].store(u as u8, Ordering::Release);
+    if core < MAX_CORES {
+        CORE_UNIT[core].store(u as u8, Ordering::Release);
+    }
+    if cores_online() <= 1 {
+        note_exit_phase(6);
+        return;
+    }
     let expect = stack_top_of(core);
     if expect != 0 {
         if let Ok(rsp) = crate::vmx::ops::vmread(crate::vmx::fields::HOST_RSP) {
@@ -1199,7 +1394,9 @@ unsafe fn leave_hardware(core: usize) {
                 direct_fault_line(
                     b"boot: B21 wrong host stack",
                     core,
-                    MON_HOLDER.load(Ordering::Acquire),
+                    GUEST_LOCKS[crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1)]
+                        .holder
+                        .load(Ordering::Acquire),
                 );
                 loop {
                     core::hint::spin_loop();
@@ -1329,9 +1526,18 @@ fn write_dec_local(mut v: u64) {
 
 #[cfg(test)]
 pub fn reset_monitor_for_test() {
-    MON_NEXT.store(0, Ordering::Relaxed);
-    MON_OWNER.store(0, Ordering::Relaxed);
-    MON_HOLDER.store(0, Ordering::Relaxed);
+    for lock in &GUEST_LOCKS {
+        lock.next.store(0, Ordering::Relaxed);
+        lock.owner.store(0, Ordering::Relaxed);
+        lock.holder.store(NO_CORE, Ordering::Relaxed);
+        lock.last_holder.store(NO_CORE, Ordering::Relaxed);
+    }
+    for t in &GUEST_ENTER_TSC {
+        t.store(0, Ordering::Relaxed);
+    }
+    for held in &CORE_HELD_SLOT {
+        held.store(NO_SLOT, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]

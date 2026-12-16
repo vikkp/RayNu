@@ -694,6 +694,7 @@ pub(super) unsafe fn leave_to_e4() -> ! {
         // enter the stop-idle loop; that loop boots a slot that looks free.
         guest_sched::resume(false);
     }
+    crate::arch::host_smp::release_held_if_any();
     restore_host_xsave_after_guest_uefi();
     let vmcs = *SAVED_VMCS.p();
     if vmcs != 0 {

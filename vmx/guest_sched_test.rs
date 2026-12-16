@@ -29,6 +29,34 @@ fn halted(work: bool, waited_tsc: u64) -> Other {
 }
 
 #[test]
+fn guest_irq_waiting_ro_reads_the_slot_named_by_with_vcpu() {
+    use crate::guest::slot;
+    use core::sync::atomic::Ordering;
+    let prev = slot::current();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    slot::with_slot(0, || {
+        super::super::PREEMPT_NOMINAL_DUE_TSC.store(0, Ordering::Release);
+    });
+    slot::with_slot(1, || {
+        super::super::PREEMPT_NOMINAL_DUE_TSC.store(5, Ordering::Release);
+    });
+    assert_ne!(
+        super::super::PREEMPT_NOMINAL_DUE_TSC.load(Ordering::Acquire),
+        5,
+        "slot 0 does not see slot 1's deadline"
+    );
+    assert!(slot::with_vcpu(1, 0, || {
+        super::super::PREEMPT_NOMINAL_DUE_TSC.load(Ordering::Acquire) == 5
+            && super::super::guest_irq_waiting_ro(10)
+    }));
+    slot::with_slot(1, || {
+        super::super::PREEMPT_NOMINAL_DUE_TSC.store(0, Ordering::Release);
+    });
+    slot::set_current(prev);
+}
+
+#[test]
 fn a_failed_switch_does_not_clear_the_guest_that_stays() {
     let s = include_str!("guest_sched.rs");
     let left = s.find("fn on_guest_left()").expect("left");

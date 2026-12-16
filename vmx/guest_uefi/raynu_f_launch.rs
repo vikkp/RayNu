@@ -329,8 +329,8 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
-    crate::arch::host_smp::monitor_leave();
-    raynu_f_vmlaunch(exit_frame_ptr());
+    let lock = crate::arch::host_smp::monitor_leave();
+    raynu_f_vmlaunch(exit_frame_ptr(), lock);
 }
 
 /// F6-prep: give RayNu-F's allocator the report-RAM that is already
@@ -717,7 +717,9 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     UART_PACE_EXITS.store(0, Ordering::Release);
     UART_PACE_LOG.store(false, Ordering::Release);
     IO_UNHANDLED_N.store(0, Ordering::Release);
-    MMIO_INSN_LEN.store(0, Ordering::Relaxed);
+    for v in 0..slot::MAX_VCPUS {
+        MMIO_INSN_LEN.at(slot::current(), v).store(0, Ordering::Release);
+    }
     FWCFG_OVERLAY_PENDING.store(false, Ordering::Release);
     FWCFG_OVERLAY_GPA.store(0, Ordering::Release);
     FWCFG_OVERLAY_N.store(0, Ordering::Release);

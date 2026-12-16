@@ -588,7 +588,7 @@ fn blk_queue_used_write_fail_retries() {
     let mut last = 0u16;
     let mut used_idx = 0u16;
     let mut disk = vec![0u8; 4096];
-    let (_n, nreq, _avail) = super::process_blk_queue(
+    let (_n, nreq, _avail) = super::process_blk_queue_for_test(
         qsize,
         &mut last,
         &mut used_idx,
@@ -673,7 +673,7 @@ fn virtio_ring_live_reads_used_idx_and_last_status() {
     let mut disk = vec![0u8; 8192];
     let mut last_req = super::LastReq::default();
     let before = super::virtio_xlate_fail_count();
-    let (_n, nreq, _avail) = super::process_blk_queue(
+    let (_n, nreq, _avail) = super::process_blk_queue_for_test(
         qsize,
         &mut last,
         &mut used_idx,
@@ -715,7 +715,7 @@ fn virtio_ring_live_reads_used_idx_and_last_status() {
     // A ring that does not translate is counted, not skipped silently.
     let mut last2 = 0u16;
     let none = |_gpa: u64| None;
-    let (_n, nreq2, _a) = super::process_blk_queue(
+    let (_n, nreq2, _a) = super::process_blk_queue_for_test(
         qsize,
         &mut last2,
         &mut used_idx,
@@ -1628,7 +1628,7 @@ fn descriptor_next_past_qsize_is_ioerr() {
     let mut used = 0u16;
     let mut disk = [0u8; 512];
     let mut req = super::LastReq::default();
-    let (_w, nreq, _idx) = super::process_blk_queue(
+    let (_w, nreq, _idx) = super::process_blk_queue_for_test(
         QSIZE,
         &mut last,
         &mut used,
@@ -1675,7 +1675,7 @@ fn request_longer_than_max_req_bytes_is_ioerr() {
     let mut used = 0u16;
     let mut disk = [0u8; 512];
     let mut req = super::LastReq::default();
-    let (_w, nreq, _) = super::process_blk_queue(
+    let (_w, nreq, _) = super::process_blk_queue_for_test(
         QSIZE,
         &mut last,
         &mut used,
@@ -1691,4 +1691,234 @@ fn request_longer_than_max_req_bytes_is_ioerr() {
     assert_eq!(mem[0x3100], VIRTIO_BLK_S_IOERR);
     assert_eq!(hits.load(Ordering::Relaxed), 0, "oversized data was copied");
     assert_eq!(disk, [0u8; 512]);
+}
+
+#[test]
+fn blk_recheck_drains_a_request_posted_during_the_first() {
+    use core::sync::atomic::Ordering;
+    use std::cell::Cell;
+    let mut guest = vec![0u8; 4096];
+    let mut disk = vec![0u8; 4096];
+    disk[0] = 0x11;
+    disk[512] = 0x22;
+    let qsize = 8u16;
+    let desc = 0u64;
+    let avail = 0x200u64;
+    let used = 0x280u64;
+    let hdr0 = 0x300u64;
+    let st0 = 0x320u64;
+    let hdr1 = 0x340u64;
+    let st1 = 0x360u64;
+    let data0 = 0x800u64;
+    let data1 = 0xC00u64;
+    guest[hdr0 as usize..hdr0 as usize + 4].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[hdr1 as usize..hdr1 as usize + 4].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[hdr1 as usize + 8..hdr1 as usize + 16].copy_from_slice(&1u64.to_le_bytes());
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+    put_desc(&mut guest, 0, hdr0, 16, 1, 1);
+    put_desc(&mut guest, 1, data0, 512, 3, 2);
+    put_desc(&mut guest, 2, st0, 1, 2, 0);
+    put_desc(&mut guest, 3, hdr1, 16, 1, 4);
+    put_desc(&mut guest, 4, data1, 512, 3, 5);
+    put_desc(&mut guest, 5, st1, 1, 2, 0);
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&1u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    guest[avail as usize + 6..avail as usize + 8].copy_from_slice(&3u16.to_le_bytes());
+    let posted = Cell::new(false);
+    let base = guest.as_mut_ptr();
+    let glen = guest.len() as u64;
+    let translate = |gpa: u64| {
+        if !posted.get() && gpa == data0 {
+            posted.set(true);
+            super::BLK_RECHECK_MASK.fetch_or(super::BIT_DISK, Ordering::AcqRel);
+            unsafe {
+                let idx = base.add(avail as usize + 2);
+                idx.cast::<u16>().write_unaligned(2u16.to_le());
+            }
+        }
+        if gpa < glen {
+            Some(base as u64 + gpa)
+        } else {
+            None
+        }
+    };
+    super::DISK_HPA.store(disk.as_mut_ptr() as u64, Ordering::Release);
+    super::DISK_LEN.store(disk.len() as u64, Ordering::Release);
+    super::with_virtio(|v| {
+        v.queue_enable = 1;
+        v.queue_size = qsize;
+        v.last_avail = 0;
+        v.used_idx = 0;
+        v.queue_desc = desc;
+        v.queue_driver = avail;
+        v.queue_device = used;
+    });
+    let _ = super::drain_queue(&translate);
+    assert!(posted.get());
+    assert_eq!(guest[data0 as usize], 0x11);
+    assert_eq!(guest[data1 as usize], 0x22);
+}
+
+#[test]
+fn a_stale_slot_gen_discards_the_blk_completion() {
+    use core::sync::atomic::Ordering;
+    use crate::arch::host_smp::{
+        acquire_guest, release_guest, reset_monitor_for_test, set_test_core,
+    };
+    use crate::guest::slot;
+    slot::set_current(0);
+    slot::set_on(0, true);
+    reset_monitor_for_test();
+    set_test_core(0);
+    acquire_guest(0);
+    super::TEST_BUMP_GEN_DURING_IO.store(true, Ordering::Release);
+    let mut guest = vec![0u8; 4096];
+    let mut disk = vec![0u8; 4096];
+    disk[0] = 0xAB;
+    let qsize = 4u16;
+    let desc = 0u64;
+    let avail = 0x200u64;
+    let used = 0x280u64;
+    let hdr = 0x300u64;
+    let data = 0x400u64;
+    let st = 0x500u64;
+    guest[hdr as usize..hdr as usize + 4].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[st as usize] = 0xFF;
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+    put_desc(&mut guest, 0, hdr, 16, 1, 1);
+    put_desc(&mut guest, 1, data, 512, 3, 2);
+    put_desc(&mut guest, 2, st, 1, 2, 0);
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&1u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    let base = guest.as_mut_ptr();
+    let glen = guest.len() as u64;
+    let translate = |gpa: u64| {
+        if gpa < glen {
+            Some(base as u64 + gpa)
+        } else {
+            None
+        }
+    };
+    let mut last = 0u16;
+    let mut used_idx = 0u16;
+    let outcome = super::process_blk_queue(
+        qsize,
+        &mut last,
+        &mut used_idx,
+        desc,
+        avail,
+        used,
+        &mut disk,
+        &translate,
+        false,
+        &mut super::LastReq::default(),
+        super::BIT_DISK,
+    );
+    assert!(matches!(outcome, super::DrainOutcome::Discarded));
+    assert_eq!(guest[st as usize], 0xFF);
+    assert_eq!(guest[data as usize], 0);
+    super::DISK_HPA.store(disk.as_mut_ptr() as u64, Ordering::Release);
+    super::DISK_LEN.store(disk.len() as u64, Ordering::Release);
+    super::with_virtio(|v| {
+        v.queue_enable = 1;
+        v.queue_size = qsize;
+        v.last_avail = 9;
+        v.used_idx = 9;
+        v.queue_desc = desc;
+        v.queue_driver = avail;
+        v.queue_device = used;
+    });
+    super::TEST_BUMP_GEN_DURING_IO.store(true, Ordering::Release);
+    assert_eq!(super::drain_disk(&translate), 0);
+    super::with_virtio(|v| {
+        assert_eq!(v.last_avail, 9);
+        assert_eq!(v.used_idx, 9);
+    });
+    release_guest(0);
+    slot::set_on(0, false);
+}
+
+#[test]
+fn status_zero_bumps_reset_gen_and_discards_the_completion() {
+    use core::sync::atomic::Ordering;
+    use crate::arch::host_smp::{
+        acquire_guest, release_guest, reset_monitor_for_test, set_test_core,
+    };
+    use crate::guest::slot;
+    slot::set_current(0);
+    slot::set_on(0, true);
+    reset_monitor_for_test();
+    set_test_core(0);
+    let before = super::BLK_RESET_GEN.load(Ordering::Acquire);
+    super::with_virtio(|v| {
+        v.last_avail = 7;
+        v.used_idx = 7;
+        super::common_cfg_write_byte(v, 0x14, 0);
+        assert_eq!(v.last_avail, 0);
+        assert_eq!(v.used_idx, 0);
+    });
+    assert!(super::BLK_RESET_GEN.load(Ordering::Acquire) > before);
+    acquire_guest(0);
+    let mut guest = vec![0u8; 4096];
+    let mut disk = vec![0xABu8; 512];
+    let qsize = 4u16;
+    let desc = 0u64;
+    let avail = 0x200u64;
+    let used = 0x280u64;
+    guest[0x300..0x304].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[0x500] = 0xFF;
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+    put_desc(&mut guest, 0, 0x300, 16, 1, 1);
+    put_desc(&mut guest, 1, 0x400, 512, 3, 2);
+    put_desc(&mut guest, 2, 0x500, 1, 2, 0);
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&1u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    let base = guest.as_mut_ptr();
+    let glen = guest.len() as u64;
+    let translate = |gpa: u64| {
+        if gpa < glen {
+            Some(base as u64 + gpa)
+        } else {
+            None
+        }
+    };
+    super::DISK_HPA.store(disk.as_mut_ptr() as u64, Ordering::Release);
+    super::DISK_LEN.store(disk.len() as u64, Ordering::Release);
+    super::with_virtio(|v| {
+        v.queue_enable = 1;
+        v.queue_size = qsize;
+        v.last_avail = 0;
+        v.used_idx = 0;
+        v.queue_desc = desc;
+        v.queue_driver = avail;
+        v.queue_device = used;
+    });
+    super::TEST_BUMP_RESET_DURING_IO.store(true, Ordering::Release);
+    assert_eq!(super::drain_disk(&translate), 0);
+    super::with_virtio(|v| {
+        assert_eq!(v.last_avail, 0);
+        assert_eq!(v.used_idx, 0);
+    });
+    assert_eq!(guest[0x500], 0xFF);
+    assert_eq!(guest[0x400], 0);
+    release_guest(0);
+    slot::set_on(0, false);
 }

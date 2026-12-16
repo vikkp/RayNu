@@ -158,11 +158,27 @@ pub(super) unsafe fn clamp_firmware_preempt() {
     }
 }
 
+/// Read-only sibling of [`guest_irq_waiting`]. Does not poll the timer,
+/// so a core that does not hold this slot's lock can ask it.
+pub(super) fn guest_irq_waiting_ro(now: u64) -> bool {
+    if crate::devices::lapic_virt::next_deadline_tsc().is_some_and(|d| now >= d)
+        || crate::devices::lapic_virt::has_pending_irr()
+        || crate::devices::lapic_virt::nmi_pending()
+        || crate::devices::guest_irq::has_deliverable()
+    {
+        return true;
+    }
+    if slot::current_vcpu() == 0 && crate::devices::guest_irq::pic_has_deliverable() {
+        return true;
+    }
+    let due = PREEMPT_NOMINAL_DUE_TSC.load(Ordering::Acquire);
+    due != 0 && now >= due
+}
+
 /// Something is waiting for the current slot's halted guest: a LAPIC timer
 /// that ran out, a latched interrupt, or its nominal HPET/PIT tick. No
 /// port I/O and no VMCS access; the scheduler asks this for a guest that
 /// is off the CPU.
-#[cfg(target_os = "uefi")]
 pub(super) fn guest_irq_waiting(now: u64) -> bool {
     let _ = crate::devices::lapic_virt::poll_timer_expiry();
     if crate::devices::lapic_virt::has_pending_irr()
@@ -548,7 +564,7 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
 /// later one goes through the same reset a guest reboot takes, so the two
 /// paths cannot drift.
 #[cfg(target_os = "uefi")]
-pub(super) unsafe fn launch_slot_guest(operator: bool) -> ! {
+pub(super) unsafe fn launch_slot_guest(_operator: bool) -> ! {
     note_firmware_phase(slot::current(), true);
     if !crate::arch::host_smp::assert_core0("launch_slot_guest") {
         loop {
@@ -556,9 +572,6 @@ pub(super) unsafe fn launch_slot_guest(operator: bool) -> ! {
         }
     }
     bind_slot_disk();
-    if operator {
-        zero_slot_report_ram();
-    }
     if RAYNU_F_RAN.swap(true, Ordering::AcqRel) {
         serial::write_line(
             "boot: perc SPA start again (guest was stopped; hypervisor stays up; not ISO-INSTALL-OK)",
