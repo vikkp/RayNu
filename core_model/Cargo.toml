@@ -1,5 +1,5 @@
-# Host-only Verus model of the four Proven Core modules the R640 guest
-# path already runs (ADR-027 §4). Not linked into r640-hypervisor.efi.
+# Host-only Verus model of the ten ADR-002 Proven Core modules the R640
+# guest path already runs (ADR-027 §4). Not linked into r640-hypervisor.efi.
 # Verify with:
 #   ./tools/verus-core-live-smoke.sh
 # under the frozen pin in ../verus-version.toml.
@@ -8,7 +8,7 @@
 name = "core_model"
 version = "0.1.0"
 edition = "2021"
-description = "ADR-027 host Verus model of the live Proven Core quartet"
+description = "ADR-027 host Verus model of the ten live Proven Core modules"
 license = "Apache-2.0 OR MIT"
 publish = false
 
