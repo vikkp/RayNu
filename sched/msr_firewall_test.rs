@@ -160,3 +160,43 @@ fn kani_msr_note_emulated() {
     note_msr_emulated();
     assert!(msr_firewall_ok());
 }
+
+/// Symbolic stand-in for `arch::cpu::cpuid`. The instruction is not a CBMC
+/// operation. `filter_cpuid` still applies the live leaf policy to the result.
+#[cfg(kani)]
+unsafe fn kani_any_cpuid(_leaf: u32, _subleaf: u32) -> crate::arch::cpu::CpuidResult {
+    crate::arch::cpu::CpuidResult {
+        eax: kani::any(),
+        ebx: kani::any(),
+        ecx: kani::any(),
+        edx: kani::any(),
+    }
+}
+
+#[cfg(kani)]
+#[kani::proof]
+#[kani::stub(crate::arch::cpu::cpuid, kani_any_cpuid)]
+fn kani_msr_filter_cpuid() {
+    use crate::arch::cpu::{
+        CPUID_ECX_TSC_DEADLINE, CPUID_ECX_VMX, CPUID_ECX_X2APIC, CPUID_EDX_APIC,
+        CPUID_LEAF7_EBX_CLFLUSHOPT, CPUID_LEAF7_EBX_CLWB, CPUID_LEAF7_ECX_LA57,
+        CPUID_LEAF7_ECX_WAITPKG,
+    };
+    let leaf: u32 = kani::any();
+    let subleaf: u32 = kani::any();
+    let regs = filter_cpuid(leaf, subleaf);
+    if leaf == 1 {
+        assert_eq!(regs.ecx & CPUID_ECX_VMX, 0);
+        assert_eq!(regs.ecx & CPUID_ECX_TSC_DEADLINE, 0);
+        assert_ne!(regs.ecx & CPUID_ECX_X2APIC, 0);
+        assert_ne!(regs.edx & CPUID_EDX_APIC, 0);
+        assert!(cpuid_filter_ok());
+    }
+    if leaf == 7 && subleaf == 0 {
+        assert_eq!(regs.ecx & (CPUID_LEAF7_ECX_LA57 | CPUID_LEAF7_ECX_WAITPKG), 0);
+        assert_eq!(
+            regs.ebx & (CPUID_LEAF7_EBX_CLFLUSHOPT | CPUID_LEAF7_EBX_CLWB),
+            0
+        );
+    }
+}

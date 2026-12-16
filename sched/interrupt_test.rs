@@ -25,3 +25,19 @@ fn prepare_rejects_bad_vector() {
         Err(InjectError::InvalidVector)
     );
 }
+
+/// Every vector is either refused or packed as an external interrupt.
+#[cfg(kani)]
+#[kani::proof]
+fn kani_interrupt_external_inject() {
+    let vector: u32 = kani::any();
+    let packed = prepare_external_inject(vector);
+    if vector > 255 {
+        assert_eq!(packed, Err(InjectError::InvalidVector));
+    } else {
+        let info = packed.unwrap();
+        assert_eq!(info & 0xff, vector);
+        assert_eq!((info >> 8) & 7, INTR_TYPE_EXTERNAL);
+        assert_ne!(info & INTR_INFO_VALID, 0);
+    }
+}

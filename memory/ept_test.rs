@@ -214,3 +214,104 @@ fn two_guests_coalesce_a_thousand_report_ram_pages() {
         Err(HpaSpanError::Overlap)
     );
 }
+
+#[cfg(kani)]
+fn span_class(shared: bool) -> HpaSpanClass {
+    if shared {
+        HpaSpanClass::SharedReadOnly
+    } else {
+        HpaSpanClass::Exclusive
+    }
+}
+
+/// Live span lock: empty and wrapping ranges fail closed, a cross-slot
+/// exclusive overlap fails closed, shared-read-only overlap is accepted,
+/// same-slot neighbors coalesce, and unregister keeps the other slot.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(10)]
+fn kani_ept_hpa_span_register_overlap_and_unregister() {
+    reset_hpa_spans_for_test();
+    let slot1: u8 = kani::any();
+    let slot2: u8 = kani::any();
+    let h1: u64 = kani::any();
+    let b1: u64 = kani::any();
+    let h2: u64 = kani::any();
+    let b2: u64 = kani::any();
+    let class1 = span_class(kani::any());
+    let class2 = span_class(kani::any());
+    // The table scan is `SPAN_CAP` (8 under Kani). Values stay in a 2-slot,
+    // 4-byte window so empty, overlap, shared-read-only, and coalesce are
+    // all reachable without a free `u64` range.
+    kani::assume(slot1 < 2 && slot2 < 2);
+    kani::assume((h1 == 0 || h1 == 1) && (b1 == 0 || b1 == 2));
+    kani::assume((h2 == 0 || h2 == 1 || h2 == 3) && (b2 == 0 || b2 == 2));
+
+    let r1 = register_hpa_span(slot1, h1, b1, class1);
+    if h1 == 0 || b1 == 0 {
+        assert_eq!(r1, Err(HpaSpanError::Empty));
+    } else {
+        assert!(r1.is_ok());
+    }
+    let r2 = register_hpa_span(slot2, h2, b2, class2);
+    let both_shared =
+        class1 == HpaSpanClass::SharedReadOnly && class2 == HpaSpanClass::SharedReadOnly;
+    let overlap = h1 < h2 + b2 && h2 < h1 + b1;
+    if h2 == 0 || b2 == 0 || h2 == u64::MAX {
+        assert_eq!(r2, Err(HpaSpanError::Empty));
+    } else if r1.is_ok() && slot1 != slot2 && overlap && !both_shared {
+        assert_eq!(r2, Err(HpaSpanError::Overlap));
+    } else {
+        assert!(r2.is_ok());
+    }
+    if r1.is_ok() && r2.is_ok() && slot1 == slot2 && class1 == class2 && (h1 + b1 == h2 || overlap)
+    {
+        assert_eq!(hpa_span_count_for_test(), 1);
+    }
+    if r1.is_ok() && r2.is_ok() && slot1 != slot2 {
+        unregister_hpa_slot(slot1);
+        assert!(register_hpa_span(slot2, h2, b2, class2).is_ok());
+        assert_eq!(
+            register_hpa_span(slot1, h2, b2, HpaSpanClass::Exclusive),
+            Err(HpaSpanError::Overlap)
+        );
+    }
+
+    reset_hpa_spans_for_test();
+    assert_eq!(
+        register_hpa_span(0, u64::MAX, 2, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Empty)
+    );
+}
+
+/// `claim_precise_with_shell_holes` writes the precise-range static. An empty
+/// claim and one in-window hole both set the latch. A zero-length hole does not.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(20)]
+fn kani_ept_precise_ranges_selftest() {
+    let with_hole: bool = kani::any();
+    if with_hole {
+        let hpa = crate::guest::linux_boot::GUEST_RAM_BYTES;
+        assert!(claim_precise_with_shell_holes(&[(hpa, 0x1000, 2)]).is_ok());
+    } else {
+        assert!(claim_precise_with_shell_holes(&[]).is_ok());
+    }
+    assert!(precise_ranges_ok());
+    assert!(claim_precise_with_shell_holes(&[(0, 0, 2)]).is_err());
+}
+
+/// Ownership self-test maps three distinct frames and latches the flag
+/// through the unsafe static.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(16)]
+fn kani_ept_ownership_selftest() {
+    // Two fixed valid triples. A free frame number makes `check_invariants`
+    // (called from every `map`) too large for the CI budget. Each triple is
+    // three distinct 4 KiB pages, which is what the self-test requires.
+    assert!(run_ownership_selftest(0x2000, 0x3000, 0x4000).is_ok());
+    assert!(ownership_selftest_ok());
+    assert!(run_ownership_selftest(0x5000, 0x6000, 0x7000).is_ok());
+    assert!(ownership_selftest_ok());
+}

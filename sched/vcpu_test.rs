@@ -49,3 +49,48 @@ fn live_enter_exit_halt_stop_relaunch() {
     assert_eq!(live_state(9, 0), None);
     reset_live_for_test();
 }
+
+/// Live vCPU lock: out-of-range entry is a no-op, and a real slot walks
+/// Created → Running → Halted → Running → TornDown → Running. Stopping one
+/// slot leaves the other Running.
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(20)]
+fn kani_vcpu_live_lifecycle_and_stop_slot() {
+    reset_live_for_test();
+    let slot: usize = kani::any();
+    let vcpu: usize = kani::any();
+    live_enter(slot, vcpu);
+    if slot >= 4 || vcpu >= 4 {
+        assert_eq!(live_state(slot, vcpu), None);
+        live_exit(slot, vcpu);
+        live_halt(slot, vcpu);
+        live_stop(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), None);
+    } else {
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::Running));
+        live_exit(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::Halted));
+        live_halt(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::Halted));
+        live_enter(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::Running));
+        live_stop(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::TornDown));
+        live_enter(slot, vcpu);
+        assert_eq!(live_state(slot, vcpu), Some(VcpuState::Running));
+    }
+
+    reset_live_for_test();
+    live_enter(0, 0);
+    live_enter(1, 1);
+    assert_eq!(live_state(0, 0), Some(VcpuState::Running));
+    assert_eq!(live_state(1, 1), Some(VcpuState::Running));
+    live_stop_slot(0);
+    assert_eq!(live_state(0, 0), Some(VcpuState::TornDown));
+    assert_eq!(live_state(0, 1), None);
+    assert_eq!(live_state(1, 1), Some(VcpuState::Running));
+    live_enter(0, 0);
+    assert_eq!(live_state(0, 0), Some(VcpuState::Running));
+    assert_eq!(live_state(1, 1), Some(VcpuState::Running));
+}

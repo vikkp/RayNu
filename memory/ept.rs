@@ -750,7 +750,11 @@ impl HpaSpanRec {
 /// Rows after adjacent same-slot spans are coalesced. A contiguous 2 GiB
 /// report-RAM slab is one row, not 1,008. 4,096 covers both product guests
 /// even when a few windows stay separate (low RAM, flash, sink, GOP).
+/// Under Kani, keep a tiny table so CBMC can unwind `register_hpa_span`.
+#[cfg(not(kani))]
 const SPAN_CAP: usize = 4096;
+#[cfg(kani)]
+const SPAN_CAP: usize = 8;
 
 struct SpanLock {
     flag: AtomicBool,
