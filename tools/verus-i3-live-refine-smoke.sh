@@ -61,17 +61,19 @@ reject_model_token 'verifier::external' 'verifier::external'
 reject_model_token 'exec_allows_no_decreases_clause' 'exec_allows_no_decreases_clause'
 
 for thm in \
+  spans_cover_ept \
+  lemma_span_admits_implies_cross_guest_free \
+  theorem_live_cross_guest_overlap_blocked \
+  theorem_live_2m_split_to_4k_preserves_exclusive \
+  theorem_live_shared_ro_never_grants_write \
+  theorem_framebuffer_pair \
+  theorem_live_unregister_preserves_others \
+  theorem_live_reattach_after_unregister \
   theorem_live_register_rejects_empty \
   theorem_live_cross_slot_overlap \
   theorem_live_shared_ro_allows_overlap \
   theorem_live_attach_leaf \
   theorem_live_fold_leaves \
-  theorem_live_unregister_preserves_others \
-  theorem_bump_take_2m \
-  theorem_bump_second_is_adjacent \
-  theorem_bump_run \
-  theorem_leaf_encodes_registered_hpa \
-  theorem_framebuffer_pair \
   theorem_n_guest_4k_map_unmap_exclusive \
   theorem_large_page_map_unmap_exclusive
 do

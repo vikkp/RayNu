@@ -1291,7 +1291,7 @@
           "status": "in flight",
           "ships": "Final",
           "ref": "ADR-004",
-          "note": "Host-only refinement in `ept_model/src/live_refine.rs` on `cursor/w10-i3-ept-live-refine-cba6` (PR #469). The span table follows `register_hpa_span` / `unregister_hpa_slot`. A leaf of `GhostPageSize` 4K, 2M, or 1G is `ghost_large_map` (1, 512, or 262144 frames). The leftover-DRAM bump is `take_report_ram_extra_2m` / `take_report_ram_extra_run`. The GOP pair is two adjacent 2 MiB takes. The leaf word is `ept_leaf_large` / `ept_leaf_4k`. Marker `RAYNU-V-W10-I3-LIVE-REFINE-OK`. `102 verified, 0 errors` on `ept_model`. Not lived until Senior and Nindak audit. `I4` stays planned. Not an R640 flash.",
+          "note": "Host-only refinement in `ept_model/src/live_refine.rs` on `cursor/w10-i3-ept-live-refine-cba6` (PR #469). The span table follows `register_hpa_span` / `unregister_hpa_slot`. A leaf of `GhostPageSize` 4K, 2M, or 1G is `ghost_large_map` (1, 512, or 262144 frames). The leftover-DRAM bump is `take_report_ram_extra_2m` / `take_report_ram_extra_run`. The GOP pair is two adjacent 2 MiB takes. The leaf word is `ept_leaf_large` / `ept_leaf_4k`. Marker `RAYNU-V-W10-I3-LIVE-REFINE-OK`. `132 verified, 0 errors` on `ept_model`. Parity `tests/ept_live_refine_parity.rs`. Not lived until Senior and Nindak audit. `I4` stays planned. Not an R640 flash.",
           "wave": "10"
         },
         {
