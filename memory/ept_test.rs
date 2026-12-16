@@ -178,6 +178,25 @@ fn hpa_span_overlap_stop_and_reregister() {
 }
 
 #[test]
+fn bridged_three_span_chain_is_one_row() {
+    let _g = span_lock();
+    reset_hpa_spans_for_test();
+    let chain = 0xE000_1000u64;
+    register_hpa_span(0, chain, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    register_hpa_span(0, chain + 0x2000, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    assert_eq!(hpa_span_count_for_test(), 2);
+    register_hpa_span(0, chain + 0x1000, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    assert_eq!(hpa_span_count_for_test(), 1);
+    assert_eq!(
+        register_hpa_span(1, chain, 0x3000, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    unregister_hpa_slot(0);
+    unregister_hpa_slot(1);
+    assert_eq!(hpa_span_count_for_test(), 0);
+}
+
+#[test]
 fn two_guests_coalesce_a_thousand_report_ram_pages() {
     let _g = span_lock();
     reset_hpa_spans_for_test();

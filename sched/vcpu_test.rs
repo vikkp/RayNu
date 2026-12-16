@@ -47,4 +47,5 @@ fn live_enter_exit_halt_stop_relaunch() {
     assert_eq!(live_state(1, 0), Some(VcpuState::TornDown));
     live_exit(9, 0);
     assert_eq!(live_state(9, 0), None);
+    reset_live_for_test();
 }

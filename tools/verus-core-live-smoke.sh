@@ -79,7 +79,29 @@ for thm in \
   lemma_prefix_ok_append \
   lemma_prefix_ok_broken_at \
   lemma_card_ge_one \
-  lemma_card_all_set
+  lemma_card_all_set \
+  theorem_vmcs_bind_rejects_misaligned \
+  theorem_vmcs_bind_rejects_bad_revision \
+  theorem_vmcs_bind_rejects_bad_host \
+  theorem_vmcs_launch_bit_clears_on_vmclear \
+  theorem_vmcs_drop_slot_keeps_other \
+  theorem_vcpu_tear_down_running \
+  theorem_vcpu_tear_down_refused_created \
+  theorem_vcpu_live_enter_created_runs \
+  theorem_vcpu_live_enter_torndown_runs \
+  theorem_vcpu_live_stop_slot \
+  theorem_inject_rejects_above_255 \
+  theorem_inject_external_encoding \
+  theorem_ipi_cross_slot \
+  theorem_ipi_kick_rejected \
+  theorem_ipi_same_slot_ok \
+  theorem_hypercall_nop \
+  theorem_hypercall_unknown \
+  theorem_span_rejects_empty \
+  theorem_span_cross_slot_overlap \
+  theorem_span_same_slot_coalesce \
+  theorem_span_shared_ro_allows_overlap \
+  theorem_span_unregister_preserves_others
 do
   if ! grep -q "$thm" "${srcs[@]}"; then
     echo "error: missing $thm" >&2
@@ -105,4 +127,4 @@ if ! grep -qE '[1-9][0-9]* verified' <<<"$out"; then
 fi
 
 echo "$MARKER"
-echo "==> Verus core-live smoke PASSED (ADR-027 §4, I2 not lived)"
+echo "==> Verus core-live smoke PASSED (ADR-027 §4, I2 lived (all 10 ADR-002 modules); I3/I4 remain open)"
