@@ -2367,5 +2367,5 @@ pub const M6_NUMA_L3_OK_MARKER: &str = "RAYNU-V-M6-NUMA-L3-OK";
 /// M6.3: live migration page transfer preserves exclusivity (no `admit`).
 pub const M6_MIGRATE_XFER_OK_MARKER: &str = "RAYNU-V-M6-MIGRATE-XFER-OK";
 /// I3 host refinement of the live span table, bump, and large-leaf encoding.
-/// The catalog row stays in flight until audit. Not an R640 flash.
+/// I3 lived (PR #469); host-only refinement. Not an R640 flash.
 pub const I3_LIVE_REFINE_MARKER: &str = "RAYNU-V-W10-I3-LIVE-REFINE-OK";

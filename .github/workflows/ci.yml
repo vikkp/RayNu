@@ -365,9 +365,9 @@ jobs:
       - name: Verus large-page-verify smoke → RAYNU-V-M5-LPAGE-VERIFY-OK
         run: ./tools/verus-lpage-verify-smoke.sh
 
-  # I3: live span / bump / leaf refinement. Host-only. Does not mark I3 lived.
+  # I3: live span / bump / leaf refinement. Host-only. I3 lived. I4 stays planned.
   verus-i3-live-refine:
-    name: verus I3 live refine (in flight)
+    name: verus I3 live refine
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
