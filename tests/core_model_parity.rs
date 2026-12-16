@@ -472,6 +472,21 @@ fn hpa_span_table_matches_live_register() {
     unregister_hpa_slot(0);
     unregister_hpa_slot(1);
     unregister_hpa_slot(2);
+    let chain = 0xE000_1000u64;
+    register_hpa_span(0, chain, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    register_hpa_span(0, chain + 0x2000, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    register_hpa_span(0, chain + 0x1000, 0x1000, HpaSpanClass::Exclusive).unwrap();
+    assert_eq!(
+        register_hpa_span(1, chain, 0x3000, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    assert_eq!(
+        register_hpa_span(1, chain + 0x1000, 0x1000, HpaSpanClass::Exclusive),
+        Err(HpaSpanError::Overlap)
+    );
+    unregister_hpa_slot(0);
+    unregister_hpa_slot(1);
+    unregister_hpa_slot(2);
     model_has("theorem_span_rejects_empty");
     model_has("theorem_span_cross_slot_overlap");
     model_has("theorem_span_same_slot_coalesce");

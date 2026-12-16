@@ -1,8 +1,8 @@
 //! Host-only Verus model for the ten ADR-002 Proven Core modules the live
 //! R640 guest path already calls (ADR-027 §4).
 //!
-//! Not linked into `r640-hypervisor.efi`. `I2` stays in flight until the
-//! audit closeout. Marker: `RAYNU-V-W10-CORE-LIVE-OK`
+//! Not linked into `r640-hypervisor.efi`. `I2` lived on host-only Verus
+//! (all 10 live ADR-002 modules). Marker: `RAYNU-V-W10-CORE-LIVE-OK`
 //!
 //! The proofs name the functions they refine:
 //! - `vmx/lifecycle.rs` — `VmxLifecycle::{new, enable, disable}`

@@ -127,4 +127,4 @@ if ! grep -qE '[1-9][0-9]* verified' <<<"$out"; then
 fi
 
 echo "$MARKER"
-echo "==> Verus core-live smoke PASSED (ADR-027 §4, I2 in flight, not lived)"
+echo "==> Verus core-live smoke PASSED (ADR-027 §4, I2 lived (all 10 ADR-002 modules); I3/I4 remain open)"

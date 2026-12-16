@@ -1,6 +1,6 @@
 ---
 hda_version: 1
-last_updated: 2026-12-15
+last_updated: 2026-12-16
 last_commit: cebb42413cdc59f95af1424ba4633297a2db5187
 last_commit_short: cebb4241
 updated_by: cursor
@@ -356,7 +356,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 | Field | Value |
 |-------|-------|
 | Commit | iron `cebb42413cdc` / run `49545626488`; merge `332e5112` |
-| Summary | **B22 lived** on `cebb42413cdc` / run `49545626488`. Gate 3 `lock_wait_max_us=48865`, Ubuntu `max_jitter_ms=37`, `stalls_gt_2s=0`. **I2 is in flight** on `cursor/w10-i2-all-ten-verus-cba6` (host-only Verus for the ten Proven Core modules). Not lived. `I3` and `I4` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. S1 stays 68 of 68. Wave 10 stays open. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
+| Summary | **B22 lived** on `cebb42413cdc` / run `49545626488`. Gate 3 `lock_wait_max_us=48865`, Ubuntu `max_jitter_ms=37`, `stalls_gt_2s=0`. **I2 lived** on host-only Verus for all 10 live ADR-002 modules (`242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`, PR #468). `I3` and `I4` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. S1 stays 68 of 68. Wave 10 stays open. Months **0.0 held**. Overall **99 held**. Not Final GA. Not a finished proof. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | H3 lived. C4 carve and post-soak B5 power-cycle were not re-run. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. LOIHDA Bar A 94, Bar B 72, overall 80, SKU 94 held. TLS 88 held. |
@@ -385,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-16 | i2-lived | 0.0 | 99 | **I2 lived on host-only Verus.** All 10 live ADR-002 modules in `core_model/`, pin `0.2026.07.12.0b42f4c`, `242 verified, 0 errors`, marker `RAYNU-V-W10-CORE-LIVE-OK`, parity `tests/core_model_parity.rs`. PR #468. `audit.rs` is an abstract step hash. `frame.rs` is a single-word (`<= 64`) bitmap. Multi-word bitmap and live `unsafe` blocks stay `I4`. EPT leaf, bump, and GOP refinement stays `I3`. `I3` and `I4` stay planned. Wave 10 stays open. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-15 | b22-lived | 0.0 | 99 | **B22 lived on `cebb42413cdc` / run `49545626488`.** Unsigned SHA-256 `7c2c51f1…516b25`. Signed stick SHA-256 `5836f6ff…1068a`. Gate 3 `lock_wait_max_us=48865` (Boot #1 `21576`), Ubuntu `max_jitter_ms=37` (Boot #1 `20`), `stalls_gt_2s=0`, `1421` PERC fsyncs, `1350/1350` kicks. Evidence [`2026-12-15-cebb4241`](evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md). `I2` is in flight on `cursor/w10-i2-all-ten-verus-cba6` (host-only Verus, not lived). `I3` and `I4` stay planned. Wave 10 stays open. GitHub Latest stays `v0.1.9-wave9-closed`. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-14 | b23-lived | 0.0 | 99 | **B23 lived on `b782dca9a1bd` / run `49352561672`.** Unsigned SHA-256 `960eabca…1805a6`. Signed stick SHA-256 `80b39fb0…9265c4`. Ubuntu `.200` (2 vCPUs) and Alpine `.203` (1 vCPU) both logged in and answered SSH. `VMCALL` nop `0`, bad `99` `UnknownNr`. Alpine Stop then Start left Ubuntu up. Evidence [`2026-12-14-b782dca9`](evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md). Wave 10 stays open. `B22`, `I2`, `I3`, `I4` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-14 | h8-latest-sentence | 0.0 | 99 | **H8 no longer says `v0.1.9-wave9-closed` is unpushed.** GitHub Latest stays that tag. Previous rollback stays `v0.1.8-wave8-closed`. Scores held. Months **0.0 held**. Overall **99 held**. |
@@ -1347,7 +1348,7 @@ Mount Everest:  CLOSED on iron 2026-09-11 (`f72b4276` / `34552377351`)
 Loop:          Ship EFI → R640 → UI → Linux ISO  (M7 / ADR-009)
 COM2:          HTTP-OK 10.99.99.145:8443 → SPA Start RayNu-F → ISO-INSTALL-OK → DISK-BOOT-OK → login:
 Months left:   0.0  (ETA 2026-09; overall 99% — not 100%)
-Next move:     GitHub Latest is v0.1.9-wave9-closed. Attached EFI ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. A rebuild of the tag commit does not stamp ef68e1c6094e. S1 is 68/68. Wave 10 is current: B22 lived on cebb42413cdc, B23 lived on b782dca9a1bd, I2 is in flight on cursor/w10-i2-all-ten-verus-cba6 and is not lived, I3 and I4 stay planned. Previous rollback v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md.
+Next move:     GitHub Latest is v0.1.9-wave9-closed. Attached EFI ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. A rebuild of the tag commit does not stamp ef68e1c6094e. S1 is 68/68. Wave 10 is current: B22 lived on cebb42413cdc, B23 lived on b782dca9a1bd, I2 lived on host-only Verus (PR #468, 242 verified, 0 errors), I3 and I4 stay planned. Previous rollback v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md.
 Rollback:      GitHub Latest v0.1.9-wave9-closed. EFI sha=ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. Previous v0.1.8-wave8-closed, stick 3eb66d164c5e / run 47646315215 / CI artifact SHA256 dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd. Older v0.1.7-wave7-closed, stick 4a5e0013e7ee / run 47597904659 / CI artifact SHA256 a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646. Older v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
 Older M8.8:    v0.1.0-m8-8-ubuntu → CI 38454398693 / COM2 sha=c3a70e623aec / EFI SHA256 08ef31ba87136577102ac378d8e0a512327994e8794c41c64444f5be5f8812c4
 Older SPA:     v0.1.0-m8-perc-spa → CI 36362775808 / COM2 sha=8ad2ac89125e / EFI SHA256 6d5dc7cbe088182b6dcd7896717f1cb204ba2e3604f477404ef0b809349c6849
