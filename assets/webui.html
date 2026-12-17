@@ -350,7 +350,7 @@ const el=document.getElementById("port-roles-line");if(!el||!p)return;
 const t=function(m,a,b){return m==="single"?"single "+lomName(a)+" shared":"dual "+lomName(a)+" mgmt / "+lomName(b)+" guest"};
 el.textContent="This boot: "+t(p.mode,p.mgmt_func,p.guest_func)+(p.fallback?" (fallback)":"")+". Next boot: "+t(p.next_mode,p.next_mgmt_func,p.next_guest_func)+(p.reboot_required?". Reboot to apply.":".");
 }
-async function savePorts(path){if(up)return;setS("Saving port roles…");const res=await api("POST",path);setS(res.ok?"Port roles saved. Used on the next boot.":("Port roles refused ("+res.status+")"));loadOverview()}
+async function savePorts(path){if(up)return;setS("Saving port roles…");const res=await api("POST",path);let j=null;if(res.ok){try{j=await res.json()}catch(e){}}setS(res.ok?(j&&j.saved?"Port roles saved. Used on the next boot.":"Port roles staged (PERC write pending)."):("Port roles refused ("+res.status+")"));loadOverview()}
 function paintSpare(b){
 const cpu=document.activeElement;if(cpu&&cpu.getAttribute&&cpu.getAttribute("aria-label")==="vCPUs")return;
 const box=document.getElementById("spare-list");

@@ -461,8 +461,14 @@ fn status_json(status: u16) -> HostPortsHttp {
 /// The `GET /host/ports` object. Zero when `buf` is too small. The
 /// Overview poll embeds it (`/host/overview`).
 pub fn status_body(buf: &mut [u8]) -> usize {
-    let (configured, active, fallback) =
-        with_slot(|s| (s.state.configured, s.state.active, s.state.fallback));
+    let (configured, active, fallback, saved) = with_slot(|s| {
+        (
+            s.state.configured,
+            s.state.active,
+            s.state.fallback,
+            !s.dirty_on,
+        )
+    });
     let mut w = JsonBuf::new(buf);
     w.s("{\"ok\":true,\"configured\":");
     write_mode(&mut w, configured);
@@ -488,6 +494,8 @@ pub fn status_body(buf: &mut [u8]) -> usize {
     } else {
         "false"
     });
+    w.s(",\"saved\":");
+    w.s(if saved { "true" } else { "false" });
     w.s("}");
     if w.fit {
         w.n
@@ -573,6 +581,8 @@ pub fn prop_port_roles() -> bool {
         && html.contains("/host/ports/single/1")
         && html.contains("/host/ports/reset")
         && html.contains("function paintPortRoles")
+        && html.contains("j&&j.saved")
+        && html.contains("Port roles staged (PERC write pending).")
 }
 
 #[cfg(test)]
@@ -595,6 +605,27 @@ pub fn reset_for_test() {
 mod port_roles_test {
     use super::*;
     use crate::mgmt::megaraid::IRON_LD1_BYTES;
+
+    #[test]
+    fn flush_drops_perc_lock_before_ack() {
+        let mega = include_str!("megaraid.rs");
+        let flush = mega
+            .split_once("fn flush_port_roles_uefi()")
+            .expect("flush")
+            .1
+            .split_once("fn perc_load_operator(")
+            .expect("next")
+            .0;
+        let lock_at = flush
+            .find("let _perc = crate::mgmt::perc_lock::Guard::lock();")
+            .expect("PercLock");
+        let ack_at = flush
+            .find("crate::mgmt::port_roles::ack_dirty(gen);")
+            .expect("ack");
+        let close = flush[lock_at..].find("};").expect("scope");
+        assert!(lock_at + close < ack_at, "PercLock drops before SLOT_LOCK");
+        assert!(!flush[lock_at..lock_at + close].contains("ack_dirty"));
+    }
 
     #[test]
     fn the_sector_sits_one_before_idrac_and_never_on_ubuntu() {
@@ -661,6 +692,7 @@ mod port_roles_test {
         assert!(text.contains("\"mode\":\"dual\""), "{text}");
         assert!(text.contains("\"mgmt_func\":0"), "{text}");
         assert!(text.contains("\"reboot_required\":true"), "{text}");
+        assert!(text.contains("\"saved\":false"), "{text}");
         assert_eq!(
             active(),
             PortMode::default_dual(),
@@ -683,6 +715,10 @@ mod port_roles_test {
         );
         ack_dirty(gen);
         assert!(copy_dirty().is_none());
+        let mut saved_body = [0u8; 512];
+        let saved_n = status_body(&mut saved_body);
+        let saved_text = core::str::from_utf8(&saved_body[..saved_n]).unwrap();
+        assert!(saved_text.contains("\"saved\":true"), "{saved_text}");
         ack_dirty(gen);
         assert!(copy_dirty().is_none());
     }

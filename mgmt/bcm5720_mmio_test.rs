@@ -7,8 +7,9 @@ use super::{
     pci_cfg_save_dword_count, pci_id_is_bcm5720, pci_mem_bar_addr, phy_addr_5717_plus,
     pick_bcm5720_pci, pick_bcm5720_try_order, ring_idx, rx_bd_packet_len, rx_dump_is_interesting,
     rx_return_pending, skip_bmcr_reset, skip_coreclk_reset, skip_http_listen_without_lstatus,
-    station_mac, Bcm5720PickReason, BCM5720_DEVICE, BCM5720_VENDOR, ETHERTYPE_ARP, ETH_FCS_LEN,
-    egress_phy_plan, egress_wire, EgressPhyPlan, EgressWire,
+    station_mac, Bcm5720PciPick, Bcm5720PickReason, BCM5720_DEVICE, BCM5720_VENDOR, ETHERTYPE_ARP,
+    ETH_FCS_LEN,
+    effective_lease_mac, egress_phy_plan, egress_wire, EgressPhyPlan, EgressWire,
     FRAME_MAX, RING, RING_MASK, RX_LEN_MAX_HW,
 };
 
@@ -116,6 +117,30 @@ fn operator_role_is_tried_before_link() {
     assert_eq!(ord[0].reason, Bcm5720PickReason::OperatorRole);
 }
 
+#[test]
+fn effective_lease_mac_keeps_a_foreign_snp_and_drops_the_other_port() {
+    let mac0 = MAC_FUNC0;
+    let mac1 = [0xb0, 0x26, 0x28, 0x5c, 0x5a, 0x39];
+    let snp_3a = MAC_FUNC1;
+    let cands = [(1u8, 0u8, 0u8, mac0), (1, 0, 1, mac1)];
+    let pick = |func| Bcm5720PciPick {
+        bus: 1,
+        dev: 0,
+        func,
+        reason: Bcm5720PickReason::OperatorRole,
+    };
+    // Dual(1, 0): the operator named func 1 and the lease is func 0's BAR0.
+    assert_eq!(effective_lease_mac(&cands, &pick(1), mac0, Some(1)), [0; 6]);
+    // Dual(0, 1) fell back onto func 1. Func 0's MAC stays off that port.
+    assert_eq!(effective_lease_mac(&cands, &pick(1), mac0, Some(0)), [0; 6]);
+    // The named function's scanned BAR0 is not the SNP lease.
+    assert_eq!(effective_lease_mac(&cands, &pick(0), snp_3a, Some(0)), [0; 6]);
+    // Legacy SNP-on-APE :3a is owned by neither candidate.
+    assert_eq!(effective_lease_mac(&cands, &pick(0), snp_3a, None), snp_3a);
+    assert_eq!(effective_lease_mac(&cands, &pick(1), snp_3a, None), snp_3a);
+}
+
+#[test]
 fn e3b_path_idrac_dedicated_is_locked() {
     assert!(e3b_path_idrac_dedicated());
 }
@@ -576,6 +601,11 @@ fn egress_phy_plan_brings_a_dark_function_1_link_up_without_touching_a_live_one(
     assert!(kick.contains("BMCR_ANENABLE | BMCR_ANRESTART"));
     assert!(!kick.contains("BMCR_RESET"), "no PHY reset on a port iDRAC may share");
     assert!(!kick.contains("tsc_spin_ms(20)"), "no link wait inside a VM exit");
+    let mode_at = kick.find("MAC_MI_MODE").expect("MDIO clock before the PHY read");
+    let phy_at = kick.find("egress_phy_addr").expect("phy");
+    assert!(mode_at < phy_at, "MAC_MI_MODE is programmed before the first MDIO");
+    assert!(kick.contains("MAC_MI_MODE_BASE | MAC_MI_MODE_500KHZ_CONST"));
+    assert!(kick.contains("tsc_spin_ms(1)"));
     let recv = src.split_once("unsafe fn egress_recv_uefi").expect("recv").1;
     let recv = recv.split_once("unsafe fn egress_phy_addr").unwrap_or((recv, "")).0;
     assert!(

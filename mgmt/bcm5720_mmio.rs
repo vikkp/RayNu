@@ -536,6 +536,38 @@ pub fn pick_bcm5720_pci(cands: &[(u8, u8, u8, [u8; 6])], want: [u8; 6]) -> Optio
     }
 }
 
+/// Lease programmed into `MAC_ADDR_*` for this bind attempt.
+///
+/// Returns `[0; 6]` when `prefer_mac` is another candidate's BAR0 address,
+/// and when the operator named this function but its scanned BAR0 MAC is
+/// not the lease. A zero lease keeps the peeked station address. A lease
+/// that no candidate owns (the legacy SNP-on-APE `:3a`) is kept.
+pub fn effective_lease_mac(
+    cands: &[(u8, u8, u8, [u8; 6])],
+    pick: &Bcm5720PciPick,
+    prefer_mac: [u8; 6],
+    prefer_func: Option<u8>,
+) -> [u8; 6] {
+    for c in cands {
+        if (c.0, c.1, c.2) != (pick.bus, pick.dev, pick.func) && c.3 == prefer_mac {
+            return [0; 6];
+        }
+    }
+    if prefer_func == Some(pick.func) {
+        let mut mac_before = [0u8; 6];
+        for c in cands {
+            if (c.0, c.1, c.2) == (pick.bus, pick.dev, pick.func) {
+                mac_before = c.3;
+                break;
+            }
+        }
+        if mac_before != prefer_mac {
+            return [0; 6];
+        }
+    }
+    prefer_mac
+}
+
 /// Station address for smoltcp and `MAC_ADDR_*` after reset.
 ///
 /// INVARIANTS:
@@ -1318,6 +1350,7 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
         let dma = &mut *core::ptr::addr_of_mut!(DMA);
         let mut last_ok: Option<([u8; 6], u64)> = None;
         let mut last_pick: Option<(u8, u8, u8)> = None;
+        let mut last_ape = ApeCtx { base: 0, pci_fn: 0 };
         let mut last_up = false;
         let mut last_err = Bcm5720Error::NotFound;
         let mut prev_bar: Option<u64> = None;
@@ -1359,23 +1392,12 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
             crate::boot::serial::write_byte(b'\n');
             enable_bus_master(pick.bus, pick.dev, pick.func);
             *dma = DmaArena::zeroed();
-            let mut lease = prefer_mac;
-            if prefer_func == Some(pick.func) {
-                let mut mac_before = [0u8; 6];
-                for i in 0..n {
-                    if cands[i].0 == pick.bus && cands[i].1 == pick.dev && cands[i].2 == pick.func {
-                        mac_before = cands[i].3;
-                        break;
-                    }
-                }
-                if mac_before != prefer_mac {
-                    lease = [0; 6];
-                }
-            }
+            let lease = effective_lease_mac(&cands[..n], &pick, prefer_mac, prefer_func);
             match hw_init(bar, pick.bus, pick.dev, pick.func, dma, lease) {
                 Ok((mac, up)) => {
                     last_ok = Some((mac, bar));
                     last_pick = Some((pick.bus, pick.dev, pick.func));
+                    last_ape = ape_ctx_spa();
                     last_up = up;
                     if up {
                         break;
@@ -1477,11 +1499,16 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
                     EGRESS_NIC = None;
                     EGRESS_READY.store(false, Ordering::Release);
                 }
+                if last_ape.pci_fn as u32 != APE_PCI_FN.load(Ordering::Relaxed) {
+                    APE_MMIO.store(last_ape.base, Ordering::Relaxed);
+                    APE_LOCKNUM.store(ape_phy_lock_num(last_ape.pci_fn), Ordering::Relaxed);
+                    APE_PCI_FN.store(u32::from(last_ape.pci_fn), Ordering::Relaxed);
+                }
                 NIC = Some(NicState {
                     mmio: bar,
                     mac,
                     func: last_pick.map(|(_, _, f)| f).unwrap_or(0),
-                    ape: ape_ctx_spa(),
+                    ape: last_ape,
                     rx_rcb_ptr: 0,
                     rx_std_prod: (RING as u16).saturating_sub(1),
                     tx_prod: 0,
@@ -1983,6 +2010,12 @@ unsafe fn egress_wire_uefi() -> EgressWire {
 /// (this runs inside a VM exit); [`egress_link_tick`] finishes the job.
 #[cfg(feature = "uefi-bin")]
 unsafe fn egress_phy_kick(mmio: u64, func: u8, ape: ApeCtx) {
+    mmio_write(
+        mmio,
+        MAC_MI_MODE,
+        MAC_MI_MODE_BASE | MAC_MI_MODE_500KHZ_CONST,
+    );
+    tsc_spin_ms(1);
     let phy = egress_phy_addr(mmio, func);
     let _ = phy_read_at(mmio, ape, func, phy, MII_BMSR);
     let bmsr = phy_read_at(mmio, ape, func, phy, MII_BMSR).unwrap_or(0);
