@@ -201,6 +201,11 @@ impl Slot {
 
 static SLOT: Cell<Slot> = Cell(core::cell::UnsafeCell::new(Slot::fresh()));
 static SLOT_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Hot-path view of [`active`]. Published under `SLOT_LOCK` so RX/TX and
+/// `NicLock` holders do not spin on that lock.
+static ACTIVE_SINGLE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static ACTIVE_MGMT_FUNC: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+static ACTIVE_GUEST_FUNC: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(1);
 
 fn with_slot<R>(f: impl FnOnce(&mut Slot) -> R) -> R {
     while SLOT_LOCK.swap(true, core::sync::atomic::Ordering::Acquire) {
@@ -249,15 +254,15 @@ pub fn fell_back() -> bool {
 
 /// This boot is on one shared port.
 pub fn is_single_port() -> bool {
-    matches!(active(), PortMode::Single { .. })
+    ACTIVE_SINGLE.load(core::sync::atomic::Ordering::Acquire)
 }
 
 pub fn active_mgmt_func() -> u8 {
-    active().mgmt_func()
+    ACTIVE_MGMT_FUNC.load(core::sync::atomic::Ordering::Acquire)
 }
 
 pub fn active_guest_func() -> u8 {
-    active().guest_func()
+    ACTIVE_GUEST_FUNC.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// `"spa"`, `"guest-lan"`, `"shared"`, or `"unused"` for `func` on the
@@ -308,6 +313,18 @@ pub fn set_active_from_mgmt_func(actual_mgmt_func: u8, fallback: bool) {
         };
         s.state.fallback = fallback;
         s.state.known = true;
+        ACTIVE_SINGLE.store(
+            matches!(s.state.active, PortMode::Single { .. }),
+            core::sync::atomic::Ordering::Release,
+        );
+        ACTIVE_MGMT_FUNC.store(
+            s.state.active.mgmt_func(),
+            core::sync::atomic::Ordering::Release,
+        );
+        ACTIVE_GUEST_FUNC.store(
+            s.state.active.guest_func(),
+            core::sync::atomic::Ordering::Release,
+        );
     });
 }
 
@@ -566,7 +583,12 @@ pub fn test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 pub fn reset_for_test() {
-    with_slot(|s| *s = Slot::fresh());
+    with_slot(|s| {
+        *s = Slot::fresh();
+        ACTIVE_SINGLE.store(false, core::sync::atomic::Ordering::Release);
+        ACTIVE_MGMT_FUNC.store(0, core::sync::atomic::Ordering::Release);
+        ACTIVE_GUEST_FUNC.store(1, core::sync::atomic::Ordering::Release);
+    });
 }
 
 #[cfg(test)]

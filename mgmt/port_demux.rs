@@ -153,6 +153,12 @@ impl<const N: usize> FrameQueue<N> {
         self.count == 0
     }
 
+    /// Drop every queued frame without allocating a replacement queue.
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.count = 0;
+    }
+
     /// `false` when the queue is full. The new frame is discarded.
     pub fn push(&mut self, frame: &[u8]) -> bool {
         if N == 0 || self.count == N || frame.is_empty() {
@@ -337,6 +343,25 @@ mod port_demux_test {
         assert!(!guest_q.is_empty());
         assert!(host_q.is_empty());
         assert_eq!(DEMUX_HOST_DROP.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn clear_empties_a_populated_queue() {
+        let mut q = FrameQueue::<4>::empty();
+        let f = frame(HOST, OTHER, 0x0800);
+        assert!(q.push(&f));
+        assert!(q.push(&f));
+        assert_eq!(q.len(), 2);
+        q.clear();
+        assert!(q.is_empty());
+        assert_eq!(q.len(), 0);
+        assert!(q.pop(&mut [0u8; 64]).is_none());
+        assert!(q.push(&f));
+        let mut out = [0u8; 64];
+        let n = q.pop(&mut out).unwrap();
+        assert!(n >= 14);
+        assert_eq!(&out[..6], &HOST);
+        assert!(q.is_empty());
     }
 
     fn test_lock() -> std::sync::MutexGuard<'static, ()> {

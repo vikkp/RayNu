@@ -1471,8 +1471,8 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
             TX_DUMP_LEFT.store(4, Ordering::Relaxed);
             {
                 let _nic = crate::devices::nic_lock::Guard::lock();
-                HOST_RX_Q = crate::mgmt::port_demux::FrameQueue::empty();
-                GUEST_RX_Q = crate::mgmt::port_demux::FrameQueue::empty();
+                HOST_RX_Q.clear();
+                GUEST_RX_Q.clear();
                 if crate::mgmt::port_roles::is_single_port() {
                     EGRESS_NIC = None;
                     EGRESS_READY.store(false, Ordering::Release);
@@ -1582,7 +1582,6 @@ fn transmit_frame_shared(frame: &[u8]) -> bool {
 }
 
 fn egress_send_shared(frame: &[u8]) -> EgressSend {
-    let host = mac_address().unwrap_or([0; 6]);
     let _nic = crate::devices::nic_lock::Guard::lock();
     // SAFETY: NicLock held. This path does not wake slots.
     let result = unsafe {
@@ -1590,7 +1589,7 @@ fn egress_send_shared(frame: &[u8]) -> EgressSend {
             return EgressSend::Held;
         };
         let dma = &mut *core::ptr::addr_of_mut!(DMA);
-        let route = crate::mgmt::port_demux::classify_guest_tx(frame, host);
+        let route = crate::mgmt::port_demux::classify_guest_tx(frame, n.mac);
         let local = matches!(
             route,
             crate::mgmt::port_demux::TxRoute::LocalOnly
@@ -2374,7 +2373,7 @@ static EGRESS_SENT_LOGGED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "uefi-bin")]
 unsafe fn arm_egress() {
     egress_say("boot: M8.9 egress arm (no phylock, SPA DMA stays)\n");
-    let spa_bar = NIC.as_ref().map(|n| n.mmio).unwrap_or(0);
+    let spa_bar = with_nic(|n, _| n.mmio).unwrap_or(0);
     // ADR-021 D4: the port is what the SPA NIC init discovered — the other
     // function of the SPA's own BCM5720. Its BAR is read now; the station
     // MAC is peeked again and must still be the one recorded.
