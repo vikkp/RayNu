@@ -7,11 +7,28 @@ alwaysApply: true
 
 # Iron rollback
 
-You are working in **RayNu-V** (`vikkp/RayNu`). GitHub Latest and the current rollback is **`v0.1.9-wave9-closed`**. Wave 9 is closed. The attached EFI is `build: sha=ef68e1c6094e run=48376799739`, SHA-256 `4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd`. A rebuild of the tag commit does not stamp `ef68e1c6094e`. The tag points at `f48459d716cf766bc388838fb1a4397a957bb83b`. S1 is 68 of 68 lived. Wave 10 is current (`B22`, `B23`, `I2`, `I3`, `I4` stay planned). The previous rollback is `v0.1.8-wave8-closed` (`3eb66d164c5e` / run `47646315215`). Older pins stay below. **`v0.1.7-b6`** (`4f581a4dcd93` / run `44174137515`). **`v0.1.6-wave6-closed`** is the Wave 6 pin (`4e327820e039` / run `42384654720`). **`v0.1.0-m8-9-lan`** is the wave 2 pin. **`v0.1.0-m8-8-ubuntu`** is the older M8.8 pin. **`v0.1.0-m8-perc-spa`** is the older SPA-choice pin. **A4s** is the older standing-SPA pin. **`v0.1.0-everest-closed`** is the M7 install-loop pin, not Latest.
+You are working in **RayNu-V** (`vikkp/RayNu`). GitHub Latest and the current rollback is **`v0.1.10-wave10-closed`**. Wave 10 is closed (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). The attached EFI is the iron file from run `49545626488`, not a rebuild of the tag. COM2 `build: sha=cebb42413cdc run=49545626488`. Unsigned SHA-256 `7c2c51f1208235bdef484d5796d6013467f4c8185190e96bb97548e612516b25`. Signed stick SHA-256 `5836f6ff05a511f8c85e0384971dbf9d6b7ae467d3a14f99f6127c9cde91068a`. A rebuild of the tag commit does not stamp `cebb42413cdc`. The tag points at `f632370c1fc0fa241c6134cd5725a15ccd36e7ad`. S1 is 68 of 68 lived. Final is 73 of 134 lived. Wave 11 is current (`D12` and `D13` stay planned). The previous rollback is `v0.1.9-wave9-closed` (`ef68e1c6094e` / run `48376799739`). Older pins stay below. **`v0.1.8-wave8-closed`** (`3eb66d164c5e` / run `47646315215`). **`v0.1.7-b6`** (`4f581a4dcd93` / run `44174137515`). **`v0.1.6-wave6-closed`** is the Wave 6 pin (`4e327820e039` / run `42384654720`). **`v0.1.0-m8-9-lan`** is the wave 2 pin. **`v0.1.0-m8-8-ubuntu`** is the older M8.8 pin. **`v0.1.0-m8-perc-spa`** is the older SPA-choice pin. **A4s** is the older standing-SPA pin. **`v0.1.0-everest-closed`** is the M7 install-loop pin, not Latest.
+
+## Flash `v0.1.10-wave10-closed` to return to the Wave 10 close
+
+This is GitHub Latest and the current rollback. Wave 10 is 5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`. S1 is 68 of 68 lived. Wave 11 is current. `D12` and `D13` stay planned. The attached file is the B22 iron EFI. It is not a rebuild of the tag. That stick was an 8-minute multi-guest Gate 3 plus a 1,421-fsync Stop/Start. It is not the 72-hour soak.
+
+| Field | Value |
+|----|----|
+| GitHub | https://github.com/vikkp/RayNu/releases/tag/v0.1.10-wave10-closed |
+| Tag target | `f632370c1fc0fa241c6134cd5725a15ccd36e7ad` |
+| Attached EFI | CI run `49545626488`, not a rebuild of the tag |
+| COM2 stamp | `build: sha=cebb42413cdc run=49545626488` |
+| CI artifact SHA256 | `7c2c51f1208235bdef484d5796d6013467f4c8185190e96bb97548e612516b25` |
+| Signed SHA256 | `5836f6ff05a511f8c85e0384971dbf9d6b7ae467d3a14f99f6127c9cde91068a` |
+| Size | 3,719,680 bytes |
+| Lived | Gate 3 `lock_wait_max_us=48865` (Boot #1 `21576`), Ubuntu `max_jitter_ms=37` (Boot #1 `20`), `stalls_gt_2s=0`, 1,421 PERC fsyncs, `1350/1350` kicks, `recalls=1`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md` |
+
+A rebuild of the tag commit will not stamp `cebb42413cdc`. The previous rollback is `v0.1.9-wave9-closed`.
 
 ## Flash `v0.1.9-wave9-closed` to return to the Wave 9 close
 
-This is GitHub Latest and the current rollback. Wave 9 is closed. Shipment 1 is 68 of 68 lived. Wave 10 is current. `B22`, `B23`, `I2`, `I3`, and `I4` stay planned.
+This is the previous rollback. It is not GitHub Latest. Wave 9 is closed. Shipment 1 is 68 of 68 lived. This is the 72-hour soak stick.
 
 | Field | Value |
 |----|----|
@@ -23,11 +40,11 @@ This is GitHub Latest and the current rollback. Wave 9 is closed. Shipment 1 is 
 | Signed SHA256 | not recorded |
 | Lived | 72.17 h, `849/849` samples, `bad=0`. Evidence `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md` |
 
-A rebuild of the tag commit will not stamp `ef68e1c6094e`. The previous rollback is `v0.1.8-wave8-closed`.
+A rebuild of the tag commit will not stamp `ef68e1c6094e`. The rollback before this tag is `v0.1.8-wave8-closed`.
 
 ## Flash `v0.1.8-wave8-closed` to return to the Wave 8 close
 
-This is the previous rollback. It is not GitHub Latest. Wave 8 is 3/3 lived on the R640: `F3`, `F4`, `F5`. At this close S1 was 67 of 68.
+This is the rollback before `v0.1.9-wave9-closed`. It is not GitHub Latest. Wave 8 is 3/3 lived on the R640: `F3`, `F4`, `F5`. At this close S1 was 67 of 68.
 
 | Field | Value |
 |----|----|
