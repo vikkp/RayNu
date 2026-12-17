@@ -1633,7 +1633,8 @@ fn fatal_kind(e: MgmtFatal) -> u8 {
 /// and keeps the device MAC. No record keeps DHCP. Prints the D9 line.
 fn bcm_mgmt_lease(device: &mut Bcm5720Device) -> Option<mgmt_lease::ParkedMgmtLease> {
     let mac = device.mac();
-    match crate::mgmt::host_addr::choose(mac, MGMT_HTTP_DEFAULT_PORT, mgmt_lease::load_usable()) {
+    let parked = mgmt_lease::load_usable().filter(|p| p.mac == mac);
+    match crate::mgmt::host_addr::choose(mac, MGMT_HTTP_DEFAULT_PORT, parked) {
         crate::mgmt::host_addr::LeaseChoice::Static { lease, addr } => {
             say_d9_static(&addr);
             crate::mgmt::host_addr::note_using_static(addr);

@@ -47,7 +47,11 @@ pub fn plan(spare_off: u64, guest_already_on: bool) -> Option<StartNic> {
 
 fn from_record(rec: NicRecord) -> Option<StartNic> {
     let egress_phy = discovered_phy_mac();
-    if rec.mac == SPA_MAC || rec.mac == egress_phy || rec.mac[0] & 1 != 0 {
+    if rec.mac == SPA_MAC
+        || rec.mac == egress_phy
+        || rec.mac == crate::mgmt::bcm5720_mmio::mac_address().unwrap_or([0; 6])
+        || rec.mac[0] & 1 != 0
+    {
         return None;
     }
     Some(StartNic {

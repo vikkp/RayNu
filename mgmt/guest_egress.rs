@@ -359,7 +359,7 @@ mod guest_egress_test {
             .split_once("pub fn peek_bcm5720_bmsr_pre_ebs")
             .expect("peek")
             .0;
-        assert!(init.contains("guest_egress::discover("));
+        assert!(init.contains("guest_egress::discover_for_role("));
         assert!(init.contains("guest_egress::note_discovered("));
         assert!(init.contains("boot: M8.9 egress discovered pci="));
         let arm = src

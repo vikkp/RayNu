@@ -479,20 +479,36 @@ pub fn link_status_word() -> u16 {
     }
 }
 
-/// The `:39` link flipped while a Start is armed: mark a config change so
-/// the driver re-reads `status` and moves the carrier. The interrupt is
-/// raised on the next VM exit like a TX completion.
+/// The guest-LAN link flipped. Core 0 samples that port outside
+/// `GuestLock`, so this only marks every slot dirty and wakes the ones
+/// that are on. The slot's own exit applies the config change.
+static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
+
 pub fn note_carrier_change() {
-    if armed_start().is_none() {
+    for s in 0..MAX_GUESTS {
+        CARRIER_DIRTY[s].store(true, Ordering::Release);
+        if slot::is_on(s) {
+            slot::wake(s);
+        }
+    }
+}
+
+/// Apply a pending carrier flip on the current slot. The caller holds
+/// that slot's `GuestLock`.
+fn apply_carrier_dirty() {
+    let cur = slot::current();
+    if cur >= MAX_GUESTS || !CARRIER_DIRTY[cur].swap(false, Ordering::AcqRel) {
         return;
     }
-    with_net(|n| {
-        n.cfg_gen = n.cfg_gen.wrapping_add(1);
-        if n.status & STATUS_DRIVER_OK != 0 {
-            n.isr |= ISR_CONFIG;
-            CFG_IRQ_ARM.store(1, Ordering::Release);
-        }
-    });
+    if armed_start().is_some() {
+        with_net(|n| {
+            n.cfg_gen = n.cfg_gen.wrapping_add(1);
+            if n.status & STATUS_DRIVER_OK != 0 {
+                n.isr |= ISR_CONFIG;
+                CFG_IRQ_ARM.store(1, Ordering::Release);
+            }
+        });
+    }
 }
 
 pub fn mmio_write(gpa: u64, size: u8, val: u64) {
@@ -1023,6 +1039,7 @@ fn deliver_to_peers(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool
 /// already run, so the raise happens on the following exit.
 pub fn raise_deferred_tx_irq(now: u64) {
     let _ = now;
+    apply_carrier_dirty();
     let tx = TX_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
     let rx = RX_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
     let cfg = CFG_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
@@ -1063,6 +1080,7 @@ fn ethernet_from_virtio(buf: &[u8]) -> Option<&[u8]> {
 /// Call from the Linux VM-exit path. `poll_idle` does not touch the BAR,
 /// so a drain that runs only on virtio MMIO never sees the SYN-ACK.
 pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
+    apply_carrier_dirty();
     drain_staged(&translate);
     if slot::shared() {
         poll_rx_shared(&translate);
@@ -1579,17 +1597,19 @@ mod guest_virtio_net_test {
         assert!(observe(1, [0; 6], dark_driven).is_some());
         note_carrier_change();
         assert_eq!(mmio_read(status, 2), 0);
+        assert_eq!(mmio_read(gen, 1), gen0, "the note does not touch the net");
+        raise_deferred_tx_irq(0);
         assert_eq!(mmio_read(gen, 1), (gen0 + 1) & 0xff);
         assert_eq!(mmio_read(bar + 0x100, 1), 0, "no ISR before DRIVER_OK");
-        raise_deferred_tx_irq(0);
         assert!(crate::devices::guest_irq::take_inject_vector().is_none());
         // After DRIVER_OK a flip is a config interrupt on the next exit.
         mmio_write(bar + 0x14, 1, u64::from(STATUS_DRIVER_OK));
         assert!(observe(1, [0; 6], lit).is_some());
         note_carrier_change();
         assert_eq!(mmio_read(status, 2), 1);
-        assert_eq!(mmio_read(gen, 1), (gen0 + 2) & 0xff);
+        assert_eq!(mmio_read(gen, 1), (gen0 + 1) & 0xff);
         raise_deferred_tx_irq(0);
+        assert_eq!(mmio_read(gen, 1), (gen0 + 2) & 0xff);
         assert_eq!(
             crate::devices::guest_irq::take_inject_vector(),
             Some(0x51),
@@ -1606,11 +1626,44 @@ mod guest_virtio_net_test {
             .expect("say")
             .0;
         assert!(report.contains("note_carrier_change()"));
-        assert!(report.contains("c.func == 1"));
+        assert!(report.contains("active_guest_func()"));
+        let note = include_str!("guest_virtio_net.rs")
+            .split_once("pub fn note_carrier_change()")
+            .expect("note")
+            .1
+            .split_once("fn apply_carrier_dirty")
+            .expect("apply")
+            .0;
+        assert!(!note.contains("with_net"));
+        assert!(note.contains("CARRIER_DIRTY"));
+        assert!(note.contains("slot::wake"));
+        assert!(note.contains("slot::is_on"));
         reset_for_test();
         crate::devices::guest_irq::reset();
         clear_panel_for_test();
         clear_start_for_test();
+    }
+
+    #[test]
+    fn note_carrier_change_wakes_every_on_slot() {
+        let _guard = lock();
+        slot::set_on(0, true);
+        slot::set_on(1, true);
+        slot::set_on(2, false);
+        let _ = slot::take_wake(0);
+        let _ = slot::take_wake(1);
+        let _ = slot::take_wake(2);
+        note_carrier_change();
+        assert!(slot::take_wake(0));
+        assert!(slot::take_wake(1));
+        assert!(!slot::take_wake(2));
+        assert!(super::CARRIER_DIRTY[0].load(Ordering::Acquire));
+        assert!(super::CARRIER_DIRTY[1].load(Ordering::Acquire));
+        slot::set_on(0, false);
+        slot::set_on(1, false);
+        for s in 0..MAX_GUESTS {
+            super::CARRIER_DIRTY[s].store(false, Ordering::Release);
+        }
     }
 
     #[test]
