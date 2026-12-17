@@ -28,6 +28,10 @@ pub const API_V1_PATHS: &[&str] = &[
     "/host/update/chunk/",
     "/host/poweroff",
     "/host/panic",
+    "/host/ports",
+    "/host/ports/dual/",
+    "/host/ports/single/",
+    "/host/ports/reset",
     "/host/hardware",
     "/host/idrac",
     "/host/idrac/clear",
@@ -115,6 +119,7 @@ pub fn openapi_v1_matches_routes() -> bool {
         include_str!("guest_catalog.rs"),
         include_str!("operator.rs"),
         include_str!("perc_boot_choice.rs"),
+        include_str!("port_roles.rs"),
         include_str!("iso_library.rs"),
     ];
     for path in API_V1_PATHS {

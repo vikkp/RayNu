@@ -17,16 +17,17 @@
 pub const HOST_OVERVIEW_PATH: &str = "/host/overview";
 
 /// Guests list (2048) plus address (512), operator (256), certificate
-/// (128), clock (64), update (160), and the framing.
-pub const OVERVIEW_BODY_CAP: usize = 5408;
+/// (128), clock (64), update (160), port roles (512), and the framing.
+pub const OVERVIEW_BODY_CAP: usize = 5920;
 
-const KEYS: [&str; 6] = [
+const KEYS: [&str; 7] = [
     "{\"ok\":true,\"guests\":",
     ",\"addr\":",
     ",\"clock\":",
     ",\"operator\":",
     ",\"cert\":",
     ",\"update\":",
+    ",\"ports\":",
 ];
 
 /// Write the Overview object. Zero when any part did not fit, so a
@@ -44,7 +45,8 @@ pub fn overview_json(buf: &mut [u8]) -> usize {
             2 => clock_part(&mut buf[n..]),
             3 => crate::mgmt::operator::status_body(&mut buf[n..], None),
             4 => crate::mgmt::host_cert::status_body(&mut buf[n..]),
-            _ => crate::mgmt::fw_update::status_body(&mut buf[n..]),
+            5 => crate::mgmt::fw_update::status_body(&mut buf[n..]),
+            _ => crate::mgmt::port_roles::status_body(&mut buf[n..]),
         };
         if part == 0 {
             return 0;
@@ -90,6 +92,7 @@ pub fn prop_host_overview() -> bool {
         && body.contains(",\"clock\":{")
         && body.contains(",\"operator\":{")
         && body.contains(",\"cert\":{")
+        && body.contains(",\"ports\":{")
         && body.ends_with("}}")
         && http.contains("host_overview::overview_json")
         && html.contains(HOST_OVERVIEW_PATH)

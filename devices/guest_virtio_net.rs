@@ -1508,6 +1508,8 @@ mod guest_virtio_net_test {
         // because the device never offered `F_STATUS`. Now the status word
         // follows `host_link`, and a flip raises a config-change interrupt.
         use crate::mgmt::host_link::{observe, reset_for_test, LinkSample};
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
         let _guard = lock();
         clear_panel_for_test();
         clear_start_for_test();

@@ -54,6 +54,18 @@ paths:
   /host/panic:
     post:
       summary: Dump to COM2 and reboot
+  /host/ports:
+    get:
+      summary: Read the active and next-boot port roles
+  /host/ports/dual/:
+    post:
+      summary: Save a dual port-role pair for the next boot
+  /host/ports/single/:
+    post:
+      summary: Save a single shared port for the next boot
+  /host/ports/reset:
+    post:
+      summary: Reset the next boot to dual LOM 3 management and LOM 4 guests
   /host/hardware:
     get:
       summary: SMBIOS topology, Redfish Tier 1, and hardware audit notes

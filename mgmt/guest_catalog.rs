@@ -1969,6 +1969,8 @@ mod guest_catalog_test {
         // Overview page. Nothing is emitted until the sampler has a row,
         // so host and QEMU bodies are byte-for-byte what they were.
         use crate::mgmt::host_link::{observe, reset_for_test, LinkSample};
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
         crate::mgmt::guest_nic::clear_panel_for_test();
         reset_for_test();
         let list = "GET /perc/guests HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n";
