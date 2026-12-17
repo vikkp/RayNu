@@ -26,8 +26,8 @@
     },
     "Final": {
       "lived": 73,
-      "in flight": 0,
-      "planned": 61,
+      "in flight": 2,
+      "planned": 59,
       "total": 134
     }
   },
@@ -673,19 +673,19 @@
         {
           "id": "D12",
           "capability": "Operator chooses which port is management and which is guest uplink",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Fixed roles in S1",
+          "note": "Draft PR #472, branch `cursor/w11-d12-d13-port-roles`. Next-boot port roles. Not lived. Not iron.",
           "wave": "11"
         },
         {
           "id": "D13",
           "capability": "Single-port mode: management and guests share one uplink behind a MAC demux",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-013 App. B",
-          "note": "For the one-cable customer",
+          "note": "Draft PR #472, branch `cursor/w11-d12-d13-port-roles`. Shared-port MAC demux. Not lived. Not iron.",
           "wave": "11"
         },
         {
@@ -788,8 +788,8 @@
         },
         "Final": {
           "lived": 11,
-          "in flight": 0,
-          "planned": 12,
+          "in flight": 2,
+          "planned": 10,
           "total": 23
         }
       }
@@ -1300,7 +1300,7 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-001",
-          "note": "Host-only Kani, pin `0.67.0`, PR #470. `20/20` Proven Core `unsafe` census (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). 19 harnesses. Marker `RAYNU-V-M3-KANI-OK`. `SPAN_CAP=8` and `MAP_CAP=8` under `cfg(kani)` (`4096` / `512` in release). `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. `kani_ept_hpa_span_register_overlap_and_unregister` uses a 2-slot 4-byte symbolic window plus a concrete `u64::MAX` wrap. `kani_ept_ownership_selftest` uses two fixed valid 4 KiB triples. Unbounded arithmetic stays with Verus `I2` / `I3`. Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
+          "note": "Host-only Kani, pin `0.67.0`, PR #470. `20/20` Proven Core `unsafe` census (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). 19 harnesses. Marker `RAYNU-V-M3-KANI-OK`. `SPAN_CAP=8` and `MAP_CAP=8` under `cfg(kani)` (`4096` / `512` in release). `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. `kani_ept_hpa_span_register_overlap_and_unregister` uses a 2-slot 4-byte symbolic window plus a concrete `u64::MAX` wrap. `kani_ept_ownership_selftest` uses two fixed valid 4 KiB triples. Unbounded arithmetic stays with Verus `I2` / `I3`. Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` are in flight on draft PR #472 (`cursor/w11-d12-d13-port-roles`). Not lived. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
           "wave": "10"
         },
         {
@@ -1709,7 +1709,7 @@
         "I4"
       ],
       "iron": "B22",
-      "why": "Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
+      "why": "Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` are in flight on draft PR #472 (`cursor/w11-d12-d13-port-roles`). Not lived. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
       "counts": {
         "lived": 5,
         "in flight": 0,
@@ -1726,11 +1726,11 @@
         "D13"
       ],
       "iron": "D13",
-      "why": "First cabling wave after the foundations. The question the lab asked on 2026-10-19.",
+      "why": "`D12` and `D13` are in flight on draft PR #472, branch `cursor/w11-d12-d13-port-roles`. Not lived. First cabling wave after the foundations. The question the lab asked on 2026-10-19.",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 2,
+        "in flight": 2,
+        "planned": 0,
         "total": 2
       },
       "closed": false
@@ -1920,13 +1920,13 @@
     {
       "id": "D13",
       "capability": "Single-port mode: management and guests share one uplink behind a MAC demux",
-      "status": "planned",
+      "status": "in flight",
       "role": "iron thread"
     },
     {
       "id": "D12",
       "capability": "Operator chooses which port is management and which is guest uplink",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     }
   ],
