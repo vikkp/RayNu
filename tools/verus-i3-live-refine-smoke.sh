@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# I3 host/CI smoke: live span, bump, and leaf refinement. I3 lived. I4 stays planned.
+# I3 host/CI smoke: live span, bump, and leaf refinement. I3 lived. I4 lived. Wave 10 closed.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -101,4 +101,4 @@ if ! grep -qE '[1-9][0-9]* verified' <<<"$out"; then
 fi
 
 echo "$MARKER"
-echo "==> Verus I3 live-refine smoke PASSED (I3 lived; I4 stays planned)"
+echo "==> Verus I3 live-refine smoke PASSED (I3 lived; I4 lived; Wave 10 closed)"
