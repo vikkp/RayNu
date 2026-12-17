@@ -449,6 +449,7 @@ pub mod openapi;
 pub mod operator;
 pub mod pci_census;
 pub mod perc_boot_choice;
+pub mod port_demux;
 pub mod port_roles;
 pub mod pre_ebs_mgmt;
 pub mod ship;

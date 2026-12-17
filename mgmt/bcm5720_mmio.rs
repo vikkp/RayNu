@@ -1090,7 +1090,6 @@ struct NicState {
     tx_cons: u16,
 }
 
-static NIC_LOCK: AtomicBool = AtomicBool::new(false);
 /// Where the SPA port sits on PCI (`pack_pci`), 0 until a NIC is chosen.
 /// ADR-021 D4 discovery looks for the other function of this device.
 static SPA_PCI: AtomicU32 = AtomicU32::new(0);
@@ -1114,6 +1113,10 @@ pub fn spa_pci() -> Option<(u8, u8, u8)> {
     unpack_pci(SPA_PCI.load(Ordering::Acquire))
 }
 static mut NIC: Option<NicState> = None;
+static mut HOST_RX_Q: crate::mgmt::port_demux::FrameQueue<32> =
+    crate::mgmt::port_demux::FrameQueue::empty();
+static mut GUEST_RX_Q: crate::mgmt::port_demux::FrameQueue<32> =
+    crate::mgmt::port_demux::FrameQueue::empty();
 /// APE BAR2 + lock id for the one bound mgmt function. Written once in
 /// `hw_init`; MDIO leaves read them. Justification: phy_read/write cannot
 /// take `&mut NicState` without threading it through every helper.
@@ -1161,19 +1164,16 @@ fn misc_host_ctrl() -> u32 {
 }
 
 fn with_nic<R>(f: impl FnOnce(&mut NicState, &mut DmaArena) -> R) -> Option<R> {
-    if NIC_LOCK.swap(true, Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: lock held; BSP-only mgmt path; DMA/NIC exclusive owner.
-    // KANI-TARGET: lock excludes concurrent with_nic (host tests are single-threaded).
-    let out = unsafe {
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    // SAFETY: NicLock held; BSP-only mgmt path; DMA/NIC exclusive owner.
+    // The guard is dropped before MDIO, smoltcp::poll, slot::wake, GuestLock,
+    // or PercLock. KANI-TARGET: lock excludes concurrent with_nic.
+    unsafe {
         match (*core::ptr::addr_of_mut!(NIC)).as_mut() {
             Some(n) => Some(f(n, &mut *core::ptr::addr_of_mut!(DMA))),
             None => None,
         }
-    };
-    NIC_LOCK.store(false, Ordering::Release);
-    out
+    }
 }
 
 /// True when PCI scan finds `14e4:165f` (any function).
@@ -1309,11 +1309,10 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
     if ntry == 0 {
         return Err(Bcm5720Error::NotFound);
     }
-    if NIC_LOCK.swap(true, Ordering::Acquire) {
-        return Err(Bcm5720Error::Busy);
-    }
-    // SAFETY: lock held; BAR programmed by firmware; identity-mapped MMIO.
+    // SAFETY: BAR programmed by firmware; identity-mapped MMIO.
     // DMA arena is .bss in the EFI image (identity-mapped RAM).
+    // MDIO in `hw_init` runs before `NicLock` is taken. The early
+    // `with_nic` reuse check above has already dropped its guard.
     // KANI-TARGET: mocked RX BD parse only — not this MMIO path.
     let result = unsafe {
         let dma = &mut *core::ptr::addr_of_mut!(DMA);
@@ -1470,23 +1469,31 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
             RX_DUMP_LEFT.store(8, Ordering::Relaxed);
             RX_INTERESTING_LEFT.store(8, Ordering::Relaxed);
             TX_DUMP_LEFT.store(4, Ordering::Relaxed);
-            NIC = Some(NicState {
-                mmio: bar,
-                mac,
-                func: last_pick.map(|(_, _, f)| f).unwrap_or(0),
-                ape: ape_ctx_spa(),
-                rx_rcb_ptr: 0,
-                rx_std_prod: (RING as u16).saturating_sub(1),
-                tx_prod: 0,
-                tx_cons: 0,
-            });
+            {
+                let _nic = crate::devices::nic_lock::Guard::lock();
+                HOST_RX_Q = crate::mgmt::port_demux::FrameQueue::empty();
+                GUEST_RX_Q = crate::mgmt::port_demux::FrameQueue::empty();
+                if crate::mgmt::port_roles::is_single_port() {
+                    EGRESS_NIC = None;
+                    EGRESS_READY.store(false, Ordering::Release);
+                }
+                NIC = Some(NicState {
+                    mmio: bar,
+                    mac,
+                    func: last_pick.map(|(_, _, f)| f).unwrap_or(0),
+                    ape: ape_ctx_spa(),
+                    rx_rcb_ptr: 0,
+                    rx_std_prod: (RING as u16).saturating_sub(1),
+                    tx_prod: 0,
+                    tx_cons: 0,
+                });
+            }
             Ok(mac)
         } else {
             PHY_LINK_UP.store(false, Ordering::Relaxed);
             Err(last_err)
         }
     };
-    NIC_LOCK.store(false, Ordering::Release);
     result
 }
 
@@ -1496,8 +1503,11 @@ pub fn init_bcm5720(_prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
 }
 
 pub fn receive_frame(out: &mut [u8]) -> Option<usize> {
+    if crate::mgmt::port_roles::is_single_port() {
+        return receive_frame_shared(out);
+    }
     with_nic(|n, dma| {
-        // SAFETY: lock held; DMA arena is the exclusive BCM5720 ring owner.
+        // SAFETY: NicLock held; DMA arena is the exclusive BCM5720 ring owner.
         // KANI-TARGET: parse_mocked_rx_bd_bytes / rx_bd_packet_len, not this MMIO path.
         unsafe { rx_one(n, dma, out) }
     })
@@ -1505,12 +1515,190 @@ pub fn receive_frame(out: &mut [u8]) -> Option<usize> {
 }
 
 pub fn transmit_frame(frame: &[u8]) -> bool {
+    if crate::mgmt::port_roles::is_single_port() {
+        return transmit_frame_shared(frame);
+    }
     with_nic(|n, dma| {
-        // SAFETY: lock held; DMA arena is the exclusive BCM5720 ring owner.
+        // SAFETY: NicLock held; DMA arena is the exclusive BCM5720 ring owner.
         // KANI-TARGET: parse_mocked_rx_bd_bytes, not this MMIO path.
         unsafe { tx_one(n, dma, frame) }
     })
     .unwrap_or(false)
+}
+
+fn receive_frame_shared(out: &mut [u8]) -> Option<usize> {
+    let (copied, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Wake runs after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return None;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let mask = pump_shared_rx_locked(n, dma, &guests);
+            let copied = pop_rx_q(&mut *core::ptr::addr_of_mut!(HOST_RX_Q), out);
+            (copied, mask)
+        }
+    };
+    wake_slots(mask, None);
+    copied
+}
+
+fn transmit_frame_shared(frame: &[u8]) -> bool {
+    let (sent, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Wake runs after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return false;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let (route, mask) = crate::mgmt::port_demux::classify_host_tx(frame, &guests);
+            let local = matches!(
+                route,
+                crate::mgmt::port_demux::TxRoute::LocalOnly
+                    | crate::mgmt::port_demux::TxRoute::LocalAndWire
+            );
+            let wire = matches!(
+                route,
+                crate::mgmt::port_demux::TxRoute::WireOnly
+                    | crate::mgmt::port_demux::TxRoute::LocalAndWire
+            );
+            if local {
+                crate::mgmt::port_demux::note_hairpin();
+                let _ = crate::mgmt::port_demux::push_guest(
+                    &mut *core::ptr::addr_of_mut!(GUEST_RX_Q),
+                    frame,
+                );
+            }
+            let sent = !wire || tx_one(n, dma, frame);
+            (sent, mask)
+        }
+    };
+    wake_slots(mask, None);
+    sent
+}
+
+fn egress_send_shared(frame: &[u8]) -> EgressSend {
+    let host = mac_address().unwrap_or([0; 6]);
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    // SAFETY: NicLock held. This path does not wake slots.
+    let result = unsafe {
+        let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+            return EgressSend::Held;
+        };
+        let dma = &mut *core::ptr::addr_of_mut!(DMA);
+        let route = crate::mgmt::port_demux::classify_guest_tx(frame, host);
+        let local = matches!(
+            route,
+            crate::mgmt::port_demux::TxRoute::LocalOnly
+                | crate::mgmt::port_demux::TxRoute::LocalAndWire
+        );
+        let wire = matches!(
+            route,
+            crate::mgmt::port_demux::TxRoute::WireOnly
+                | crate::mgmt::port_demux::TxRoute::LocalAndWire
+        );
+        if local {
+            crate::mgmt::port_demux::note_hairpin();
+            let _ = crate::mgmt::port_demux::push_host(
+                &mut *core::ptr::addr_of_mut!(HOST_RX_Q),
+                frame,
+            );
+        }
+        if !wire {
+            return EgressSend::Sent(frame.len().min(FRAME_MAX));
+        }
+        if tx_one(n, dma, frame) {
+            EgressSend::Sent(frame.len().min(FRAME_MAX))
+        } else {
+            EgressSend::Held
+        }
+    };
+    result
+}
+
+fn egress_recv_shared(out: &mut [u8]) -> Option<usize> {
+    let (copied, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Other slots are woken after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return None;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let mask = pump_shared_rx_locked(n, dma, &guests);
+            let copied = pop_rx_q(&mut *core::ptr::addr_of_mut!(GUEST_RX_Q), out);
+            (copied, mask)
+        }
+    };
+    wake_slots(mask, Some(crate::guest::slot::current()));
+    copied
+}
+
+/// Drain up to 16 shared-port frames into the host and guest queues.
+/// Caller holds `NicLock`. Returns the slots that should be woken.
+unsafe fn pump_shared_rx_locked(
+    n: &mut NicState,
+    dma: &mut DmaArena,
+    guests: &[Option<crate::devices::guest_virtio_net::GuestMacs>; crate::guest::slot::MAX_GUESTS],
+) -> u8 {
+    let host = n.mac;
+    let mut wake = 0u8;
+    let mut buf = [0u8; crate::mgmt::port_demux::FRAME_MAX];
+    for _ in 0..16 {
+        let Some(len) = rx_one(n, dma, &mut buf) else {
+            break;
+        };
+        if len < 14 {
+            continue;
+        }
+        let (route, mask) =
+            crate::mgmt::port_demux::classify_wire_rx(&buf[..len], host, guests);
+        wake |= mask;
+        let to_host = matches!(
+            route,
+            crate::mgmt::port_demux::WireRxRoute::HostOnly
+                | crate::mgmt::port_demux::WireRxRoute::Both
+        );
+        let to_guest = matches!(
+            route,
+            crate::mgmt::port_demux::WireRxRoute::GuestOnly
+                | crate::mgmt::port_demux::WireRxRoute::Both
+        );
+        if to_host {
+            let _ = crate::mgmt::port_demux::push_host(
+                &mut *core::ptr::addr_of_mut!(HOST_RX_Q),
+                &buf[..len],
+            );
+        }
+        if to_guest {
+            let _ = crate::mgmt::port_demux::push_guest(
+                &mut *core::ptr::addr_of_mut!(GUEST_RX_Q),
+                &buf[..len],
+            );
+        }
+    }
+    wake
+}
+
+unsafe fn pop_rx_q(q: &mut crate::mgmt::port_demux::FrameQueue<32>, out: &mut [u8]) -> Option<usize> {
+    q.pop(out)
+}
+
+fn wake_slots(mask: u8, skip: Option<usize>) {
+    for s in 0..crate::guest::slot::MAX_GUESTS {
+        if mask & (1 << s) == 0 {
+            continue;
+        }
+        if skip == Some(s) {
+            continue;
+        }
+        crate::guest::slot::wake(s);
+    }
 }
 
 /// Result of handing one guest Ethernet frame to function 1.
@@ -1526,6 +1714,9 @@ pub enum EgressSend {
 pub fn egress_send(frame: &[u8]) -> EgressSend {
     if frame.len() < 14 {
         return EgressSend::Held;
+    }
+    if crate::mgmt::port_roles::is_single_port() {
+        return egress_send_shared(frame);
     }
     #[cfg(feature = "uefi-bin")]
     if !EGRESS_ARM_DONE.load(Ordering::Acquire) {
@@ -1548,6 +1739,9 @@ pub fn egress_send(frame: &[u8]) -> EgressSend {
 /// One Ethernet frame from function 1, without the SPA DMA arena.
 /// Host builds return `None`.
 pub fn egress_recv(out: &mut [u8]) -> Option<usize> {
+    if crate::mgmt::port_roles::is_single_port() {
+        return egress_recv_shared(out);
+    }
     #[cfg(feature = "uefi-bin")]
     if !EGRESS_READY.load(Ordering::Acquire) {
         return None;
@@ -2063,6 +2257,9 @@ unsafe fn host_link_tick_uefi() {
     };
     if let Some((mmio, func, mac, ape)) = egress_snap {
         egress_link_tick(mmio, func, mac, ape);
+        return;
+    }
+    if crate::mgmt::port_roles::is_single_port() {
         return;
     }
     if EGRESS_TRIED.load(Ordering::Acquire) {
@@ -3188,6 +3385,9 @@ pub fn rebuild_spa_rings() -> bool {
 
 #[cfg(feature = "uefi-bin")]
 unsafe fn rebuild_spa_rings_uefi() -> bool {
+    if crate::mgmt::port_roles::is_single_port() {
+        return false;
+    }
     let Some((bus, dev, func)) = spa_pci() else {
         return false;
     };
@@ -3730,7 +3930,13 @@ unsafe fn tx_one(n: &mut NicState, dma: &mut DmaArena, frame: &[u8]) -> bool {
     let prod = ring_idx(n.tx_prod);
     let cons = n.tx_cons;
     if ring_idx(prod.wrapping_add(1)) == cons {
-        return false;
+        kick_hostcc(n.mmio);
+        let hw_cons =
+            core::ptr::read_volatile(core::ptr::addr_of!(dma.status.idx[0].tx_consumer));
+        n.tx_cons = ring_idx(hw_cons);
+        if ring_idx(prod.wrapping_add(1)) == n.tx_cons {
+            return false;
+        }
     }
     let len = frame.len().min(PKT).min(FRAME_MAX);
     if len == 0 {

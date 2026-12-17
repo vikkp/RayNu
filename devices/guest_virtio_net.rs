@@ -16,7 +16,7 @@
 use crate::guest::slot::{self, PerGuest, PerGuestCell, MAX_GUESTS};
 use crate::{per_guest, per_guest_cell};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
 use crate::devices::guest_platform::{pci_bdf, pci_cfg_offset};
 use crate::mgmt::guest_nic_start::armed_start;
@@ -962,6 +962,21 @@ pub fn rx_slot_mask(dst: &[u8], macs: &[Option<GuestMacs>; MAX_GUESTS]) -> u8 {
 }
 
 /// NIC addresses of the guests that are on, by slot.
+/// Atomics only: safe to call while `NicLock` is held.
+pub fn active_guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
+    core::array::from_fn(|s| {
+        if !slot::is_on(s) {
+            return None;
+        }
+        let config = crate::mgmt::guest_nic_start::packed_mac_of(s)?;
+        Some(GuestMacs {
+            config,
+            learned: TX_SRC_MAC.of(s).load(Ordering::Acquire),
+        })
+    })
+}
+
+/// NIC addresses of the guests that are on, by slot.
 fn guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
     core::array::from_fn(|s| {
         if !slot::is_on(s) {
@@ -1082,7 +1097,7 @@ fn ethernet_from_virtio(buf: &[u8]) -> Option<&[u8]> {
 pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
     apply_carrier_dirty();
     drain_staged(&translate);
-    if slot::shared() {
+    if slot::shared() || crate::mgmt::port_roles::is_single_port() {
         poll_rx_shared(&translate);
         return;
     }

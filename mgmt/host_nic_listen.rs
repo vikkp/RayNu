@@ -1450,6 +1450,9 @@ pub fn tick_bcm5720_coexist() {
 /// # Safety
 /// [`COEXIST_ARMED`] and [`COEXIST_TCP_HANDLE`] filled. BSP-only.
 unsafe fn listener_health_tick(sockets: &mut SocketSet, millis: i64) {
+    if crate::mgmt::port_roles::is_single_port() {
+        return;
+    }
     use crate::mgmt::listener_health::{
         ListenerHealth, LISTENER_RECOVER_CAP, LISTENER_RECOVER_HOLDOFF_MS, LISTENER_SAMPLE_MS,
     };

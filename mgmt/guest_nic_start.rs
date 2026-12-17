@@ -114,6 +114,20 @@ fn clear() {
 
 /// NIC carried by the last accepted Start. None until that Start, and none
 /// after a Start with no saved record.
+/// Packed station MAC of slot `slot`, if a Start published one.
+/// Reads the slot's atomics. Does not take a lock.
+pub fn packed_mac_of(slot: usize) -> Option<u64> {
+    if slot >= crate::guest::slot::MAX_GUESTS || !SEEN.of(slot).load(Ordering::Acquire) {
+        return None;
+    }
+    let packed = MAC.of(slot).load(Ordering::Relaxed);
+    if packed == 0 {
+        None
+    } else {
+        Some(packed)
+    }
+}
+
 pub fn armed_start() -> Option<StartNic> {
     if !SEEN.load(Ordering::Acquire) {
         return None;
