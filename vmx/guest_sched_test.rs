@@ -123,6 +123,35 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
         .1;
     assert!(exit.contains("vmptrld(h_vmcs)"));
     assert!(exit.contains("set_current_vcpu(prev_vcpu)"));
+    let sched = include_str!("guest_sched.rs");
+    let resume_fn = sched
+        .split_once("pub unsafe fn resume(idle: bool)")
+        .expect("resume")
+        .1
+        .split_once("fn beat(")
+        .expect("beat follows resume")
+        .0;
+    let frozen = resume_fn
+        .find("guest_pause::frozen(slot::current())")
+        .expect("frozen branch");
+    let frozen_body = &resume_fn[frozen..frozen + 700];
+    assert!(
+        frozen_body.contains("assigned(u) == 0")
+            || frozen_body.contains("enter_runnable_or_pause_idle"),
+        "{frozen_body}"
+    );
+    let left = sched
+        .split_once("pub unsafe fn on_guest_left()")
+        .expect("left")
+        .1;
+    let stopped = left.find("AuditEvent::VmStopped").expect("VmStopped");
+    let idle_call = left.find("pause_core0_idle()").expect("pause idle");
+    assert!(
+        stopped < idle_call,
+        "VmStopped must run before pause_core0_idle"
+    );
+    assert!(freeze.contains("MAX_VCPUS * 2"));
+    assert!(idle.contains("release_guest(s)"));
 }
 
 #[test]

@@ -1162,7 +1162,9 @@ mod hw {
             let now = cpu::rdtsc();
             let starve = us_to_tsc(STARVE_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK);
             if let Some(next) = (0..MAX_UNITS).find(|&u| {
-                u != cu && runnable(other(u, now), starve)
+                u != cu
+                    && crate::arch::host_smp::assigned(u) == 0
+                    && runnable(other(u, now), starve)
             }) {
                 crate::arch::host_smp::offload(cu);
                 handoff_slot(cu, next);
@@ -1403,13 +1405,10 @@ mod hw {
             slot::is_on,
             crate::mgmt::guest_pause::frozen,
         );
-        if next.is_none() && slot::first_on_except(cur).is_some() {
-            serial::write_str("boot: guest slot ");
-            serial::write_byte(b'0' + cur as u8);
-            serial::write_line(" is off; remaining guests are paused (B10; not ISO-INSTALL-OK)");
-            super::super::pause_core0_idle();
-        }
-        if next.is_none() && !crate::devices::ide_cdrom::product_iso_window_armed() {
+        if next.is_none()
+            && slot::first_on_except(cur).is_none()
+            && !crate::devices::ide_cdrom::product_iso_window_armed()
+        {
             return true;
         }
         let plan = if was_on {
@@ -1447,6 +1446,15 @@ mod hw {
             );
         }
         let Some(next) = next else {
+            if let Some(paused) = slot::first_on_except(cur) {
+                serial::write_str("boot: guest slot ");
+                serial::write_byte(b'0' + cur as u8);
+                serial::write_line(" is off; remaining guests are paused (B10; not ISO-INSTALL-OK)");
+                if slot::console_owner() == cur {
+                    slot::set_console_owner(paused);
+                }
+                super::super::pause_core0_idle();
+            }
             serial::write_str("boot: guest slot ");
             serial::write_byte(b'0' + cur as u8);
             serial::write_line(match plan {

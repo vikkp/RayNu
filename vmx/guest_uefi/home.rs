@@ -107,18 +107,19 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
         let u = slot::unit(s, slot::current_vcpu());
         guest_sched::switch_out(u, false, cpu::rdtsc());
     }
-    let mut homes = [0usize; slot::MAX_VCPUS];
+    let mut homes = [0usize; slot::MAX_VCPUS * 2];
     let mut n = 0usize;
     for v in 0..slot::MAX_VCPUS {
         let u = slot::unit(s, v);
         let assigned = crate::arch::host_smp::assigned(u);
         let home = crate::arch::host_smp::home_of(u);
-        if assigned != 0 && !homes[..n].contains(&assigned) {
+        if assigned != 0 && n < homes.len() && !homes[..n].contains(&assigned) {
             homes[n] = assigned;
             n += 1;
         }
         if home != crate::arch::host_smp::NO_CORE as usize
             && home != 0
+            && n < homes.len()
             && !homes[..n].contains(&home)
         {
             homes[n] = home;
@@ -255,6 +256,7 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
             if guest_sched::switch_in(u, cpu::rdtsc()) {
                 enter_guest();
             }
+            crate::arch::host_smp::release_guest(s);
             leave_to_e4();
         }
         core::hint::spin_loop();

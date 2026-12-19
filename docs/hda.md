@@ -355,8 +355,8 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | PENDING (Wave 12 B10 pause/resume audit fixes) |
-| Summary | **B10 pause/resume audit fixes on this branch, not lived.** Freeze saves CTX/XSAVE and clears every VMCS (`NO_CORE`, `AP_NEEDS_LAUNCH`) so Resume enters with `VMLAUNCH`. Core-0 pause idle drops `GuestLock` and does not recurse into `resume`. ADR-021 stays untouched; `B10` stays `planned`. Wave 12 is current. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
+| Commit | PENDING (Wave 12 B10 pause/resume re-audit nits) |
+| Summary | **B10 pause/resume re-audit nits on this branch, not lived.** Frozen `resume` only switches onto a core-0 unit. `on_guest_left` records `VmStopped` before pause idle. Freeze home list cannot overflow. ADR-021 stays untouched; `B10` stays `planned`. Wave 12 is current. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
 | Everest impact | none — Everest stays closed. Not 100%. |
 | Gates touched | none. Host tests only. No iron marker. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. |
@@ -385,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-19 | wave-12-b10-reaudit | 0.0 | 99 | **B10 pause/resume re-audit nits, not lived.** Frozen resume stays on core 0. Stop audits before pause idle. Freeze recall list is sized for assigned and home. ADR-021 untouched; `B10` stays planned. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-12-b10-audit | 0.0 | 99 | **B10 pause/resume audit fixes, not lived.** Freeze saves guest context and clears VMCSes for `VMLAUNCH`. Pause idle is lock-free and does not recurse. Pause is refused in firmware. ADR-021 untouched; `B10` stays planned. Wave 12 stays current. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-12-b10-pause | 0.0 | 99 | **B10 pause/resume code is on this branch, not lived.** TSC offsetting on the guest-UEFI VMCS, Pause/Resume REST and SPA, audit `VmPaused`/`VmResumed`. ADR-021 untouched; `B10` stays planned. Wave 12 stays current. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-11-closed | 0.0 | 99 | **Wave 11 closed (2/2 lived: `D12`, `D13`).** Gates 1–2 on `c7c216068726` / run `50048516638` (source `cf196f3cfe88`). Gates 3–4 on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Gate 2 was not re-run after the `Single`-only delta. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`. Wave 12 is current. S1 stays 68 of 68. Final 75 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
