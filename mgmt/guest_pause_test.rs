@@ -48,6 +48,11 @@ fn pause_state_machine_running_pausing_paused_running_and_stop() {
     assert!(power_refused(PauseState::Paused));
     assert!(power_refused(PauseState::Pausing));
     assert!(!power_refused(PauseState::Running));
+    reset_for_test();
+    set_firmware_for_test(true);
+    assert_eq!(request_pause(0, true), Err(PauseRefuse::Firmware));
+    set_firmware_for_test(false);
+    reset_for_test();
 }
 
 #[test]
@@ -190,6 +195,16 @@ fn http_pause_resume_auth_target_and_409s() {
         }
         other => panic!("{other:?}"),
     }
+    set_firmware_for_test(true);
+    let fw = guest_catalog_rest(RestMethod::Post, "/perc/guests/disk/0/pause", true);
+    match fw {
+        crate::mgmt::guest_catalog::GuestCatalogHttp::Ready { status, body, len, .. } => {
+            assert_eq!(status, 409);
+            assert!(std::str::from_utf8(&body[..len]).unwrap().contains("firmware"));
+        }
+        other => panic!("{other:?}"),
+    }
+    set_firmware_for_test(false);
     set_tsc_ok_for_test(false);
     let _ = guest_catalog_rest(RestMethod::Post, "/perc/guests/disk/8589934592/resume", true);
     let tsc = guest_catalog_rest(RestMethod::Post, "/perc/guests/disk/0/pause", true);

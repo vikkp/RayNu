@@ -77,6 +77,34 @@ pub fn runnable(o: Other, starve_tsc: u64) -> bool {
     o.on && !o.paused && (!o.halted || o.work || o.waited_tsc >= starve_tsc)
 }
 
+/// True when `core` has at least one unit that `unit_runnable` accepts
+/// and that is assigned to `core`.
+pub fn any_runnable_on_core(
+    core: usize,
+    assigned: impl FnMut(usize) -> usize,
+    unit_runnable: impl FnMut(usize) -> bool,
+) -> bool {
+    find_runnable_on_core(core, assigned, unit_runnable).is_some()
+}
+
+/// First unit on `core` that `unit_runnable` accepts.
+pub fn find_runnable_on_core(
+    core: usize,
+    mut assigned: impl FnMut(usize) -> usize,
+    mut unit_runnable: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    (0..MAX_UNITS).find(|&u| assigned(u) == core && unit_runnable(u))
+}
+
+/// After `cur` leaves, the next on slot that is not frozen.
+pub fn next_runnable_after_leave(
+    cur: usize,
+    mut is_on: impl FnMut(usize) -> bool,
+    mut frozen: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    (0..MAX_GUESTS).find(|&s| s != cur && is_on(s) && !frozen(s))
+}
+
 /// Which unit runs next. A unit is `(slot, vcpu)` (ADR-023).
 ///
 /// A busy unit keeps the CPU for one quantum and `other` is not called.
@@ -738,7 +766,7 @@ mod hw {
 
     /// Load unit `next` and make it current. Its VMCS becomes current.
     /// Returns false when the VMCS cannot be loaded.
-    unsafe fn switch_in(next: usize, now: u64) -> bool {
+    pub unsafe fn switch_in(next: usize, now: u64) -> bool {
         let s = slot::unit_slot(next);
         let v = slot::unit_vcpu(next);
         let prev_slot = slot::current();
@@ -1128,20 +1156,24 @@ mod hw {
             }
             super::super::leave_to_e4()
         }
-        if crate::mgmt::guest_pause::frozen(slot::current())
-            || crate::mgmt::guest_pause::all_on_paused()
-        {
-            if crate::mgmt::guest_pause::all_on_paused()
-                && pending_start(MAX_GUESTS).is_none()
-                && !crate::mgmt::guest_pause::any_resume_or_stop()
-            {
-                super::super::pause_core0_idle();
+        if crate::mgmt::guest_pause::frozen(slot::current()) {
+            // Freeze already saved CTX and cleared the VMCS. Do not
+            // switch_out again. Pick another runnable unit or idle.
+            let now = cpu::rdtsc();
+            let starve = us_to_tsc(STARVE_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK);
+            if let Some(next) = (0..MAX_UNITS).find(|&u| {
+                u != cu && runnable(other(u, now), starve)
+            }) {
+                crate::arch::host_smp::offload(cu);
+                handoff_slot(cu, next);
+                if !switch_in(next, now) {
+                    super::super::leave_to_e4()
+                }
+                super::super::enter_guest()
             }
+            super::super::pause_core0_idle();
         }
         if !slot::cpu_shared() {
-            if crate::mgmt::guest_pause::frozen(slot::current()) {
-                super::super::pause_core0_idle();
-            }
             super::super::enter_guest()
         }
         let now = cpu::rdtsc();
@@ -1155,9 +1187,6 @@ mod hw {
         let home = |u: usize| crate::arch::host_smp::assigned(u);
         match pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home) {
             Pick::Stay => {
-                if crate::mgmt::guest_pause::frozen(slot::current()) {
-                    super::super::pause_core0_idle();
-                }
                 super::super::clamp_firmware_preempt();
                 super::super::enter_guest()
             }
@@ -1369,7 +1398,17 @@ mod hw {
         if !was_on && !failed_launch && slot::first_on_except(cur).is_none() {
             return true;
         }
-        let next = slot::first_on_except(cur);
+        let next = next_runnable_after_leave(
+            cur,
+            slot::is_on,
+            crate::mgmt::guest_pause::frozen,
+        );
+        if next.is_none() && slot::first_on_except(cur).is_some() {
+            serial::write_str("boot: guest slot ");
+            serial::write_byte(b'0' + cur as u8);
+            serial::write_line(" is off; remaining guests are paused (B10; not ISO-INSTALL-OK)");
+            super::super::pause_core0_idle();
+        }
         if next.is_none() && !crate::devices::ide_cdrom::product_iso_window_armed() {
             return true;
         }

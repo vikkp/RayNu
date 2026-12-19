@@ -34,6 +34,7 @@ pub enum PauseRefuse {
     AlreadyPaused,
     NotPaused,
     Tsc,
+    Firmware,
 }
 
 static STATE: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(ST_RUNNING));
@@ -44,6 +45,8 @@ pub static PAUSE_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static RESUME_ASK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 /// Host tests default true. UEFI launch stores whether bit 3 won.
 static TSC_OK: AtomicBool = AtomicBool::new(true);
+#[cfg(test)]
+static FIRMWARE_TEST: AtomicBool = AtomicBool::new(false);
 
 fn code(s: PauseState) -> u8 {
     match s {
@@ -193,10 +196,37 @@ fn store(slot: usize, st: PauseState) {
     }
 }
 
+/// True while this slot is still in RayNu-F / firmware. Linux exits have
+/// not started, so Pause cannot freeze a VMCS the firmware loop owns.
+pub fn in_firmware_phase(slot: usize) -> bool {
+    #[cfg(test)]
+    {
+        if FIRMWARE_TEST.load(Ordering::Acquire) {
+            return true;
+        }
+    }
+    crate::vmx::guest_uefi::slot_in_firmware_phase(slot)
+}
+
 /// Latch Pause. Host tests complete to Paused at once (no VMX).
 pub fn request_pause(slot: usize, running: bool) -> Result<(), PauseRefuse> {
-    let next = decide_pause(state_of(slot), running, tsc_ok())?;
-    store(slot, next);
+    if in_firmware_phase(slot) {
+        return Err(PauseRefuse::Firmware);
+    }
+    let _ = decide_pause(state_of(slot), running, tsc_ok())?;
+    if slot >= MAX_GUESTS {
+        return Err(PauseRefuse::Idle);
+    }
+    if STATE
+        .of(slot)
+        .compare_exchange(ST_RUNNING, ST_PAUSING, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(match state_of(slot) {
+            PauseState::Pausing | PauseState::Paused => PauseRefuse::AlreadyPaused,
+            _ => PauseRefuse::Idle,
+        });
+    }
     slot::wake(slot);
     #[cfg(not(target_os = "uefi"))]
     {
@@ -281,12 +311,14 @@ pub fn refuse_body(err: PauseRefuse) -> &'static [u8] {
         PauseRefuse::AlreadyPaused => b"{\"ok\":false,\"reason\":\"already_paused\"}",
         PauseRefuse::NotPaused => b"{\"ok\":false,\"reason\":\"not_paused\"}",
         PauseRefuse::Tsc => b"{\"ok\":false,\"reason\":\"tsc\"}",
+        PauseRefuse::Firmware => b"{\"ok\":false,\"reason\":\"firmware\"}",
     }
 }
 
 #[cfg(test)]
 pub fn reset_for_test() {
     TSC_OK.store(true, Ordering::Release);
+    FIRMWARE_TEST.store(false, Ordering::Release);
     for s in 0..MAX_GUESTS {
         reset_on_start(s);
         store(s, PauseState::Running);
@@ -296,6 +328,11 @@ pub fn reset_for_test() {
 #[cfg(test)]
 pub fn set_tsc_ok_for_test(ok: bool) {
     TSC_OK.store(ok, Ordering::Release);
+}
+
+#[cfg(test)]
+pub fn set_firmware_for_test(on: bool) {
+    FIRMWARE_TEST.store(on, Ordering::Release);
 }
 
 #[cfg(test)]
