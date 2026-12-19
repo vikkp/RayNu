@@ -228,6 +228,7 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
     }
     loop {
         crate::mgmt::maybe_tick_standing_spa();
+        let _ = serial::drain_guest_tx(4);
         crate::arch::host_smp::note_core0_exit(0, 0);
         crate::arch::host_smp::note_exit_phase(2);
         if let Some((s, req)) = crate::arch::host_smp::take_home_req() {

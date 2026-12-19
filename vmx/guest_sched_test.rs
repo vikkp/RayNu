@@ -113,6 +113,10 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
     assert!(idle.contains("take_home_req()"));
     assert!(idle.contains("switch_in("));
     assert!(idle.contains("enter_guest()"));
+    assert!(
+        idle.contains("drain_guest_tx"),
+        "paused idle must drain UART TX so VmPaused prints on COM2"
+    );
     let idle_resume = idle
         .split_once("if resume_paused_slot(s)")
         .expect("idle resume")
@@ -226,6 +230,30 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
     let recall = reset_body.find("recall_slot(").expect("recall");
     let clear = reset_body.find("reset_on_start(").expect("reset pause");
     assert!(recall < clear);
+    let stopped = launch_src
+        .split_once("unsafe fn raynu_f_launch_on_stopped_vmcs")
+        .expect("stopped launch")
+        .1
+        .split_once("unsafe fn raynu_f_reset_vmcs_guest_state")
+        .expect("reset guest state follows launch")
+        .0;
+    let bind = stopped.find("stack_top_of(0)").expect("core 0 HOST_RSP");
+    let rebind = stopped.find("b23_bind_vmcs").expect("b23 bind");
+    assert!(
+        bind < rebind,
+        "Stop then Start must rebind HOST_RSP to core 0 before b23_bind_vmcs"
+    );
+    let overlay = launch_src
+        .split_once("unsafe fn raynu_f_reset_vmcs_guest_state")
+        .expect("overlay")
+        .1
+        .split_once("unsafe fn raynu_f_reapply_host_xsave")
+        .expect("xsave follows overlay")
+        .0;
+    assert!(
+        overlay.contains("vmwrite(VMCS_TSC_OFFSET, 0)"),
+        "VMCS reuse must zero hardware TSC offset"
+    );
     let launch = include_str!("guest_uefi/launch.rs");
     let halt = launch
         .split_once("pub unsafe fn ap_halt_pause")
