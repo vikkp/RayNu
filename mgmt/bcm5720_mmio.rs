@@ -1125,6 +1125,9 @@ struct NicState {
 /// Where the SPA port sits on PCI (`pack_pci`), 0 until a NIC is chosen.
 /// ADR-021 D4 discovery looks for the other function of this device.
 static SPA_PCI: AtomicU32 = AtomicU32::new(0);
+/// Station MAC of the bound SPA port, packed by [`pack_mac`]. 0 until init.
+/// Read without `NicLock` so a guest Start can name the shared port.
+static SPA_MAC_CACHED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut DMA: DmaArena = DmaArena::zeroed();
 
 /// `1 << 24 | bus << 16 | dev << 8 | func`; bit 24 makes `00:00.0` non-zero.
@@ -1143,6 +1146,17 @@ pub fn unpack_pci(v: u32) -> Option<(u8, u8, u8)> {
 /// The SPA port's PCI position, once `init_bcm5720` chose it.
 pub fn spa_pci() -> Option<(u8, u8, u8)> {
     unpack_pci(SPA_PCI.load(Ordering::Acquire))
+}
+
+/// Station MAC of the bound SPA port. All-zero before `init_bcm5720`.
+/// Lock-free: does not take `NicLock`.
+pub fn active_spa_mac() -> [u8; 6] {
+    unpack_mac(SPA_MAC_CACHED.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+pub fn set_active_spa_mac_for_test(mac: [u8; 6]) {
+    SPA_MAC_CACHED.store(pack_mac(mac), Ordering::Release);
 }
 static mut NIC: Option<NicState> = None;
 static mut HOST_RX_Q: crate::mgmt::port_demux::FrameQueue<32> =
@@ -1420,6 +1434,7 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
         if let Some((mac, bar)) = last_ok {
             if let Some((b, d, f)) = last_pick {
                 SPA_PCI.store(pack_pci(b, d, f), Ordering::Release);
+                SPA_MAC_CACHED.store(pack_mac(mac), Ordering::Release);
                 let want = crate::mgmt::port_roles::configured().mgmt_func();
                 let fell_back = f != want;
                 if fell_back {
@@ -2370,7 +2385,6 @@ unsafe fn find_peer_function(spa_func: u8) -> Option<(u64, [u8; 6], u8, ApeCtx)>
     None
 }
 
-#[cfg(feature = "uefi-bin")]
 fn pack_mac(mac: [u8; 6]) -> u64 {
     let mut v = 0u64;
     for (i, b) in mac.iter().enumerate() {
@@ -2379,7 +2393,6 @@ fn pack_mac(mac: [u8; 6]) -> u64 {
     v
 }
 
-#[cfg(feature = "uefi-bin")]
 fn unpack_mac(v: u64) -> [u8; 6] {
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
