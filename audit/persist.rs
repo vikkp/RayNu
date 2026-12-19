@@ -438,6 +438,11 @@ pub fn event_from_disc(disc: u64) -> Option<AuditEvent> {
             total_slots: 0,
             total_gib: 0,
         },
+        91 => AuditEvent::HostPortRolesSaved {
+            mode: 0,
+            mgmt_func: 0,
+            guest_func: 0,
+        },
         _ => return None,
     })
 }

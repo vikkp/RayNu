@@ -25,8 +25,13 @@ fn overview_is_the_five_objects_under_one_root() {
         "{body}"
     );
     assert!(body.contains(",\"update\":{\"active\":"), "{body}");
+    assert!(body.contains(",\"ports\":{\"ok\":true,"), "{body}");
+    assert!(body.contains("\"reboot_required\":"), "{body}");
+    let update_at = body.find(",\"update\":").unwrap();
+    let ports_at = body.find(",\"ports\":").unwrap();
+    assert!(update_at < ports_at, "{body}");
     assert!(
-        body.ends_with("\"saved\":true}}") || body.ends_with("\"saved\":false}}"),
+        body.contains("\"saved\":true}") || body.contains("\"saved\":false}"),
         "{body}"
     );
     assert!(!body.contains("\"token\""), "{body}");

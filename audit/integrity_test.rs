@@ -1,6 +1,49 @@
 use super::*;
 
 #[test]
+fn host_port_roles_saved_is_kind_91_and_the_mirror_does_not_wait() {
+    let ev = AuditEvent::HostPortRolesSaved {
+        mode: 0,
+        mgmt_func: 0,
+        guest_func: 1,
+    };
+    assert_eq!(event_discriminant(ev), 91);
+    assert_eq!(
+        event_discriminant(AuditEvent::HostPortRolesSaved {
+            mode: 1,
+            mgmt_func: 1,
+            guest_func: 1,
+        }),
+        91
+    );
+    assert!(matches!(
+        crate::audit::persist::event_from_disc(91),
+        Some(AuditEvent::HostPortRolesSaved {
+            mode: 0,
+            mgmt_func: 0,
+            guest_func: 0,
+        })
+    ));
+    let mut ring = AuditRing::new();
+    ring.append(ev).unwrap();
+    assert!(ring.verify_chain());
+    let arm = include_str!("integrity.rs")
+        .split_once("AuditEvent::HostPortRolesSaved {\n            mode,\n            mgmt_func,\n            guest_func,\n        } => {")
+        .expect("mirror arm")
+        .1
+        .split_once("AuditEvent::GuestCpuSaved")
+        .expect("end of arm")
+        .0;
+    assert!(arm.contains("write_str_nowait(\"RAYNU-V-AUDIT: HostPortRolesSaved mode=\")"));
+    assert!(arm.contains("write_u32_nowait("));
+    assert!(arm.contains("write_byte_nowait(b'\\n')"));
+    assert!(!arm.contains("serial::write_str("), "{arm}");
+    assert!(!arm.contains("serial::write_byte("), "{arm}");
+    assert!(!arm.contains("serial::write_u32("), "{arm}");
+    assert!(!arm.contains("unsafe"), "{arm}");
+}
+
+#[test]
 fn chain_verifies_after_append() {
     let mut ring = AuditRing::new();
     ring.append(AuditEvent::BootStarted {

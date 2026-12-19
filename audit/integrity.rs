@@ -485,6 +485,15 @@ pub enum AuditEvent {
         total_slots: u8,
         total_gib: u16,
     },
+    /// SPA saved the next-boot BCM5720 port roles (ADR-021 D12).
+    /// `mode` 0 = dual, 1 = single. `mgmt_func` and `guest_func` are the
+    /// saved functions (`0` or `1`). On a single port both name that port.
+    /// This boot's rings are unchanged.
+    HostPortRolesSaved {
+        mode: u8,
+        mgmt_func: u8,
+        guest_func: u8,
+    },
 }
 
 /// One sealed audit record in the hash chain.
@@ -741,6 +750,7 @@ pub(crate) fn event_discriminant(event: AuditEvent) -> u64 {
         AuditEvent::HardwareThermal { .. } => 88,
         AuditEvent::HardwarePsu { .. } => 89,
         AuditEvent::HardwareDimm { .. } => 90,
+        AuditEvent::HostPortRolesSaved { .. } => 91,
     }
 }
 
@@ -1417,6 +1427,19 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             write_u32_nowait(u32::from(total_slots));
             serial::write_str_nowait(" gib=");
             write_u32_nowait(u32::from(total_gib));
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::HostPortRolesSaved {
+            mode,
+            mgmt_func,
+            guest_func,
+        } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: HostPortRolesSaved mode=");
+            write_u32_nowait(u32::from(mode));
+            serial::write_str_nowait(" mgmt=");
+            write_u32_nowait(u32::from(mgmt_func));
+            serial::write_str_nowait(" guest=");
+            write_u32_nowait(u32::from(guest_func));
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::GuestCpuSaved { spare_off, prev, n } => {

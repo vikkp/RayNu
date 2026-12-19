@@ -91,6 +91,15 @@ input.token{min-width:12rem}
 <button class="ghost" id="btn-host-dhcp" type="button">Use DHCP</button>
 </div>
 <p class="note" id="host-addr-note">Used on the next boot. This page stays on the address it already has.</p>
+<p class="note" id="port-roles-line">This boot: dual LOM 3 mgmt / LOM 4 guest.</p>
+<div class="toolbar" id="port-roles">
+<button class="pri" id="btn-ports-dual" type="button">Dual (LOM 3 mgmt / LOM 4 guest)</button>
+<button class="ghost" id="btn-ports-swap" type="button">Dual Swapped (LOM 4 mgmt / LOM 3 guest)</button>
+<button class="ghost" id="btn-ports-s0" type="button">Single-port (LOM 3 shared)</button>
+<button class="ghost" id="btn-ports-s1" type="button">Single-port (LOM 4 shared)</button>
+<button class="ghost" id="btn-ports-reset" type="button">Reset</button>
+</div>
+<p class="note" id="port-roles-note">Used on the next boot. Live rings stay as they are.</p>
 <p class="note" id="op-line">Operator: checking</p>
 <div class="toolbar" id="op-box">
 <label>Name <input id="op-name" maxlength="32" autocomplete="username"/></label>
@@ -335,6 +344,13 @@ function hostNameToken(){const v=(document.getElementById("h-name").value||"").t
 function hostQuad(id){const v=(document.getElementById(id).value||"").trim();return v||"0.0.0.0"}
 async function saveHostAddr(){if(up)return;const ip=(document.getElementById("h-ip").value||"").trim();if(!ip){setS("IP required");return}const q="/host/addr/"+ip+"/"+document.getElementById("h-px").value+"/"+hostQuad("h-gw")+"/"+hostQuad("h-dns")+"/"+hostNameToken();setS("Saving host address…");const res=await api("POST",q);setS(res.ok?"Address saved. Used on the next boot.":("Address refused ("+res.status+")"));loadHostAddr()}
 async function clearHostAddr(){if(up)return;setS("Clearing host address…");const res=await api("POST","/host/addr/clear");setS(res.ok?"Next boot uses DHCP.":("Clear refused ("+res.status+")"));loadHostAddr()}
+function lomName(f){return f?"LOM 4":"LOM 3"}
+function paintPortRoles(p){
+const el=document.getElementById("port-roles-line");if(!el||!p)return;
+const t=function(m,a,b){return m==="single"?"single "+lomName(a)+" shared":"dual "+lomName(a)+" mgmt / "+lomName(b)+" guest"};
+el.textContent="This boot: "+t(p.mode,p.mgmt_func,p.guest_func)+(p.fallback?" (fallback)":"")+". Next boot: "+t(p.next_mode,p.next_mgmt_func,p.next_guest_func)+(p.reboot_required?". Reboot to apply.":".");
+}
+async function savePorts(path){if(up)return;setS("Saving port roles…");const res=await api("POST",path);let j=null;if(res.ok){try{j=await res.json()}catch(e){}}setS(res.ok?(j&&j.saved?"Port roles saved. Used on the next boot.":"Port roles staged (PERC write pending)."):("Port roles refused ("+res.status+")"));loadOverview()}
 function paintSpare(b){
 const cpu=document.activeElement;if(cpu&&cpu.getAttribute&&cpu.getAttribute("aria-label")==="vCPUs")return;
 const box=document.getElementById("spare-list");
@@ -382,6 +398,7 @@ if(j.clock)paintClock(j.clock);
 if(j.operator)paintOp(j.operator);
 if(j.cert)paintCert(j.cert);
 if(j.update)paintUpdate(j.update);
+if(j.ports)paintPortRoles(j.ports);
 hwN++;if(hwN===1||hwN%5===0)loadHardware();
 }
 function paintStop(b){
@@ -480,6 +497,11 @@ document.getElementById("btn-idrac-clear").onclick=clearIdrac;
 document.getElementById("btn-panic").onclick=panicDump;
 document.getElementById("btn-host-addr").onclick=saveHostAddr;
 document.getElementById("btn-host-dhcp").onclick=clearHostAddr;
+document.getElementById("btn-ports-dual").onclick=function(){savePorts("/host/ports/dual/0/1")};
+document.getElementById("btn-ports-swap").onclick=function(){savePorts("/host/ports/dual/1/0")};
+document.getElementById("btn-ports-s0").onclick=function(){savePorts("/host/ports/single/0")};
+document.getElementById("btn-ports-s1").onclick=function(){savePorts("/host/ports/single/1")};
+document.getElementById("btn-ports-reset").onclick=function(){savePorts("/host/ports/reset")};
 document.getElementById("btn-op-login").onclick=function(){postOp("/auth/login")};
 document.getElementById("btn-op-save").onclick=function(){postOp("/auth/operator")};
 document.getElementById("btn-cert").onclick=saveCert;

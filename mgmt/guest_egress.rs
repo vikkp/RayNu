@@ -33,7 +33,7 @@ pub struct EgressPort {
 /// Result of asking whether rings on that port may be programmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingArm {
-    /// Function 1, its own BAR, phylock not taken, SPA left on function 0.
+    /// A function other than the SPA, its own BAR, phylock not taken.
     Ready { bar: u64 },
     /// SPA port, shared BAR, missing BAR, or a phylock request.
     Hold,
@@ -135,18 +135,50 @@ pub fn discover(
     })
 }
 
+/// The guest LAN for a chosen role. `want_guest_func` wins when it is
+/// `Some`, distinct from the SPA function, and present in `cands`.
+/// Otherwise this is [`discover`].
+pub fn discover_for_role(
+    spa: (u8, u8, u8, [u8; 6]),
+    want_guest_func: Option<u8>,
+    cands: &[(u8, u8, u8, [u8; 6])],
+) -> Option<EgressPort> {
+    if let Some(want) = want_guest_func {
+        let (sbus, sdev, sfunc, smac) = spa;
+        if want != sfunc {
+            for &c in cands {
+                let (bus, dev, func, mac) = c;
+                if bus == sbus
+                    && dev == sdev
+                    && func == want
+                    && mac != smac
+                    && mac != [0; 6]
+                    && mac[0] & 1 == 0
+                {
+                    return Some(EgressPort {
+                        bus,
+                        dev,
+                        func,
+                        phy_mac: mac,
+                        phylock: false,
+                    });
+                }
+            }
+        }
+    }
+    discover(spa, cands)
+}
+
 /// Rings may be programmed only on a legal port with its own non-zero BAR.
 ///
-/// The SPA stays on function 0. The same BAR as the SPA is a hold, even
-/// when the function numbers differ. A phylock request is a hold.
+/// Any function other than the SPA's is eligible. The same BAR as the SPA
+/// is a hold, even when the function numbers differ. A phylock request is
+/// a hold. A zero BAR is a hold.
 pub fn rings_ready(port: &EgressPort, egress_bar: u64, spa_func: u8, spa_bar: u64) -> RingArm {
     if !port_ok(port) || port.phylock {
         return RingArm::Hold;
     }
-    if spa_func != 0 || spa_bar == 0 || egress_bar == 0 || egress_bar == spa_bar {
-        return RingArm::Hold;
-    }
-    if port.func == spa_func {
+    if spa_bar == 0 || egress_bar == 0 || egress_bar == spa_bar || port.func == spa_func {
         return RingArm::Hold;
     }
     RingArm::Ready { bar: egress_bar }
@@ -270,14 +302,36 @@ mod guest_egress_test {
             RingArm::Ready { bar: 0xF000_0000 }
         );
         // SPA on function 1 (firmware picked the other port): egress is
-        // function 0, never the SPA's own function. Rings still hold,
-        // because the SPA is not on function 0.
+        // function 0, never the SPA's own function. Rings may arm: the
+        // functions differ and the BARs differ.
         let spa1 = (1u8, 0u8, 1u8, EGRESS_PHY_MAC);
         let lan0 = (1u8, 0u8, 0u8, SPA_MAC);
         let got = discover(spa1, &[lan0, spa1]).unwrap();
         assert_eq!(got.func, 0);
         assert_eq!(got.phy_mac, SPA_MAC);
-        assert_eq!(rings_ready(&got, 0xF000_0000, 1, 0xE000_0000), RingArm::Hold);
+        assert_eq!(
+            rings_ready(&got, 0xF000_0000, 1, 0xE000_0000),
+            RingArm::Ready { bar: 0xF000_0000 }
+        );
+        assert_eq!(
+            discover_for_role(spa1, Some(0), &[lan0, spa1])
+                .unwrap()
+                .func,
+            0
+        );
+        assert_eq!(
+            discover_for_role(spa, Some(1), &[spa, lab]).unwrap().func,
+            1
+        );
+        assert_eq!(
+            discover_for_role(spa, Some(0), &[spa, lab]).unwrap().func,
+            1,
+            "a want equal to the SPA falls back to the partner"
+        );
+        assert_eq!(
+            discover_for_role(spa, None, &[spa, lab]).unwrap().func,
+            discover(spa, &[spa, lab]).unwrap().func
+        );
         // A slot card on another bus, a different device, a multicast or
         // zero station MAC, or the SPA MAC on a second function: ignored.
         let h840_bus = (0x3bu8, 0u8, 1u8, [0xd0, 0x94, 0x66, 0xaa, 0xbb, 0xcc]);
@@ -305,7 +359,7 @@ mod guest_egress_test {
             .split_once("pub fn peek_bcm5720_bmsr_pre_ebs")
             .expect("peek")
             .0;
-        assert!(init.contains("guest_egress::discover("));
+        assert!(init.contains("guest_egress::discover_for_role("));
         assert!(init.contains("guest_egress::note_discovered("));
         assert!(init.contains("boot: M8.9 egress discovered pci="));
         let arm = src
@@ -370,6 +424,10 @@ mod guest_egress_test {
         assert_eq!(rings_ready(&locked, egress_bar, 0, spa_bar), RingArm::Hold);
         let func0 = EgressPort { func: 0, ..port };
         assert_eq!(rings_ready(&func0, egress_bar, 0, spa_bar), RingArm::Hold);
+        assert_eq!(
+            rings_ready(&func0, egress_bar, 1, spa_bar),
+            RingArm::Ready { bar: egress_bar }
+        );
     }
 
     #[test]
