@@ -1825,6 +1825,7 @@ fn a_stale_slot_gen_discards_the_blk_completion() {
         false,
         &mut super::LastReq::default(),
         super::BIT_DISK,
+        false,
     );
     assert!(matches!(outcome, super::DrainOutcome::Discarded));
     assert_eq!(guest[st as usize], 0xFF);
@@ -1921,4 +1922,21 @@ fn status_zero_bumps_reset_gen_and_discards_the_completion() {
     assert_eq!(guest[0x400], 0);
     release_guest(0);
     slot::set_on(0, false);
+}
+
+#[test]
+fn perc_spare_flush_is_readonly_and_out_is_rejected() {
+    let src = include_str!("guest_virtio_blk.rs");
+    assert!(!src.contains("PERC_XFER"));
+    let mut disk = vec![0u8; 512];
+    let mut buf = [0x5Au8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_FLUSH, 0, &mut buf, true, true),
+        VIRTIO_BLK_S_OK
+    );
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_OUT, 0, &mut buf, true, true),
+        VIRTIO_BLK_S_IOERR
+    );
+    assert_eq!(disk, vec![0u8; 512]);
 }
