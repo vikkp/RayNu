@@ -255,9 +255,11 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
                     if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
                         enter_guest();
                     }
+                    crate::arch::host_smp::release_guest(s);
+                    leave_to_e4();
                 }
                 crate::arch::host_smp::release_guest(s);
-                leave_to_e4();
+                continue;
             }
         }
         for s in 0..slot::MAX_GUESTS {
@@ -435,8 +437,9 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                     if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
                         enter_guest();
                     }
+                    leave_to_e4();
                 }
-                leave_to_e4();
+                continue;
             }
             let prev_vcpu = slot::current_vcpu();
             let h = held.unwrap_or(slot::current());

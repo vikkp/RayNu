@@ -113,6 +113,19 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
     assert!(idle.contains("take_home_req()"));
     assert!(idle.contains("switch_in("));
     assert!(idle.contains("enter_guest()"));
+    let idle_resume = idle
+        .split_once("if resume_paused_slot(s)")
+        .expect("idle resume")
+        .1;
+    let idle_ok = idle_resume
+        .split_once("leave_to_e4();")
+        .expect("leave only after a real resume")
+        .0;
+    assert!(idle_ok.contains("release_guest(s)"));
+    assert!(
+        idle_resume.contains("continue;"),
+        "a rejected resume must stay in pause idle"
+    );
     assert!(
         !idle.contains("guest_sched::resume"),
         "idle must not recurse into resume"
@@ -123,6 +136,19 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
         .1;
     assert!(exit.contains("vmptrld(h_vmcs)"));
     assert!(exit.contains("set_current_vcpu(prev_vcpu)"));
+    let held_resume = exit
+        .split_once("if held == Some(s)")
+        .expect("held resume")
+        .1
+        .split_once("let prev_vcpu")
+        .expect("mid-exit resume follows held")
+        .0;
+    assert!(held_resume.contains("if resume_paused_slot(s)"));
+    assert!(held_resume.contains("leave_to_e4();"));
+    assert!(
+        held_resume.contains("continue;"),
+        "a rejected held resume must not leave to E4"
+    );
     let sched = include_str!("guest_sched.rs");
     let resume_fn = sched
         .split_once("pub unsafe fn resume(idle: bool)")
