@@ -1521,14 +1521,20 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let start = cpu::rdtsc();
     let deadline = crate::devices::lapic_virt::next_deadline_tsc();
     let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
+    let s = slot::unit_slot(unit);
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
+            || crate::mgmt::guest_pause::frozen(s)
             || (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
             || cpu::rdtsc().wrapping_sub(start) >= slice
     });
-    slot::set_current(slot::unit_slot(unit));
+    slot::set_current(s);
     slot::set_current_vcpu(slot::unit_vcpu(unit));
     if crate::arch::host_smp::recall_waiting(core) {
+        remote_recall_and_park(true);
+    }
+    if crate::mgmt::guest_pause::pause_pending(s) {
+        crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
         remote_recall_and_park(true);
     }
     if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
@@ -1572,7 +1578,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
     }
     let mut loads = [0u8; crate::arch::host_smp::MAX_CORES];
     for s2 in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s2) {
+        if !slot::is_on(s2) || crate::mgmt::guest_pause::frozen(s2) {
             continue;
         }
         for v2 in 0..slot::MAX_VCPUS {

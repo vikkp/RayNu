@@ -33,6 +33,24 @@ pub(super) unsafe fn take_core0_home() {
     if req == crate::arch::host_smp::REQ_SERVICE {
         return;
     }
+    if req == crate::arch::host_smp::REQ_PAUSE {
+        if !crate::mgmt::guest_pause::pause_pending(s) {
+            return;
+        }
+        let cur = slot::current();
+        if cur == s {
+            freeze_paused_slot(s, false);
+            enter_runnable_or_pause_idle();
+        }
+        let cu = slot::unit(cur, slot::current_vcpu());
+        guest_sched::switch_out(cu, false, cpu::rdtsc());
+        if crate::arch::host_smp::held_slot(0) == Some(cur) {
+            crate::arch::host_smp::release_guest(cur);
+        }
+        crate::arch::host_smp::acquire_guest(s);
+        freeze_paused_slot(s, true);
+        enter_runnable_or_pause_idle();
+    }
     let on = guest_sched::adopt_for_home(s);
     slot::set_current(s);
     if !on {
@@ -40,10 +58,6 @@ pub(super) unsafe fn take_core0_home() {
     }
     if req == crate::arch::host_smp::REQ_RESET {
         raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
-    }
-    if req == crate::arch::host_smp::REQ_PAUSE {
-        freeze_paused_slot(s, false);
-        enter_runnable_or_pause_idle();
     }
     serial::set_linux_earlycon_share(false);
     serial::set_linux_high_half(false);
@@ -102,6 +116,9 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
     if !crate::arch::host_smp::assert_core0("freeze_paused_slot") {
         return;
     }
+    if !crate::mgmt::guest_pause::pause_pending(s) {
+        return;
+    }
     slot::set_current(s);
     if !already_saved && slot::current() == s {
         let u = slot::unit(s, slot::current_vcpu());
@@ -129,6 +146,7 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
     if n > 0 {
         recall_cores(&homes[..n]);
     }
+    crate::arch::host_smp::clear_home_req_if(s, crate::arch::host_smp::REQ_PAUSE);
     for v in 0..slot::MAX_VCPUS {
         if !slot::vcpu_up(s, v) {
             continue;
@@ -151,9 +169,12 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
 
 /// Write TSC offset, leave every VMCS cleared and ready for `switch_in`.
 #[cfg(target_os = "uefi")]
-pub(super) unsafe fn resume_paused_slot(s: usize) {
+pub(super) unsafe fn resume_paused_slot(s: usize) -> bool {
     if !crate::arch::host_smp::assert_core0("resume_paused_slot") {
-        return;
+        return false;
+    }
+    if !crate::mgmt::guest_pause::is_paused(s) || !crate::mgmt::guest_pause::take_resume(s) {
+        return false;
     }
     slot::set_current(s);
     let resume_tsc = cpu::rdtsc();
@@ -185,6 +206,7 @@ pub(super) unsafe fn resume_paused_slot(s: usize) {
         }
     }
     crate::devices::lapic_virt::shift_timers_for_pause(s, delta);
+    crate::devices::guest_platform::shift_clocks_for_pause(s, delta);
     guest_sched::shift_deadlines_for_pause(s, delta);
     slot::set_current_vcpu(0);
     for v in 1..slot::MAX_VCPUS {
@@ -195,6 +217,7 @@ pub(super) unsafe fn resume_paused_slot(s: usize) {
             }
         }
     }
+    true
 }
 
 /// Core 0 idle while every on slot is paused. No GuestLock in the loop.
@@ -227,10 +250,11 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
         for s in 0..slot::MAX_GUESTS {
             if crate::mgmt::guest_pause::resume_pending(s) {
                 crate::arch::host_smp::acquire_guest(s);
-                resume_paused_slot(s);
-                slot::set_current(s);
-                if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
-                    enter_guest();
+                if resume_paused_slot(s) {
+                    slot::set_current(s);
+                    if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
+                        enter_guest();
+                    }
                 }
                 crate::arch::host_smp::release_guest(s);
                 leave_to_e4();
@@ -267,7 +291,9 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
 pub(super) unsafe fn freeze_paused_slot(_s: usize, _already_saved: bool) {}
 
 #[cfg(not(target_os = "uefi"))]
-pub(super) unsafe fn resume_paused_slot(_s: usize) {}
+pub(super) unsafe fn resume_paused_slot(_s: usize) -> bool {
+    false
+}
 
 #[cfg(not(target_os = "uefi"))]
 unsafe fn enter_runnable_or_pause_idle() -> ! {
@@ -404,10 +430,11 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             }
             let held = crate::arch::host_smp::held_slot(0);
             if held == Some(s) {
-                resume_paused_slot(s);
-                slot::set_current(s);
-                if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
-                    enter_guest();
+                if resume_paused_slot(s) {
+                    slot::set_current(s);
+                    if guest_sched::switch_in(slot::unit(s, 0), cpu::rdtsc()) {
+                        enter_guest();
+                    }
                 }
                 leave_to_e4();
             }
@@ -418,7 +445,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                 crate::arch::host_smp::release_guest(cur);
             }
             crate::arch::host_smp::acquire_guest(s);
-            resume_paused_slot(s);
+            let _ = resume_paused_slot(s);
             crate::arch::host_smp::release_guest(s);
             if let Some(cur) = held {
                 crate::arch::host_smp::acquire_guest(cur);
@@ -430,6 +457,26 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             }
             // SAFETY: this core's pending INVEPT bit. Guest h is current again.
             unsafe { crate::arch::host_smp::take_pending_invept() };
+        }
+        let cur = slot::current();
+        for s in 0..slot::MAX_GUESTS {
+            if s == cur
+                || !slot::is_on(s)
+                || !crate::mgmt::guest_pause::frozen(s)
+                || !slot::with_slot(s, crate::mgmt::perc_boot_choice::stop_pending)
+            {
+                continue;
+            }
+            let cu = slot::unit(cur, slot::current_vcpu());
+            guest_sched::switch_out(cu, false, cpu::rdtsc());
+            if let Some(h) = crate::arch::host_smp::held_slot(0) {
+                crate::arch::host_smp::release_guest(h);
+            }
+            crate::arch::host_smp::acquire_guest(s);
+            slot::set_current(s);
+            crate::mgmt::guest_pause::note_stopped(s);
+            let _ = slot::with_slot(s, crate::mgmt::perc_boot_choice::take_guest_stop);
+            raynu_f_stop("spa-stop");
         }
     }
     b4_service();

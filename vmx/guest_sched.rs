@@ -1049,6 +1049,13 @@ mod hw {
         if crate::arch::host_smp::recall_waiting(core) {
             super::super::remote_recall_and_park(false);
         }
+        if crate::mgmt::guest_pause::pause_pending(slot::current()) {
+            crate::arch::host_smp::post_home_req(
+                slot::current(),
+                crate::arch::host_smp::REQ_PAUSE,
+            );
+            super::super::remote_recall_and_park(false);
+        }
         let cu = cur_unit();
         let now = cpu::rdtsc();
         let hz = tsc_hz();

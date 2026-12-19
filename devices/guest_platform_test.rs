@@ -741,6 +741,26 @@ fn raynu_f_pit2_waits_one_grub_second_scale() {
 }
 
 #[test]
+fn pause_shift_keeps_pm_hpet_and_pit_ticks() {
+    let slot = crate::guest::slot::current();
+    super::reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(1_000);
+    let (live, pm, hpet, pit, next) = super::pause_clock_snapshot(slot);
+    assert!(live);
+    let before = super::pm_timer_from_tsc(1_000, pm, hz);
+    super::shift_clocks_for_pause(slot, 500);
+    let (_, pm2, hpet2, pit2, next2) = super::pause_clock_snapshot(slot);
+    assert_eq!(super::pm_timer_from_tsc(1_500, pm2, hz), before);
+    assert_eq!(hpet2, hpet.wrapping_add(500));
+    assert_eq!(pit2, pit.wrapping_add(500));
+    assert_eq!(next, 0);
+    assert_eq!(next2, 0);
+    super::reset();
+}
+
+#[test]
 fn pm_timer_is_monotonic_across_the_24_bit_wrap_for_72h() {
     use super::{pm_ticks_from_tsc, pm_timer_from_tsc, ACPI_PM_HZ};
     let hz = 2_100_000_000u64;

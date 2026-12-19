@@ -173,6 +173,60 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
             "{name} must skip frozen slots"
         );
     }
+    assert!(freeze.contains("pause_pending(s)"));
+    assert!(freeze.contains("clear_home_req_if"));
+    assert!(resume.contains("take_resume(s)"));
+    assert!(resume.contains("shift_clocks_for_pause"));
+    let home_fn = home
+        .split_once("unsafe fn take_core0_home")
+        .expect("home")
+        .1
+        .split_once("fn unit_runnable_on_core0")
+        .expect("runnable follows home")
+        .0;
+    let pause_at = home_fn.find("REQ_PAUSE").expect("pause req");
+    let adopt_at = home_fn.find("adopt_for_home").expect("adopt");
+    assert!(pause_at < adopt_at, "REQ_PAUSE must run before adopt_for_home");
+    let exit = home
+        .split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit")
+        .expect("vmexit")
+        .1;
+    assert!(exit.contains("frozen(s)"));
+    assert!(exit.contains("stop_pending"));
+    assert!(exit.contains("raynu_f_stop(\"spa-stop\")"));
+    let launch_src = include_str!("guest_uefi/raynu_f_launch.rs");
+    let reset = launch_src.find("fn raynu_f_reset_relaunch(").expect("reset");
+    let reset_body = &launch_src[reset..reset + 800];
+    let recall = reset_body.find("recall_slot(").expect("recall");
+    let clear = reset_body.find("reset_on_start(").expect("reset pause");
+    assert!(recall < clear);
+    let launch = include_str!("guest_uefi/launch.rs");
+    let halt = launch
+        .split_once("pub unsafe fn ap_halt_pause")
+        .expect("halt")
+        .1
+        .split_once("pub unsafe fn yield_guest_until")
+        .expect("yield follows halt")
+        .0;
+    assert!(halt.contains("guest_pause::frozen"));
+    assert!(halt.contains("pause_pending"));
+    assert!(halt.contains("REQ_PAUSE"));
+    let place = launch
+        .split_once("unsafe fn place_running_vcpu")
+        .expect("place")
+        .1;
+    assert!(place.contains("guest_pause::frozen"));
+    let ap = sched
+        .split_once("unsafe fn resume_on_ap")
+        .expect("ap")
+        .1
+        .split_once("pub unsafe fn launch_on_core")
+        .expect("launch follows ap")
+        .0;
+    assert!(ap.contains("pause_pending"));
+    assert!(ap.contains("REQ_PAUSE"));
+    let net = include_str!("../devices/guest_virtio_net.rs");
+    assert!(net.contains("!crate::mgmt::guest_pause::frozen(s)"));
 }
 
 #[test]

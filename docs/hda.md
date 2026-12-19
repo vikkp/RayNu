@@ -1,8 +1,8 @@
 ---
 hda_version: 1
 last_updated: 2026-12-19
-last_commit: PENDING
-last_commit_short: PENDING
+last_commit: 9cc32936dc03d33644dd97e441cea329d6a0cc7b
+last_commit_short: 9cc32936
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -355,10 +355,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | PENDING (Wave 12 B10 remote-core pause skip) |
-| Summary | **B10 remote-core pause skip on this branch, not lived.** Offload, rebalance, and `launch_on_core` skip frozen slots. Frozen `resume` does not offload the paused unit. ADR-021 stays untouched; `B10` stays `planned`. Wave 12 is current. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
+| Commit | iron `9cc32936dc03` / run `50490071047`; merge `25a1f3ed` |
+| Summary | **D12 lived. D13 lived. Wave 11 closed** 2026-12-19 (2/2). Gates 1–2 on `c7c216068726` / run `50048516638`. Gates 3–4 on `4f6aeb73cf27` / run `50490071047`. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. Wave 12 is current. S1 stays 68 of 68. Final catalog 75 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | none. Host tests only. No iron marker. No doorbell. No format of UBUNTU0. |
+| Gates touched | Wave 11 iron gates 1–4. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -385,10 +385,6 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
-| 2026-12-19 | wave-12-b10-remote | 0.0 | 99 | **B10 remote-core pause skip, not lived.** Offload, queue counts, donor pick, and `launch_on_core` skip frozen slots. Frozen resume does not offload. ADR-021 untouched; `B10` stays planned. Scores held. Months **0.0 held**. Overall **99 held**. |
-| 2026-12-19 | wave-12-b10-reaudit | 0.0 | 99 | **B10 pause/resume re-audit nits, not lived.** Frozen resume stays on core 0. Stop audits before pause idle. Freeze recall list is sized for assigned and home. ADR-021 untouched; `B10` stays planned. Scores held. Months **0.0 held**. Overall **99 held**. |
-| 2026-12-19 | wave-12-b10-audit | 0.0 | 99 | **B10 pause/resume audit fixes, not lived.** Freeze saves guest context and clears VMCSes for `VMLAUNCH`. Pause idle is lock-free and does not recurse. Pause is refused in firmware. ADR-021 untouched; `B10` stays planned. Wave 12 stays current. Scores held. Months **0.0 held**. Overall **99 held**. |
-| 2026-12-19 | wave-12-b10-pause | 0.0 | 99 | **B10 pause/resume code is on this branch, not lived.** TSC offsetting on the guest-UEFI VMCS, Pause/Resume REST and SPA, audit `VmPaused`/`VmResumed`. ADR-021 untouched; `B10` stays planned. Wave 12 stays current. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-11-closed | 0.0 | 99 | **Wave 11 closed (2/2 lived: `D12`, `D13`).** Gates 1–2 on `c7c216068726` / run `50048516638` (source `cf196f3cfe88`). Gates 3–4 on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Gate 2 was not re-run after the `Single`-only delta. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`. Wave 12 is current. S1 stays 68 of 68. Final 75 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-16 | wave-10-closed | 0.0 | 99 | **Wave 10 closed (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`).** `I4` lived on host-only Kani, pin `0.67.0`, PR #470, 19 harnesses, unsafe census 20/20, marker `RAYNU-V-M3-KANI-OK`. Current wave advanced to Wave 11 (`D12`, `D13`). `D12` and `D13` stay planned. GitHub Latest and the rollback stay `v0.1.9-wave9-closed`. No new tag. Not an R640 flash. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-16 | i4-in-flight | 0.0 | 99 | **I4 is in flight** on `cursor/w10-i4-kani-all-unsafe-cba6` (PR #470). Kani covers 20/20 `unsafe` sites in the 10 live ADR-002 modules. `./tools/kani-smoke.sh` runs 19 harnesses and prints `RAYNU-V-M3-KANI-OK`. `SPAN_CAP` and `MAP_CAP` are 8 under `cfg(kani)`. Not lived. Wave 10 stays open. `I3` stays lived. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash. Not a tag. Scores held. Months **0.0 held**. Overall **99 held**. |

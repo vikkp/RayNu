@@ -4007,7 +4007,7 @@ fn lapic_deadline_clamps_preemption_and_wakes_a_halt_with_one_tick() {
     );
     let g = super::GUEST_UEFI_SRC;
     let halt = g.find("pub unsafe fn ap_halt_pause(").expect("halt");
-    let body = &g[halt..halt + 900];
+    let body = &g[halt..halt + 1400];
     assert!(body.contains("next_deadline_tsc()"));
     assert!(body.contains("remote_recall_and_park(true)"));
     assert!(body.contains("LAPIC_WAKE_PACE.store(true"));

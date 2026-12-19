@@ -178,6 +178,15 @@ pub fn post_home_req(slot: usize, req: u8) {
     }
 }
 
+/// Clear `req` only if it is still the posted request. A higher-ranked
+/// `REQ_LEAVE` or `REQ_RESET` stays.
+pub fn clear_home_req_if(slot: usize, req: u8) {
+    if slot >= crate::guest::slot::MAX_GUESTS || req == REQ_NONE {
+        return;
+    }
+    let _ = HOME_REQ[slot].compare_exchange(req, REQ_NONE, Ordering::AcqRel, Ordering::Acquire);
+}
+
 pub fn home_req_pending(slot: usize) -> bool {
     slot < crate::guest::slot::MAX_GUESTS && HOME_REQ[slot].load(Ordering::Acquire) != REQ_NONE
 }
