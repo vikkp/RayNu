@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 73,
+      "lived": 75,
       "in flight": 0,
-      "planned": 61,
+      "planned": 59,
       "total": 134
     }
   },
@@ -673,19 +673,19 @@
         {
           "id": "D12",
           "capability": "Operator chooses which port is management and which is guest uplink",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Fixed roles in S1",
+          "note": "Iron 2026-12-19. Dual `(0, 1)` and Dual `(1, 0)` on `c7c216068726` / run `50048516638` (source `cf196f3cfe88`). Restore to Dual `(0, 1)` on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Gate 2 was not re-run after the `Single`-only delta. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`.",
           "wave": "11"
         },
         {
           "id": "D13",
           "capability": "Single-port mode: management and guests share one uplink behind a MAC demux",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-013 App. B",
-          "note": "For the one-cable customer",
+          "note": "Iron 2026-12-19. `Single(0)` with LOM 4 unplugged on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`.",
           "wave": "11"
         },
         {
@@ -787,9 +787,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 11,
+          "lived": 13,
           "in flight": 0,
-          "planned": 12,
+          "planned": 10,
           "total": 23
         }
       }
@@ -1300,7 +1300,7 @@
           "status": "lived",
           "ships": "Final",
           "ref": "ADR-001",
-          "note": "Host-only Kani, pin `0.67.0`, PR #470. `20/20` Proven Core `unsafe` census (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). 19 harnesses. Marker `RAYNU-V-M3-KANI-OK`. `SPAN_CAP=8` and `MAP_CAP=8` under `cfg(kani)` (`4096` / `512` in release). `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. `kani_ept_hpa_span_register_overlap_and_unregister` uses a 2-slot 4-byte symbolic window plus a concrete `u64::MAX` wrap. `kani_ept_ownership_selftest` uses two fixed valid 4 KiB triples. Unbounded arithmetic stays with Verus `I2` / `I3`. Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
+          "note": "Host-only Kani, pin `0.67.0`, PR #470. `20/20` Proven Core `unsafe` census (`lifecycle=2`, `vmcs=2`, `frame_allocator=5`, `ept=6`, `vcpu=2`, `interrupt=0`, `ipi=0`, `hypercall=0`, `msr_firewall=1`, `integrity=2`). 19 harnesses. Marker `RAYNU-V-M3-KANI-OK`. `SPAN_CAP=8` and `MAP_CAP=8` under `cfg(kani)` (`4096` / `512` in release). `stage_boot_ring` is an 8 KiB stub. `cpu::cpuid` is a symbolic stub. Host `vmxon` / `vmxoff` stay the non-`hardware-vmx` software state machine. `kani_ept_hpa_span_register_overlap_and_unregister` uses a 2-slot 4-byte symbolic window plus a concrete `u64::MAX` wrap. `kani_ept_ownership_selftest` uses two fixed valid 4 KiB triples. Unbounded arithmetic stays with Verus `I2` / `I3`. Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 closed 2026-12-19 (`D12`, `D13` lived). Wave 12 is current. GitHub Latest stays `v0.1.9-wave9-closed`. Not an R640 flash.",
           "wave": "10"
         },
         {
@@ -1709,7 +1709,7 @@
         "I4"
       ],
       "iron": "B22",
-      "why": "Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 (`D12`, `D13`) is current. `D12` and `D13` stay planned. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
+      "why": "Wave 10 closed 2026-12-16 (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`). Wave 11 closed 2026-12-19 (`D12`, `D13` lived). Wave 12 is current. B22 lived 2026-12-15 on `cebb42413cdc` / run `49545626488`. Evidence `docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md`. B23 lived 2026-12-14 on `b782dca9a1bd` / run `49352561672`. Evidence `docs/evidence/r640/2026-12-14-b782dca9-b23-live-core-ok.md`. `I2` lived on host-only Verus (PR #468, `242 verified, 0 errors`, `RAYNU-V-W10-CORE-LIVE-OK`). `I3` lived on host-only Verus (PR #469, `132 verified, 0 errors`, `RAYNU-V-W10-I3-LIVE-REFINE-OK`). `I4` lived on host-only Kani (PR #470, 19 harnesses, `RAYNU-V-M3-KANI-OK`). The H3 stop/start yardstick is `docs/evidence/r640/2026-12-13-ef68e1c6-wave-9-h3-soak-ok.md`. GitHub Latest stays `v0.1.9-wave9-closed`. Not S1.",
       "counts": {
         "lived": 5,
         "in flight": 0,
@@ -1726,14 +1726,14 @@
         "D13"
       ],
       "iron": "D13",
-      "why": "First cabling wave after the foundations. The question the lab asked on 2026-10-19.",
+      "why": "Wave 11 closed 2026-12-19 (2/2 lived: `D12`, `D13`). Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472. Wave 12 is current.",
       "counts": {
-        "lived": 0,
+        "lived": 2,
         "in flight": 0,
-        "planned": 2,
+        "planned": 0,
         "total": 2
       },
-      "closed": false
+      "closed": true
     },
     {
       "id": "12",
@@ -1915,61 +1915,108 @@
       "closed": false
     }
   ],
-  "current_wave": "11",
+  "current_wave": "12",
   "next_up": [
     {
-      "id": "D13",
-      "capability": "Single-port mode: management and guests share one uplink behind a MAC demux",
+      "id": "B13",
+      "capability": "Windows guests (UEFI + virtio drivers)",
       "status": "planned",
       "role": "iron thread"
     },
     {
-      "id": "D12",
-      "capability": "Operator chooses which port is management and which is guest uplink",
+      "id": "B10",
+      "capability": "Pause / resume a guest",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B11",
+      "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B12",
+      "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B14",
+      "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B15",
+      "capability": "Templates and clone (create from an existing guest disk)",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B16",
+      "capability": "Snapshots of guest disk and memory; revert",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B17",
+      "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
+      "status": "planned",
+      "role": "host-first"
+    },
+    {
+      "id": "B18",
+      "capability": "Per-guest resource limits and quotas",
       "status": "planned",
       "role": "host-first"
     }
   ],
   "filler": [
     {
-      "id": "B10",
-      "capability": "Pause / resume a guest",
-      "wave": "12"
+      "id": "C10",
+      "capability": "NVMe / PCI device passthrough to a guest",
+      "wave": "13"
     },
     {
-      "id": "B11",
-      "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",
-      "wave": "12"
+      "id": "C11",
+      "capability": "Second controller (H840 / second PERC)",
+      "wave": "13"
     },
     {
-      "id": "B12",
-      "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
-      "wave": "12"
+      "id": "C12",
+      "capability": "Thin provisioning",
+      "wave": "13"
     },
     {
-      "id": "B14",
-      "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-      "wave": "12"
+      "id": "C13",
+      "capability": "Disk snapshots and clones at the datastore layer",
+      "wave": "13"
     },
     {
-      "id": "B15",
-      "capability": "Templates and clone (create from an existing guest disk)",
-      "wave": "12"
+      "id": "C14",
+      "capability": "Export / import guest disks (raw, qcow2, VMDK)",
+      "wave": "13"
     },
     {
-      "id": "B16",
-      "capability": "Snapshots of guest disk and memory; revert",
-      "wave": "12"
+      "id": "C15",
+      "capability": "Scheduled backup hook: export to a network target",
+      "wave": "13"
     },
     {
-      "id": "B17",
-      "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
-      "wave": "12"
+      "id": "C16",
+      "capability": "Disk health on the page: VD state, rebuild, predictive failure",
+      "wave": "13"
     },
     {
-      "id": "B18",
-      "capability": "Per-guest resource limits and quotas",
-      "wave": "12"
+      "id": "C18",
+      "capability": "External 3-tier SAN storage: native host-side iSCSI initiator (RFC 7143) with CHAP and MPIO",
+      "wave": "13"
+    },
+    {
+      "id": "C19",
+      "capability": "External NAS datastore: stateless NFSv3 over host TCP/IP",
+      "wave": "13"
     }
   ]
 }

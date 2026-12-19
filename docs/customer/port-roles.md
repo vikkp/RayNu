@@ -30,3 +30,15 @@ A guest NIC transmits on port 4. The lab guest address reached from another mach
 ## Not these roles
 
 One cable carrying both the page and the guests is not Shipment 1. Choosing a different jack for the page is not Shipment 1. A VLAN trunk is not Shipment 1.
+
+## Wave 11 (D12 / D13) — Configurable and single-port modes
+
+Shipment 1 stays the fixed table above. Wave 11 adds modes the operator can save for the next boot. The live rings do not move until that boot. The saved sector is `RAYNUPRT` at LBA `6190268886`. A save prints audit event `HostPortRolesSaved` (tag `91`).
+
+| Mode | Management | Guests |
+|------|------------|--------|
+| Dual `(0, 1)` | LOM 3, function 0, `01:00.0` | LOM 4, function 1, `01:00.1` |
+| Dual Swapped `(1, 0)` | LOM 4, function 1, `01:00.1` | LOM 3, function 0, `01:00.0` |
+| Single-port | LOM 3 or LOM 4, shared | The same jack. A MAC demux keeps host frames and guest frames apart, and a local hairpin carries guest traffic aimed at the page. |
+
+The default, when the sector is absent, is Dual `(0, 1)`. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`.
