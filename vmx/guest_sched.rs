@@ -1086,6 +1086,7 @@ mod hw {
             crate::arch::host_smp::assigned(u) == core
                 && slot::is_on(slot::unit_slot(u))
                 && slot::vcpu_up(slot::unit_slot(u), slot::unit_vcpu(u))
+                && !crate::mgmt::guest_pause::frozen(slot::unit_slot(u))
         }) else {
             return false;
         };
@@ -1096,6 +1097,7 @@ mod hw {
             || crate::arch::host_smp::assigned(unit) != core
             || !slot::is_on(s)
             || !slot::vcpu_up(s, v)
+            || crate::mgmt::guest_pause::frozen(s)
         {
             crate::arch::host_smp::release_guest(s);
             return false;
@@ -1166,7 +1168,6 @@ mod hw {
                     && crate::arch::host_smp::assigned(u) == 0
                     && runnable(other(u, now), starve)
             }) {
-                crate::arch::host_smp::offload(cu);
                 handoff_slot(cu, next);
                 if !switch_in(next, now) {
                     super::super::leave_to_e4()

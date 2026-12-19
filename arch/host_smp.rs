@@ -594,7 +594,7 @@ pub fn queue_counts() -> [u8; MAX_CORES] {
     use crate::guest::slot;
     let mut counts = [0u8; MAX_CORES];
     for s in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             continue;
         }
         for v in 0..slot::MAX_VCPUS {
@@ -671,7 +671,7 @@ fn rebalance_after_release(before: &[u8; MAX_CORES]) {
 fn live_donor_unit(donor: usize) -> Option<usize> {
     use crate::guest::slot;
     for s in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             continue;
         }
         for v in 0..slot::MAX_VCPUS {
@@ -981,7 +981,11 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     }
     let s = slot::unit_slot(unit);
     let v = slot::unit_vcpu(unit);
-    if assigned(unit) != 0 || !slot::is_on(s) || !slot::vcpu_up(s, v) {
+    if assigned(unit) != 0
+        || !slot::is_on(s)
+        || !slot::vcpu_up(s, v)
+        || crate::mgmt::guest_pause::frozen(s)
+    {
         return;
     }
     let eligible_bsp = crate::vmx::guest_uefi::bsp_past_firmware(s)
@@ -992,7 +996,7 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     }
     let mut loads = [0u8; MAX_CORES];
     for s2 in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s2) {
+        if !slot::is_on(s2) || crate::mgmt::guest_pause::frozen(s2) {
             continue;
         }
         for v2 in 0..slot::MAX_VCPUS {

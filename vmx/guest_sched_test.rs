@@ -152,6 +152,27 @@ fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
     );
     assert!(freeze.contains("MAX_VCPUS * 2"));
     assert!(idle.contains("release_guest(s)"));
+    assert!(
+        !frozen_body.contains("offload(cu)"),
+        "frozen resume must not offload the paused unit"
+    );
+    let launch = sched
+        .split_once("pub unsafe fn launch_on_core(core: usize)")
+        .expect("launch_on_core")
+        .1
+        .split_once("pub unsafe fn reenter")
+        .expect("reenter follows launch")
+        .0;
+    assert!(launch.contains("guest_pause::frozen"), "{launch}");
+    let smp = include_str!("../arch/host_smp.rs");
+    for name in ["fn offload_inner", "fn live_donor_unit", "fn queue_counts"] {
+        let body = smp.split_once(name).expect(name).1;
+        let body = &body[..body.len().min(900)];
+        assert!(
+            body.contains("guest_pause::frozen"),
+            "{name} must skip frozen slots"
+        );
+    }
 }
 
 #[test]
