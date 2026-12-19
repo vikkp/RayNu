@@ -4,8 +4,9 @@
 //! Proven Core: **outside** (ADR-002).
 //! VERIFICATION: L1 host tests. Host/CI never print an iron marker.
 //!
-//! One table, two rows: function 0 (the SPA port, LOM 3) and function 1
-//! (the guest LAN port, LOM 4). The iron sampler in `bcm5720_mmio` reads
+//! One table, two rows. The role name follows the active port-role binding
+//! (default: function 0 SPA / LOM 3, function 1 guest LAN / LOM 4). The iron
+//! sampler in `bcm5720_mmio` reads
 //! each PHY's `BMSR` at most twice a second and calls [`observe`]. A flip
 //! of `up` after the first sample is a [`LinkChange`]; the caller writes
 //! the audit event and the COM2 line. The SPA reads [`snapshot`] through
@@ -84,11 +85,7 @@ impl PortLink {
 
     /// Short role name for the page and COM2.
     pub fn role(&self) -> &'static str {
-        if self.func == 0 {
-            "spa"
-        } else {
-            "guest-lan"
-        }
+        crate::mgmt::port_roles::port_role_label(self.func)
     }
 }
 
@@ -175,14 +172,18 @@ pub fn snapshot() -> [PortLink; PORT_COUNT] {
     with_table(|t| *t)
 }
 
-/// `VIRTIO_NET_S_LINK_UP` for the guest NIC: the function-1 wire once
-/// RayNu-V drives it, else up (so the guest's first frame can arm it).
+/// `VIRTIO_NET_S_LINK_UP` for the guest NIC: the active guest-LAN port
+/// once RayNu-V drives it, else up (so the guest's first frame can arm it).
+/// The index is [`crate::mgmt::port_roles::active_guest_func`], capped at
+/// the last row.
 ///
 /// INVARIANTS:
 /// - Not driven → true
 /// - Driven → the last sampled `up`
 pub fn guest_carrier() -> bool {
-    carrier_rule(&snapshot()[1])
+    let func = usize::from(crate::mgmt::port_roles::active_guest_func());
+    let idx = func.min(PORT_COUNT - 1);
+    carrier_rule(&snapshot()[idx])
 }
 
 /// The rule behind [`guest_carrier`], on one row.
@@ -297,6 +298,8 @@ mod host_link_test {
 
     #[test]
     fn link_table_reports_flips_and_feeds_the_guest_carrier() {
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
         reset_for_test();
 
         // Empty: nothing written, carrier up (nothing says otherwise).
@@ -384,6 +387,62 @@ mod host_link_test {
         assert!(!carrier_rule(&r));
         r.up = true;
         assert!(carrier_rule(&r));
+        reset_for_test();
+    }
+
+    #[test]
+    fn roles_follow_the_four_port_layouts() {
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
+        reset_for_test();
+        observe(0, SPA, down(true));
+        observe(1, LAN, up(true));
+
+        crate::mgmt::port_roles::set_active_from_mgmt_func(0, false);
+        assert_eq!(snapshot()[0].role(), "spa");
+        assert_eq!(snapshot()[1].role(), "guest-lan");
+        assert!(guest_carrier(), "dual 0/1 follows the up guest port");
+
+        assert!(matches!(
+            crate::mgmt::port_roles::host_ports_rest(
+                crate::mgmt::api::RestMethod::Post,
+                "/host/ports/dual/1/0",
+                true,
+            ),
+            crate::mgmt::port_roles::HostPortsHttp::Json { status: 200, .. }
+        ));
+        crate::mgmt::port_roles::set_active_from_mgmt_func(1, false);
+        assert_eq!(snapshot()[0].role(), "guest-lan");
+        assert_eq!(snapshot()[1].role(), "spa");
+        assert!(!guest_carrier(), "dual 1/0 follows function 0");
+
+        assert!(matches!(
+            crate::mgmt::port_roles::host_ports_rest(
+                crate::mgmt::api::RestMethod::Post,
+                "/host/ports/single/0",
+                true,
+            ),
+            crate::mgmt::port_roles::HostPortsHttp::Json { status: 200, .. }
+        ));
+        crate::mgmt::port_roles::set_active_from_mgmt_func(0, false);
+        assert_eq!(snapshot()[0].role(), "shared");
+        assert_eq!(snapshot()[1].role(), "unused");
+        assert!(!guest_carrier(), "single 0 follows the shared port");
+
+        assert!(matches!(
+            crate::mgmt::port_roles::host_ports_rest(
+                crate::mgmt::api::RestMethod::Post,
+                "/host/ports/single/1",
+                true,
+            ),
+            crate::mgmt::port_roles::HostPortsHttp::Json { status: 200, .. }
+        ));
+        crate::mgmt::port_roles::set_active_from_mgmt_func(1, false);
+        assert_eq!(snapshot()[1].role(), "shared");
+        assert_eq!(snapshot()[0].role(), "unused");
+        assert!(guest_carrier(), "single 1 follows the shared port");
+
+        crate::mgmt::port_roles::reset_for_test();
         reset_for_test();
     }
 

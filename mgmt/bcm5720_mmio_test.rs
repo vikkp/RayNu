@@ -7,8 +7,9 @@ use super::{
     pci_cfg_save_dword_count, pci_id_is_bcm5720, pci_mem_bar_addr, phy_addr_5717_plus,
     pick_bcm5720_pci, pick_bcm5720_try_order, ring_idx, rx_bd_packet_len, rx_dump_is_interesting,
     rx_return_pending, skip_bmcr_reset, skip_coreclk_reset, skip_http_listen_without_lstatus,
-    station_mac, Bcm5720PickReason, BCM5720_DEVICE, BCM5720_VENDOR, ETHERTYPE_ARP, ETH_FCS_LEN,
-    egress_phy_plan, egress_wire, EgressPhyPlan, EgressWire,
+    station_mac, Bcm5720PciPick, Bcm5720PickReason, BCM5720_DEVICE, BCM5720_VENDOR, ETHERTYPE_ARP,
+    ETH_FCS_LEN,
+    effective_lease_mac, egress_phy_plan, egress_wire, EgressPhyPlan, EgressWire,
     FRAME_MAX, RING, RING_MASK, RX_LEN_MAX_HW,
 };
 
@@ -40,7 +41,7 @@ fn pick_no_match_prefers_func0_ncsi_first() {
     let p = pick_bcm5720_pci(&r640_cands(), want).unwrap();
     assert_eq!((p.bus, p.dev, p.func), (1, 0, 0));
     assert_eq!(p.reason, Bcm5720PickReason::PreferFunc0);
-    let (ord, n) = pick_bcm5720_try_order(&r640_cands(), &[], want);
+    let (ord, n) = pick_bcm5720_try_order(&r640_cands(), &[], want, None);
     assert_eq!(n, 2);
     assert_eq!(ord[0].func, 0);
     assert_eq!(ord[0].reason, Bcm5720PickReason::PreferFunc0);
@@ -69,7 +70,7 @@ fn pick_r640_peek_39_vs_snp_3a_tries_func0_then_func1() {
     let p = pick_bcm5720_pci(&cands, snp).unwrap();
     assert_eq!((p.bus, p.dev, p.func), (1, 0, 0));
     assert_eq!(p.reason, Bcm5720PickReason::PreferFunc0);
-    let (ord, n) = pick_bcm5720_try_order(&cands, &[], snp);
+    let (ord, n) = pick_bcm5720_try_order(&cands, &[], snp, None);
     assert_eq!(n, 2);
     assert_eq!(ord[0].func, 0);
     assert_eq!(ord[1].func, 1);
@@ -82,7 +83,7 @@ fn pick_link_up_func1_beats_ncsi_func0() {
     let snp = MAC_FUNC1;
     let cands = [(1, 0, 0, MAC_FUNC0), (1, 0, 1, peek_func1)];
     let link = [false, true];
-    let (ord, n) = pick_bcm5720_try_order(&cands, &link, snp);
+    let (ord, n) = pick_bcm5720_try_order(&cands, &link, snp, None);
     assert_eq!(n, 2);
     assert_eq!(ord[0].func, 1);
     assert_eq!(ord[0].reason, Bcm5720PickReason::PreferLink);
@@ -93,12 +94,50 @@ fn pick_link_up_func1_beats_ncsi_func0() {
 #[test]
 fn pick_dedicated_lom_lstatus_beats_snp_ape_mac() {
     let link = [true, false];
-    let (ord, n) = pick_bcm5720_try_order(&r640_cands(), &link, MAC_FUNC1);
+    let (ord, n) = pick_bcm5720_try_order(&r640_cands(), &link, MAC_FUNC1, None);
     assert_eq!(n, 2);
     assert_eq!(ord[0].func, 0);
     assert_eq!(ord[0].reason, Bcm5720PickReason::PreferLink);
     assert_eq!(ord[1].func, 1);
     assert_eq!(ord[1].reason, Bcm5720PickReason::MacMatch);
+}
+
+#[test]
+fn operator_role_is_tried_before_link() {
+    let cands = [(1, 0, 0, MAC_FUNC0), (1, 0, 1, MAC_FUNC1)];
+    let link = [false, true];
+    let (ord, n) = pick_bcm5720_try_order(&cands, &link, MAC_FUNC0, Some(0));
+    assert_eq!(n, 2);
+    assert_eq!(ord[0].func, 0);
+    assert_eq!(ord[0].reason, Bcm5720PickReason::OperatorRole);
+    assert_eq!(ord[1].func, 1);
+    assert_eq!(ord[1].reason, Bcm5720PickReason::PreferLink);
+    let (ord, n) = pick_bcm5720_try_order(&cands, &link, MAC_FUNC0, Some(1));
+    assert_eq!(ord[0].func, 1);
+    assert_eq!(ord[0].reason, Bcm5720PickReason::OperatorRole);
+}
+
+#[test]
+fn effective_lease_mac_keeps_a_foreign_snp_and_drops_the_other_port() {
+    let mac0 = MAC_FUNC0;
+    let mac1 = [0xb0, 0x26, 0x28, 0x5c, 0x5a, 0x39];
+    let snp_3a = MAC_FUNC1;
+    let cands = [(1u8, 0u8, 0u8, mac0), (1, 0, 1, mac1)];
+    let pick = |func| Bcm5720PciPick {
+        bus: 1,
+        dev: 0,
+        func,
+        reason: Bcm5720PickReason::OperatorRole,
+    };
+    // Dual(1, 0): the operator named func 1 and the lease is func 0's BAR0.
+    assert_eq!(effective_lease_mac(&cands, &pick(1), mac0, Some(1)), [0; 6]);
+    // Dual(0, 1) fell back onto func 1. Func 0's MAC stays off that port.
+    assert_eq!(effective_lease_mac(&cands, &pick(1), mac0, Some(0)), [0; 6]);
+    // The named function's scanned BAR0 is not the SNP lease.
+    assert_eq!(effective_lease_mac(&cands, &pick(0), snp_3a, Some(0)), [0; 6]);
+    // Legacy SNP-on-APE :3a is owned by neither candidate.
+    assert_eq!(effective_lease_mac(&cands, &pick(0), snp_3a, None), snp_3a);
+    assert_eq!(effective_lease_mac(&cands, &pick(1), snp_3a, None), snp_3a);
 }
 
 #[test]
@@ -548,14 +587,43 @@ fn egress_phy_plan_brings_a_dark_function_1_link_up_without_touching_a_live_one(
         .split_once("pub fn mac_address")
         .expect("mac")
         .0;
-    assert!(arm.contains("egress_phy_kick(bar);"), "PHY looked at once the rings are armed");
-    let kick = src.split_once("unsafe fn egress_phy_kick(mmio: u64)").expect("kick").1;
+    assert!(
+        arm.contains("egress_phy_kick(bar, func, ape);"),
+        "PHY looked at once the rings are armed"
+    );
+    let kick = src
+        .split_once("unsafe fn egress_phy_kick(mmio: u64, func: u8, ape: ApeCtx)")
+        .expect("kick")
+        .1;
     let kick = kick.split_once("unsafe fn egress_adjust_mac").expect("adjust").0;
+    assert!(kick.contains("ape_ncsi_at(ape)"));
+    assert!(kick.contains("keep-ape-phy=yes"));
     assert!(kick.contains("BMCR_ANENABLE | BMCR_ANRESTART"));
     assert!(!kick.contains("BMCR_RESET"), "no PHY reset on a port iDRAC may share");
     assert!(!kick.contains("tsc_spin_ms(20)"), "no link wait inside a VM exit");
+    let mode_at = kick.find("MAC_MI_MODE").expect("MDIO clock before the PHY read");
+    let phy_at = kick.find("egress_phy_addr").expect("phy");
+    assert!(mode_at < phy_at, "MAC_MI_MODE is programmed before the first MDIO");
+    assert!(kick.contains("MAC_MI_MODE_BASE | MAC_MI_MODE_500KHZ_CONST"));
+    assert!(kick.contains("tsc_spin_ms(1)"));
     let recv = src.split_once("unsafe fn egress_recv_uefi").expect("recv").1;
-    assert!(recv.split_once("rx_one(n, dma, out)").unwrap().0.contains("egress_link_tick(n.mmio);"));
+    let recv = recv.split_once("unsafe fn egress_phy_addr").unwrap_or((recv, "")).0;
+    assert!(
+        !recv.contains("egress_link_tick"),
+        "Core 0 polls both ports; AP recv does not"
+    );
+    let tick = src
+        .split_once("unsafe fn host_link_tick_uefi()")
+        .expect("tick")
+        .1
+        .split_once("unsafe fn find_peer_function")
+        .expect("peer")
+        .0;
+    let poll = tick.split_once("let egress_snap").expect("snap").1;
+    let (locked, after) = poll.split_once("};").expect("lock ends");
+    assert!(locked.contains("Guard::lock()"));
+    assert!(after.contains("egress_link_tick("));
+    assert!(!after[..after.find("egress_link_tick(").unwrap()].contains("Guard::lock()"));
     assert!(src.contains("const MAC_TX_STATS_OCTETS: u32 = 0x800;"));
     assert!(src.contains("const MAC_RX_STATS_OCTETS: u32 = 0x880;"));
 }
@@ -595,7 +663,7 @@ fn egress_arm_runs_the_tg3_reset_hw_sequence_on_function_1() {
         "enable_hostcc(bar);",
         "enable_completion_blocks(bar);",
         "MAILBOX_SNDHOST_PROD_IDX_0, 0);",
-        "egress_phy_kick(bar);",
+        "egress_phy_kick(bar, func, ape);",
     ];
     let mut at = 0usize;
     for step in order {

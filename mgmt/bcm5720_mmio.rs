@@ -54,7 +54,7 @@
 //! enabled (ADR-013). Host tests parse mocked RX BDs only.
 
 use crate::mgmt::pci_census::{pci_id_is_iron_census, IRON_CENSUS_DEVICE, IRON_CENSUS_VENDOR};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 #[cfg(feature = "uefi-bin")]
 use core::sync::atomic::AtomicU64;
@@ -360,6 +360,8 @@ pub fn pci_id_is_bcm5720(vendor: u16, device: u16) -> bool {
 /// Why [`pick_bcm5720_pci`] / [`pick_bcm5720_try_order`] chose a BDF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Bcm5720PickReason {
+    /// D12: the operator's configured management function.
+    OperatorRole,
     /// BAR0 MAC equals the parked SNP lease MAC.
     MacMatch,
     /// Candidate `BMSR_LSTATUS` set at scan (cable on this function).
@@ -375,6 +377,7 @@ pub enum Bcm5720PickReason {
 impl Bcm5720PickReason {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::OperatorRole => "operator role",
             Self::MacMatch => "matched SNP lease",
             Self::PreferLink => "link-up BMSR",
             Self::PreferFunc0 => "fallback=func0 (NCSI/LOM1)",
@@ -423,7 +426,8 @@ fn pick_push(
 /// Bind order for dual-port BCM5720 (host-testable; no MMIO).
 ///
 /// INVARIANTS:
-/// - Any candidate with `link_up` first (Dedicated iDRAC + host LOM GPHY)
+/// - `prefer_func` candidates first (`OperatorRole`), when `Some`
+/// - Then any candidate with `link_up` (Dedicated iDRAC + host LOM GPHY)
 /// - Then exact MAC match (parked SNP lease)
 /// - Then func 0 (LOM1), then func 1, then leftovers
 /// - Empty list → n=0
@@ -432,6 +436,7 @@ pub fn pick_bcm5720_try_order(
     cands: &[(u8, u8, u8, [u8; 6])],
     link_up: &[bool],
     want: [u8; 6],
+    prefer_func: Option<u8>,
 ) -> ([Bcm5720PciPick; BCM5720_MAX_CAND], usize) {
     let mut out = [Bcm5720PciPick {
         bus: 0,
@@ -440,6 +445,20 @@ pub fn pick_bcm5720_try_order(
         reason: Bcm5720PickReason::FirstCand,
     }; BCM5720_MAX_CAND];
     let mut n = 0usize;
+    if let Some(want_func) = prefer_func {
+        for &(bus, dev, func, _) in cands {
+            if func == want_func {
+                pick_push(
+                    &mut out,
+                    &mut n,
+                    bus,
+                    dev,
+                    func,
+                    Bcm5720PickReason::OperatorRole,
+                );
+            }
+        }
+    }
     for (i, &(bus, dev, func, _)) in cands.iter().enumerate() {
         if i < link_up.len() && link_up[i] {
             pick_push(
@@ -509,12 +528,44 @@ pub fn pick_bcm5720_try_order(
 /// - Empty list → `None`
 /// - Never panics
 pub fn pick_bcm5720_pci(cands: &[(u8, u8, u8, [u8; 6])], want: [u8; 6]) -> Option<Bcm5720PciPick> {
-    let (ord, n) = pick_bcm5720_try_order(cands, &[], want);
+    let (ord, n) = pick_bcm5720_try_order(cands, &[], want, None);
     if n == 0 {
         None
     } else {
         Some(ord[0])
     }
+}
+
+/// Lease programmed into `MAC_ADDR_*` for this bind attempt.
+///
+/// Returns `[0; 6]` when `prefer_mac` is another candidate's BAR0 address,
+/// and when the operator named this function but its scanned BAR0 MAC is
+/// not the lease. A zero lease keeps the peeked station address. A lease
+/// that no candidate owns (the legacy SNP-on-APE `:3a`) is kept.
+pub fn effective_lease_mac(
+    cands: &[(u8, u8, u8, [u8; 6])],
+    pick: &Bcm5720PciPick,
+    prefer_mac: [u8; 6],
+    prefer_func: Option<u8>,
+) -> [u8; 6] {
+    for c in cands {
+        if (c.0, c.1, c.2) != (pick.bus, pick.dev, pick.func) && c.3 == prefer_mac {
+            return [0; 6];
+        }
+    }
+    if prefer_func == Some(pick.func) {
+        let mut mac_before = [0u8; 6];
+        for c in cands {
+            if (c.0, c.1, c.2) == (pick.bus, pick.dev, pick.func) {
+                mac_before = c.3;
+                break;
+            }
+        }
+        if mac_before != prefer_mac {
+            return [0; 6];
+        }
+    }
+    prefer_mac
 }
 
 /// Station address for smoltcp and `MAC_ADDR_*` after reset.
@@ -1062,16 +1113,21 @@ impl DmaArena {
 struct NicState {
     mmio: u64,
     mac: [u8; 6],
+    func: u8,
+    #[cfg(feature = "uefi-bin")]
+    ape: ApeCtx,
     rx_rcb_ptr: u16,
     rx_std_prod: u16,
     tx_prod: u16,
     tx_cons: u16,
 }
 
-static NIC_LOCK: AtomicBool = AtomicBool::new(false);
 /// Where the SPA port sits on PCI (`pack_pci`), 0 until a NIC is chosen.
 /// ADR-021 D4 discovery looks for the other function of this device.
 static SPA_PCI: AtomicU32 = AtomicU32::new(0);
+/// Station MAC of the bound SPA port, packed by [`pack_mac`]. 0 until init.
+/// Read without `NicLock` so a guest Start can name the shared port.
+static SPA_MAC_CACHED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut DMA: DmaArena = DmaArena::zeroed();
 
 /// `1 << 24 | bus << 16 | dev << 8 | func`; bit 24 makes `00:00.0` non-zero.
@@ -1091,7 +1147,22 @@ pub fn unpack_pci(v: u32) -> Option<(u8, u8, u8)> {
 pub fn spa_pci() -> Option<(u8, u8, u8)> {
     unpack_pci(SPA_PCI.load(Ordering::Acquire))
 }
+
+/// Station MAC of the bound SPA port. All-zero before `init_bcm5720`.
+/// Lock-free: does not take `NicLock`.
+pub fn active_spa_mac() -> [u8; 6] {
+    unpack_mac(SPA_MAC_CACHED.load(Ordering::Acquire))
+}
+
+#[cfg(test)]
+pub fn set_active_spa_mac_for_test(mac: [u8; 6]) {
+    SPA_MAC_CACHED.store(pack_mac(mac), Ordering::Release);
+}
 static mut NIC: Option<NicState> = None;
+static mut HOST_RX_Q: crate::mgmt::port_demux::FrameQueue<32> =
+    crate::mgmt::port_demux::FrameQueue::empty();
+static mut GUEST_RX_Q: crate::mgmt::port_demux::FrameQueue<32> =
+    crate::mgmt::port_demux::FrameQueue::empty();
 /// APE BAR2 + lock id for the one bound mgmt function. Written once in
 /// `hw_init`; MDIO leaves read them. Justification: phy_read/write cannot
 /// take `&mut NicState` without threading it through every helper.
@@ -1139,19 +1210,16 @@ fn misc_host_ctrl() -> u32 {
 }
 
 fn with_nic<R>(f: impl FnOnce(&mut NicState, &mut DmaArena) -> R) -> Option<R> {
-    if NIC_LOCK.swap(true, Ordering::Acquire) {
-        return None;
-    }
-    // SAFETY: lock held; BSP-only mgmt path; DMA/NIC exclusive owner.
-    // KANI-TARGET: lock excludes concurrent with_nic (host tests are single-threaded).
-    let out = unsafe {
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    // SAFETY: NicLock held; BSP-only mgmt path; DMA/NIC exclusive owner.
+    // The guard is dropped before MDIO, smoltcp::poll, slot::wake, GuestLock,
+    // or PercLock. KANI-TARGET: lock excludes concurrent with_nic.
+    unsafe {
         match (*core::ptr::addr_of_mut!(NIC)).as_mut() {
             Some(n) => Some(f(n, &mut *core::ptr::addr_of_mut!(DMA))),
             None => None,
         }
-    };
-    NIC_LOCK.store(false, Ordering::Release);
-    out
+    }
 }
 
 /// True when PCI scan finds `14e4:165f` (any function).
@@ -1282,20 +1350,21 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
     for i in 0..n {
         link[i] = bmsr_link_up(bmsr[i]);
     }
-    let (order, ntry) = pick_bcm5720_try_order(&cands[..n], &link[..n], prefer_mac);
+    let prefer_func = Some(crate::mgmt::port_roles::configured().mgmt_func());
+    let (order, ntry) = pick_bcm5720_try_order(&cands[..n], &link[..n], prefer_mac, prefer_func);
     if ntry == 0 {
         return Err(Bcm5720Error::NotFound);
     }
-    if NIC_LOCK.swap(true, Ordering::Acquire) {
-        return Err(Bcm5720Error::Busy);
-    }
-    // SAFETY: lock held; BAR programmed by firmware; identity-mapped MMIO.
+    // SAFETY: BAR programmed by firmware; identity-mapped MMIO.
     // DMA arena is .bss in the EFI image (identity-mapped RAM).
+    // MDIO in `hw_init` runs before `NicLock` is taken. The early
+    // `with_nic` reuse check above has already dropped its guard.
     // KANI-TARGET: mocked RX BD parse only — not this MMIO path.
     let result = unsafe {
         let dma = &mut *core::ptr::addr_of_mut!(DMA);
         let mut last_ok: Option<([u8; 6], u64)> = None;
         let mut last_pick: Option<(u8, u8, u8)> = None;
+        let mut last_ape = ApeCtx { base: 0, pci_fn: 0 };
         let mut last_up = false;
         let mut last_err = Bcm5720Error::NotFound;
         let mut prev_bar: Option<u64> = None;
@@ -1337,10 +1406,12 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
             crate::boot::serial::write_byte(b'\n');
             enable_bus_master(pick.bus, pick.dev, pick.func);
             *dma = DmaArena::zeroed();
-            match hw_init(bar, pick.bus, pick.dev, pick.func, dma, prefer_mac) {
+            let lease = effective_lease_mac(&cands[..n], &pick, prefer_mac, prefer_func);
+            match hw_init(bar, pick.bus, pick.dev, pick.func, dma, lease) {
                 Ok((mac, up)) => {
                     last_ok = Some((mac, bar));
                     last_pick = Some((pick.bus, pick.dev, pick.func));
+                    last_ape = ape_ctx_spa();
                     last_up = up;
                     if up {
                         break;
@@ -1363,30 +1434,70 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
         if let Some((mac, bar)) = last_ok {
             if let Some((b, d, f)) = last_pick {
                 SPA_PCI.store(pack_pci(b, d, f), Ordering::Release);
-                // ADR-021 D4: the guest LAN port is the other function of
-                // this device, from the census just taken. No MAC constant.
-                match crate::mgmt::guest_egress::discover((b, d, f, mac), &cands[..n]) {
-                    Some(port) => {
-                        crate::mgmt::guest_egress::note_discovered(&port);
-                        serial_step("boot: M8.9 egress discovered pci=");
-                        write_hex_u8(port.bus);
-                        crate::boot::serial::write_byte(b':');
-                        write_hex_u8(port.dev);
-                        crate::boot::serial::write_byte(b'.');
-                        write_hex_u8(port.func);
-                        crate::boot::serial::write_str(" mac=");
-                        write_mac(port.phy_mac);
-                        serial_step(" (SPA partner; no constant)\n");
+                SPA_MAC_CACHED.store(pack_mac(mac), Ordering::Release);
+                let want = crate::mgmt::port_roles::configured().mgmt_func();
+                let fell_back = f != want;
+                if fell_back {
+                    serial_step("boot: WARN — D12 configured mgmt func=");
+                    write_hex_u8(want);
+                    serial_step(" no link; fallback func=");
+                    write_hex_u8(f);
+                    serial_step("\n");
+                }
+                crate::mgmt::port_roles::set_active_from_mgmt_func(f, fell_back);
+                if !crate::mgmt::port_roles::is_single_port() {
+                    match crate::mgmt::guest_egress::discover_for_role(
+                        (b, d, f, mac),
+                        Some(crate::mgmt::port_roles::active_guest_func()),
+                        &cands[..n],
+                    ) {
+                        Some(port) => {
+                            crate::mgmt::guest_egress::note_discovered(&port);
+                            serial_step("boot: M8.9 egress discovered pci=");
+                            write_hex_u8(port.bus);
+                            crate::boot::serial::write_byte(b':');
+                            write_hex_u8(port.dev);
+                            crate::boot::serial::write_byte(b'.');
+                            write_hex_u8(port.func);
+                            crate::boot::serial::write_str(" mac=");
+                            write_mac(port.phy_mac);
+                            serial_step(" (SPA partner; no constant)\n");
+                        }
+                        None => {
+                            serial_step("boot: M8.9 egress discovered none (SPA pci=");
+                            write_hex_u8(b);
+                            crate::boot::serial::write_byte(b':');
+                            write_hex_u8(d);
+                            crate::boot::serial::write_byte(b'.');
+                            write_hex_u8(f);
+                            serial_step(" has no other function; guest LAN held)\n");
+                        }
                     }
-                    None => {
-                        serial_step("boot: M8.9 egress discovered none (SPA pci=");
-                        write_hex_u8(b);
-                        crate::boot::serial::write_byte(b':');
-                        write_hex_u8(d);
-                        crate::boot::serial::write_byte(b'.');
-                        write_hex_u8(f);
-                        serial_step(" has no other function; guest LAN held)\n");
-                    }
+                }
+                serial_step("boot: D12 port roles active=");
+                if crate::mgmt::port_roles::is_single_port() {
+                    serial_step("single shared=");
+                    write_hex_u8(b);
+                    crate::boot::serial::write_byte(b':');
+                    write_hex_u8(d);
+                    crate::boot::serial::write_byte(b'.');
+                    write_hex_u8(f);
+                    serial_step("\n");
+                } else {
+                    let guest = crate::mgmt::port_roles::active_guest_func();
+                    serial_step("dual mgmt=");
+                    write_hex_u8(b);
+                    crate::boot::serial::write_byte(b':');
+                    write_hex_u8(d);
+                    crate::boot::serial::write_byte(b'.');
+                    write_hex_u8(f);
+                    serial_step(" guest=");
+                    write_hex_u8(b);
+                    crate::boot::serial::write_byte(b':');
+                    write_hex_u8(d);
+                    crate::boot::serial::write_byte(b'.');
+                    write_hex_u8(guest);
+                    serial_step("\n");
                 }
             }
             PHY_LINK_UP.store(last_up, Ordering::Relaxed);
@@ -1395,21 +1506,36 @@ pub fn init_bcm5720(prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
             RX_DUMP_LEFT.store(8, Ordering::Relaxed);
             RX_INTERESTING_LEFT.store(8, Ordering::Relaxed);
             TX_DUMP_LEFT.store(4, Ordering::Relaxed);
-            NIC = Some(NicState {
-                mmio: bar,
-                mac,
-                rx_rcb_ptr: 0,
-                rx_std_prod: (RING as u16).saturating_sub(1),
-                tx_prod: 0,
-                tx_cons: 0,
-            });
+            {
+                let _nic = crate::devices::nic_lock::Guard::lock();
+                HOST_RX_Q.clear();
+                GUEST_RX_Q.clear();
+                if crate::mgmt::port_roles::is_single_port() {
+                    EGRESS_NIC = None;
+                    EGRESS_READY.store(false, Ordering::Release);
+                }
+                if last_ape.pci_fn as u32 != APE_PCI_FN.load(Ordering::Relaxed) {
+                    APE_MMIO.store(last_ape.base, Ordering::Relaxed);
+                    APE_LOCKNUM.store(ape_phy_lock_num(last_ape.pci_fn), Ordering::Relaxed);
+                    APE_PCI_FN.store(u32::from(last_ape.pci_fn), Ordering::Relaxed);
+                }
+                NIC = Some(NicState {
+                    mmio: bar,
+                    mac,
+                    func: last_pick.map(|(_, _, f)| f).unwrap_or(0),
+                    ape: last_ape,
+                    rx_rcb_ptr: 0,
+                    rx_std_prod: (RING as u16).saturating_sub(1),
+                    tx_prod: 0,
+                    tx_cons: 0,
+                });
+            }
             Ok(mac)
         } else {
             PHY_LINK_UP.store(false, Ordering::Relaxed);
             Err(last_err)
         }
     };
-    NIC_LOCK.store(false, Ordering::Release);
     result
 }
 
@@ -1419,8 +1545,11 @@ pub fn init_bcm5720(_prefer_mac: [u8; 6]) -> Result<[u8; 6], Bcm5720Error> {
 }
 
 pub fn receive_frame(out: &mut [u8]) -> Option<usize> {
+    if crate::mgmt::port_roles::is_single_port() {
+        return receive_frame_shared(out);
+    }
     with_nic(|n, dma| {
-        // SAFETY: lock held; DMA arena is the exclusive BCM5720 ring owner.
+        // SAFETY: NicLock held; DMA arena is the exclusive BCM5720 ring owner.
         // KANI-TARGET: parse_mocked_rx_bd_bytes / rx_bd_packet_len, not this MMIO path.
         unsafe { rx_one(n, dma, out) }
     })
@@ -1428,12 +1557,189 @@ pub fn receive_frame(out: &mut [u8]) -> Option<usize> {
 }
 
 pub fn transmit_frame(frame: &[u8]) -> bool {
+    if crate::mgmt::port_roles::is_single_port() {
+        return transmit_frame_shared(frame);
+    }
     with_nic(|n, dma| {
-        // SAFETY: lock held; DMA arena is the exclusive BCM5720 ring owner.
+        // SAFETY: NicLock held; DMA arena is the exclusive BCM5720 ring owner.
         // KANI-TARGET: parse_mocked_rx_bd_bytes, not this MMIO path.
         unsafe { tx_one(n, dma, frame) }
     })
     .unwrap_or(false)
+}
+
+fn receive_frame_shared(out: &mut [u8]) -> Option<usize> {
+    let (copied, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Wake runs after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return None;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let mask = pump_shared_rx_locked(n, dma, &guests);
+            let copied = pop_rx_q(&mut *core::ptr::addr_of_mut!(HOST_RX_Q), out);
+            (copied, mask)
+        }
+    };
+    wake_slots(mask, None);
+    copied
+}
+
+fn transmit_frame_shared(frame: &[u8]) -> bool {
+    let (sent, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Wake runs after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return false;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let (route, mask) = crate::mgmt::port_demux::classify_host_tx(frame, &guests);
+            let local = matches!(
+                route,
+                crate::mgmt::port_demux::TxRoute::LocalOnly
+                    | crate::mgmt::port_demux::TxRoute::LocalAndWire
+            );
+            let wire = matches!(
+                route,
+                crate::mgmt::port_demux::TxRoute::WireOnly
+                    | crate::mgmt::port_demux::TxRoute::LocalAndWire
+            );
+            if local {
+                crate::mgmt::port_demux::note_hairpin();
+                let _ = crate::mgmt::port_demux::push_guest(
+                    &mut *core::ptr::addr_of_mut!(GUEST_RX_Q),
+                    frame,
+                );
+            }
+            let sent = !wire || tx_one(n, dma, frame);
+            (sent, mask)
+        }
+    };
+    wake_slots(mask, None);
+    sent
+}
+
+fn egress_send_shared(frame: &[u8]) -> EgressSend {
+    let _nic = crate::devices::nic_lock::Guard::lock();
+    // SAFETY: NicLock held. This path does not wake slots.
+    let result = unsafe {
+        let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+            return EgressSend::Held;
+        };
+        let dma = &mut *core::ptr::addr_of_mut!(DMA);
+        let route = crate::mgmt::port_demux::classify_guest_tx(frame, n.mac);
+        let local = matches!(
+            route,
+            crate::mgmt::port_demux::TxRoute::LocalOnly
+                | crate::mgmt::port_demux::TxRoute::LocalAndWire
+        );
+        let wire = matches!(
+            route,
+            crate::mgmt::port_demux::TxRoute::WireOnly
+                | crate::mgmt::port_demux::TxRoute::LocalAndWire
+        );
+        if local {
+            crate::mgmt::port_demux::note_hairpin();
+            let _ = crate::mgmt::port_demux::push_host(
+                &mut *core::ptr::addr_of_mut!(HOST_RX_Q),
+                frame,
+            );
+        }
+        if !wire {
+            return EgressSend::Sent(frame.len().min(FRAME_MAX));
+        }
+        if tx_one(n, dma, frame) {
+            EgressSend::Sent(frame.len().min(FRAME_MAX))
+        } else {
+            EgressSend::Held
+        }
+    };
+    result
+}
+
+fn egress_recv_shared(out: &mut [u8]) -> Option<usize> {
+    let (copied, mask) = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        // SAFETY: NicLock held. Other slots are woken after this guard drops.
+        unsafe {
+            let Some(n) = (*core::ptr::addr_of_mut!(NIC)).as_mut() else {
+                return None;
+            };
+            let dma = &mut *core::ptr::addr_of_mut!(DMA);
+            let guests = crate::devices::guest_virtio_net::active_guest_macs();
+            let mask = pump_shared_rx_locked(n, dma, &guests);
+            let copied = pop_rx_q(&mut *core::ptr::addr_of_mut!(GUEST_RX_Q), out);
+            (copied, mask)
+        }
+    };
+    wake_slots(mask, Some(crate::guest::slot::current()));
+    copied
+}
+
+/// Drain up to 16 shared-port frames into the host and guest queues.
+/// Caller holds `NicLock`. Returns the slots that should be woken.
+unsafe fn pump_shared_rx_locked(
+    n: &mut NicState,
+    dma: &mut DmaArena,
+    guests: &[Option<crate::devices::guest_virtio_net::GuestMacs>; crate::guest::slot::MAX_GUESTS],
+) -> u8 {
+    let host = n.mac;
+    let mut wake = 0u8;
+    let mut buf = [0u8; crate::mgmt::port_demux::FRAME_MAX];
+    for _ in 0..16 {
+        let Some(len) = rx_one(n, dma, &mut buf) else {
+            break;
+        };
+        if len < 14 {
+            continue;
+        }
+        let (route, mask) =
+            crate::mgmt::port_demux::classify_wire_rx(&buf[..len], host, guests);
+        wake |= mask;
+        let to_host = matches!(
+            route,
+            crate::mgmt::port_demux::WireRxRoute::HostOnly
+                | crate::mgmt::port_demux::WireRxRoute::Both
+        );
+        let to_guest = matches!(
+            route,
+            crate::mgmt::port_demux::WireRxRoute::GuestOnly
+                | crate::mgmt::port_demux::WireRxRoute::Both
+        );
+        if to_host {
+            let _ = crate::mgmt::port_demux::push_host(
+                &mut *core::ptr::addr_of_mut!(HOST_RX_Q),
+                &buf[..len],
+            );
+        }
+        if to_guest {
+            let _ = crate::mgmt::port_demux::push_guest(
+                &mut *core::ptr::addr_of_mut!(GUEST_RX_Q),
+                &buf[..len],
+            );
+        }
+    }
+    wake
+}
+
+unsafe fn pop_rx_q(q: &mut crate::mgmt::port_demux::FrameQueue<32>, out: &mut [u8]) -> Option<usize> {
+    q.pop(out)
+}
+
+fn wake_slots(mask: u8, skip: Option<usize>) {
+    for s in 0..crate::guest::slot::MAX_GUESTS {
+        if mask & (1 << s) == 0 {
+            continue;
+        }
+        if skip == Some(s) {
+            continue;
+        }
+        crate::guest::slot::wake(s);
+    }
 }
 
 /// Result of handing one guest Ethernet frame to function 1.
@@ -1449,6 +1755,9 @@ pub enum EgressSend {
 pub fn egress_send(frame: &[u8]) -> EgressSend {
     if frame.len() < 14 {
         return EgressSend::Held;
+    }
+    if crate::mgmt::port_roles::is_single_port() {
+        return egress_send_shared(frame);
     }
     #[cfg(feature = "uefi-bin")]
     if !EGRESS_ARM_DONE.load(Ordering::Acquire) {
@@ -1471,6 +1780,9 @@ pub fn egress_send(frame: &[u8]) -> EgressSend {
 /// One Ethernet frame from function 1, without the SPA DMA arena.
 /// Host builds return `None`.
 pub fn egress_recv(out: &mut [u8]) -> Option<usize> {
+    if crate::mgmt::port_roles::is_single_port() {
+        return egress_recv_shared(out);
+    }
     #[cfg(feature = "uefi-bin")]
     if !EGRESS_READY.load(Ordering::Acquire) {
         return None;
@@ -1563,7 +1875,6 @@ unsafe fn egress_send_uefi(frame: &[u8]) -> EgressSend {
 #[cfg(feature = "uefi-bin")]
 unsafe fn egress_recv_uefi(out: &mut [u8]) -> Option<usize> {
     let n = EGRESS_NIC.as_mut()?;
-    egress_link_tick(n.mmio);
     let dma = &mut *core::ptr::addr_of_mut!(EGRESS_DMA);
     rx_one(n, dma, out)
 }
@@ -1658,8 +1969,8 @@ static EGRESS_LINK_UP: AtomicBool = AtomicBool::new(false);
 static EGRESS_LINK_LAST_POLL: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(feature = "uefi-bin")]
-unsafe fn egress_phy_addr(mmio: u64) -> u32 {
-    phy_addr_5717_plus(1, mmio_read(mmio, SG_DIG_STATUS))
+unsafe fn egress_phy_addr(mmio: u64, func: u8) -> u32 {
+    phy_addr_5717_plus(func, mmio_read(mmio, SG_DIG_STATUS))
 }
 
 #[cfg(feature = "uefi-bin")]
@@ -1667,20 +1978,31 @@ unsafe fn egress_wire_uefi() -> EgressWire {
     if !EGRESS_READY.load(Ordering::Acquire) {
         return EgressWire::default();
     }
-    let _nic = crate::devices::nic_lock::Guard::lock();
-    let Some(n) = EGRESS_NIC.as_ref() else {
+    let egress_snap = {
+        let _nic = crate::devices::nic_lock::Guard::lock();
+        EGRESS_NIC.as_ref().map(|n| {
+            (
+                n.mmio,
+                n.func,
+                n.ape,
+                n.tx_prod,
+                n.tx_cons,
+                n.rx_rcb_ptr,
+            )
+        })
+    };
+    let Some((mmio, func, ape, tx_prod, tx_cons, rx_rcb)) = egress_snap else {
         return EgressWire::default();
     };
-    let mmio = n.mmio;
-    let phy = egress_phy_addr(mmio);
-    let _ = phy_read(mmio, phy, MII_BMSR);
-    let bmsr = phy_read(mmio, phy, MII_BMSR).unwrap_or(0);
+    let phy = egress_phy_addr(mmio, func);
+    let _ = phy_read_at(mmio, ape, func, phy, MII_BMSR);
+    let bmsr = phy_read_at(mmio, ape, func, phy, MII_BMSR).unwrap_or(0);
     EgressWire {
         armed: true,
         link_up: EGRESS_LINK_UP.load(Ordering::Acquire),
         bmsr,
-        bmcr: phy_read(mmio, phy, MII_BMCR).unwrap_or(0),
-        lpa: phy_read(mmio, phy, MII_LPA).unwrap_or(0),
+        bmcr: phy_read_at(mmio, ape, func, phy, MII_BMCR).unwrap_or(0),
+        lpa: phy_read_at(mmio, ape, func, phy, MII_LPA).unwrap_or(0),
         mac_status: mmio_read(mmio, MAC_STATUS),
         mac_mode: mmio_read(mmio, MAC_MODE),
         tx_octets: mmio_read(mmio, MAC_TX_STATS_OCTETS),
@@ -1692,9 +2014,9 @@ unsafe fn egress_wire_uefi() -> EgressWire {
             .wrapping_add(mmio_read(mmio, MAC_RX_STATS_MCAST))
             .wrapping_add(mmio_read(mmio, MAC_RX_STATS_BCAST)),
         rx_fcs: mmio_read(mmio, MAC_RX_STATS_FCS_ERRORS),
-        tx_prod: n.tx_prod,
-        tx_cons: n.tx_cons,
-        rx_rcb: n.rx_rcb_ptr,
+        tx_prod,
+        tx_cons,
+        rx_rcb,
     }
 }
 
@@ -1702,29 +2024,62 @@ unsafe fn egress_wire_uefi() -> EgressWire {
 /// clear power-down / isolate and restart auto-negotiation. No wait here
 /// (this runs inside a VM exit); [`egress_link_tick`] finishes the job.
 #[cfg(feature = "uefi-bin")]
-unsafe fn egress_phy_kick(mmio: u64) {
-    let bmsr = peek_phy_bmsr(mmio, 1);
-    let phy = egress_phy_addr(mmio);
-    let bmcr = phy_read(mmio, phy, MII_BMCR).unwrap_or(0);
-    let plan = egress_phy_plan(bmsr, bmcr);
-    egress_say("boot: M8.9 egress :39 phy bmsr=");
+unsafe fn egress_phy_kick(mmio: u64, func: u8, ape: ApeCtx) {
+    mmio_write(
+        mmio,
+        MAC_MI_MODE,
+        MAC_MI_MODE_BASE | MAC_MI_MODE_500KHZ_CONST,
+    );
+    tsc_spin_ms(1);
+    let phy = egress_phy_addr(mmio, func);
+    let _ = phy_read_at(mmio, ape, func, phy, MII_BMSR);
+    let bmsr = phy_read_at(mmio, ape, func, phy, MII_BMSR).unwrap_or(0);
+    egress_say("boot: M8.9 egress phy bmsr=");
     egress_hex_u16(bmsr);
+    if ape_ncsi_at(ape) {
+        egress_say(" keep-ape-phy=yes");
+        if bmsr_link_up(bmsr) {
+            EGRESS_LINK_UP.store(true, Ordering::Release);
+            egress_say(" link=up\n");
+            egress_adjust_mac(mmio, phy, ape, func);
+        } else {
+            egress_say(" link=down\n");
+        }
+        EGRESS_LINK_LAST_POLL.store(crate::arch::cpu::rdtsc(), Ordering::Release);
+        return;
+    }
+    let bmcr = phy_read_at(mmio, ape, func, phy, MII_BMCR).unwrap_or(0);
+    let plan = egress_phy_plan(bmsr, bmcr);
     egress_say(" bmcr=");
     egress_hex_u16(bmcr);
     match plan {
         EgressPhyPlan::Up => {
             EGRESS_LINK_UP.store(true, Ordering::Release);
             egress_say(" link=up\n");
-            egress_adjust_mac(mmio, phy);
+            egress_adjust_mac(mmio, phy, ape, func);
         }
         EgressPhyPlan::ClearThenRestart => {
-            let _ = phy_write(mmio, phy, MII_BMCR, BMCR_ANENABLE);
+            let _ = phy_write_at(mmio, ape, func, phy, MII_BMCR, BMCR_ANENABLE);
             tsc_spin_ms(1);
-            let _ = phy_write(mmio, phy, MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
+            let _ = phy_write_at(
+                mmio,
+                ape,
+                func,
+                phy,
+                MII_BMCR,
+                BMCR_ANENABLE | BMCR_ANRESTART,
+            );
             egress_say(" link=down pdown/isolate cleared, AN restarted\n");
         }
         EgressPhyPlan::Restart => {
-            let _ = phy_write(mmio, phy, MII_BMCR, BMCR_ANENABLE | BMCR_ANRESTART);
+            let _ = phy_write_at(
+                mmio,
+                ape,
+                func,
+                phy,
+                MII_BMCR,
+                BMCR_ANENABLE | BMCR_ANRESTART,
+            );
             egress_say(" link=down AN restarted\n");
         }
     }
@@ -1733,10 +2088,10 @@ unsafe fn egress_phy_kick(mmio: u64) {
 
 /// `MAC_MODE` port mode from the negotiated link (GMII at 1000, MII below).
 #[cfg(feature = "uefi-bin")]
-unsafe fn egress_adjust_mac(mmio: u64, phy: u32) {
+unsafe fn egress_adjust_mac(mmio: u64, phy: u32, ape: ApeCtx, func: u8) {
     let (speed, full) = match (
-        phy_read(mmio, phy, MII_LPA),
-        phy_read(mmio, phy, MII_STAT1000),
+        phy_read_at(mmio, ape, func, phy, MII_LPA),
+        phy_read_at(mmio, ape, func, phy, MII_STAT1000),
     ) {
         (Some(lpa), Some(stat1000)) => decode_phy_link(lpa, stat1000),
         _ => (1000, true),
@@ -1812,22 +2167,21 @@ fn egress_dec_u16(n: u16) {
 /// after the link was up was never seen (ADR-021 D5: iDRAC showed port 4
 /// Down, the page showed nothing).
 #[cfg(feature = "uefi-bin")]
-unsafe fn egress_link_tick(mmio: u64) {
+unsafe fn egress_link_tick(mmio: u64, func: u8, mac: [u8; 6], ape: ApeCtx) {
     let now = crate::arch::cpu::rdtsc();
     if !crate::mgmt::host_link::poll_due(EGRESS_LINK_LAST_POLL.load(Ordering::Acquire), now) {
         return;
     }
     EGRESS_LINK_LAST_POLL.store(now, Ordering::Release);
-    let phy = egress_phy_addr(mmio);
-    let Some(s) = sample_phy(mmio, phy, true) else {
+    let phy = egress_phy_addr(mmio, func);
+    let Some(s) = sample_phy(mmio, phy, true, ape, func) else {
         return;
     };
     let was_up = EGRESS_LINK_UP.swap(s.up, Ordering::AcqRel);
     if s.up && !was_up {
-        egress_adjust_mac(mmio, phy);
+        egress_adjust_mac(mmio, phy, ape, func);
     }
-    let mac = EGRESS_NIC.as_ref().map(|n| n.mac).unwrap_or([0; 6]);
-    report_link(crate::mgmt::host_link::observe(1, mac, s));
+    report_link(crate::mgmt::host_link::observe(func, mac, s));
 }
 
 /// One PHY read for the link table: `BMSR` twice (the first read clears
@@ -1838,14 +2192,16 @@ unsafe fn sample_phy(
     mmio: u64,
     phy: u32,
     driven: bool,
+    ape: ApeCtx,
+    func: u8,
 ) -> Option<crate::mgmt::host_link::LinkSample> {
-    let _ = phy_read(mmio, phy, MII_BMSR)?;
-    let bmsr = phy_read(mmio, phy, MII_BMSR)?;
+    let _ = phy_read_at(mmio, ape, func, phy, MII_BMSR)?;
+    let bmsr = phy_read_at(mmio, ape, func, phy, MII_BMSR)?;
     let up = bmsr_link_up(bmsr);
     let (mbps, full_duplex) = if up {
         match (
-            phy_read(mmio, phy, MII_LPA),
-            phy_read(mmio, phy, MII_STAT1000),
+            phy_read_at(mmio, ape, func, phy, MII_LPA),
+            phy_read_at(mmio, ape, func, phy, MII_STAT1000),
         ) {
             (Some(lpa), Some(stat1000)) => decode_phy_link(lpa, stat1000),
             _ => (0, false),
@@ -1874,7 +2230,7 @@ fn report_link(change: Option<crate::mgmt::host_link::LinkChange>) {
         up: u8::from(c.up),
         mbps: c.mbps,
     });
-    if c.func == 1 {
+    if c.func == crate::mgmt::port_roles::active_guest_func() {
         // ADR-021 D6: the guest's virtio-net carrier follows this port.
         crate::devices::guest_virtio_net::note_carrier_change();
     }
@@ -1900,6 +2256,10 @@ static LINK_LAST_POLL: AtomicU64 = AtomicU64::new(0);
 static LINK_PEEK_BAR1: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "uefi-bin")]
 static LINK_PEEK_MAC1: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "uefi-bin")]
+static LINK_PEEK_FUNC: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "uefi-bin")]
+static LINK_PEEK_APE: AtomicU64 = AtomicU64::new(0);
 /// Polls to skip after a pre-arm MDIO timeout on the firmware-held port.
 #[cfg(feature = "uefi-bin")]
 static LINK_PEEK_BACKOFF: AtomicU32 = AtomicU32::new(0);
@@ -1926,19 +2286,28 @@ unsafe fn host_link_tick_uefi() {
         return;
     }
     LINK_LAST_POLL.store(now, Ordering::Release);
-    if let Some((mmio, mac)) = with_nic(|n, _| (n.mmio, n.mac)) {
-        let phy = phy_addr_5717_plus(0, mmio_read(mmio, SG_DIG_STATUS));
-        if let Some(s) = sample_phy(mmio, phy, true) {
+    let spa = with_nic(|n, _| (n.mmio, n.func, n.mac, n.ape));
+    if let Some((mmio, func, mac, ape)) = spa {
+        let phy = phy_addr_5717_plus(func, mmio_read(mmio, SG_DIG_STATUS));
+        if let Some(s) = sample_phy(mmio, phy, true, ape, func) {
             PHY_LINK_UP.store(s.up, Ordering::Relaxed);
-            report_link(crate::mgmt::host_link::observe(0, mac, s));
+            report_link(crate::mgmt::host_link::observe(func, mac, s));
         }
     }
-    if EGRESS_READY.load(Ordering::Acquire) {
+    let egress_snap = if EGRESS_READY.load(Ordering::Acquire) {
         let _nic = crate::devices::nic_lock::Guard::lock();
-        if let Some(n) = EGRESS_NIC.as_ref() {
-            egress_link_tick(n.mmio);
-            return;
-        }
+        EGRESS_NIC
+            .as_ref()
+            .map(|n| (n.mmio, n.func, n.mac, n.ape))
+    } else {
+        None
+    };
+    if let Some((mmio, func, mac, ape)) = egress_snap {
+        egress_link_tick(mmio, func, mac, ape);
+        return;
+    }
+    if crate::mgmt::port_roles::is_single_port() {
+        return;
     }
     if EGRESS_TRIED.load(Ordering::Acquire) {
         return;
@@ -1947,23 +2316,31 @@ unsafe fn host_link_tick_uefi() {
         LINK_PEEK_BACKOFF.fetch_sub(1, Ordering::Relaxed);
         return;
     }
+    let spa_func = spa.map(|(_, func, _, _)| func).unwrap_or(0);
     let mut bar = LINK_PEEK_BAR1.load(Ordering::Acquire);
     if bar == 0 {
-        let found = find_function1();
-        bar = found.map(|(b, _)| b).unwrap_or(u64::MAX);
+        let found = find_peer_function(spa_func);
+        bar = found.as_ref().map(|p| p.0).unwrap_or(u64::MAX);
         LINK_PEEK_BAR1.store(bar, Ordering::Release);
         LINK_PEEK_MAC1.store(
-            found.map(|(_, m)| pack_mac(m)).unwrap_or(0),
+            found.as_ref().map(|p| pack_mac(p.1)).unwrap_or(0),
             Ordering::Release,
         );
+        LINK_PEEK_FUNC.store(found.as_ref().map(|p| p.2).unwrap_or(0), Ordering::Release);
+        LINK_PEEK_APE.store(found.as_ref().map(|p| p.3.base).unwrap_or(0), Ordering::Release);
     }
     if bar == u64::MAX {
         return;
     }
-    let phy = phy_addr_5717_plus(1, mmio_read(bar, SG_DIG_STATUS));
-    match sample_phy(bar, phy, false) {
+    let func = LINK_PEEK_FUNC.load(Ordering::Acquire);
+    let ape = ApeCtx {
+        base: LINK_PEEK_APE.load(Ordering::Acquire),
+        pci_fn: func,
+    };
+    let phy = phy_addr_5717_plus(func, mmio_read(bar, SG_DIG_STATUS));
+    match sample_phy(bar, phy, false, ape, func) {
         Some(s) => report_link(crate::mgmt::host_link::observe(
-            1,
+            func,
             unpack_mac(LINK_PEEK_MAC1.load(Ordering::Acquire)),
             s,
         )),
@@ -1973,12 +2350,12 @@ unsafe fn host_link_tick_uefi() {
     }
 }
 
-/// The BCM5720 function 1 on this chassis: its BAR0 and station MAC.
-/// Memory decode is enabled; nothing else is written. Same walk as
-/// [`arm_egress`], which still owns the reset and the rings.
+/// The other BCM5720 function on this chassis: BAR0, station MAC, function,
+/// and that function's own APE window. Memory decode is enabled; nothing
+/// else is written. [`arm_egress`] still owns the reset and the rings.
 #[cfg(feature = "uefi-bin")]
-unsafe fn find_function1() -> Option<(u64, [u8; 6])> {
-    let mut found = None;
+unsafe fn find_peer_function(spa_func: u8) -> Option<(u64, [u8; 6], u8, ApeCtx)> {
+    let want = spa_func ^ 1;
     for bus in 0u8..=15 {
         for dev in 0u8..32 {
             for func in 0u8..2 {
@@ -1989,7 +2366,7 @@ unsafe fn find_function1() -> Option<(u64, [u8; 6])> {
                     }
                     continue;
                 }
-                if func != 1 || !pci_id_is_bcm5720(id as u16, (id >> 16) as u16) {
+                if func != want || !pci_id_is_bcm5720(id as u16, (id >> 16) as u16) {
                     continue;
                 }
                 let bar = (pci_read32(bus, dev, func, 0x10) as u64) & !0xF;
@@ -1997,14 +2374,17 @@ unsafe fn find_function1() -> Option<(u64, [u8; 6])> {
                     continue;
                 }
                 enable_mem(bus, dev, func);
-                found = Some((bar, peek_mac(bar, bus, dev, func)));
+                let ape = ape_ctx_for(bus, dev, func).unwrap_or(ApeCtx {
+                    base: 0,
+                    pci_fn: func,
+                });
+                return Some((bar, peek_mac(bar, bus, dev, func), func, ape));
             }
         }
     }
-    found
+    None
 }
 
-#[cfg(feature = "uefi-bin")]
 fn pack_mac(mac: [u8; 6]) -> u64 {
     let mut v = 0u64;
     for (i, b) in mac.iter().enumerate() {
@@ -2013,7 +2393,6 @@ fn pack_mac(mac: [u8; 6]) -> u64 {
     v
 }
 
-#[cfg(feature = "uefi-bin")]
 fn unpack_mac(v: u64) -> [u8; 6] {
     let mut mac = [0u8; 6];
     for (i, b) in mac.iter_mut().enumerate() {
@@ -2040,7 +2419,7 @@ static EGRESS_SENT_LOGGED: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "uefi-bin")]
 unsafe fn arm_egress() {
     egress_say("boot: M8.9 egress arm (no phylock, SPA DMA stays)\n");
-    let spa_bar = NIC.as_ref().map(|n| n.mmio).unwrap_or(0);
+    let spa_bar = with_nic(|n, _| n.mmio).unwrap_or(0);
     // ADR-021 D4: the port is what the SPA NIC init discovered — the other
     // function of the SPA's own BCM5720. Its BAR is read now; the station
     // MAC is peeked again and must still be the one recorded.
@@ -2145,10 +2524,12 @@ unsafe fn arm_egress() {
     kick_hostcc(bar);
     // Iron d7e2e24f: 15 guest frames out, nothing back, ARP FAILED. The
     // function-1 PHY was never looked at; firmware left it without link.
-    egress_phy_kick(bar);
+    egress_phy_kick(bar, func, ape);
     EGRESS_NIC = Some(NicState {
         mmio: bar,
         mac: port.phy_mac,
+        func,
+        ape,
         rx_rcb_ptr: 0,
         rx_std_prod: (RING as u16).saturating_sub(1),
         tx_prod: 0,
@@ -3049,6 +3430,9 @@ pub fn rebuild_spa_rings() -> bool {
 
 #[cfg(feature = "uefi-bin")]
 unsafe fn rebuild_spa_rings_uefi() -> bool {
+    if crate::mgmt::port_roles::is_single_port() {
+        return false;
+    }
     let Some((bus, dev, func)) = spa_pci() else {
         return false;
     };
@@ -3229,7 +3613,20 @@ unsafe fn phy_wait(mmio: u64) -> bool {
 
 #[cfg(feature = "uefi-bin")]
 unsafe fn phy_write(mmio: u64, phy: u32, reg: u32, val: u16) -> bool {
-    ape_lock_now();
+    phy_write_at(
+        mmio,
+        ape_ctx_spa(),
+        APE_PCI_FN.load(Ordering::Relaxed) as u8,
+        phy,
+        reg,
+        val,
+    )
+}
+
+#[cfg(feature = "uefi-bin")]
+unsafe fn phy_write_at(mmio: u64, ape: ApeCtx, func: u8, phy: u32, reg: u32, val: u16) -> bool {
+    let locknum = ape_phy_lock_num(func);
+    let _ = ape_lock_num_at(ape, locknum);
     mmio_write(
         mmio,
         MAC_MI_COM,
@@ -3240,13 +3637,25 @@ unsafe fn phy_write(mmio: u64, phy: u32, reg: u32, val: u16) -> bool {
             | u32::from(val),
     );
     let ok = phy_wait(mmio);
-    ape_unlock_now();
+    ape_unlock_num_at(ape, locknum);
     ok
 }
 
 #[cfg(feature = "uefi-bin")]
 unsafe fn phy_read(mmio: u64, phy: u32, reg: u32) -> Option<u16> {
-    ape_lock_now();
+    phy_read_at(
+        mmio,
+        ape_ctx_spa(),
+        APE_PCI_FN.load(Ordering::Relaxed) as u8,
+        phy,
+        reg,
+    )
+}
+
+#[cfg(feature = "uefi-bin")]
+unsafe fn phy_read_at(mmio: u64, ape: ApeCtx, func: u8, phy: u32, reg: u32) -> Option<u16> {
+    let locknum = ape_phy_lock_num(func);
+    let _ = ape_lock_num_at(ape, locknum);
     mmio_write(
         mmio,
         MAC_MI_COM,
@@ -3260,7 +3669,7 @@ unsafe fn phy_read(mmio: u64, phy: u32, reg: u32) -> Option<u16> {
     } else {
         Some((mmio_read(mmio, MAC_MI_COM) & 0xFFFF) as u16)
     };
-    ape_unlock_now();
+    ape_unlock_num_at(ape, locknum);
     out
 }
 
@@ -3372,13 +3781,19 @@ fn ape_fw_ready_now() -> bool {
 
 #[cfg(feature = "uefi-bin")]
 fn ape_ncsi_now() -> bool {
-    let base = APE_MMIO.load(Ordering::Relaxed);
-    if base == 0 {
+    // SAFETY: the SPA APE window is the one `bind_ape` published.
+    // KANI-TARGET: ape_ncsi_enabled (host).
+    unsafe { ape_ncsi_at(ape_ctx_spa()) }
+}
+
+/// True when this function's own APE firmware advertises NCSI.
+/// Does not read the SPA `APE_MMIO` / `APE_LOCKNUM` statics.
+#[cfg(feature = "uefi-bin")]
+unsafe fn ape_ncsi_at(ape: ApeCtx) -> bool {
+    if ape.base == 0 {
         return false;
     }
-    // SAFETY: APE_MMIO is BAR2 from bind_ape.
-    // KANI-TARGET: ape_ncsi_enabled (host).
-    unsafe { ape_ncsi_enabled(ape_read(TG3_APE_FW_FEATURES)) }
+    ape_ncsi_enabled(ape_read_at(ape, TG3_APE_FW_FEATURES))
 }
 
 #[cfg(feature = "uefi-bin")]
@@ -3560,7 +3975,13 @@ unsafe fn tx_one(n: &mut NicState, dma: &mut DmaArena, frame: &[u8]) -> bool {
     let prod = ring_idx(n.tx_prod);
     let cons = n.tx_cons;
     if ring_idx(prod.wrapping_add(1)) == cons {
-        return false;
+        kick_hostcc(n.mmio);
+        let hw_cons =
+            core::ptr::read_volatile(core::ptr::addr_of!(dma.status.idx[0].tx_consumer));
+        n.tx_cons = ring_idx(hw_cons);
+        if ring_idx(prod.wrapping_add(1)) == n.tx_cons {
+            return false;
+        }
     }
     let len = frame.len().min(PKT).min(FRAME_MAX);
     if len == 0 {

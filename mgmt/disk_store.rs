@@ -991,6 +991,8 @@ mod tests {
             let disk = disk_table_lba(bytes).unwrap();
             let iso = iso_meta_lba(bytes).unwrap();
             let idrac = crate::mgmt::megaraid::idrac_cfg_lba(bytes).unwrap();
+            let ports = crate::mgmt::port_roles::port_roles_lba(bytes).unwrap();
+            assert_eq!(ports + 1, idrac, "port roles under idrac");
             assert!(idrac + 1 == iso, "idrac under iso");
             assert!(iso + 1 == disk, "iso under disk");
             assert!(disk + 1 == cpu, "disk under cpu");
@@ -1005,9 +1007,15 @@ mod tests {
             assert!(map.slot_lba[0] < map.slot_lba[1]);
             assert!(map.slot_lba[1] < map.header_lba);
             assert!(map.header_lba < idrac);
+            assert!(map.header_lba < ports, "port roles above the firmware header");
             assert!(map.header_lba < iso);
             let floor0 = crate::mgmt::iso_library::library_floor(bytes, 0).unwrap();
             assert_eq!(floor0, bytes - HIGH_META_RESERVE);
+            assert!(
+                ports.saturating_mul(512) >= floor0,
+                "port roles inside the high reserve"
+            );
+            assert!(ports.saturating_mul(512) < bytes);
             assert!(floor0 >= (map.header_lba + 1) * 512);
         }
         assert!(!vd_size_usable(gib(8)));

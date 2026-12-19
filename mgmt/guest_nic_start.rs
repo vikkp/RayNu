@@ -9,9 +9,10 @@
 //! on is not hot-plugged. This module does not program a virtio device
 //! and does not send a frame on the egress port.
 //!
-//! `egress_phy` is the station MAC of the port
-//! `guest_egress::discovered()` named (ADR-021 D4), all-zero before the
-//! SPA NIC init has run.
+//! `egress_phy` is the station MAC of the port the guest frames leave on.
+//! Dual mode uses the port `guest_egress::discovered()` named (ADR-021 D4).
+//! Single mode uses the bound SPA MAC, because that one port carries both
+//! the page and the guests. All-zero before the SPA NIC init has run.
 
 use crate::guest::slot::PerGuest;
 use crate::per_guest;
@@ -29,8 +30,9 @@ pub struct StartNic {
     pub prefix: u8,
     pub gateway: [u8; 4],
     pub dns: [u8; 4],
-    /// Station MAC of the discovered egress port (zero when none). The
-    /// guest MAC is `mac`.
+    /// Station MAC of the port the guest frames leave on (zero when none).
+    /// Dual mode: the discovered egress port. Single mode: the SPA port.
+    /// The guest MAC is `mac`.
     pub egress_phy: [u8; 6],
 }
 
@@ -45,9 +47,25 @@ pub fn plan(spare_off: u64, guest_already_on: bool) -> Option<StartNic> {
     from_record(rec)
 }
 
+/// Port whose station MAC the guest address credential names.
+/// Single mode shares the SPA port, so LOM 4 stays undiscovered.
+fn effective_egress_phy_mac() -> [u8; 6] {
+    if crate::mgmt::port_roles::is_single_port() {
+        crate::mgmt::bcm5720_mmio::active_spa_mac()
+    } else {
+        discovered_phy_mac()
+    }
+}
+
 fn from_record(rec: NicRecord) -> Option<StartNic> {
-    let egress_phy = discovered_phy_mac();
-    if rec.mac == SPA_MAC || rec.mac == egress_phy || rec.mac[0] & 1 != 0 {
+    let egress_phy = effective_egress_phy_mac();
+    let spa_mac = crate::mgmt::bcm5720_mmio::active_spa_mac();
+    if rec.mac == [0; 6]
+        || rec.mac == SPA_MAC
+        || rec.mac == egress_phy
+        || (spa_mac != [0; 6] && rec.mac == spa_mac)
+        || rec.mac[0] & 1 != 0
+    {
         return None;
     }
     Some(StartNic {
@@ -110,6 +128,20 @@ fn clear() {
 
 /// NIC carried by the last accepted Start. None until that Start, and none
 /// after a Start with no saved record.
+/// Packed station MAC of slot `slot`, if a Start published one.
+/// Reads the slot's atomics. Does not take a lock.
+pub fn packed_mac_of(slot: usize) -> Option<u64> {
+    if slot >= crate::guest::slot::MAX_GUESTS || !SEEN.of(slot).load(Ordering::Acquire) {
+        return None;
+    }
+    let packed = MAC.of(slot).load(Ordering::Relaxed);
+    if packed == 0 {
+        None
+    } else {
+        Some(packed)
+    }
+}
+
 pub fn armed_start() -> Option<StartNic> {
     if !SEEN.load(Ordering::Acquire) {
         return None;
@@ -121,7 +153,7 @@ pub fn armed_start() -> Option<StartNic> {
         prefix: PX.load(Ordering::Relaxed),
         gateway: GW.load(Ordering::Relaxed).to_be_bytes(),
         dns: DNS.load(Ordering::Relaxed).to_be_bytes(),
-        egress_phy: discovered_phy_mac(),
+        egress_phy: effective_egress_phy_mac(),
     })
 }
 
@@ -151,6 +183,8 @@ mod guest_nic_start_test {
 
     #[test]
     fn next_start_carries_the_saved_nic() {
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
         clear_panel_for_test();
         clear_start_for_test();
         note_discovered(&iron_port());
@@ -178,5 +212,56 @@ mod guest_nic_start_test {
         let tx = ["transmit", "_frame"].concat();
         assert!(!src.contains(&dev));
         assert!(!src.contains(&tx));
+        crate::mgmt::port_roles::reset_for_test();
+    }
+
+    struct SinglePortGuard;
+
+    impl Drop for SinglePortGuard {
+        fn drop(&mut self) {
+            crate::mgmt::port_roles::reset_for_test();
+            crate::mgmt::bcm5720_mmio::set_active_spa_mac_for_test([0; 6]);
+            clear_panel_for_test();
+            clear_start_for_test();
+        }
+    }
+
+    #[test]
+    fn single_port_start_names_the_spa_mac_so_the_address_credential_builds() {
+        let _roles = crate::mgmt::port_roles::test_lock();
+        crate::mgmt::port_roles::reset_for_test();
+        crate::mgmt::bcm5720_mmio::set_active_spa_mac_for_test([0; 6]);
+        let _guard = SinglePortGuard;
+        assert!(matches!(
+            crate::mgmt::port_roles::host_ports_rest(
+                crate::mgmt::api::RestMethod::Post,
+                "/host/ports/single/0",
+                true,
+            ),
+            crate::mgmt::port_roles::HostPortsHttp::Json { status: 200, .. }
+        ));
+        crate::mgmt::port_roles::set_active_from_mgmt_func(0, false);
+        assert!(crate::mgmt::port_roles::is_single_port());
+        crate::mgmt::bcm5720_mmio::set_active_spa_mac_for_test(SPA_MAC);
+        assert_eq!(crate::mgmt::bcm5720_mmio::active_spa_mac(), SPA_MAC);
+        let discovered_before = crate::mgmt::guest_egress::discovered();
+
+        clear_panel_for_test();
+        clear_start_for_test();
+        let off = 8u64 * 1024 * 1024 * 1024 + 10u64 * 1024 * 1024 * 1024;
+        let saved = panel_save(0, draft(off)).unwrap();
+        let nic = plan(off, false).unwrap();
+        assert_eq!(nic.mac, saved.mac);
+        assert_eq!(nic.egress_phy, SPA_MAC);
+        assert_ne!(nic.egress_phy, EGRESS_PHY_MAC);
+        assert_ne!(nic.egress_phy, [0; 6]);
+        on_accepted_start(off);
+        let armed = armed_start().unwrap();
+        assert_eq!(armed.egress_phy, SPA_MAC);
+        assert_ne!(armed.egress_phy, EGRESS_PHY_MAC);
+        assert_ne!(armed.egress_phy, [0; 6]);
+        assert!(crate::mgmt::guest_addr::network_credential(&nic).is_some());
+        assert!(crate::mgmt::guest_addr::ip_token(&nic).is_some());
+        assert_eq!(crate::mgmt::guest_egress::discovered(), discovered_before);
     }
 }

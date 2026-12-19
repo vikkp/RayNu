@@ -104,6 +104,7 @@ impl RingSnapshot {
                 | AuditEvent::VmStarted { .. }
                 | AuditEvent::VmStopped { .. }
                 | AuditEvent::VmDestroyed { .. } => snap.lifecycle += 1,
+                AuditEvent::HostPortRolesSaved { .. } => snap.other += 1,
                 _ => snap.other += 1,
             }
         }
