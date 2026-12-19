@@ -775,6 +775,13 @@ fn home_req_leave_outranks_reset_and_names_its_slot() {
     assert_eq!(merge_home_req(REQ_LEAVE, REQ_SERVICE), REQ_LEAVE);
     assert_eq!(merge_home_req(REQ_SERVICE, REQ_RESET), REQ_RESET);
     assert_eq!(merge_home_req(REQ_NONE, REQ_SERVICE), REQ_SERVICE);
+    assert_eq!(merge_home_req(REQ_SERVICE, REQ_PAUSE), REQ_PAUSE);
+    assert_eq!(merge_home_req(REQ_PAUSE, REQ_SERVICE), REQ_PAUSE);
+    assert_eq!(merge_home_req(REQ_PAUSE, REQ_RESET), REQ_RESET);
+    assert_eq!(merge_home_req(REQ_RESET, REQ_PAUSE), REQ_RESET);
+    assert_eq!(merge_home_req(REQ_PAUSE, REQ_LEAVE), REQ_LEAVE);
+    assert_eq!(merge_home_req(REQ_LEAVE, REQ_PAUSE), REQ_LEAVE);
+    assert_eq!(merge_home_req(REQ_NONE, REQ_PAUSE), REQ_PAUSE);
     post_home_req(1, REQ_RESET);
     post_home_req(1, REQ_LEAVE);
     assert!(home_req_pending(1));

@@ -474,6 +474,27 @@ fn ap_request_pending_reads_the_latches_and_leaves_them() {
 }
 
 #[test]
+fn pause_shift_moves_armed_deadlines_and_leaves_zero() {
+    let _guard = lock();
+    assert_eq!(shift_deadline(0, 50), 0);
+    assert_eq!(shift_deadline(100, 50), 150);
+    assert_eq!(shift_deadline(u64::MAX - 3, 10), 6);
+    reset();
+    TIMER_DEADLINE_TSC.store(1_000, Ordering::Release);
+    unsafe {
+        *TIMER_START_TSC.p() = 900;
+        *TIMER_RELA_TSC.p() = 0;
+    }
+    shift_timers_for_pause(crate::guest::slot::current(), 25);
+    assert_eq!(TIMER_DEADLINE_TSC.load(Ordering::Acquire), 1_025);
+    unsafe {
+        assert_eq!(*TIMER_START_TSC.p(), 925);
+        assert_eq!(*TIMER_RELA_TSC.p(), 0);
+    }
+    reset();
+}
+
+#[test]
 fn remote_lapic_writes_go_through_one_seam() {
     let src = include_str!("lapic_virt.rs");
     assert_eq!(src.matches("irr_or(s, v, vector)").count(), 1);

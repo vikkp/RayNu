@@ -146,6 +146,18 @@ paths:
   /perc/guests/stop:
     post:
       summary: Stop the guest
+  /perc/guests/pause:
+    post:
+      summary: Pause the running guest. 409 already_paused, idle, which, or tsc.
+  /perc/guests/resume:
+    post:
+      summary: Resume a paused guest. 409 not_paused, idle, or which.
+  /perc/guests/disk/{off}/pause:
+    post:
+      summary: Pause the guest on the disk at this spare offset
+  /perc/guests/disk/{off}/resume:
+    post:
+      summary: Resume the paused guest on the disk at this spare offset
   /perc/boot:
     get:
       summary: Latched spare boot choice

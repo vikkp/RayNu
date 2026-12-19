@@ -690,9 +690,11 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
             | CPU_BASED_USE_IO_BITMAPS
             | CPU_BASED_UNCONDITIONAL_IO
             | CPU_BASED_USE_MSR_BITMAPS
-            | CPU_BASED_ACTIVATE_SECONDARY,
+            | CPU_BASED_ACTIVATE_SECONDARY
+            | CPU_BASED_USE_TSC_OFFSETTING,
         proc_msr,
     );
+    crate::mgmt::guest_pause::note_tsc_offsetting(primary);
     if primary & CPU_BASED_USE_IO_BITMAPS != 0 {
         primary &= !CPU_BASED_UNCONDITIONAL_IO;
     }
@@ -828,6 +830,8 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
         serial::write_line(" (guest UART line-rate pace; not ISO-INSTALL-OK)");
     }
     vw(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, primary as u64)?;
+    // Offset 0: B9 TSC is bit-for-bit unchanged until a Pause/Resume.
+    vw(VMCS_TSC_OFFSET, 0)?;
     vw(VM_EXIT_CONTROLS, exit_ctls as u64)?;
     vw(VM_ENTRY_CONTROLS, entry_ctls as u64)?;
     // Catch #UD/#DF/#GP/#PF. #UD: iron 0ca02e6 XSAVE without OSXSAVE
@@ -1319,10 +1323,6 @@ pub(super) unsafe extern "C" fn guest_uefi_launch_failed() -> ! {
     serial::write_byte_nowait(b'\n');
     leave_to_e4();
 }
-
-/// TSC offset VMCS field (SDM Appendix B). Not in the clone list.
-#[cfg(target_os = "uefi")]
-pub(super) const VMCS_TSC_OFFSET: u64 = 0x2010;
 
 /// Zeroed AP VMCS pages and two scratch pages, or nothing when the pool
 /// cannot hold them. A short pool leaves the slot at one vCPU.

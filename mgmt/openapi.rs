@@ -58,6 +58,10 @@ pub const API_V1_PATHS: &[&str] = &[
     "/perc/guests/1/start",
     "/perc/guests/2/start",
     "/perc/guests/stop",
+    "/perc/guests/pause",
+    "/perc/guests/resume",
+    "/perc/guests/disk/{off}/pause",
+    "/perc/guests/disk/{off}/resume",
     "/perc/boot",
     "/perc/boot/installed",
     "/perc/boot/reinstall",
@@ -83,7 +87,7 @@ pub fn openapi_v1_matches_routes() -> bool {
     if !yaml.contains("openapi: 3.0.3") || !yaml.contains("version: \"1\"") {
         return false;
     }
-    let mut yaml_paths = [""; 64];
+    let mut yaml_paths = [""; 128];
     let mut n = 0usize;
     for line in yaml.lines() {
         let Some(rest) = line.strip_prefix("  ") else {

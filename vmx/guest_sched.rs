@@ -61,6 +61,8 @@ pub struct Other {
     pub work: bool,
     /// TSC ticks since it left the CPU.
     pub waited_tsc: u64,
+    /// Pausing or Paused. `slot::is_on` stays true; this unit is not runnable.
+    pub paused: bool,
 }
 
 /// Outcome of [`pick`].
@@ -72,7 +74,7 @@ pub enum Pick {
 
 /// A guest off the CPU that should get it now.
 pub fn runnable(o: Other, starve_tsc: u64) -> bool {
-    o.on && (!o.halted || o.work || o.waited_tsc >= starve_tsc)
+    o.on && !o.paused && (!o.halted || o.work || o.waited_tsc >= starve_tsc)
 }
 
 /// Which unit runs next. A unit is `(slot, vcpu)` (ADR-023).
@@ -909,6 +911,7 @@ mod hw {
             return None;
         }
         let s = slot::current();
+        crate::mgmt::guest_pause::reset_on_start(s);
         let lab = LAB_START.load(Ordering::Acquire) == s + 1;
         if lab {
             LAB_START.store(0, Ordering::Release);
@@ -1125,7 +1128,20 @@ mod hw {
             }
             super::super::leave_to_e4()
         }
+        if crate::mgmt::guest_pause::frozen(slot::current())
+            || crate::mgmt::guest_pause::all_on_paused()
+        {
+            if crate::mgmt::guest_pause::all_on_paused()
+                && pending_start(MAX_GUESTS).is_none()
+                && !crate::mgmt::guest_pause::any_resume_or_stop()
+            {
+                super::super::pause_core0_idle();
+            }
+        }
         if !slot::cpu_shared() {
+            if crate::mgmt::guest_pause::frozen(slot::current()) {
+                super::super::pause_core0_idle();
+            }
             super::super::enter_guest()
         }
         let now = cpu::rdtsc();
@@ -1139,6 +1155,9 @@ mod hw {
         let home = |u: usize| crate::arch::host_smp::assigned(u);
         match pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home) {
             Pick::Stay => {
+                if crate::mgmt::guest_pause::frozen(slot::current()) {
+                    super::super::pause_core0_idle();
+                }
                 super::super::clamp_firmware_preempt();
                 super::super::enter_guest()
             }
@@ -1241,6 +1260,13 @@ mod hw {
         if !slot::is_on(s) || !slot::vcpu_up(s, v) {
             return Other::default();
         }
+        if crate::mgmt::guest_pause::frozen(s) {
+            return Other {
+                on: true,
+                paused: true,
+                ..Other::default()
+            };
+        }
         let halted = HALTED.at(s, v).load(Ordering::Acquire);
         let waited_tsc = now.wrapping_sub(OFF_TSC.at(s, v).load(Ordering::Acquire));
         let work = halted
@@ -1261,7 +1287,36 @@ mod hw {
             halted,
             work,
             waited_tsc,
+            paused: false,
         }
+    }
+
+    /// Resume: wrapping-add `delta` to this slot's scheduler TSC stamps so a
+    /// pause does not look like starvation or a guest that sat off the CPU.
+    pub fn shift_deadlines_for_pause(s: usize, delta: u64) {
+        if delta == 0 || s >= MAX_GUESTS {
+            return;
+        }
+        for v in 0..slot::MAX_VCPUS {
+            let off = OFF_TSC.at(s, v).load(Ordering::Acquire);
+            OFF_TSC
+                .at(s, v)
+                .store(crate::mgmt::guest_pause::shift_tsc_stamp(off, delta), Ordering::Release);
+        }
+        let slot_off = SLOT_OFF_TSC.of(s).load(Ordering::Acquire);
+        SLOT_OFF_TSC.of(s).store(
+            crate::mgmt::guest_pause::shift_tsc_stamp(slot_off, delta),
+            Ordering::Release,
+        );
+        let away = AWAY_TSC.of(s).load(Ordering::Acquire);
+        AWAY_TSC
+            .of(s)
+            .store(away.wrapping_add(delta), Ordering::Release);
+        let due = super::super::PREEMPT_NOMINAL_DUE_TSC.of(s).load(Ordering::Acquire);
+        super::super::PREEMPT_NOMINAL_DUE_TSC.of(s).store(
+            crate::mgmt::guest_pause::shift_tsc_stamp(due, delta),
+            Ordering::Release,
+        );
     }
 
     /// The launch path is about to enter the current slot's guest.
@@ -1302,6 +1357,7 @@ mod hw {
         // Recall every core that still holds this slot, then drop the
         // unit words. set_on(false) is the on-bit only.
         recall_and_release(cur);
+        crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();
         if vmcs_cur != 0 {

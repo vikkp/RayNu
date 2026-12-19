@@ -41,9 +41,146 @@ pub(super) unsafe fn take_core0_home() {
     if req == crate::arch::host_smp::REQ_RESET {
         raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
     }
+    if req == crate::arch::host_smp::REQ_PAUSE {
+        freeze_paused_slot(s);
+        guest_sched::resume(false);
+    }
     serial::set_linux_earlycon_share(false);
     serial::set_linux_high_half(false);
     raynu_f_stop("home-leave");
+}
+
+/// Recall remotes, VMCLEAR every up vCPU of `s`, record PAUSE_TSC, Paused.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn freeze_paused_slot(s: usize) {
+    if !crate::arch::host_smp::assert_core0("freeze_paused_slot") {
+        return;
+    }
+    slot::set_current(s);
+    let mut homes = [0usize; slot::MAX_VCPUS];
+    let mut n = 0usize;
+    for v in 0..slot::MAX_VCPUS {
+        let c = crate::arch::host_smp::assigned(slot::unit(s, v));
+        if c != 0 && !homes[..n].contains(&c) {
+            homes[n] = c;
+            n += 1;
+        }
+    }
+    if n > 0 {
+        recall_cores(&homes[..n]);
+    }
+    for v in 0..slot::MAX_VCPUS {
+        if !slot::vcpu_up(s, v) {
+            continue;
+        }
+        let vmcs = *SAVED_VMCS.p_at(s, v);
+        if vmcs != 0 {
+            let _ = ops::vmptrld(vmcs);
+            let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(s, v);
+        }
+        crate::arch::host_smp::assign_unit(slot::unit(s, v), 0);
+    }
+    crate::mgmt::guest_pause::complete_pause(s, cpu::rdtsc());
+}
+
+/// VMPTRLD each cleared VMCS, write the new TSC offset, VMCLEAR APs, shift
+/// timers, re-place APs, then enter.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn resume_paused_slot(s: usize) {
+    if !crate::arch::host_smp::assert_core0("resume_paused_slot") {
+        return;
+    }
+    slot::set_current(s);
+    let resume_tsc = cpu::rdtsc();
+    let delta = crate::mgmt::guest_pause::complete_resume(s, resume_tsc);
+    let offset = crate::mgmt::guest_pause::TSC_OFFSET_ACCUM
+        .of(s)
+        .load(core::sync::atomic::Ordering::Acquire);
+    for v in 0..slot::MAX_VCPUS {
+        if !slot::vcpu_up(s, v) {
+            continue;
+        }
+        let vmcs = *SAVED_VMCS.p_at(s, v);
+        if vmcs == 0 {
+            continue;
+        }
+        if ops::vmptrld(vmcs).is_err() {
+            continue;
+        }
+        let _ = ops::vmwrite(VMCS_TSC_OFFSET, offset);
+        if v != 0 {
+            let _ = ops::vmclear(vmcs);
+            crate::vmx::vmcs::live_on_vmclear(s, v);
+        }
+    }
+    crate::devices::lapic_virt::shift_timers_for_pause(s, delta);
+    guest_sched::shift_deadlines_for_pause(s, delta);
+    let bsp = *SAVED_VMCS.p_at(s, 0);
+    if bsp != 0 {
+        let _ = ops::vmptrld(bsp);
+        crate::arch::host_smp::note_loaded(0);
+    }
+    slot::set_current_vcpu(0);
+    for v in 1..slot::MAX_VCPUS {
+        if slot::vcpu_up(s, v) {
+            let vmcs = *SAVED_VMCS.p_at(s, v);
+            if vmcs != 0 {
+                place_running_vcpu(s, v, vmcs);
+            }
+        }
+    }
+}
+
+/// All on slots are Paused. Drop GuestLock, tick the SPA, refresh the
+/// core-0 beat, leave when a slot resumes, stops, or a Start is waiting.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn pause_core0_idle() -> ! {
+    loop {
+        let held = crate::arch::host_smp::held_slot(0);
+        if let Some(s) = held {
+            crate::arch::host_smp::release_guest(s);
+        }
+        crate::mgmt::maybe_tick_standing_spa();
+        crate::arch::host_smp::note_core0_exit(0, 0);
+        crate::arch::host_smp::note_exit_phase(2);
+        if let Some(s) = held {
+            crate::arch::host_smp::acquire_guest(s);
+            slot::set_current(s);
+        }
+        for s in 0..slot::MAX_GUESTS {
+            if crate::mgmt::guest_pause::resume_pending(s) {
+                if held != Some(s) {
+                    if let Some(h) = crate::arch::host_smp::held_slot(0) {
+                        crate::arch::host_smp::release_guest(h);
+                    }
+                    crate::arch::host_smp::acquire_guest(s);
+                }
+                resume_paused_slot(s);
+                guest_sched::resume(false);
+            }
+            if slot::with_slot(s, crate::mgmt::perc_boot_choice::stop_pending) {
+                crate::mgmt::guest_pause::note_stopped(s);
+                slot::set_current(s);
+                let _ = slot::with_slot(s, crate::mgmt::perc_boot_choice::take_guest_stop);
+                raynu_f_stop("spa-stop");
+            }
+        }
+        if guest_sched::start_waiting() {
+            guest_sched::start_pending_from_idle();
+        }
+        if !crate::mgmt::guest_pause::all_on_paused() {
+            guest_sched::resume(false);
+        }
+        core::hint::spin_loop();
+    }
+}
+
+#[cfg(not(target_os = "uefi"))]
+pub(super) unsafe fn pause_core0_idle() -> ! {
+    loop {
+        core::hint::spin_loop();
+    }
 }
 
 /// `VMCALL` (basic exit 18). `RAX` is the hypercall number, `RDI` is `arg0`.
@@ -146,9 +283,41 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
         slot::current_vcpu(),
     ) && crate::mgmt::perc_boot_choice::take_guest_stop()
     {
+        crate::mgmt::guest_pause::note_stopped(slot::current());
         serial::set_linux_earlycon_share(false);
         serial::set_linux_high_half(false);
         raynu_f_stop("spa-stop");
+    }
+    let pause_slot = slot::current();
+    if crate::mgmt::guest_pause::pause_pending(pause_slot) {
+        if crate::arch::host_smp::running_remote(crate::arch::host_smp::this_core()) {
+            crate::arch::host_smp::post_home_req(pause_slot, crate::arch::host_smp::REQ_PAUSE);
+            remote_recall_and_park(false);
+        }
+        freeze_paused_slot(pause_slot);
+        guest_sched::resume(false);
+    }
+    if crate::arch::host_smp::this_core() == 0 {
+        for s in 0..slot::MAX_GUESTS {
+            if !crate::mgmt::guest_pause::resume_pending(s) {
+                continue;
+            }
+            let held = crate::arch::host_smp::held_slot(0);
+            if held != Some(s) {
+                if let Some(h) = held {
+                    crate::arch::host_smp::release_guest(h);
+                }
+                crate::arch::host_smp::acquire_guest(s);
+            }
+            resume_paused_slot(s);
+            if held != Some(s) {
+                crate::arch::host_smp::release_guest(s);
+                if let Some(h) = held {
+                    crate::arch::host_smp::acquire_guest(h);
+                    slot::set_current(h);
+                }
+            }
+        }
     }
     b4_service();
     // A TX completion armed on the previous exit. Serial I/O exits are the

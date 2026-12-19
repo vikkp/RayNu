@@ -27,6 +27,12 @@ pub const GUEST_START_PATH: &str = "/perc/guests/1/start";
 pub const GUEST_TAIL_START_PATH: &str = "/perc/guests/2/start";
 /// `POST` — stop the running guest. The page stays up. Another Start needs a new boot.
 pub const GUEST_STOP_PATH: &str = "/perc/guests/stop";
+/// OpenAPI contract paths (E12). Firmware matches `/perc/guests/disk/{off}/pause`
+/// and `/perc/guests/disk/{off}/resume` by prefix and suffix.
+pub const GUEST_PAUSE_PATH: &str = "/perc/guests/pause";
+pub const GUEST_RESUME_PATH: &str = "/perc/guests/resume";
+const GUEST_DISK_PAUSE_PATH: &str = "/perc/guests/disk/{off}/pause";
+const GUEST_DISK_RESUME_PATH: &str = "/perc/guests/disk/{off}/resume";
 const LINUX_PREFIX: &str = "/perc/guests/1/linux/";
 const WINDOWS_PREFIX: &str = "/perc/guests/1/windows/";
 
@@ -341,6 +347,18 @@ pub fn guest_catalog_rest(method: RestMethod, path: &str, authed: bool) -> Guest
             }
             return stop_guest(Some(off));
         }
+        Some(GuestRoute::Pause) => {
+            return pause_or_resume(method, authed, None, true);
+        }
+        Some(GuestRoute::PauseDisk(off)) => {
+            return pause_or_resume(method, authed, Some(off), true);
+        }
+        Some(GuestRoute::Resume) => {
+            return pause_or_resume(method, authed, None, false);
+        }
+        Some(GuestRoute::ResumeDisk(off)) => {
+            return pause_or_resume(method, authed, Some(off), false);
+        }
         Some(GuestRoute::Linux(mib)) => CatalogAction::Linux { disk_mib: mib },
         Some(GuestRoute::Windows(mib)) => CatalogAction::Windows { disk_mib: mib },
         Some(GuestRoute::Bad) => {
@@ -367,6 +385,10 @@ enum GuestRoute {
     Stop,
     /// Stop the guest on the disk at this spare offset (0 is the window).
     StopDisk(u64),
+    Pause,
+    PauseDisk(u64),
+    Resume,
+    ResumeDisk(u64),
     Linux(u32),
     Windows(u32),
     Bad,
@@ -390,6 +412,18 @@ fn parse_guest_route(path: &str) -> Option<GuestRoute> {
     }
     if let Some(off) = parse_disk_stop(path) {
         return Some(GuestRoute::StopDisk(off));
+    }
+    if path == GUEST_PAUSE_PATH {
+        return Some(GuestRoute::Pause);
+    }
+    if path == GUEST_RESUME_PATH {
+        return Some(GuestRoute::Resume);
+    }
+    if let Some(off) = parse_disk_pause(path) {
+        return Some(GuestRoute::PauseDisk(off));
+    }
+    if let Some(off) = parse_disk_resume(path) {
+        return Some(GuestRoute::ResumeDisk(off));
     }
     if let Some(rest) = path.strip_prefix(LINUX_PREFIX) {
         return Some(match parse_mib(rest) {
@@ -683,6 +717,13 @@ fn power_rest(
     }
     // With no guest on, a request keeps its old meaning: it is remembered
     // in the slot the next Start takes.
+    if want.is_some() {
+        if let Ok(s) = slot_for_request(row) {
+            if crate::mgmt::guest_pause::power_refused(crate::mgmt::guest_pause::state_of(s)) {
+                return ready(409, b"{\"ok\":false,\"reason\":\"paused\"}", None);
+            }
+        }
+    }
     let slot = match slot_for_request(row) {
         Ok(s) => s,
         Err(body) if row.is_some() || body.ends_with(b"\"which\"}") => {
@@ -814,6 +855,50 @@ fn parse_disk_off(path: &str) -> Option<u64> {
 fn parse_disk_stop(path: &str) -> Option<u64> {
     let rest = path.strip_prefix("/perc/guests/disk/")?;
     parse_u64_token(rest.strip_suffix("/stop")?)
+}
+
+fn parse_disk_pause(path: &str) -> Option<u64> {
+    let rest = path.strip_prefix("/perc/guests/disk/")?;
+    parse_u64_token(rest.strip_suffix("/pause")?)
+}
+
+fn parse_disk_resume(path: &str) -> Option<u64> {
+    let rest = path.strip_prefix("/perc/guests/disk/")?;
+    parse_u64_token(rest.strip_suffix("/resume")?)
+}
+
+fn pause_or_resume(
+    method: RestMethod,
+    authed: bool,
+    row: Option<u64>,
+    pause: bool,
+) -> GuestCatalogHttp {
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Post) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let slot = match slot_for_request(row) {
+        Ok(s) => s,
+        Err(body) => return ready(409, body, None),
+    };
+    let running = crate::mgmt::guest_slots::view(slot).on();
+    let result = if pause {
+        crate::mgmt::guest_pause::request_pause(slot, running)
+    } else {
+        crate::mgmt::guest_pause::request_resume(slot, running)
+    };
+    match result {
+        Ok(()) => {
+            if pause {
+                ready(200, b"{\"ok\":true,\"paused\":true}", None)
+            } else {
+                ready(200, b"{\"ok\":true,\"paused\":false}", None)
+            }
+        }
+        Err(e) => ready(409, crate::mgmt::guest_pause::refuse_body(e), None),
+    }
 }
 
 /// Slot a Start of `want` takes. `Err` is the 200 body that answers
@@ -1439,6 +1524,12 @@ fn write_list_json(
         w.s(if start { "true" } else { "false" });
         w.s(",\"stop\":");
         w.s(if stop { "true" } else { "false" });
+        if active {
+            w.s(",\"paused\":");
+            let paused = crate::mgmt::guest_slots::slot_of_row(0)
+                .is_some_and(crate::mgmt::guest_pause::frozen);
+            w.s(if paused { "true" } else { "false" });
+        }
         w.s(",\"boot\":\"/perc/guests/1/start\"}");
     }
     let mut next_id = if installed { 2u64 } else { 1 };
@@ -1471,6 +1562,12 @@ fn write_list_json(
         w.s(if start { "true" } else { "false" });
         w.s(",\"stop\":");
         w.s(if stop { "true" } else { "false" });
+        if active {
+            w.s(",\"paused\":");
+            let paused = crate::mgmt::guest_slots::slot_of_row(disk.spare_off)
+                .is_some_and(crate::mgmt::guest_pause::frozen);
+            w.s(if paused { "true" } else { "false" });
+        }
         w.s(",\"boot\":\"/perc/guests/disk/");
         w.u(disk.spare_off);
         w.s("/start\"}");
@@ -1497,6 +1594,13 @@ fn write_list_json(
         w.s(if start { "true" } else { "false" });
         w.s(",\"stop\":");
         w.s(if stop { "true" } else { "false" });
+        if stop {
+            w.s(",\"paused\":");
+            let paused = views.iter().enumerate().any(|(s, v)| {
+                v.cd && v.on() && crate::mgmt::guest_pause::frozen(s)
+            });
+            w.s(if paused { "true" } else { "false" });
+        }
         w.s(",\"act\":\"ISO\"}");
     }
     w.s("]");
@@ -1829,6 +1933,9 @@ pub fn prop_guest_catalog() -> bool {
         && html.contains(GUEST_START_PATH)
         && html.contains("/perc/guests/2/start")
         && html.contains("/perc/guests/stop")
+        && html.contains("guestPause")
+        && GUEST_DISK_PAUSE_PATH.contains("{off}")
+        && GUEST_DISK_RESUME_PATH.contains("{off}")
         && html.contains("\"/perc/guests/power/\"+kind")
         && html.contains("guestPower(\"shutdown\",vm)")
         && html.contains("guestPower(\"reboot\",vm)")

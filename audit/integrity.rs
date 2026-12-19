@@ -494,6 +494,14 @@ pub enum AuditEvent {
         mgmt_func: u8,
         guest_func: u8,
     },
+    /// Operator paused a running guest (ADR-021 B10).
+    VmPaused {
+        guest_id: u64,
+    },
+    /// Operator resumed a paused guest (ADR-021 B10).
+    VmResumed {
+        guest_id: u64,
+    },
 }
 
 /// One sealed audit record in the hash chain.
@@ -751,6 +759,8 @@ pub(crate) fn event_discriminant(event: AuditEvent) -> u64 {
         AuditEvent::HardwarePsu { .. } => 89,
         AuditEvent::HardwareDimm { .. } => 90,
         AuditEvent::HostPortRolesSaved { .. } => 91,
+        AuditEvent::VmPaused { .. } => 92,
+        AuditEvent::VmResumed { .. } => 93,
     }
 }
 
@@ -1440,6 +1450,16 @@ fn mirror_audit_to_com1(event: AuditEvent) {
             write_u32_nowait(u32::from(mgmt_func));
             serial::write_str_nowait(" guest=");
             write_u32_nowait(u32::from(guest_func));
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::VmPaused { guest_id } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: VmPaused guest_id=");
+            write_u64_nowait(guest_id);
+            serial::write_byte_nowait(b'\n');
+        }
+        AuditEvent::VmResumed { guest_id } => {
+            serial::write_str_nowait("RAYNU-V-AUDIT: VmResumed guest_id=");
+            write_u64_nowait(guest_id);
             serial::write_byte_nowait(b'\n');
         }
         AuditEvent::GuestCpuSaved { spare_off, prev, n } => {

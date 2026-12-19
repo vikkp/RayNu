@@ -44,6 +44,33 @@ fn host_port_roles_saved_is_kind_91_and_the_mirror_does_not_wait() {
 }
 
 #[test]
+fn vm_paused_and_resumed_are_kinds_92_and_93() {
+    assert_eq!(
+        event_discriminant(AuditEvent::VmPaused { guest_id: 1 }),
+        92
+    );
+    assert_eq!(
+        event_discriminant(AuditEvent::VmResumed { guest_id: 1 }),
+        93
+    );
+    assert!(matches!(
+        crate::audit::persist::event_from_disc(92),
+        Some(AuditEvent::VmPaused { guest_id: 0 })
+    ));
+    assert!(matches!(
+        crate::audit::persist::event_from_disc(93),
+        Some(AuditEvent::VmResumed { guest_id: 0 })
+    ));
+    let mut ring = AuditRing::new();
+    ring.append(AuditEvent::VmPaused { guest_id: 0 }).unwrap();
+    ring.append(AuditEvent::VmResumed { guest_id: 0 }).unwrap();
+    assert!(ring.verify_chain());
+    let src = include_str!("integrity.rs");
+    assert!(src.contains("RAYNU-V-AUDIT: VmPaused guest_id="));
+    assert!(src.contains("RAYNU-V-AUDIT: VmResumed guest_id="));
+}
+
+#[test]
 fn chain_verifies_after_append() {
     let mut ring = AuditRing::new();
     ring.append(AuditEvent::BootStarted {

@@ -134,17 +134,21 @@ pub const REQ_NONE: u8 = 0;
 pub const REQ_RESET: u8 = 1;
 pub const REQ_LEAVE: u8 = 2;
 pub const REQ_SERVICE: u8 = 3;
+/// Pause: a remote vCPU hands the slot to core 0 so it can freeze.
+/// Leave still outranks everything; reset outranks pause.
+pub const REQ_PAUSE: u8 = 4;
 
 static HOME_REQ: [AtomicU8; crate::guest::slot::MAX_GUESTS] =
     [const { AtomicU8::new(REQ_NONE) }; crate::guest::slot::MAX_GUESTS];
 
-/// Higher rank wins. Leave, then reset, then service. The numeric values
-/// are not the rank: service is 3 and still loses to both of the others.
+/// Higher rank wins. Leave, then reset, then pause, then service. The
+/// numeric values are not the rank: service is 3 and still loses.
 pub fn merge_home_req(cur: u8, req: u8) -> u8 {
     fn rank(r: u8) -> u8 {
         match r {
-            REQ_LEAVE => 3,
-            REQ_RESET => 2,
+            REQ_LEAVE => 4,
+            REQ_RESET => 3,
+            REQ_PAUSE => 2,
             REQ_SERVICE => 1,
             _ => 0,
         }

@@ -443,6 +443,8 @@ pub fn event_from_disc(disc: u64) -> Option<AuditEvent> {
             mgmt_func: 0,
             guest_func: 0,
         },
+        92 => AuditEvent::VmPaused { guest_id: 0 },
+        93 => AuditEvent::VmResumed { guest_id: 0 },
         _ => return None,
     })
 }

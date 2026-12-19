@@ -16,6 +16,7 @@ fn busy() -> Other {
         halted: false,
         work: false,
         waited_tsc: 0,
+        paused: false,
     }
 }
 
@@ -25,7 +26,28 @@ fn halted(work: bool, waited_tsc: u64) -> Other {
         halted: true,
         work,
         waited_tsc,
+        paused: false,
     }
+}
+
+#[test]
+fn paused_units_are_not_runnable_while_the_slot_stays_on() {
+    crate::guest::slot::set_on(0, true);
+    assert!(crate::guest::slot::is_on(0));
+    let paused = Other {
+        on: true,
+        halted: false,
+        work: false,
+        waited_tsc: 0,
+        paused: true,
+    };
+    assert!(!runnable(paused, STARVE));
+    assert!(!runnable(Other { paused: true, ..busy() }, STARVE));
+    assert_eq!(
+        pick(bsp(0), true, Q, Q, STARVE, |_| paused),
+        Pick::Stay
+    );
+    crate::guest::slot::set_on(0, false);
 }
 
 #[test]
