@@ -371,10 +371,6 @@ fn with_spare<R>(f: impl FnOnce(&mut VirtioPci) -> R) -> R {
     with_box(|b| f(&mut b.spare))
 }
 
-/// True only while [`drain_spare`] is inside [`process_blk_queue`].
-/// Install-disk and ISO drains leave this clear.
-static PERC_XFER: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
-
 pub fn pci_addr_selects_slot0(addr: u32) -> bool {
     if (addr & 0x8000_0000) == 0 {
         return false;
@@ -1526,7 +1522,7 @@ fn mmio_write_locked(v: &mut VirtioPci, off: u16, size: u8, val: u64) {
 /// Install disk (`/dev/vda`) may use DurableLun. Product ISO (`/dev/vdb`)
 /// must pass `allow_lun = false` so USB BOT I/O cannot steal ISO reads.
 pub fn blk_sector_rw(disk: &mut [u8], ty: u32, sector: u64, buf: &mut [u8]) -> u8 {
-    blk_sector_rw_with(disk, ty, sector, buf, true)
+    blk_sector_rw_with(disk, ty, sector, buf, true, false)
 }
 
 fn blk_sector_rw_with(
@@ -1535,9 +1531,10 @@ fn blk_sector_rw_with(
     sector: u64,
     buf: &mut [u8],
     allow_lun: bool,
+    perc_spare: bool,
 ) -> u8 {
     if ty == VIRTIO_BLK_T_FLUSH {
-        let readonly = !allow_lun || PERC_XFER.load(Ordering::Acquire);
+        let readonly = !allow_lun || perc_spare;
         return virtio_flush_status(readonly);
     }
     if !allow_lun && crate::mgmt::iso_library::present_as_cd() {
@@ -1554,7 +1551,7 @@ fn blk_sector_rw_with(
             VIRTIO_BLK_S_IOERR
         };
     }
-    if PERC_XFER.load(Ordering::Acquire) {
+    if perc_spare {
         if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
             return VIRTIO_BLK_S_IOERR;
         }
@@ -1856,6 +1853,7 @@ pub fn process_blk_queue_in(
         false,
         &mut LastReq::default(),
         BIT_DISK,
+        false,
     );
     match outcome {
         DrainOutcome::Done { written, .. } => written,
@@ -1895,6 +1893,7 @@ pub fn process_iso_queue_in(
         true,
         &mut LastReq::default(),
         BIT_ISO,
+        false,
     );
     match outcome {
         DrainOutcome::Done { written, .. } => written,
@@ -2020,6 +2019,7 @@ fn xfer_data_seg(
     len: u32,
     device_write: bool,
     allow_lun: bool,
+    perc_spare: bool,
 ) -> (u8, u32) {
     let n = len as usize;
     let bounce = xfer_bounce_ptr();
@@ -2034,7 +2034,7 @@ fn xfer_data_seg(
         let buf = unsafe { core::slice::from_raw_parts_mut(bounce, take) };
         if device_write {
             let (status, live) =
-                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun));
+                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun, perc_spare));
             if !live {
                 return (VIRTIO_BLK_S_OK, 0);
             }
@@ -2046,7 +2046,7 @@ fn xfer_data_seg(
             }
         } else if read_bytes(translate, gpa + done as u64, buf) {
             let (status, live) =
-                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun));
+                outside_guest_lock(|| blk_sector_rw_with(disk, ty, sec, buf, allow_lun, perc_spare));
             if !live {
                 return (VIRTIO_BLK_S_OK, 0);
             }
@@ -2076,6 +2076,7 @@ fn process_blk_queue(
     readonly: bool,
     last_req: &mut LastReq,
     dev_bit: u8,
+    perc_spare: bool,
 ) -> DrainOutcome {
     if qsize == 0 {
         return DrainOutcome::Done {
@@ -2175,7 +2176,8 @@ fn process_blk_queue(
             status = VIRTIO_BLK_S_IOERR;
         } else if ty == VIRTIO_BLK_T_FLUSH {
             // Status is stored in the used ring only after this returns.
-            let (flushed, live) = outside_guest_lock(|| virtio_flush_status(readonly));
+            let (flushed, live) =
+                outside_guest_lock(|| virtio_flush_status(readonly || perc_spare));
             if !live {
                 let _ = BLK_DISCARD.swap(false, Ordering::AcqRel);
                 return DrainOutcome::Discarded;
@@ -2222,6 +2224,7 @@ fn process_blk_queue(
                     len,
                     device_write,
                     !readonly,
+                    perc_spare,
                 );
                 status = st;
                 req_bytes = req_bytes.saturating_add(w);
@@ -2305,6 +2308,7 @@ pub(super) fn process_blk_queue_for_test(
         readonly,
         last_req,
         BIT_DISK,
+        false,
     ) {
         DrainOutcome::Done { written, nreq, avail } => (written, nreq, avail),
         DrainOutcome::Busy | DrainOutcome::Discarded => (0, 0, 0),
@@ -2425,6 +2429,7 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
         false,
         &mut last_req,
         BIT_DISK,
+        false,
     );
     let DrainOutcome::Done { written, nreq, avail } = outcome else {
         return 0;
@@ -2474,6 +2479,7 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
             true,
             &mut last_req,
             BIT_ISO,
+            false,
         );
         let DrainOutcome::Done { written, nreq, avail } = outcome else {
             return;
@@ -2519,6 +2525,7 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         true,
         &mut last_req,
         BIT_ISO,
+        false,
     );
     let DrainOutcome::Done { written, nreq, avail } = outcome else {
         return;
@@ -2555,7 +2562,6 @@ fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
     let mut last_avail = last;
     let mut used_idx = used_i;
     let mut last_req = LastReq::default();
-    PERC_XFER.store(true, Ordering::Release);
     let outcome = process_blk_queue(
         qsize,
         &mut last_avail,
@@ -2568,8 +2574,8 @@ fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
         true,
         &mut last_req,
         BIT_SPARE,
+        true,
     );
-    PERC_XFER.store(false, Ordering::Release);
     let DrainOutcome::Done { nreq, avail, .. } = outcome else {
         return;
     };
