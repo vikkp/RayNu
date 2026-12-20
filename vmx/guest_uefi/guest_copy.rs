@@ -14,7 +14,7 @@ pub fn translate_gva_4level(gva: u64, cr3: u64, mut read_pte: impl FnMut(u64) ->
     if !gva_is_canonical(gva) || cr3 == 0 {
         return None;
     }
-    let cr3 = cr3 & !0xfff;
+    let cr3 = cr3 & 0x000f_ffff_ffff_f000;
     let pml4e = read_pte(cr3 + 8 * ((gva >> 39) & 0x1ff))?;
     if pml4e & 1 == 0 {
         return None;
@@ -55,7 +55,10 @@ pub fn read_gva_pages(
 ) -> usize {
     let mut done = 0usize;
     while done < buf.len() {
-        let Some(gpa) = translate_gva_4level(gva.wrapping_add(done as u64), cr3, &mut read_pte) else {
+        let Some(cur) = gva.checked_add(done as u64) else {
+            break;
+        };
+        let Some(gpa) = translate_gva_4level(cur, cr3, &mut read_pte) else {
             break;
         };
         let page_left = 4096 - (gpa as usize & 0xfff);
@@ -78,7 +81,10 @@ pub fn write_gva_pages(
 ) -> bool {
     let mut done = 0usize;
     while done < buf.len() {
-        let Some(gpa) = translate_gva_4level(gva.wrapping_add(done as u64), cr3, &mut read_pte) else {
+        let Some(cur) = gva.checked_add(done as u64) else {
+            return false;
+        };
+        let Some(gpa) = translate_gva_4level(cur, cr3, &mut read_pte) else {
             return false;
         };
         let page_left = 4096 - (gpa as usize & 0xfff);

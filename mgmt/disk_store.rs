@@ -1003,12 +1003,22 @@ pub fn ensure_nvram_pool() -> Result<u64, &'static str> {
     }
     let cap = ceiling().ok_or("ceiling")?;
     let made = with_table(|t| {
+        if let Some(off) = t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_NVRAM_POOL)
+            .map(|e| e.spare_off)
+        {
+            return Ok(off);
+        }
         if t.count as usize >= DATASTORE_DISK_MAX {
             return Err("full");
         }
         let Some(off) = first_fit(t, NVRAM_POOL_BYTES, cap) else {
             return Err("full");
         };
+        if !nvram_zero_slot_headers_at(off) {
+            return Err("zero");
+        }
         let ent = DiskEnt {
             spare_off: off,
             disk_bytes: NVRAM_POOL_BYTES,
@@ -1062,6 +1072,60 @@ pub fn nvram_read_slot(idx: usize, out: &mut [u8]) -> bool {
         let off = base + idx as u64 * NVRAM_SLOT_BYTES;
         crate::mgmt::megaraid::perc_spare_read(off / 512, &mut out[..NVRAM_SLOT_BYTES as usize])
     }
+}
+
+/// Read the 512-byte header sector of one NVRAM pool slot.
+pub fn nvram_read_slot_header(idx: usize, out: &mut [u8; 512]) -> bool {
+    if idx >= 16 {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        let g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        let at = idx * NVRAM_SLOT_BYTES as usize;
+        out.copy_from_slice(&g[at..at + 512]);
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let Some(base) = nvram_pool_off() else {
+            return false;
+        };
+        let off = base + idx as u64 * NVRAM_SLOT_BYTES;
+        crate::mgmt::megaraid::perc_spare_read(off / 512, out)
+    }
+}
+
+/// Zero the first sector of each 64 KiB pool slot so stale bytes are not
+/// mistaken for a `RAYNUVAR` header.
+fn nvram_zero_slot_headers_at(base: u64) -> bool {
+    #[cfg(test)]
+    {
+        let mut g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        for idx in 0..16usize {
+            let at = idx * NVRAM_SLOT_BYTES as usize;
+            g[at..at + 512].fill(0);
+        }
+        let _ = base;
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let zero = [0u8; 512];
+        for idx in 0..16u64 {
+            let off = base + idx * NVRAM_SLOT_BYTES;
+            if !crate::mgmt::megaraid::perc_spare_write(off / 512, &zero) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+pub fn reset_nvram_for_test() {
+    let mut g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+    g.fill(0);
 }
 
 /// Write one 64 KiB NVRAM slot. Does not hold `disk_store::LOCK`.

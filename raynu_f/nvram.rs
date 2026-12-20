@@ -4,7 +4,7 @@
 //! Host tests keep one store per thread so parallel `cargo test` stays isolated.
 //! Volatile variables stay in this RAM store. `EFI_VARIABLE_NON_VOLATILE`
 //! marks the slot dirty; the service path serializes and writes the pool
-//! after dropping `GuestLock`.
+//! after dropping `GuestLock`. Diskless boots (`owner == 0`) stay volatile.
 
 use super::memory::{
     EFI_BUFFER_TOO_SMALL, EFI_INVALID_PARAMETER, EFI_NOT_FOUND, EFI_OUT_OF_RESOURCES, EFI_SUCCESS,
@@ -27,7 +27,11 @@ const ATTR_KNOWN: u32 = ATTR_NV | ATTR_BS | ATTR_RT | 0x8 | 0x10 | 0x20 | ATTR_A
 
 /// Castagnoli CRC32C (reflected poly `0x82F63B78`).
 pub fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
+    crc32c_finish(crc32c_update(0xFFFF_FFFF, data))
+}
+
+/// Continue a reflected CRC32C. `crc` is the uninverted running state.
+pub fn crc32c_update(mut crc: u32, data: &[u8]) -> u32 {
     for &b in data {
         crc ^= u32::from(b);
         for _ in 0..8 {
@@ -35,6 +39,10 @@ pub fn crc32c(data: &[u8]) -> u32 {
             crc = (crc >> 1) ^ (0x82F6_3B78 & mask);
         }
     }
+    crc
+}
+
+pub fn crc32c_finish(crc: u32) -> u32 {
     !crc
 }
 
@@ -65,6 +73,8 @@ pub struct NvramStore {
     pub owner: u64,
     pub gen: u64,
     pub dirty_nv: bool,
+    /// Pool index when this store is backed by `NVRAM_POOL`. `None` is volatile.
+    pub pool_slot: Option<usize>,
     slots: [Var; SLOT_CAP],
 }
 
@@ -74,6 +84,7 @@ impl NvramStore {
             owner: 0,
             gen: 1,
             dirty_nv: false,
+            pool_slot: None,
             slots: [EMPTY; SLOT_CAP],
         }
     }
@@ -83,17 +94,27 @@ impl NvramStore {
         self.owner = owner;
     }
 
-    pub fn get(&self, guid: &[u8; 16], name: &[u16]) -> Option<(u32, &[u8])> {
-        self.find(guid, name).map(|s| (s.attrs, &s.data[..s.len as usize]))
+    pub fn get(&self, guid: &[u8; 16], name: &[u16], post_ebs: bool) -> Option<(u32, &[u8])> {
+        let s = self.find(guid, name)?;
+        if post_ebs && s.attrs & ATTR_RT == 0 {
+            return None;
+        }
+        Some((s.attrs, &s.data[..s.len as usize]))
     }
 
-    pub fn set(&mut self, guid: [u8; 16], name: &[u16], attrs: u32, data: &[u8]) -> u64 {
-        if name.is_empty() || name.len() > NAME_MAX {
+    pub fn set(&mut self, guid: [u8; 16], name: &[u16], attrs: u32, data: &[u8], post_ebs: bool) -> u64 {
+        if name.is_empty() || name.len() >= NAME_MAX {
+            return EFI_INVALID_PARAMETER;
+        }
+        if post_ebs && attrs & ATTR_RT == 0 && !data.is_empty() {
             return EFI_INVALID_PARAMETER;
         }
         if data.is_empty() {
             return match self.find_index(&guid, name) {
                 Some(i) => {
+                    if post_ebs && self.slots[i].attrs & ATTR_RT == 0 {
+                        return EFI_NOT_FOUND;
+                    }
                     let nv = self.slots[i].attrs & ATTR_NV != 0;
                     self.slots[i] = EMPTY;
                     if nv {
@@ -111,22 +132,34 @@ impl NvramStore {
         if attrs & ATTR_RT != 0 && attrs & ATTR_BS == 0 {
             return EFI_INVALID_PARAMETER;
         }
+        if post_ebs && attrs & ATTR_RT == 0 {
+            return EFI_INVALID_PARAMETER;
+        }
         let append = attrs & ATTR_APPEND != 0;
         let stored = attrs & !ATTR_APPEND;
         if let Some(i) = self.find_index(&guid, name) {
-            let slot = &mut self.slots[i];
-            if slot.attrs != stored {
+            if post_ebs && self.slots[i].attrs & ATTR_RT == 0 {
+                return EFI_NOT_FOUND;
+            }
+            if self.slots[i].attrs != stored {
                 return EFI_INVALID_PARAMETER;
             }
+            let new_len = if append {
+                self.slots[i].len as usize + data.len()
+            } else {
+                data.len()
+            };
+            if new_len > DATA_MAX {
+                return EFI_OUT_OF_RESOURCES;
+            }
+            if stored & ATTR_NV != 0 && !self.nv_fits_replace(i, new_len) {
+                return EFI_OUT_OF_RESOURCES;
+            }
+            let slot = &mut self.slots[i];
             if append {
                 let end = slot.len as usize + data.len();
-                if end > DATA_MAX {
-                    return EFI_OUT_OF_RESOURCES;
-                }
                 slot.data[slot.len as usize..end].copy_from_slice(data);
                 slot.len = end as u16;
-            } else if data.len() > DATA_MAX {
-                return EFI_OUT_OF_RESOURCES;
             } else {
                 slot.data[..data.len()].copy_from_slice(data);
                 slot.len = data.len() as u16;
@@ -141,6 +174,9 @@ impl NvramStore {
             return EFI_NOT_FOUND;
         }
         if data.len() > DATA_MAX {
+            return EFI_OUT_OF_RESOURCES;
+        }
+        if stored & ATTR_NV != 0 && !self.nv_fits_new(name.len(), data.len()) {
             return EFI_OUT_OF_RESOURCES;
         }
         let Some(i) = self.slots.iter().position(|s| !s.used) else {
@@ -159,17 +195,18 @@ impl NvramStore {
             self.dirty_nv = true;
             self.gen = self.gen.wrapping_add(1);
         }
-        if self.encoded_len() > NVRAM_IMAGE_BYTES {
-            self.slots[i] = EMPTY;
-            return EFI_OUT_OF_RESOURCES;
-        }
         EFI_SUCCESS
     }
 
     /// UEFI 2.10 `GetNextVariableName`.
     /// Empty name → first. Unknown `(name, guid)` → `Err`. End → `Ok(None)`.
-    pub fn next(&self, guid: &[u8; 16], name: &[u16]) -> Result<Option<([u8; 16], [u16; NAME_MAX], usize)>, ()> {
-        if name.len() > NAME_MAX {
+    pub fn next(
+        &self,
+        guid: &[u8; 16],
+        name: &[u16],
+        post_ebs: bool,
+    ) -> Result<Option<([u8; 16], [u16; NAME_MAX], usize)>, ()> {
+        if name.len() >= NAME_MAX {
             return Err(());
         }
         let start = if name.is_empty() {
@@ -181,6 +218,9 @@ impl NvramStore {
             }
         };
         for s in self.slots[start..].iter().filter(|s| s.used) {
+            if post_ebs && s.attrs & ATTR_RT == 0 {
+                continue;
+            }
             let mut out = [0u16; NAME_MAX];
             let n = s.name_len as usize;
             out[..n].copy_from_slice(&s.name[..n]);
@@ -193,17 +233,27 @@ impl NvramStore {
         if attrs == 0 || attrs & !ATTR_KNOWN != 0 || attrs & ATTR_BS == 0 {
             return Err(EFI_INVALID_PARAMETER);
         }
-        let used = self.encoded_len().saturating_sub(NVRAM_HEADER_BYTES) as u64;
+        let used = self.encoded_nv_len().saturating_sub(NVRAM_HEADER_BYTES) as u64;
         let cap = (NVRAM_IMAGE_BYTES - NVRAM_HEADER_BYTES) as u64;
         Ok((cap, cap.saturating_sub(used), DATA_MAX as u64))
     }
 
-    fn encoded_len(&self) -> usize {
+    fn encoded_nv_len(&self) -> usize {
         let mut n = NVRAM_HEADER_BYTES;
-        for s in self.slots.iter().filter(|s| s.used) {
+        for s in self.slots.iter().filter(|s| s.used && s.attrs & ATTR_NV != 0) {
             n += 16 + 2 + 4 + 4 + (s.name_len as usize) * 2 + s.len as usize;
         }
         n
+    }
+
+    fn nv_fits_new(&self, name_len: usize, data_len: usize) -> bool {
+        self.encoded_nv_len() + 16 + 2 + 4 + 4 + name_len * 2 + data_len <= NVRAM_IMAGE_BYTES
+    }
+
+    fn nv_fits_replace(&self, idx: usize, new_len: usize) -> bool {
+        let old = self.slots[idx].len as usize;
+        let base = self.encoded_nv_len().saturating_sub(old);
+        base + new_len <= NVRAM_IMAGE_BYTES
     }
 
     /// Encode the 64 KiB image. CRC covers header fields with the CRC word
@@ -240,60 +290,80 @@ impl NvramStore {
         let used = (p - NVRAM_HEADER_BYTES) as u32;
         out[28..32].copy_from_slice(&used.to_le_bytes());
         out[32..36].copy_from_slice(&0u32.to_le_bytes());
-        // CRC covers the 64 KiB image with the CRC word zeroed.
         let crc = crc32c(out);
         out[32..36].copy_from_slice(&crc.to_le_bytes());
         true
     }
 
-    /// Decode a 64 KiB image. Magic, version, owner, and CRC must match.
-    pub fn decode(img: &[u8], owner: u64) -> Option<Self> {
+    /// Decode a 64 KiB image into `dst`. Magic, version, owner, and CRC must match.
+    pub fn decode_into(dst: &mut Self, img: &[u8], owner: u64) -> bool {
         if img.len() < NVRAM_IMAGE_BYTES || &img[..8] != RAYNUVAR {
-            return None;
+            return false;
         }
-        let ver = u32::from_le_bytes(img[8..12].try_into().ok()?);
-        if ver != RAYNUVAR_VERSION {
-            return None;
+        let Ok(ver_bytes) = img[8..12].try_into() else {
+            return false;
+        };
+        if u32::from_le_bytes(ver_bytes) != RAYNUVAR_VERSION {
+            return false;
         }
-        let got_owner = u64::from_le_bytes(img[12..20].try_into().ok()?);
-        if got_owner != owner {
-            return None;
+        let Ok(owner_bytes) = img[12..20].try_into() else {
+            return false;
+        };
+        if u64::from_le_bytes(owner_bytes) != owner {
+            return false;
         }
-        let stored = u32::from_le_bytes(img[32..36].try_into().ok()?);
-        let mut tmp = [0u8; NVRAM_IMAGE_BYTES];
-        tmp.copy_from_slice(&img[..NVRAM_IMAGE_BYTES]);
-        tmp[32..36].copy_from_slice(&0u32.to_le_bytes());
-        if crc32c(&tmp) != stored {
-            return None;
+        let Ok(crc_bytes) = img[32..36].try_into() else {
+            return false;
+        };
+        let stored = u32::from_le_bytes(crc_bytes);
+        let mut crc = crc32c_update(0xFFFF_FFFF, &img[..32]);
+        crc = crc32c_update(crc, &[0u8; 4]);
+        crc = crc32c_update(crc, &img[36..NVRAM_IMAGE_BYTES]);
+        if crc32c_finish(crc) != stored {
+            return false;
         }
-        let used = u32::from_le_bytes(img[28..32].try_into().ok()?) as usize;
+        let Ok(used_bytes) = img[28..32].try_into() else {
+            return false;
+        };
+        let used = u32::from_le_bytes(used_bytes) as usize;
         if NVRAM_HEADER_BYTES + used > NVRAM_IMAGE_BYTES {
-            return None;
+            return false;
         }
-        let mut st = Self::new();
-        st.owner = owner;
-        st.gen = u64::from_le_bytes(img[20..28].try_into().ok()?);
+        let Ok(gen_bytes) = img[20..28].try_into() else {
+            return false;
+        };
+        dst.reset(owner);
+        dst.gen = u64::from_le_bytes(gen_bytes);
         let mut p = NVRAM_HEADER_BYTES;
         let end = NVRAM_HEADER_BYTES + used;
         let mut n = 0usize;
         while p < end {
             if p + 26 > end || n >= SLOT_CAP {
-                return None;
+                return false;
             }
             let mut guid = [0u8; 16];
             guid.copy_from_slice(&img[p..p + 16]);
             p += 16;
-            let name_len = u16::from_le_bytes(img[p..p + 2].try_into().ok()?) as usize;
+            let Ok(nl) = img[p..p + 2].try_into() else {
+                return false;
+            };
+            let name_len = u16::from_le_bytes(nl) as usize;
             p += 2;
-            let attrs = u32::from_le_bytes(img[p..p + 4].try_into().ok()?);
+            let Ok(ab) = img[p..p + 4].try_into() else {
+                return false;
+            };
+            let attrs = u32::from_le_bytes(ab);
             p += 4;
-            let data_len = u32::from_le_bytes(img[p..p + 4].try_into().ok()?) as usize;
+            let Ok(dl) = img[p..p + 4].try_into() else {
+                return false;
+            };
+            let data_len = u32::from_le_bytes(dl) as usize;
             p += 4;
-            if name_len == 0 || name_len > NAME_MAX || data_len > DATA_MAX {
-                return None;
+            if name_len == 0 || name_len >= NAME_MAX || data_len > DATA_MAX {
+                return false;
             }
             if p + name_len * 2 + data_len > end {
-                return None;
+                return false;
             }
             let mut slot = EMPTY;
             slot.used = true;
@@ -302,15 +372,28 @@ impl NvramStore {
             slot.name_len = name_len as u8;
             slot.len = data_len as u16;
             for i in 0..name_len {
-                slot.name[i] = u16::from_le_bytes(img[p..p + 2].try_into().ok()?);
+                let Ok(ch) = img[p..p + 2].try_into() else {
+                    return false;
+                };
+                slot.name[i] = u16::from_le_bytes(ch);
                 p += 2;
             }
             slot.data[..data_len].copy_from_slice(&img[p..p + data_len]);
             p += data_len;
-            st.slots[n] = slot;
+            dst.slots[n] = slot;
             n += 1;
         }
-        Some(st)
+        true
+    }
+
+    /// Decode a 64 KiB image. Magic, version, owner, and CRC must match.
+    pub fn decode(img: &[u8], owner: u64) -> Option<Self> {
+        let mut st = Self::new();
+        if Self::decode_into(&mut st, img, owner) {
+            Some(st)
+        } else {
+            None
+        }
     }
 
     fn find(&self, guid: &[u8; 16], name: &[u16]) -> Option<&Var> {
@@ -324,9 +407,29 @@ impl NvramStore {
     }
 }
 
-/// Pool index for a guest disk offset. Stable and inside `0..16`.
-pub fn pool_index(owner_disk_off: u64) -> usize {
-    ((owner_disk_off / (1024 * 1024)) as usize) % POOL_SLOTS
+/// Choose a pool slot for `owner` by scanning the 16 headers.
+/// Matching `RAYNUVAR` owner wins; otherwise the first unowned header.
+pub fn scan_pool_slot(owner: u64) -> Option<usize> {
+    if owner == 0 {
+        return None;
+    }
+    let mut empty = None;
+    for idx in 0..POOL_SLOTS {
+        let mut hdr = [0u8; 512];
+        if !crate::mgmt::disk_store::nvram_read_slot_header(idx, &mut hdr) {
+            continue;
+        }
+        if &hdr[..8] == RAYNUVAR {
+            let ver = u32::from_le_bytes(hdr[8..12].try_into().unwrap_or([0; 4]));
+            let got = u64::from_le_bytes(hdr[12..20].try_into().unwrap_or([0; 8]));
+            if ver == RAYNUVAR_VERSION && got == owner {
+                return Some(idx);
+            }
+        } else if empty.is_none() {
+            empty = Some(idx);
+        }
+    }
+    empty
 }
 
 #[cfg(test)]
@@ -337,6 +440,13 @@ std::thread_local! {
 #[cfg(not(test))]
 static NVRAM: crate::guest::slot::PerGuestCell<NvramStore> =
     crate::guest::slot::PerGuestCell::new([NvramStore::new(); crate::guest::slot::MAX_GUESTS]);
+
+static LAST_FLUSHED_GEN: [core::sync::atomic::AtomicU64; crate::guest::slot::MAX_GUESTS] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
 
 /// Run `f` on the current guest's store.
 pub fn with_store<R>(f: impl FnOnce(&mut NvramStore) -> R) -> R {
@@ -353,42 +463,71 @@ pub fn with_store<R>(f: impl FnOnce(&mut NvramStore) -> R) -> R {
 
 pub fn reset_host_store() {
     #[cfg(test)]
-    HOST.with(|c| *c.borrow_mut() = NvramStore::new());
+    {
+        HOST.with(|c| *c.borrow_mut() = NvramStore::new());
+        for g in LAST_FLUSHED_GEN.iter() {
+            g.store(0, core::sync::atomic::Ordering::Release);
+        }
+    }
 }
 
-/// Load `owner`'s 64 KiB slot. A missing pool or a bad image starts empty.
+/// Load `owner`'s 64 KiB slot. Diskless boots stay volatile.
+/// Callers that hold `GuestLock` must drop it before this PERC scan.
 pub fn load_owner(owner: u64) {
+    if owner == 0 {
+        with_store(|st| {
+            st.reset(0);
+            st.pool_slot = None;
+        });
+        return;
+    }
+    let slot = scan_pool_slot(owner);
     let mut img = [0u8; NVRAM_IMAGE_BYTES];
-    let idx = pool_index(owner);
-    let ok = crate::mgmt::disk_store::nvram_read_slot(idx, &mut img);
+    let ok = slot
+        .map(|idx| crate::mgmt::disk_store::nvram_read_slot(idx, &mut img))
+        .unwrap_or(false);
     with_store(|st| {
-        if ok {
-            if let Some(decoded) = NvramStore::decode(&img, owner) {
-                *st = decoded;
-                st.dirty_nv = false;
-                return;
-            }
+        if ok && NvramStore::decode_into(st, &img, owner) {
+            st.dirty_nv = false;
+            st.pool_slot = slot;
+            return;
         }
         st.reset(owner);
+        st.pool_slot = slot;
     });
 }
 
 /// Serialize the current store into `out` when a non-volatile write is pending.
 pub fn take_flush_image(out: &mut [u8; NVRAM_IMAGE_BYTES]) -> Option<(u64, usize)> {
     with_store(|st| {
-        if !st.dirty_nv {
+        if !st.dirty_nv || st.owner == 0 {
             return None;
         }
+        let Some(idx) = st.pool_slot else {
+            return None;
+        };
         if !st.encode(out) {
             return None;
         }
         st.dirty_nv = false;
-        Some((st.gen, pool_index(st.owner)))
+        Some((st.gen, idx))
     })
 }
 
 pub fn write_slot_image(idx: usize, img: &[u8; NVRAM_IMAGE_BYTES]) -> bool {
-    crate::mgmt::disk_store::nvram_write_slot(idx, img)
+    let gen = u64::from_le_bytes(img[20..28].try_into().unwrap_or([0; 8]));
+    let slot = crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
+    // PercLock serializes the generation check with the spare WRITE.
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+    let last = LAST_FLUSHED_GEN[slot].load(core::sync::atomic::Ordering::Acquire);
+    if gen < last {
+        return true;
+    }
+    if !crate::mgmt::disk_store::nvram_write_slot(idx, img) {
+        return false;
+    }
+    LAST_FLUSHED_GEN[slot].store(gen, core::sync::atomic::Ordering::Release);
+    true
 }
 
 // Silence unused import when only status constants are referenced by callers.
@@ -414,16 +553,20 @@ mod tests {
         st.owner = 0x2000_0000;
         let (name, n) = utf16("Boot0001");
         let guid = [0x61u8; 16];
-        assert_eq!(st.set(guid, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"loader"), EFI_SUCCESS);
+        assert_eq!(st.set(guid, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"loader", false), EFI_SUCCESS);
         let mut img = [0u8; NVRAM_IMAGE_BYTES];
         assert!(st.encode(&mut img));
         let back = NvramStore::decode(&img, 0x2000_0000).unwrap();
-        let (attrs, data) = back.get(&guid, &name[..n]).unwrap();
+        let (attrs, data) = back.get(&guid, &name[..n], false).unwrap();
         assert_eq!(attrs, ATTR_NV | ATTR_BS | ATTR_RT);
         assert_eq!(data, b"loader");
         img[40] ^= 1;
         assert!(NvramStore::decode(&img, 0x2000_0000).is_none());
         assert!(NvramStore::decode(&img, 1).is_none());
+        let mut streamed = NvramStore::new();
+        img[40] ^= 1;
+        assert!(NvramStore::decode_into(&mut streamed, &img, 0x2000_0000));
+        assert_eq!(streamed.get(&guid, &name[..n], false).unwrap().1, b"loader");
     }
 
     #[test]
@@ -432,18 +575,18 @@ mod tests {
         let g = [7u8; 16];
         let (a, an) = utf16("Boot0001");
         let (b, bn) = utf16("BootOrder");
-        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT, b"aa"), EFI_SUCCESS);
-        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT | ATTR_APPEND, b"bb"), EFI_SUCCESS);
-        assert_eq!(st.get(&g, &a[..an]).unwrap().1, b"aabb");
-        assert_eq!(st.set(g, &b[..bn], ATTR_NV | ATTR_BS | ATTR_RT, b"\x01\x00"), EFI_SUCCESS);
-        let first = st.next(&[0; 16], &[]).unwrap().unwrap();
+        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT, b"aa", false), EFI_SUCCESS);
+        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT | ATTR_APPEND, b"bb", false), EFI_SUCCESS);
+        assert_eq!(st.get(&g, &a[..an], false).unwrap().1, b"aabb");
+        assert_eq!(st.set(g, &b[..bn], ATTR_NV | ATTR_BS | ATTR_RT, b"\x01\x00", false), EFI_SUCCESS);
+        let first = st.next(&[0; 16], &[], false).unwrap().unwrap();
         assert_eq!(first.2, an);
-        let second = st.next(&first.0, &first.1[..first.2]).unwrap().unwrap();
+        let second = st.next(&first.0, &first.1[..first.2], false).unwrap().unwrap();
         assert_eq!(&second.1[..second.2], &b[..bn]);
-        assert!(st.next(&second.0, &second.1[..second.2]).unwrap().is_none());
-        assert!(st.next(&g, &utf16("Missing").0[..7]).is_err());
-        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT, b""), EFI_SUCCESS);
-        assert!(st.get(&g, &a[..an]).is_none());
+        assert!(st.next(&second.0, &second.1[..second.2], false).unwrap().is_none());
+        assert!(st.next(&g, &utf16("Missing").0[..7], false).is_err());
+        assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT, b"", false), EFI_SUCCESS);
+        assert!(st.get(&g, &a[..an], false).is_none());
     }
 
     #[test]
@@ -454,13 +597,87 @@ mod tests {
         let g = [0x8bu8; 16];
         let (n1, l1) = utf16("Boot0001");
         let (ord, lo) = utf16("BootOrder");
-        assert_eq!(st.set(g, &n1[..l1], ATTR_NV | ATTR_BS | ATTR_RT, b"WinBoot"), EFI_SUCCESS);
-        assert_eq!(st.set(g, &ord[..lo], ATTR_NV | ATTR_BS | ATTR_RT, &[1, 0]), EFI_SUCCESS);
+        assert_eq!(st.set(g, &n1[..l1], ATTR_NV | ATTR_BS | ATTR_RT, b"WinBoot", false), EFI_SUCCESS);
+        assert_eq!(st.set(g, &ord[..lo], ATTR_NV | ATTR_BS | ATTR_RT, &[1, 0], false), EFI_SUCCESS);
         let mut img = [0u8; NVRAM_IMAGE_BYTES];
         assert!(st.encode(&mut img));
         let reboot = NvramStore::decode(&img, owner).unwrap();
-        assert_eq!(reboot.get(&g, &n1[..l1]).unwrap().1, b"WinBoot");
-        assert_eq!(reboot.get(&g, &ord[..lo]).unwrap().1, &[1, 0]);
+        assert_eq!(reboot.get(&g, &n1[..l1], false).unwrap().1, b"WinBoot");
+        assert_eq!(reboot.get(&g, &ord[..lo], false).unwrap().1, &[1, 0]);
+    }
+
+    #[test]
+    fn post_ebs_hides_boot_services_only_variables() {
+        let mut st = NvramStore::new();
+        let g = [3u8; 16];
+        let (bs, bsn) = utf16("BootOnly");
+        let (rt, rtn) = utf16("Runtime");
+        assert_eq!(st.set(g, &bs[..bsn], ATTR_BS, b"bs", false), EFI_SUCCESS);
+        assert_eq!(st.set(g, &rt[..rtn], ATTR_BS | ATTR_RT, b"rt", false), EFI_SUCCESS);
+        assert!(st.get(&g, &bs[..bsn], true).is_none());
+        assert_eq!(st.get(&g, &rt[..rtn], true).unwrap().1, b"rt");
+        let first = st.next(&[0; 16], &[], true).unwrap().unwrap();
+        assert_eq!(&first.1[..first.2], &rt[..rtn]);
+        assert!(st.next(&first.0, &first.1[..first.2], true).unwrap().is_none());
+        assert_eq!(st.set(g, &bs[..bsn], ATTR_BS, b"no", true), EFI_INVALID_PARAMETER);
+        assert_eq!(st.set(g, &utf16("NewRt").0[..5], ATTR_BS | ATTR_RT, b"ok", true), EFI_SUCCESS);
+    }
+
+    #[test]
+    fn two_r640_disks_keep_distinct_pool_slots() {
+        crate::mgmt::disk_store::reset_nvram_for_test();
+        reset_host_store();
+        let owner_a = 8192u64 << 20;
+        let owner_b = 18432u64 << 20;
+        let g = [0x8bu8; 16];
+        let (name, n) = utf16("Boot0001");
+
+        load_owner(owner_a);
+        with_store(|st| {
+            assert!(st.pool_slot.is_some());
+            assert_eq!(st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"guest-a", false), EFI_SUCCESS);
+        });
+        let mut img = [0u8; NVRAM_IMAGE_BYTES];
+        let (gen_a, idx_a) = take_flush_image(&mut img).unwrap();
+        assert!(write_slot_image(idx_a, &img));
+        let _ = gen_a;
+
+        reset_host_store();
+        load_owner(owner_b);
+        with_store(|st| {
+            assert!(st.pool_slot.is_some());
+            assert_ne!(st.pool_slot, Some(idx_a));
+            assert_eq!(st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"guest-b", false), EFI_SUCCESS);
+        });
+        let ( _, idx_b) = take_flush_image(&mut img).unwrap();
+        assert_ne!(idx_a, idx_b);
+        assert!(write_slot_image(idx_b, &img));
+
+        reset_host_store();
+        load_owner(owner_a);
+        with_store(|st| {
+            assert_eq!(st.pool_slot, Some(idx_a));
+            assert_eq!(st.get(&g, &name[..n], false).unwrap().1, b"guest-a");
+        });
+        reset_host_store();
+        load_owner(owner_b);
+        with_store(|st| {
+            assert_eq!(st.pool_slot, Some(idx_b));
+            assert_eq!(st.get(&g, &name[..n], false).unwrap().1, b"guest-b");
+        });
+
+        reset_host_store();
+        load_owner(0);
+        with_store(|st| {
+            assert!(st.pool_slot.is_none());
+            assert_eq!(st.owner, 0);
+            assert_eq!(st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"ephemeral", false), EFI_SUCCESS);
+        });
+        assert!(take_flush_image(&mut img).is_none());
+        let mut hdr = [0u8; 512];
+        assert!(crate::mgmt::disk_store::nvram_read_slot_header(idx_a, &mut hdr));
+        assert_eq!(&hdr[..8], RAYNUVAR);
+        assert_eq!(u64::from_le_bytes(hdr[12..20].try_into().unwrap()), owner_a);
     }
 
     #[test]

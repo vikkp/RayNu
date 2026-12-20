@@ -611,8 +611,9 @@ pub fn publish_smbios(
     let id = super::smbios::SmbiosIdentity {
         uuid: super::smbios::uuid_from_disk(spare),
         vcpus: crate::guest::slot::vcpus() as u8,
-        ram_bytes: super::memory::LOW_GUEST_RAM_BYTES
-            .saturating_add(super::memory::above4g_map_bytes()),
+        ram_bytes: super::memory::LOW_GUEST_RAM_BYTES.saturating_add(
+            crate::vmx::guest_uefi::ABOVE4G_BYTES.load(core::sync::atomic::Ordering::Acquire),
+        ),
     };
     let img = super::smbios::write_smbios_with(
         &mut buf[IMAGE_SMBIOS_OFF..IMAGE_SMBIOS_OFF + IMAGE_SMBIOS_BYTES],

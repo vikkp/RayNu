@@ -4064,20 +4064,34 @@ fn b13a_above4g_translate_pdpt_and_phys_bits() {
     let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("ABOVE4G_HPA"));
     assert!(src.contains("b23_claim_exclusive(above_hpa, above_bytes)"));
-    crate::raynu_f::memory::set_above4g_map_bytes(0x4000_0000);
-    let pool = crate::raynu_f::memory::PagePool::new();
+    let mut pool = crate::raynu_f::memory::PagePool::new();
+    pool.set_above4g_bytes(0x4000_0000);
     let mut runs = [crate::raynu_f::memory::MemRun {
         typ: 0,
         start: 0,
         pages: 0,
     }; crate::raynu_f::memory::MAX_DESCRIPTORS];
     let n = pool.memory_map(0x0200_0000, &mut runs);
-    assert!(runs[..n].iter().any(|r| {
-        r.start == 0x1_0000_0000 && r.pages * 4096 == 0x4000_0000
-    }));
-    crate::raynu_f::memory::set_above4g_map_bytes(0);
+    let fb = runs[..n]
+        .iter()
+        .position(|r| r.start == crate::raynu_f::memory::FB_MMIO_BASE)
+        .expect("E11 framebuffer");
+    let above = runs[..n]
+        .iter()
+        .position(|r| r.start == 0x1_0000_0000 && r.pages * 4096 == 0x4000_0000)
+        .expect("above-4 GiB RAM");
+    assert_eq!(runs[fb].typ, crate::raynu_f::memory::EFI_MEMORY_MAPPED_IO);
+    assert_eq!(runs[above].typ, crate::raynu_f::memory::EFI_CONVENTIONAL_MEMORY);
+    assert!(fb < above);
+    for i in 1..n {
+        assert!(runs[i - 1].start < runs[i].start);
+    }
+    pool.set_above4g_bytes(0);
     let n2 = pool.memory_map(0x0200_0000, &mut runs);
     assert!(!runs[..n2].iter().any(|r| r.start == 0x1_0000_0000));
+    assert!(runs[..n2]
+        .iter()
+        .any(|r| r.start == crate::raynu_f::memory::FB_MMIO_BASE));
 }
 
 #[test]
@@ -4120,6 +4134,12 @@ fn b13a_gva_walker_leaves_and_faults() {
     );
     assert!(super::translate_gva_4level(0x0000_8000_0000_0000, cr3, read).is_none());
     assert!(super::translate_gva_4level(0xC000_0000, cr3, read).is_none());
+    // PCID and bit 63 must not leak into the PML4 address.
+    let dirty_cr3 = cr3 | 0x8000_0000_0000_0ABC;
+    assert_eq!(
+        super::translate_gva_4level(0x1234, dirty_cr3, read),
+        Some(0x1234)
+    );
 
     // Page-crossing read at a high canonical address that is unmapped.
     let mut out = [0u8; 8];
@@ -4131,4 +4151,26 @@ fn b13a_gva_walker_leaves_and_faults() {
         |_, _| 0,
     );
     assert_eq!(n, 0);
+
+    // A GVA that would wrap past u64::MAX must stop instead of wrapping.
+    let always = |_gpa: u64| Some(1u64 | 0x8000);
+    let mut wrap = [0u8; 8];
+    let copied = super::read_gva_pages(
+        u64::MAX - 3,
+        &mut wrap,
+        cr3,
+        always,
+        |_, buf| {
+            buf.fill(0x5a);
+            buf.len()
+        },
+    );
+    assert_eq!(copied, 4);
+    assert!(!super::write_gva_pages(
+        u64::MAX - 3,
+        &[1, 2, 3, 4, 5, 6, 7, 8],
+        cr3,
+        always,
+        |_, buf| buf.len(),
+    ));
 }

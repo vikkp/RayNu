@@ -615,10 +615,15 @@ pub(super) unsafe fn raynu_f_stage_iso_bootloader(
 #[cfg(target_os = "uefi")]
 pub(super) fn raynu_f_publish_guest_address(layout: &crate::raynu_f::FirmwareImageLayout, img: &mut [u8]) {
     let Some(nic) = crate::mgmt::guest_nic_start::armed_start() else {
+        match crate::raynu_f::publish_smbios(img, layout, &[]) {
+            Ok(_) => serial::write_line("boot: B13-A smbios 3.0 published (no saved NIC)"),
+            Err(_) => serial::write_line("boot: B13-A WARN smbios publish failed"),
+        }
         return;
     };
     let Some(cred) = crate::mgmt::guest_addr::network_credential(&nic) else {
         serial::write_line("boot: M8.9 WARN smbios credential not built (no address on this Start)");
+        let _ = crate::raynu_f::publish_smbios(img, layout, &[]);
         return;
     };
     // Iron `d588148f`: the credential was imported (`systemd-creds list`,
@@ -627,6 +632,7 @@ pub(super) fn raynu_f_publish_guest_address(layout: &crate::raynu_f::FirmwareIma
     let mut dropin = [0u8; crate::mgmt::guest_addr::GENERATOR_DROPIN_CREDENTIAL_CAP];
     let Some(dn) = crate::mgmt::guest_addr::generator_dropin_credential(&mut dropin) else {
         serial::write_line("boot: M8.9 WARN smbios drop-in credential not built");
+        let _ = crate::raynu_f::publish_smbios(img, layout, &[]);
         return;
     };
     match crate::raynu_f::publish_smbios(img, layout, &[cred.string_bytes(), &dropin[..dn]]) {

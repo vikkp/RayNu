@@ -103,9 +103,13 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
             layout.base + crate::raynu_f::tables::IMAGE_RNG_OFF as u64,
         );
     }
+    // Map above-4 GiB RAM before SMBIOS so Type 17 sees the real size.
+    // SAFETY: slot RAM is exclusive; guest not yet launched.
+    unsafe { ensure_above4g_slab() };
     // M8.9.5 / ADR-021 D7: the saved address rides to the guest as a systemd
     // credential in SMBIOS Type 11, found through `EFI_SMBIOS3_TABLE_GUID`
     // in the configuration table. Architected input; the disk is not written.
+    // SMBIOS 3.0 is published even when this Start has no saved NIC.
     raynu_f_publish_guest_address(&layout, &mut slab[tb..tb + IMAGE_BYTES]);
     raynu_f_publish_acpi(&layout, &mut slab[tb..tb + IMAGE_BYTES]);
     // F4: publish BlockIo for the retained CD and the virtio-blk install
@@ -130,13 +134,21 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // it cannot allocate. Nested 7ee3a3b: GRUB's 32 MiB heap drained the
     // 20 MiB slab pool and hit AllocateAddress NOT_FOUND on unmanaged gaps.
     raynu_f_configure_high_ram();
-    // SAFETY: slot RAM is exclusive; guest not yet launched.
-    unsafe { ensure_above4g_slab() };
     let owner = crate::mgmt::guest_nic_start::armed_start()
         .map(|n| n.spare_off)
         .unwrap_or(0);
+    // ADR-027: drop GuestLock around PERC pool carve and NVRAM header scan.
+    let nv_slot = slot::current();
+    let nv_held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());
+    if nv_held == Some(nv_slot) {
+        crate::arch::host_smp::release_guest(nv_slot);
+    }
     let _ = crate::mgmt::disk_store::ensure_nvram_pool();
     crate::raynu_f::nvram::load_owner(owner);
+    if nv_held == Some(nv_slot) {
+        crate::arch::host_smp::acquire_guest(nv_slot);
+        slot::set_current(nv_slot);
+    }
     serial::write_str("boot: RayNu-F below-1M conventional base=0x");
     write_hex(crate::raynu_f::memory::BELOW1M_BASE);
     serial::write_str(" pages=");

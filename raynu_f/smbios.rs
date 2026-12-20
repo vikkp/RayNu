@@ -198,8 +198,10 @@ pub fn write_smbios_with(
     buf[p + 5] = 2;
     buf[p + 8] = 3;
     buf[p + 9] = 0xFF;
-    // Characteristics Extension Byte 2 bit 1: UEFI Specification supported.
-    buf[p + 0x13] = 1 << 1;
+    // Extension Byte 1 bit 0: ACPI supported.
+    buf[p + 0x12] = 1 << 0;
+    // Extension Byte 2 bit 3: UEFI Specification; bit 4: Virtual Machine.
+    buf[p + 0x13] = (1 << 3) | (1 << 4);
     p += usize::from(TYPE0_FORMATTED_LEN);
     put_strings(buf, &mut p, &t0);
 
@@ -216,11 +218,13 @@ pub fn write_smbios_with(
     buf[p] = TYPE_PROCESSOR;
     buf[p + 1] = TYPE4_FORMATTED_LEN;
     buf[p + 2..p + 4].copy_from_slice(&TYPE4_HANDLE.to_le_bytes());
-    buf[p + 4] = 1;
-    buf[p + 5] = 3;
-    buf[p + 7] = 2;
-    buf[p + 0x10] = 0x41;
-    buf[p + 0x18] = 0x01;
+    buf[p + 0x04] = 1; // Socket Designation "RayNu-V"
+    buf[p + 0x05] = 3; // Central Processor
+    buf[p + 0x06] = 0x02; // Family: Unknown
+    buf[p + 0x07] = 1; // Manufacturer "RayNu-V"
+    buf[p + 0x10] = 2; // Processor Version "RayNu-V vCPU"
+    buf[p + 0x18] = 0x41; // Socket Populated + CPU Enabled
+    buf[p + 0x19] = 0x01; // Upgrade: Other
     buf[p + 0x23] = cores;
     buf[p + 0x24] = cores;
     buf[p + 0x25] = cores;
@@ -230,7 +234,10 @@ pub fn write_smbios_with(
     buf[p] = TYPE_MEMORY;
     buf[p + 1] = TYPE17_FORMATTED_LEN;
     buf[p + 2..p + 4].copy_from_slice(&TYPE17_HANDLE.to_le_bytes());
+    buf[p + 0x04..p + 0x06].copy_from_slice(&0xFFFEu16.to_le_bytes());
+    buf[p + 0x0E] = 0x09; // Form Factor: DIMM
     buf[p + 0x10] = 1;
+    buf[p + 0x12] = 0x1A; // Memory Type: DDR4
     let mib = id.ram_bytes / (1024 * 1024);
     if mib >= 0x7FFF {
         buf[p + 0x0C..p + 0x0E].copy_from_slice(&0x7FFFu16.to_le_bytes());
@@ -327,7 +334,8 @@ mod tests {
             assert!(entry_point_valid(&buf[..SMBIOS3_ENTRY_BYTES]));
             let t = &buf[STRUCTURE_TABLE_OFF..STRUCTURE_TABLE_OFF + img.table_len];
             assert_eq!(t[0], TYPE_BIOS);
-            assert_eq!(t[0x13] & (1 << 1), 1 << 1);
+            assert_eq!(t[0x12], 0x01);
+            assert_eq!(t[0x13], 0x18);
             assert_eq!(uuid_from_disk(8 << 30), uuid_from_disk(8 << 30));
             assert_ne!(uuid_from_disk(8 << 30), uuid_from_disk(9 << 30));
             assert_eq!(uuid_from_disk(1)[6] & 0xF0, 0x40);
@@ -339,6 +347,8 @@ mod tests {
                 let typ = t[p];
                 let len = t[p + 1] as usize;
                 if typ == TYPE_MEMORY {
+                    assert_eq!(t[p + 0x0E], 0x09);
+                    assert_eq!(t[p + 0x12], 0x1A);
                     let size = u16::from_le_bytes([t[p + 0x0C], t[p + 0x0D]]);
                     if want_ext {
                         assert_eq!(size, 0x7FFF);
@@ -350,6 +360,8 @@ mod tests {
                     saw17 = true;
                 }
                 if typ == TYPE_PROCESSOR {
+                    assert_eq!(t[p + 0x10], 2);
+                    assert_eq!(t[p + 0x18], 0x41);
                     assert_eq!(t[p + 0x23], 2);
                 }
                 if typ == TYPE_END_OF_TABLE {

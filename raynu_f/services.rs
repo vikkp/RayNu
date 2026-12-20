@@ -515,8 +515,6 @@ pub struct FirmwareState {
     /// `this` set back to the struct.
     pub initrd_lf2_this: u64,
     pub initrd_lf2_fn: u64,
-    /// Mok and other variables for this firmware boot. Not on disk.
-    pub vars: super::vars::VarStore,
     /// `SetVirtualAddressMap` has run. A second call is `EFI_UNSUPPORTED`.
     pub virtual_mode: bool,
 }
@@ -568,7 +566,6 @@ impl FirmwareState {
             initrd_locate_seen: false,
             initrd_lf2_this: 0,
             initrd_lf2_fn: 0,
-            vars: super::vars::VarStore::new(),
             virtual_mode: false,
         }
     }
@@ -2612,9 +2609,9 @@ fn get_variable(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
     let Some(have) = read_u64(mem, a.a4) else {
         return EFI_INVALID_PARAMETER;
     };
-    let _ = st;
+    let post_ebs = st.pool.exited();
     let got = super::nvram::with_store(|store| {
-        store.get(&guid, &name[..nlen]).map(|(attrs, data)| {
+        store.get(&guid, &name[..nlen], post_ebs).map(|(attrs, data)| {
             let mut copy = [0u8; super::nvram::DATA_MAX];
             let n = data.len();
             copy[..n].copy_from_slice(data);
@@ -2661,8 +2658,8 @@ fn get_next_variable_name(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs
             None => return EFI_INVALID_PARAMETER,
         }
     };
-    let _ = st;
-    match super::nvram::with_store(|store| store.next(&guid, &name[..nlen])) {
+    let post_ebs = st.pool.exited();
+    match super::nvram::with_store(|store| store.next(&guid, &name[..nlen], post_ebs)) {
         Err(()) => EFI_INVALID_PARAMETER,
         Ok(None) => PROTO_NOT_FOUND,
         Ok(Some((g, next, nlen_next))) => {
@@ -2671,7 +2668,7 @@ fn get_next_variable_name(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs
                 let _ = write_u64(mem, a.a1, bytes as u64);
                 return EFI_BUFFER_TOO_SMALL;
             }
-            let mut raw = [0u8; super::nvram::NAME_MAX * 2];
+            let mut raw = [0u8; (super::nvram::NAME_MAX + 1) * 2];
             for i in 0..nlen_next {
                 raw[i * 2..i * 2 + 2].copy_from_slice(&next[i].to_le_bytes());
             }
@@ -2696,9 +2693,9 @@ fn set_variable(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u
     let Some(guid) = read_guid(mem, a.a2) else {
         return EFI_INVALID_PARAMETER;
     };
-    let _ = st;
+    let post_ebs = st.pool.exited();
     if a.a4 == 0 {
-        return super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &[]));
+        return super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &[], post_ebs));
     }
     let Some(data_ptr) = stack_arg(mem, a.rsp, 5) else {
         return EFI_INVALID_PARAMETER;
@@ -2715,7 +2712,7 @@ fn set_variable(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u
     if mem.read(data_ptr, &mut buf[..n]) != n {
         return EFI_INVALID_PARAMETER;
     }
-    super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &buf[..n]))
+    super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &buf[..n], post_ebs))
 }
 
 fn query_variable_info(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
