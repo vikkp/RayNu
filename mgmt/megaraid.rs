@@ -120,25 +120,33 @@ pub fn perc_spare_bytes() -> u64 {
 
 /// Write one or more 512-byte sectors to the armed spare. LBA 0 is refused.
 /// Host and QEMU return false. Caller holds no `disk_store` lock.
+/// PercLock is taken and released for each sector.
 pub fn perc_spare_write(lba: u64, buf: &[u8]) -> bool {
-    let perc = crate::mgmt::perc_lock::Guard::lock();
-    perc_spare_write_locked(&perc, lba, buf)
+    if buf.is_empty() || buf.len() % 512 != 0 {
+        return false;
+    }
+    let mut off = 0usize;
+    while off < buf.len() {
+        let mut sector = [0u8; 512];
+        sector.copy_from_slice(&buf[off..off + 512]);
+        if !perc_spare_write_sector(lba + (off as u64 / 512), &sector) {
+            return false;
+        }
+        off += 512;
+    }
+    true
 }
 
-/// Same WRITE as [`perc_spare_write`], with PercLock already held.
-/// Does not take PercLock again.
-pub fn perc_spare_write_locked(
-    _perc: &crate::mgmt::perc_lock::Guard,
-    lba: u64,
-    buf: &[u8],
-) -> bool {
+/// Write one 512-byte sector. PercLock covers this sector only.
+pub fn perc_spare_write_sector(lba: u64, sector: &[u8; 512]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        perc_spare_write_uefi(lba, buf)
+        perc_spare_write_one_uefi(lba, sector)
     }
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
-        let _ = (_perc, lba, buf);
+        let _ = (lba, sector);
         false
     }
 }
@@ -4842,10 +4850,10 @@ fn perc_spare_arm(bar: u64, target: u8, bytes: u64, data_phys: u64, frame_phys: 
 /// Guest IN path. 64 KiB, 4 KiB, or one sector per READ(16). Never a WRITE.
 /// The iron marker prints once, after the first full success.
 ///
-/// Sector WRITE(16) loop for NVRAM and other datastore extents.
-/// LBA 0 is never posted. PercLock is held by [`perc_spare_write`].
+/// One sector WRITE(16). LBA 0 is never posted. Caller holds PercLock
+/// for this sector only ([`perc_spare_write_sector`]).
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-fn perc_spare_write_uefi(lba: u64, buf: &[u8]) -> bool {
+fn perc_spare_write_one_uefi(lba: u64, sector: &[u8; 512]) -> bool {
     let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
     let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
     let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
@@ -4856,29 +4864,14 @@ fn perc_spare_write_uefi(lba: u64, buf: &[u8]) -> bool {
         || bar == 0
         || data == 0
         || frame == 0
-        || buf.is_empty()
-        || buf.len() % 512 != 0
         || lba
             .checked_mul(512)
-            .and_then(|off| off.checked_add(buf.len() as u64))
+            .and_then(|off| off.checked_add(512))
             .is_none_or(|end| end > bytes)
     {
         return false;
     }
-    let mut off = 0usize;
-    while off < buf.len() {
-        let sec = lba + (off as u64 / 512);
-        if sec == 0 {
-            return false;
-        }
-        let mut sector = [0u8; 512];
-        sector.copy_from_slice(&buf[off..off + 512]);
-        if !write_sector_readback(bar, target, sec, frame, data, &sector) {
-            return false;
-        }
-        off += 512;
-    }
-    true
+    write_sector_readback(bar, target, lba, frame, data, sector)
 }
 
 /// Linux earlycon share drops [`crate::boot::serial::write_line`]. Iron

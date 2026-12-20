@@ -7,6 +7,31 @@ pub fn gva_is_canonical(gva: u64) -> bool {
     top == 0 || top == 0x1_FFFF
 }
 
+/// Host pointer and byte count for one identity copy above 4 GiB.
+/// `n` is bounded by the published span, the bytes requested, and the page.
+pub fn above4g_identity_span(
+    linear: u64,
+    buf_len: usize,
+    above: u64,
+    hpa: u64,
+) -> Option<(u64, usize)> {
+    if above == 0 || hpa == 0 || buf_len == 0 {
+        return None;
+    }
+    if linear < 0x1_0000_0000 || linear >= 0x1_0000_0000 + above {
+        return None;
+    }
+    let off = linear - 0x1_0000_0000;
+    let remain = (above - off) as usize;
+    let page_left = (0x1000 - (linear & 0xfff)) as usize;
+    let n = buf_len.min(remain).min(page_left);
+    if n == 0 {
+        None
+    } else {
+        Some((hpa + off, n))
+    }
+}
+
 /// 4-level guest walk. `read_pte(gpa)` returns the PTE at that guest physical
 /// address. Supports 4 KiB, 2 MiB, and 1 GiB leaves. `None` on non-canonical,
 /// non-present, or unreadable tables.
@@ -124,6 +149,14 @@ pub(super) unsafe fn copy_guest_identity_bytes(linear: u64, buf: &mut [u8]) -> u
         let ram = core::slice::from_raw_parts(hpa as *const u8, GUEST_UEFI_LOW_RAM_BYTES as usize);
         return copy_low_ram_at(ram, linear, buf);
     }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if let Some((hpa, n)) = above4g_identity_span(linear, buf.len(), above, above_hpa) {
+        // SAFETY: published above-4 GiB slab; firmware is VMX-halted.
+        // KANI-TARGET: identity peek above-4 GiB RAM (outside Proven Core).
+        core::ptr::copy_nonoverlapping(hpa as *const u8, buf.as_mut_ptr(), n);
+        return n;
+    }
     if guest_uefi_flash_off(linear).is_some() {
         let hpa = FLASH_HPA.load(Ordering::Acquire);
         let len = FLASH_LEN.load(Ordering::Acquire) as usize;
@@ -214,6 +247,14 @@ pub(super) unsafe fn write_guest_identity_bytes(linear: u64, buf: &[u8]) -> usiz
         // SAFETY: exclusive guest-UEFI 32 MiB slab; firmware is VMX-halted.
         // KANI-TARGET: identity poke low RAM for PUSH/POP (outside Proven Core).
         core::ptr::copy_nonoverlapping(buf.as_ptr(), (hpa as *mut u8).add(start), n);
+        return n;
+    }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if let Some((hpa, n)) = above4g_identity_span(linear, buf.len(), above, above_hpa) {
+        // SAFETY: published above-4 GiB slab; firmware is VMX-halted.
+        // KANI-TARGET: identity poke above-4 GiB RAM (outside Proven Core).
+        core::ptr::copy_nonoverlapping(buf.as_ptr(), hpa as *mut u8, n);
         return n;
     }
     if !guest_uefi_report_ram_should_map(linear) {

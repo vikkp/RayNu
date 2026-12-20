@@ -405,13 +405,9 @@ fn raynu_f_flush_nvram() {
         return;
     };
     let slot = crate::guest::slot::current();
-    let held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());
-    if held == Some(slot) {
-        crate::arch::host_smp::release_guest(slot);
-    }
-    let _ = crate::raynu_f::nvram::write_slot_image(slot, idx, &img);
-    if held == Some(slot) {
-        crate::arch::host_smp::acquire_guest(slot);
-        crate::guest::slot::set_current(slot);
+    let wrote = without_guest_lock(|| crate::raynu_f::nvram::write_slot_image(slot, idx, &img));
+    if !wrote {
+        crate::raynu_f::nvram::mark_dirty_nv();
+        *fgpr(0) = crate::raynu_f::services::EFI_DEVICE_ERROR;
     }
 }

@@ -704,6 +704,16 @@ pub fn bind_perc_span(spare_off: u64, bytes: u64, keep: bool) -> bool {
     true
 }
 
+/// Spare offset of this slot's PERC disk. `None` when no span is bound.
+pub fn perc_span_off() -> Option<u64> {
+    let off = PERC_SPAN_OFF.load(Ordering::Acquire);
+    if off == u64::MAX {
+        None
+    } else {
+        Some(off)
+    }
+}
+
 /// The current slot's disk is already this span of the PERC spare.
 pub fn perc_span_is(spare_off: u64, bytes: u64) -> bool {
     DISK_LEN.load(Ordering::Acquire) == bytes

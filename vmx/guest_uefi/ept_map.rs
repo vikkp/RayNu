@@ -821,6 +821,39 @@ pub fn above4g_pdpt_index(gpa: u64) -> usize {
     ((gpa >> 30) & 0x1ff) as usize
 }
 
+/// Clear one 2 MiB EPT leaf when the page tables are present.
+#[cfg(target_os = "uefi")]
+unsafe fn ept_unmap_2m(gpa: u64) {
+    let pml4 = EPT_PML4.load(Ordering::Acquire);
+    if pml4 == 0 {
+        return;
+    }
+    let pml4_i = ((gpa >> 39) & 0x1ff) as usize;
+    let e0 = core::ptr::read_volatile((pml4 as *const u64).add(pml4_i));
+    if e0 & 0b111 == 0 {
+        return;
+    }
+    let pdpt = e0 & !0xfff;
+    let pdpt_i = ((gpa >> 30) & 0x1ff) as usize;
+    let e1 = core::ptr::read_volatile((pdpt as *const u64).add(pdpt_i));
+    if e1 & 0b111 == 0 || (e1 & (1 << 7)) != 0 {
+        return;
+    }
+    let pd = e1 & !0xfff;
+    let pd_i = ((gpa >> 21) & 0x1ff) as usize;
+    core::ptr::write_volatile((pd as *mut u64).add(pd_i), 0);
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn unmap_above4g_range(start: u64, end: u64) {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let mut gpa = start;
+    while gpa < end {
+        ept_unmap_2m(gpa);
+        gpa += TWO_M;
+    }
+}
+
 /// Allocate, admit, and map the above-4 GiB slab when configured RAM exceeds 2 GiB.
 /// A retained slab is reused. Stop→Start does not take a second run.
 #[cfg(target_os = "uefi")]
@@ -832,14 +865,19 @@ pub(super) unsafe fn ensure_above4g_slab() {
         // SAFETY: current slot firmware state; guest not yet launched.
         unsafe { &mut *RAYNU_F_STATE.p() }.pool.set_above4g_bytes(bytes);
     };
+    let prev_published = ABOVE4G_BYTES.load(Ordering::Acquire);
     if want == 0 {
+        if prev_published != 0 {
+            unmap_above4g_range(0x1_0000_0000, 0x1_0000_0000 + prev_published);
+            crate::arch::host_smp::invept_everywhere();
+        }
         publish(0);
         return;
     }
     let mut hpa = ABOVE4G_HPA.load(Ordering::Acquire);
     let alloc = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
-    let fresh = hpa == 0 || alloc != want;
-    if fresh {
+    let need_alloc = hpa == 0 || alloc < want;
+    if need_alloc {
         let chunks = want / TWO_M;
         let Some(run) = crate::boot::handoff::take_report_ram_extra_run(chunks) else {
             serial::write_line("boot: B13-A WARN no above-4GiB slab");
@@ -850,18 +888,12 @@ pub(super) unsafe fn ensure_above4g_slab() {
         ABOVE4G_HPA.store(hpa, Ordering::Release);
         ABOVE4G_ALLOC_BYTES.store(want, Ordering::Release);
         // ADR-027: never hold GuestLock while zeroing a multi-GiB slab.
-        let slot = crate::guest::slot::current();
-        let held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());
-        if held == Some(slot) {
-            crate::arch::host_smp::release_guest(slot);
-        }
-        core::ptr::write_bytes(hpa as *mut u8, 0, want as usize);
-        if held == Some(slot) {
-            crate::arch::host_smp::acquire_guest(slot);
-            crate::guest::slot::set_current(slot);
-        }
+        without_guest_lock(|| {
+            core::ptr::write_bytes(hpa as *mut u8, 0, want as usize);
+        });
     }
-    if !b23_claim_exclusive(hpa, want) {
+    let claimed = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
+    if !b23_claim_exclusive(hpa, claimed) {
         serial::write_line("boot: B13-A WARN above-4GiB span overlap");
         publish(0);
         return;
@@ -908,6 +940,9 @@ pub(super) unsafe fn ensure_above4g_slab() {
             break;
         }
         gpa += TWO_M;
+    }
+    if prev_published > want {
+        unmap_above4g_range(0x1_0000_0000 + want, 0x1_0000_0000 + prev_published);
     }
     crate::arch::host_smp::invept_everywhere();
     if !mapped || gpa < end {

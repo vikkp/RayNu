@@ -134,22 +134,14 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // it cannot allocate. Nested 7ee3a3b: GRUB's 32 MiB heap drained the
     // 20 MiB slab pool and hit AllocateAddress NOT_FOUND on unmanaged gaps.
     raynu_f_configure_high_ram();
-    let owner = crate::mgmt::guest_nic_start::armed_start()
-        .map(|n| n.spare_off)
-        .unwrap_or(0);
+    let owner = crate::raynu_f::nvram::active_disk_owner_key();
     // ADR-027: drop GuestLock around PERC pool carve and NVRAM header scan.
     let nv_slot = slot::current();
-    let nv_held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());
-    if nv_held == Some(nv_slot) {
-        crate::arch::host_smp::release_guest(nv_slot);
-    }
     let mut nv_img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
-    let _ = crate::mgmt::disk_store::ensure_nvram_pool();
-    let (pool_slot, nv_ok) = crate::raynu_f::nvram::fetch_owner_image(owner, &mut nv_img);
-    if nv_held == Some(nv_slot) {
-        crate::arch::host_smp::acquire_guest(nv_slot);
-        slot::set_current(nv_slot);
-    }
+    let (pool_slot, nv_ok) = without_guest_lock(|| {
+        let _ = crate::mgmt::disk_store::ensure_nvram_pool();
+        crate::raynu_f::nvram::fetch_owner_image(owner, &mut nv_img)
+    });
     crate::raynu_f::nvram::install_owner_image(nv_slot, owner, pool_slot, nv_ok, &nv_img);
     serial::write_str("boot: RayNu-F below-1M conventional base=0x");
     write_hex(crate::raynu_f::memory::BELOW1M_BASE);

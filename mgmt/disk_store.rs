@@ -1016,6 +1016,9 @@ pub fn ensure_nvram_pool() -> Result<u64, &'static str> {
         let Some(off) = first_fit(t, NVRAM_POOL_BYTES, cap) else {
             return Err("full");
         };
+        // Lock order matches `commit()`: `disk_store::LOCK` then PercLock.
+        // `nvram_zero_slot_headers_at` takes PercLock per 512-byte sector
+        // and releases it before the next sector. GuestLock is not held.
         if !nvram_zero_slot_headers_at(off) {
             return Err("zero");
         }

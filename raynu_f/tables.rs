@@ -605,9 +605,7 @@ pub fn publish_smbios(
     if buf.len() < IMAGE_BYTES {
         return Err(BuildError::BufferTooSmall);
     }
-    let spare = crate::mgmt::guest_nic_start::armed_start()
-        .map(|n| n.spare_off)
-        .unwrap_or(0);
+    let spare = super::nvram::active_disk_owner_key();
     let id = super::smbios::SmbiosIdentity {
         uuid: super::smbios::uuid_from_disk(spare),
         vcpus: crate::guest::slot::vcpus() as u8,

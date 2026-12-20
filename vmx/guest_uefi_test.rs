@@ -4063,7 +4063,8 @@ fn b13a_above4g_translate_pdpt_and_phys_bits() {
     assert_eq!(super::guest_uefi_phys_bits_raynu_f(32), 32);
     let src = super::GUEST_UEFI_SRC;
     assert!(src.contains("ABOVE4G_HPA"));
-    assert!(src.contains("b23_claim_exclusive(above_hpa, above_bytes)"));
+    assert!(src.contains("b23_claim_exclusive(above_hpa, above_alloc)"));
+    assert!(src.contains("without_guest_lock"));
     let mut pool = crate::raynu_f::memory::PagePool::new();
     pool.set_above4g_bytes(0x4000_0000);
     let mut runs = [crate::raynu_f::memory::MemRun {
@@ -4173,4 +4174,37 @@ fn b13a_gva_walker_leaves_and_faults() {
         always,
         |_, buf| buf.len(),
     ));
+}
+
+#[test]
+fn b13a_above4g_identity_span_bounds() {
+    let hpa = 0x2_0000_0000u64;
+    let above = 0x4000_0000u64;
+    assert_eq!(
+        super::above4g_identity_span(0x1_0000_0100, 64, above, hpa),
+        Some((hpa + 0x100, 64))
+    );
+    assert_eq!(
+        super::above4g_identity_span(0x1_0000_0F00, 0x200, above, hpa),
+        Some((hpa + 0xF00, 0x100))
+    );
+    assert_eq!(
+        super::above4g_identity_span(0x1_3FFF_FF00, 0x200, above, hpa),
+        Some((hpa + 0x3FFF_FF00, 0x100))
+    );
+    assert!(super::above4g_identity_span(0x1_4000_0000, 8, above, hpa).is_none());
+    assert!(super::above4g_identity_span(0x8000_0000, 8, above, hpa).is_none());
+    let src = super::GUEST_UEFI_SRC;
+    assert!(src.contains("fn without_guest_lock"));
+    assert!(src.contains("slot::set_current_vcpu(v)"));
+    assert!(src.contains("take_pending_invept()"));
+    for sig in [
+        "fn raynu_f_flush_nvram()",
+        "fn ensure_above4g_slab()",
+        "fn raynu_f_launch_on_stopped_vmcs()",
+    ] {
+        let at = src.find(sig).unwrap_or_else(|| panic!("missing {sig}"));
+        let body = &src[at..at + 12000.min(src.len() - at)];
+        assert!(body.contains("without_guest_lock"), "{sig} must drop GuestLock through the helper");
+    }
 }

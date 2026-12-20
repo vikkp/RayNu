@@ -109,6 +109,18 @@ impl NvramStore {
         if post_ebs && attrs & ATTR_RT == 0 && !data.is_empty() {
             return EFI_INVALID_PARAMETER;
         }
+        // UEFI 2.10 §8.2: APPEND with DataSize 0 does not delete the variable.
+        if data.is_empty() && attrs & ATTR_APPEND != 0 {
+            if attrs & !ATTR_KNOWN != 0 {
+                return EFI_INVALID_PARAMETER;
+            }
+            if let Some(i) = self.find_index(&guid, name) {
+                if post_ebs && self.slots[i].attrs & ATTR_RT == 0 {
+                    return EFI_NOT_FOUND;
+                }
+            }
+            return EFI_SUCCESS;
+        }
         if data.is_empty() {
             return match self.find_index(&guid, name) {
                 Some(i) => {
@@ -448,6 +460,69 @@ static LAST_FLUSHED_GEN: [core::sync::atomic::AtomicU64; crate::guest::slot::MAX
     core::sync::atomic::AtomicU64::new(0),
 ];
 
+/// Serializes one guest's NVRAM image write. Taken outside GuestLock and
+/// outside PercLock. PercLock is acquired later, one sector at a time.
+static NVRAM_WRITE_LOCK: [core::sync::atomic::AtomicBool; crate::guest::slot::MAX_GUESTS] = [
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+    core::sync::atomic::AtomicBool::new(false),
+];
+
+struct NvramWriteGuard {
+    slot: usize,
+}
+
+impl NvramWriteGuard {
+    fn acquire(slot: usize) -> Self {
+        while NVRAM_WRITE_LOCK[slot]
+            .compare_exchange(
+                false,
+                true,
+                core::sync::atomic::Ordering::Acquire,
+                core::sync::atomic::Ordering::Relaxed,
+            )
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self { slot }
+    }
+}
+
+impl Drop for NvramWriteGuard {
+    fn drop(&mut self) {
+        NVRAM_WRITE_LOCK[self.slot].store(false, core::sync::atomic::Ordering::Release);
+    }
+}
+
+fn owner_key(off: u64) -> u64 {
+    if off == 0 {
+        1
+    } else {
+        off
+    }
+}
+
+/// Disk identity for NVRAM and the SMBIOS Type 1 UUID.
+/// The 8 GiB PERC window uses key `1`. A diskless boot returns `0`.
+pub fn active_disk_owner_key() -> u64 {
+    if let Some(off) = crate::devices::guest_virtio_blk::perc_span_off() {
+        return owner_key(off);
+    }
+    if let Some((off, _)) = crate::mgmt::perc_boot_choice::armed_tail() {
+        return owner_key(off);
+    }
+    if crate::mgmt::megaraid::perc_image_boot_latched() {
+        match crate::mgmt::perc_boot_choice::perc_spa_choice() {
+            crate::mgmt::perc_boot_choice::PercSpaChoice::BootInstalled
+            | crate::mgmt::perc_boot_choice::PercSpaChoice::CleanReinstall => return 1,
+            _ => {}
+        }
+    }
+    0
+}
+
 /// Run `f` on the current guest's store.
 pub fn with_store<R>(f: impl FnOnce(&mut NvramStore) -> R) -> R {
     #[cfg(test)]
@@ -539,26 +614,53 @@ pub fn take_flush_image(out: &mut [u8; NVRAM_IMAGE_BYTES]) -> Option<(u64, usize
 pub fn write_slot_image(guest_slot: usize, idx: usize, img: &[u8; NVRAM_IMAGE_BYTES]) -> bool {
     let gen = u64::from_le_bytes(img[20..28].try_into().unwrap_or([0; 8]));
     let guest_slot = guest_slot.min(crate::guest::slot::MAX_GUESTS - 1);
-    // Resolve the LBA under disk_store::LOCK, then drop that lock before PercLock.
+    // disk_store::LOCK is released before NVRAM_WRITE_LOCK or PercLock.
     #[cfg(not(test))]
     let Some(lba) = crate::mgmt::disk_store::nvram_slot_lba(idx) else {
         return false;
     };
-    let perc = crate::mgmt::perc_lock::Guard::lock();
+    let _write = NvramWriteGuard::acquire(guest_slot);
     let last = LAST_FLUSHED_GEN[guest_slot].load(core::sync::atomic::Ordering::Acquire);
-    if gen < last {
+    if gen <= last {
         return true;
     }
     #[cfg(test)]
     let wrote = crate::mgmt::disk_store::nvram_write_slot(idx, img);
     #[cfg(not(test))]
-    let wrote = crate::mgmt::megaraid::perc_spare_write_locked(&perc, lba, img);
+    let wrote = {
+        let mut ok = true;
+        // Payload sectors first. Sector 0 (header, gen, CRC) is written last
+        // so an interrupted write cannot publish a new header early.
+        let mut sector_i = 1usize;
+        while sector_i < 128 {
+            let mut sector = [0u8; 512];
+            let at = sector_i * 512;
+            sector.copy_from_slice(&img[at..at + 512]);
+            if !crate::mgmt::megaraid::perc_spare_write_sector(lba + sector_i as u64, &sector) {
+                ok = false;
+                break;
+            }
+            sector_i += 1;
+        }
+        if ok {
+            let mut header = [0u8; 512];
+            header.copy_from_slice(&img[..512]);
+            ok = crate::mgmt::megaraid::perc_spare_write_sector(lba, &header);
+        }
+        ok
+    };
     if !wrote {
         return false;
     }
     LAST_FLUSHED_GEN[guest_slot].store(gen, core::sync::atomic::Ordering::Release);
-    let _ = perc;
     true
+}
+
+/// Keep the NV image dirty after a failed pool write.
+pub fn mark_dirty_nv() {
+    with_store(|st| {
+        st.dirty_nv = true;
+    });
 }
 
 #[cfg(test)]
@@ -624,6 +726,22 @@ mod tests {
         assert!(st.next(&g, &utf16("Missing").0[..7], false).is_err());
         assert_eq!(st.set(g, &a[..an], ATTR_NV | ATTR_BS | ATTR_RT, b"", false), EFI_SUCCESS);
         assert!(st.get(&g, &a[..an], false).is_none());
+    }
+
+    #[test]
+    fn append_with_empty_data_does_not_delete() {
+        let mut st = NvramStore::new();
+        let g = [9u8; 16];
+        let (name, n) = utf16("Boot0001");
+        assert_eq!(
+            st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"keep", false),
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT | ATTR_APPEND, b"", false),
+            EFI_SUCCESS
+        );
+        assert_eq!(st.get(&g, &name[..n], false).unwrap().1, b"keep");
     }
 
     #[test]
@@ -722,16 +840,43 @@ mod tests {
         let src = include_str!("nvram.rs");
         let start = src.find("pub fn write_slot_image").expect("write_slot_image");
         let body = &src[start..];
-        let end = body.find("\n#[cfg(test)]\npub fn last_flushed_gen").expect("end");
+        let end = body.find("\n/// Keep the NV image dirty").expect("end");
         let body = &body[..end];
         assert!(body.contains("nvram_slot_lba"));
-        assert!(body.contains("perc_spare_write_locked"));
-        assert!(!body.contains("perc_spare_write("));
-        assert!(!body.contains("slot::current()"));
+        assert!(body.contains("NVRAM_WRITE_LOCK") || body.contains("NvramWriteGuard::acquire"));
+        assert!(body.contains("perc_spare_write_sector"));
+        assert!(!body.contains("perc_spare_write_locked"));
+        assert!(!body.contains("perc_lock::Guard::lock()"));
+        assert!(body.contains("gen <= last"));
         let lba_at = body.find("nvram_slot_lba").unwrap();
-        let lock_at = body.find("perc_lock::Guard::lock()").unwrap();
-        assert!(lba_at < lock_at, "LBA must be resolved before PercLock");
-        assert_eq!(body.matches("perc_lock::Guard::lock()").count(), 1);
+        let lock_at = body.find("NvramWriteGuard::acquire").unwrap();
+        assert!(lba_at < lock_at, "LBA must be resolved before NVRAM_WRITE_LOCK");
+        let payload_at = body.find("sector_i = 1").unwrap();
+        let header_at = body.find("img[..512]").unwrap();
+        assert!(payload_at < header_at, "payload sectors must precede sector 0");
+    }
+
+    #[test]
+    fn owner_key_follows_the_guest_disk() {
+        crate::guest::slot::set_current(0);
+        crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
+        crate::devices::guest_virtio_blk::reset();
+        assert_eq!(active_disk_owner_key(), 0);
+        assert!(crate::devices::guest_virtio_blk::bind_perc_span(
+            28 * 1024 * 1024 * 1024,
+            10 * 1024 * 1024 * 1024,
+            false
+        ));
+        assert_eq!(active_disk_owner_key(), 28 * 1024 * 1024 * 1024);
+        crate::devices::guest_virtio_blk::reset();
+        assert!(crate::devices::guest_virtio_blk::bind_perc_span(
+            0,
+            8 * 1024 * 1024 * 1024,
+            true
+        ));
+        assert_eq!(active_disk_owner_key(), 1);
+        crate::devices::guest_virtio_blk::reset();
+        crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
     }
 
     #[test]

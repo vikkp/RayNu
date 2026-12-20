@@ -1046,8 +1046,8 @@ pub(super) fn b23_reregister_retained() -> bool {
         return false;
     }
     let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
-    let above_bytes = ABOVE4G_BYTES.load(Ordering::Acquire);
-    if above_hpa != 0 && above_bytes != 0 && !b23_claim_exclusive(above_hpa, above_bytes) {
+    let above_alloc = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
+    if above_hpa != 0 && above_alloc != 0 && !b23_claim_exclusive(above_hpa, above_alloc) {
         return false;
     }
     let pd_pool = ABOVE4G_PD_POOL.load(Ordering::Acquire);
