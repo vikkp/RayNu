@@ -122,6 +122,8 @@ const EMPTY: OpenFile = OpenFile {
 #[derive(Clone)]
 pub struct FileSystem {
     pub volume: Option<FatVolume>,
+    /// ISO9660 / UDF mount used when the CD has no El Torito FAT volume.
+    pub iso: Option<super::iso_fs::IsoVolume>,
     slots: [OpenFile; FILE_SLOTS],
     /// Successful file reads (host bookkeeping for markers).
     pub file_reads: u32,
@@ -131,6 +133,7 @@ impl FileSystem {
     pub const fn new() -> Self {
         FileSystem {
             volume: None,
+            iso: None,
             slots: [EMPTY; FILE_SLOTS],
             file_reads: 0,
         }
@@ -157,7 +160,7 @@ impl FileSystem {
     }
 
     pub fn mounted(&self) -> bool {
-        self.volume.is_some()
+        self.volume.is_some() || self.iso.is_some()
     }
 
     pub fn open_count(&self) -> usize {
@@ -166,7 +169,7 @@ impl FileSystem {
 
     /// `OpenVolume`: hand back a handle for the root directory.
     pub fn open_volume(&mut self) -> (u64, u64) {
-        if self.volume.is_none() {
+        if self.volume.is_none() && self.iso.is_none() {
             return (EFI_NOT_FOUND, 0);
         }
         let Some(s) = self.alloc_slot() else {
@@ -204,6 +207,9 @@ impl FileSystem {
         mode: u64,
         r: &R,
     ) -> (u64, u64) {
+        if self.volume.is_none() {
+            return self.open_iso(this, path, mode, r);
+        }
         let Some(vol) = self.volume else {
             return (EFI_NOT_FOUND, 0);
         };
@@ -246,6 +252,79 @@ impl FileSystem {
             Err(FatError::NotFound) => (EFI_NOT_FOUND, 0),
             Err(FatError::NotADirectory) => (EFI_NOT_FOUND, 0),
             Err(_) => (EFI_DEVICE_ERROR, 0),
+        }
+    }
+
+    fn open_iso<R: super::fat::VolumeRead>(
+        &mut self,
+        this: u64,
+        path: &[u8],
+        mode: u64,
+        r: &R,
+    ) -> (u64, u64) {
+        let Some(vol) = self.iso else {
+            return (EFI_NOT_FOUND, 0);
+        };
+        if self.slot_of(this).is_none() {
+            return (EFI_INVALID_PARAMETER, 0);
+        }
+        if mode & (EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE) != 0 {
+            return (EFI_WRITE_PROTECTED, 0);
+        }
+        if path.is_empty() {
+            return self.duplicate(self.slot_of(this).unwrap());
+        }
+        let Some(file) = super::iso_fs::resolve(&vol, r, path) else {
+            return (EFI_NOT_FOUND, 0);
+        };
+        let Some(s) = self.alloc_slot() else {
+            return (EFI_OUT_OF_RESOURCES, 0);
+        };
+        let mut entry = NO_ENTRY;
+        entry.first_cluster = file.extent;
+        entry.size = file.len;
+        entry.attr = if file.dir { super::fat::ATTR_DIRECTORY } else { 0 };
+        // part / inline packed beside the FAT entry fields.
+        entry.name[0] = if file.inline { 1 } else { 0 };
+        entry.name[1] = (file.part & 0xff) as u8;
+        entry.name[2] = (file.part >> 8) as u8;
+        self.slots[s] = OpenFile {
+            used: true,
+            is_root: false,
+            entry,
+            position: 0,
+            view_len: 0,
+        };
+        (EFI_SUCCESS, Self::handle_for(s))
+    }
+
+    fn read_iso<R: super::fat::VolumeRead>(
+        &mut self,
+        handle: u64,
+        buf: &mut [u8],
+        r: &R,
+    ) -> (u64, usize) {
+        let Some(s) = self.slot_of(handle) else {
+            return (EFI_INVALID_PARAMETER, 0);
+        };
+        if self.slots[s].is_root || self.slots[s].entry.is_dir() {
+            return (EFI_UNSUPPORTED, 0);
+        }
+        let file = super::iso_fs::IsoFile {
+            extent: self.slots[s].entry.first_cluster,
+            len: self.slots[s].entry.size,
+            dir: false,
+            inline: self.slots[s].entry.name[0] != 0,
+            part: u32::from(self.slots[s].entry.name[1]) | (u32::from(self.slots[s].entry.name[2]) << 8),
+        };
+        let pos = self.slots[s].position;
+        match super::iso_fs::read_file(r, &file, pos, buf) {
+            Some(n) => {
+                self.slots[s].position = pos + n as u64;
+                self.file_reads = self.file_reads.saturating_add(1);
+                (EFI_SUCCESS, n)
+            }
+            None => (EFI_DEVICE_ERROR, 0),
         }
     }
 
@@ -315,6 +394,9 @@ impl FileSystem {
         buf: &mut [u8],
         r: &R,
     ) -> (u64, usize) {
+        if self.volume.is_none() {
+            return self.read_iso(handle, buf, r);
+        }
         let Some(vol) = self.volume else {
             return (EFI_NOT_FOUND, 0);
         };

@@ -158,6 +158,10 @@ fn publish_esp_partition(
             .protocols
             .install(HANDLE_ESP, GUID_SIMPLE_FILE_SYSTEM, sfs)
             != 0
+        || st
+            .protocols
+            .install(HANDLE_ESP, super::protocol::GUID_DISK_IO, st.diskio_esp)
+            != 0
     {
         return false;
     }
@@ -553,6 +557,7 @@ mod tests {
         st.loaded_image_proto = F2_TABLES_BASE + IMAGE_LOADED_IMAGE_OFF as u64;
         st.system_table = F2_TABLES_BASE + IMAGE_SYSTEM_TABLE_OFF as u64;
         st.sfs = spec().sfs;
+        st.diskio_esp = 0x5246_0000_0000_2300;
         assert!(publish_f7_disk(
             &mut st,
             &mem,

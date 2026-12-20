@@ -145,6 +145,10 @@ pub const IMAGE_GOP_INFO_OFF: usize = 0x2250;
 /// `EFI_RNG_PROTOCOL`: GetInfo, GetRNG.
 pub const IMAGE_RNG_OFF: usize = 0x2280;
 pub const IMAGE_RNG_GUID_OFF: usize = 0x2290;
+pub const IMAGE_DISKIO_CD_OFF: usize = 0x22A0;
+pub const IMAGE_DISKIO_DISK_OFF: usize = 0x22C0;
+pub const IMAGE_DISKIO_ESP_OFF: usize = 0x22E0;
+pub const IMAGE_GUID_DISK_IO_OFF: usize = 0x2300;
 pub const CONFIG_TABLE_ENTRY_BYTES: usize = 24;
 pub const CONFIG_TABLE_MAX_ENTRIES: usize = 16;
 /// M8.9.5 / ADR-021 D7: one page for the SMBIOS 3.0 entry point and its
@@ -178,7 +182,11 @@ const _: () = assert!(
 const _: () = assert!(IMAGE_GOP_OFF + 32 == IMAGE_GOP_MODE_OFF);
 const _: () = assert!(IMAGE_GOP_MODE_OFF + 40 <= IMAGE_GOP_INFO_OFF);
 const _: () = assert!(IMAGE_GOP_INFO_OFF + 36 <= IMAGE_RNG_OFF);
-const _: () = assert!(IMAGE_RNG_GUID_OFF + 16 <= IMAGE_SMBIOS_OFF);
+const _: () = assert!(IMAGE_RNG_GUID_OFF + 16 <= IMAGE_DISKIO_CD_OFF);
+const _: () = assert!(IMAGE_DISKIO_CD_OFF + super::diskio::DISK_IO_SIZE <= IMAGE_DISKIO_DISK_OFF);
+const _: () = assert!(IMAGE_DISKIO_DISK_OFF + super::diskio::DISK_IO_SIZE <= IMAGE_DISKIO_ESP_OFF);
+const _: () = assert!(IMAGE_DISKIO_ESP_OFF + super::diskio::DISK_IO_SIZE <= IMAGE_GUID_DISK_IO_OFF);
+const _: () = assert!(IMAGE_GUID_DISK_IO_OFF + 16 <= IMAGE_SMBIOS_OFF);
 
 /// Handles are opaque non-null values the guest hands back to us. We use
 /// small tagged constants rather than real memory so a stray dereference
@@ -211,6 +219,9 @@ pub struct FirmwareImageLayout {
     pub loaded_image: u64,
     pub device_path: u64,
     pub file_proto_base: u64,
+    pub diskio_cd: u64,
+    pub diskio_disk: u64,
+    pub diskio_esp: u64,
     /// GPA of the `EFI_CONFIGURATION_TABLE` array (count lives in the system table).
     pub config_table: u64,
     /// GPA of the SMBIOS 3.0 entry point page (zero bytes until published).
@@ -344,6 +355,9 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         loaded_image: base + IMAGE_LOADED_IMAGE_OFF as u64,
         device_path: base + IMAGE_DEVICE_PATH_OFF as u64,
         file_proto_base: base + IMAGE_FILE_PROTO_OFF as u64,
+        diskio_cd: base + IMAGE_DISKIO_CD_OFF as u64,
+        diskio_disk: base + IMAGE_DISKIO_DISK_OFF as u64,
+        diskio_esp: base + IMAGE_DISKIO_ESP_OFF as u64,
         config_table: base + IMAGE_CONFIG_TABLE_OFF as u64,
         smbios: base + IMAGE_SMBIOS_OFF as u64,
         acpi: base + IMAGE_ACPI_OFF as u64,
@@ -575,6 +589,21 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         trampoline_slot_gpa(layout.trampolines, ServiceId::RngGetRng),
     );
     buf[IMAGE_RNG_GUID_OFF..IMAGE_RNG_GUID_OFF + 16].copy_from_slice(&super::rng::GUID_RNG);
+    for proto in [IMAGE_DISKIO_CD_OFF, IMAGE_DISKIO_DISK_OFF, IMAGE_DISKIO_ESP_OFF] {
+        put_u64(buf, proto + super::diskio::DISK_IO_REVISION_OFF, super::diskio::DISK_IO_REVISION);
+        put_u64(
+            buf,
+            proto + super::diskio::DISK_IO_READ_OFF,
+            trampoline_slot_gpa(layout.trampolines, ServiceId::DiskIoRead),
+        );
+        put_u64(
+            buf,
+            proto + super::diskio::DISK_IO_WRITE_OFF,
+            trampoline_slot_gpa(layout.trampolines, ServiceId::DiskIoWrite),
+        );
+    }
+    buf[IMAGE_GUID_DISK_IO_OFF..IMAGE_GUID_DISK_IO_OFF + 16]
+        .copy_from_slice(&super::protocol::GUID_DISK_IO);
 
     Ok(layout)
 }

@@ -1013,6 +1013,66 @@ pub unsafe fn build_identity_4g(
     Ok(pml4)
 }
 
+/// Map `[4 GiB, 4 GiB + above4g_bytes)` with 2 MiB identity leaves.
+/// `pd_gpas` holds one 4 KiB PD page per GiB, starting at PDPT index 4.
+///
+/// SAFETY: `ram_hpa` is the guest-UEFI slab; each PD GPA lies in that slab.
+pub unsafe fn extend_identity_above4g(
+    ram_hpa: u64,
+    ram_len: u64,
+    pml4_gpa: u64,
+    above4g_bytes: u64,
+    pd_gpas: &[u64],
+) -> bool {
+    if above4g_bytes == 0 {
+        return true;
+    }
+    let pml4 = pml4_gpa & ADDR_MASK;
+    let Some(pdpt) = read_entry_ram(ram_hpa, ram_len, pml4, 0).map(|e| e & ADDR_MASK) else {
+        return false;
+    };
+    let gibs = above4g_bytes.div_ceil(1 << 30) as usize;
+    if gibs == 0 || gibs > pd_gpas.len() {
+        return false;
+    }
+    for g in 0..gibs {
+        let pd = pd_gpas[g] & ADDR_MASK;
+        if !write_entry_ram(ram_hpa, ram_len, pdpt, 4 + g as u64, pd | TABLE_FLAGS) {
+            return false;
+        }
+        for i in 0..512u64 {
+            let gpa = 0x1_0000_0000 + ((g as u64) * 512 + i) * TWO_MIB;
+            if gpa >= 0x1_0000_0000 + above4g_bytes {
+                break;
+            }
+            if !write_entry_ram(ram_hpa, ram_len, pd, i, gpa | LARGE_2M_FLAGS) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Walk guest page tables that live at `ram_hpa + gpa`.
+pub unsafe fn identity_va_to_gpa(ram_hpa: u64, ram_len: u64, cr3: u64, gva: u64) -> Option<u64> {
+    let pml4 = cr3 & ADDR_MASK;
+    let e4 = read_entry_ram(ram_hpa, ram_len, pml4, (gva >> 39) & 0x1ff)?;
+    if e4 & PRESENT == 0 {
+        return None;
+    }
+    let pdpt = e4 & ADDR_MASK;
+    let e3 = read_entry_ram(ram_hpa, ram_len, pdpt, (gva >> 30) & 0x1ff)?;
+    if e3 & PRESENT == 0 {
+        return None;
+    }
+    let pd = e3 & ADDR_MASK;
+    let e2 = read_entry_ram(ram_hpa, ram_len, pd, (gva >> 21) & 0x1ff)?;
+    if e2 & PRESENT == 0 || e2 & LARGE == 0 {
+        return None;
+    }
+    Some((e2 & 0x000f_ffff_ffe0_0000) | (gva & 0x1f_ffff))
+}
+
 /// Present a 2 MiB UC leaf for a sink GPA (PCI hole / MTRR UC). Tables exist.
 ///
 /// Splits a firmware 1 GiB PDPTE (`eb4b27d` `pde=0xc0400083`, iron
@@ -1403,6 +1463,28 @@ mod guest_pt_test {
     }
 
     #[test]
+    fn identity_above4g_translates_2m_leaves() {
+        identity_set_pat_uc_hole(false);
+        let mut ram = vec![0u8; 0x10000];
+        let ram_hpa = ram.as_mut_ptr() as u64;
+        let ram_len = ram.len() as u64;
+        let pds = [0xC000u64, 0xD000];
+        // SAFETY: exclusive test buffer holds the identity tables and two PD pages.
+        unsafe {
+            build_identity_4g(ram_hpa, ram_len, 0).expect("4g");
+            assert!(extend_identity_above4g(ram_hpa, ram_len, 0, 2 << 30, &pds));
+            assert_eq!(
+                identity_va_to_gpa(ram_hpa, ram_len, 0, 0x1_0000_1234),
+                Some(0x1_0000_1234)
+            );
+            assert_eq!(
+                identity_va_to_gpa(ram_hpa, ram_len, 0, 0x1_7FFF_F000),
+                Some(0x1_7FFF_F000)
+            );
+            let _ = va_to_gpa;
+        }
+    }
+
     fn build_identity_4g_maps_memfd() {
         identity_set_pat_uc_hole(false);
         let mut ram = vec![0u8; 0xB000];
