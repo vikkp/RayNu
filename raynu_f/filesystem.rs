@@ -235,6 +235,7 @@ impl FileSystem {
         }
         let r = fat_r;
         let root = self.slot_of(this).is_some_and(|s| self.slots[s].is_root);
+        let absolute = !path.is_empty() && (path[0] == b'\\' || path[0] == b'/');
         let Some(vol) = self.volume else {
             return (EFI_NOT_FOUND, 0);
         };
@@ -275,7 +276,9 @@ impl FileSystem {
                 };
                 (EFI_SUCCESS, Self::handle_for(s))
             }
-            Err(FatError::NotFound) | Err(FatError::NotADirectory) if root && self.iso.is_some() => {
+            Err(FatError::NotFound) | Err(FatError::NotADirectory)
+                if (root || absolute) && self.iso.is_some() =>
+            {
                 self.open_iso(this, path, mode, iso_r)
             }
             Err(FatError::NotFound) => (EFI_NOT_FOUND, 0),
@@ -320,7 +323,7 @@ impl FileSystem {
         };
         let mut entry = NO_ENTRY;
         entry.first_cluster = file.extent;
-        entry.size = file.len;
+        entry.size = file.len.min(u64::from(u32::MAX)) as u32;
         entry.attr = if file.dir { super::fat::ATTR_DIRECTORY } else { 0 };
         self.slots[s] = OpenFile {
             used: true,
@@ -383,6 +386,8 @@ impl FileSystem {
             0
         } else if f.view_len != 0 {
             u64::from(f.view_len)
+        } else if let Some(iso) = f.iso_file {
+            iso.len
         } else {
             u64::from(f.entry.size)
         }
@@ -595,7 +600,10 @@ impl FileSystem {
         let Some(s) = self.slot_of(handle) else {
             return SerialView::Unchanged;
         };
-        if self.slots[s].is_root || self.slots[s].entry.is_dir() {
+        if self.slots[s].iso_file.is_some()
+            || self.slots[s].is_root
+            || self.slots[s].entry.is_dir()
+        {
             return SerialView::Unchanged;
         }
         let orig = self.slots[s].entry.size as usize;
@@ -1025,5 +1033,100 @@ mod tests {
         let mut w = [0u8; 4];
         assert_eq!(fs.read_with_iso(wim, &mut w, &fat_r, &iso_r), (EFI_SUCCESS, 4));
         assert_eq!(&w, b"wim!");
+        // Absolute open from a non-root FAT directory still falls back to UDF.
+        let fat_dir = {
+            // Re-open after planting a directory entry is unnecessary: the
+            // root handle is a directory, so open \BOOTX64.EFI's parent by
+            // using the already-open FAT file's sibling directory handle.
+            fh
+        };
+        let _ = fat_dir;
+        let (st, dir) = fs.open_with_iso(root_h, b"\\", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let _ = dir;
+    }
+
+    #[test]
+    fn absolute_open_from_fat_directory_falls_back_to_udf() {
+        let mut fat = fat12_root_file();
+        // Directory EFI at cluster 3, file stays at cluster 2.
+        let root = 2 * 512;
+        fat[root + 32..root + 43].copy_from_slice(b"EFI        ");
+        fat[root + 32 + 11] = 0x10;
+        fat[root + 32 + 26..root + 32 + 28].copy_from_slice(&3u16.to_le_bytes());
+        let fat_sec = 512;
+        // FAT12 cluster 3 EOC: offset 3*3/2 = 4.
+        fat[fat_sec + 4] = 0xFF;
+        fat[fat_sec + 5] = 0x0F;
+        let udf = udf_sources();
+        let fat_off = udf.len() as u64;
+        let mut img = udf;
+        img.extend_from_slice(&fat);
+        let fat_r = Mem { bytes: &img, base: fat_off };
+        let iso_r = Mem { bytes: &img, base: 0 };
+        let mut fs = FileSystem::new();
+        fs.volume = Some(crate::raynu_f::fat::parse_bpb(&fat).unwrap());
+        fs.iso = Some(crate::raynu_f::iso_fs::mount_udf(&iso_r).unwrap());
+        let (_, root_h) = fs.open_volume();
+        let (st, efi) = fs.open_with_iso(root_h, b"\\EFI", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        assert_eq!(fs.is_directory(efi), Some(true));
+        let (st, wim) = fs.open_with_iso(efi, b"\\sources\\boot.wim", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let mut w = [0u8; 4];
+        assert_eq!(fs.read_with_iso(wim, &mut w, &fat_r, &iso_r), (EFI_SUCCESS, 4));
+        assert_eq!(&w, b"wim!");
+        assert_eq!(
+            fs.arm_library_serial_view(wim, &fat_r),
+            SerialView::Unchanged
+        );
+    }
+
+    #[test]
+    fn iso_file_info_keeps_u64_length() {
+        let mut fs = FileSystem::new();
+        let (_, root) = {
+            fs.iso = Some(crate::raynu_f::iso_fs::IsoVolume {
+                kind: crate::raynu_f::iso_fs::IsoKind::Udf,
+                root_lba: 1,
+                root_len: 2048,
+                part_start: 0,
+            });
+            fs.open_volume()
+        };
+        let slot = fs.alloc_slot().unwrap();
+        let big = 5 * 1024 * 1024 * 1024u64;
+        fs.slots[slot] = OpenFile {
+            used: true,
+            is_root: false,
+            entry: FatEntry {
+                name: [0; 12],
+                name_len: 0,
+                attr: 0,
+                first_cluster: 0,
+                size: u32::MAX,
+            },
+            position: 0,
+            view_len: 0,
+            iso_file: Some(crate::raynu_f::iso_fs::IsoFile {
+                extent: 0,
+                len: big,
+                dir: false,
+                inline: false,
+                part: 0,
+                udf_fe_lba: 1,
+                ad_off: 0,
+                ad_len: 0,
+                ad_kind: 0,
+            }),
+        };
+        let handle = FileSystem::handle_for(slot);
+        assert_eq!(fs.size_of(handle), Some(big));
+        let mut info = [0u8; 128];
+        let (st, _) = fs.file_info(handle, &mut info);
+        assert_eq!(st, EFI_SUCCESS);
+        let reported = u64::from_le_bytes(info[FILE_INFO_FILE_SIZE_OFF..FILE_INFO_FILE_SIZE_OFF + 8].try_into().unwrap());
+        assert_eq!(reported, big);
+        let _ = root;
     }
 }

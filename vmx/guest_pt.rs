@@ -1035,8 +1035,14 @@ pub unsafe fn extend_identity_above4g(
     if gibs == 0 || gibs > pd_gpas.len() {
         return false;
     }
+    if 4usize.checked_add(gibs).is_none_or(|n| n > 512) {
+        return false;
+    }
     for g in 0..gibs {
-        let pd = pd_gpas[g] & ADDR_MASK;
+        if (pd_gpas[g] & 0xfff) != 0 || (pd_gpas[g] & !ADDR_MASK) != 0 {
+            return false;
+        }
+        let pd = pd_gpas[g];
         if !pd.checked_add(4096).is_some_and(|end| end <= ram_len) {
             return false;
         }
@@ -1510,6 +1516,7 @@ mod guest_pt_test {
             for i in 256..512u64 {
                 assert_eq!(read_entry_ram(ram_hpa, ram_len, 0xC000, i), Some(0));
             }
+            assert!(!extend_identity_above4g(ram_hpa, ram_len, 0, 512 << 20, &[0xC001]));
         }
     }
 

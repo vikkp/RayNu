@@ -1363,7 +1363,10 @@ fn disk_io_transfer(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs, 
         let Some(r) = read else {
             return false;
         };
-        r(media_id, base + off, buf)
+        let Some(abs) = base.checked_add(off) else {
+            return false;
+        };
+        r(media_id, abs, buf)
     };
     if !write {
         let mut done = 0usize;
@@ -1394,7 +1397,10 @@ fn disk_io_transfer(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs, 
                 let Some(w) = write_fn else {
                     return false;
                 };
-                w(media_id, base + off, buf)
+                let Some(abs) = base.checked_add(off) else {
+                    return false;
+                };
+                w(media_id, abs, buf)
             },
         );
         if !ok {

@@ -54,7 +54,16 @@ pub fn read_bytes(
     while done < out.len() {
         let at = offset + done as u64;
         let lba_off = at % bs;
-        let chunk = (out.len() - done).min((bs - lba_off) as usize);
+        let remaining = out.len() - done;
+        if lba_off == 0 && remaining >= bs as usize {
+            let aligned_len = (remaining / bs as usize).min(4096 / bs as usize) * bs as usize;
+            if !read_sector(at, &mut out[done..done + aligned_len]) {
+                return false;
+            }
+            done += aligned_len;
+            continue;
+        }
+        let chunk = remaining.min((bs - lba_off) as usize);
         if !read_sector(at - lba_off, &mut sector[..bs as usize]) {
             return false;
         }
@@ -81,12 +90,19 @@ pub fn write_bytes(
     while done < data.len() {
         let at = offset + done as u64;
         let lba_off = at % bs;
-        let chunk = (data.len() - done).min((bs - lba_off) as usize);
-        let sec = at - lba_off;
-        if lba_off != 0 || chunk != bs as usize {
-            if !read_sector(sec, &mut sector[..bs as usize]) {
+        let remaining = data.len() - done;
+        if lba_off == 0 && remaining >= bs as usize {
+            let aligned_len = (remaining / bs as usize).min(4096 / bs as usize) * bs as usize;
+            if !write_sector(at, &data[done..done + aligned_len]) {
                 return false;
             }
+            done += aligned_len;
+            continue;
+        }
+        let chunk = remaining.min((bs - lba_off) as usize);
+        let sec = at - lba_off;
+        if !read_sector(sec, &mut sector[..bs as usize]) {
+            return false;
         }
         sector[lba_off as usize..lba_off as usize + chunk].copy_from_slice(&data[done..done + chunk]);
         if !write_sector(sec, &sector[..bs as usize]) {
@@ -167,5 +183,61 @@ mod tests {
             true
         }));
         assert_eq!(&out[..], &img[3..3 + 72 * 1024]);
+    }
+
+    #[test]
+    fn aligned_4k_batches_one_backing_call() {
+        let img = core::cell::RefCell::new(vec![0u8; 8192]);
+        let media = BlockMedia::disk(8192);
+        let reads = core::cell::Cell::new(0u32);
+        let mut out = [0u8; 4096];
+        assert!(read_bytes(&media, 0, &mut out, |off, buf| {
+            reads.set(reads.get() + 1);
+            let at = off as usize;
+            buf.copy_from_slice(&img.borrow()[at..at + buf.len()]);
+            true
+        }));
+        assert_eq!(reads.get(), 1);
+        let writes = core::cell::Cell::new(0u32);
+        let payload = [0x5Au8; 4096];
+        assert!(write_bytes(
+            &media,
+            0,
+            &payload,
+            |off, buf| {
+                let at = off as usize;
+                buf.copy_from_slice(&img.borrow()[at..at + buf.len()]);
+                true
+            },
+            |off, buf| {
+                writes.set(writes.get() + 1);
+                let at = off as usize;
+                img.borrow_mut()[at..at + buf.len()].copy_from_slice(buf);
+                true
+            },
+        ));
+        assert_eq!(writes.get(), 1);
+        assert_eq!(&img.borrow()[..4096], &payload);
+        // Unaligned write still preserves the surrounding bytes.
+        img.borrow_mut().fill(0x11);
+        let patch = [0x22u8; 4];
+        assert!(write_bytes(
+            &media,
+            510,
+            &patch,
+            |off, buf| {
+                let at = off as usize;
+                buf.copy_from_slice(&img.borrow()[at..at + buf.len()]);
+                true
+            },
+            |off, buf| {
+                let at = off as usize;
+                img.borrow_mut()[at..at + buf.len()].copy_from_slice(buf);
+                true
+            },
+        ));
+        assert_eq!(img.borrow()[509], 0x11);
+        assert_eq!(&img.borrow()[510..514], &patch);
+        assert_eq!(img.borrow()[514], 0x11);
     }
 }

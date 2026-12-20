@@ -24,14 +24,26 @@ pub struct IsoVolume {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IsoFile {
     pub extent: u32,
-    pub len: u32,
+    pub len: u64,
     pub dir: bool,
     pub inline: bool,
     pub part: u32,
+    /// Absolute sector of the UDF File Entry. `0` for ISO9660.
+    pub udf_fe_lba: u64,
+    pub ad_off: u16,
+    pub ad_len: u16,
+    pub ad_kind: u8,
 }
 
 fn read_sector<R: VolumeRead>(r: &R, lba: u64, buf: &mut [u8; 2048]) -> bool {
-    r.read_at(lba.saturating_mul(ISO_SECTOR), buf)
+    let Some(off) = lba.checked_mul(ISO_SECTOR) else {
+        return false;
+    };
+    r.read_at(off, buf)
+}
+
+fn sector_of(a: u32, b: u32) -> Option<u64> {
+    u64::from(a).checked_add(u64::from(b))
 }
 
 fn eq_name(stored: &[u8], want: &[u8]) -> bool {
@@ -79,7 +91,8 @@ pub fn mount_udf<R: VolumeRead>(r: &R) -> Option<IsoVolume> {
     let mut fsd_lba = 0u32;
     let steps = (vds_len / 2048).max(1).min(32);
     for i in 0..steps {
-        if !read_sector(r, u64::from(vds_loc + i), &mut sec) {
+        let vds_lba = u64::from(vds_loc).checked_add(u64::from(i))?;
+        if !read_sector(r, vds_lba, &mut sec) {
             return None;
         }
         match udf_tag(&sec) {
@@ -89,7 +102,7 @@ pub fn mount_udf<R: VolumeRead>(r: &R) -> Option<IsoVolume> {
             _ => {}
         }
     }
-    if !read_sector(r, u64::from(part_start + fsd_lba), &mut sec) || udf_tag(&sec) != 256 {
+    if !read_sector(r, sector_of(part_start, fsd_lba)?, &mut sec) || udf_tag(&sec) != 256 {
         return None;
     }
     // Root ICB long_ad at offset 400: length, lbn, partition.
@@ -110,8 +123,8 @@ fn iso_find<R: VolumeRead>(r: &R, dir_lba: u32, dir_len: u32, name: &[u8]) -> Op
     let mut off = 0u32;
     let mut sec = [0u8; 2048];
     while off < dir_len {
-        let lba = dir_lba + off / 2048;
-        if !read_sector(r, u64::from(lba), &mut sec) {
+        let lba = u64::from(dir_lba).checked_add(u64::from(off / 2048))?;
+        if !read_sector(r, lba, &mut sec) {
             return None;
         }
         let mut p = (off % 2048) as usize;
@@ -130,10 +143,14 @@ fn iso_find<R: VolumeRead>(r: &R, dir_lba: u32, dir_len: u32, name: &[u8]) -> Op
                 if eq_name(raw, name) || (nlen == 1 && (raw[0] == 0 || raw[0] == 1) && name.is_empty()) {
                     return Some(IsoFile {
                         extent: u32::from_le_bytes(sec[p + 2..p + 6].try_into().ok()?),
-                        len: u32::from_le_bytes(sec[p + 10..p + 14].try_into().ok()?),
+                        len: u64::from(u32::from_le_bytes(sec[p + 10..p + 14].try_into().ok()?)),
                         dir: sec[p + 25] & 2 != 0,
                         inline: false,
                         part: 0,
+                        udf_fe_lba: 0,
+                        ad_off: 0,
+                        ad_len: 0,
+                        ad_kind: 0,
                     });
                 }
             }
@@ -152,7 +169,7 @@ fn cs0_name(raw: &[u8], out: &mut [u8; 128]) -> usize {
     if raw[0] == 16 {
         let mut i = 1;
         while i + 1 < raw.len() && n < out.len() {
-            out[n] = raw[i + 1];
+            out[n] = if raw[i] == 0 { raw[i + 1] } else { b'?' };
             n += 1;
             i += 2;
         }
@@ -170,7 +187,8 @@ fn cs0_name(raw: &[u8], out: &mut [u8; 128]) -> usize {
 
 fn udf_fe<R: VolumeRead>(vol: &IsoVolume, r: &R, lbn: u32) -> Option<IsoFile> {
     let mut sec = [0u8; 2048];
-    if !read_sector(r, u64::from(vol.part_start + lbn), &mut sec) {
+    let fe_lba = sector_of(vol.part_start, lbn)?;
+    if !read_sector(r, fe_lba, &mut sec) {
         return None;
     }
     let tag = udf_tag(&sec);
@@ -183,7 +201,7 @@ fn udf_fe<R: VolumeRead>(vol: &IsoVolume, r: &R, lbn: u32) -> Option<IsoFile> {
         (0x22, 0x38, 0xA8, 0xAC, 0xB0)
     };
     let flags = u16::from_le_bytes(sec[flags_off..flags_off + 2].try_into().ok()?);
-    let len = u64::from_le_bytes(sec[len_off..len_off + 8].try_into().ok()?) as u32;
+    let len = u64::from_le_bytes(sec[len_off..len_off + 8].try_into().ok()?);
     let ea = u32::from_le_bytes(sec[ea_off..ea_off + 4].try_into().ok()?) as usize;
     let ad_len = u32::from_le_bytes(sec[ad_off..ad_off + 4].try_into().ok()?) as usize;
     let ad = ad_base.checked_add(ea)?;
@@ -193,53 +211,124 @@ fn udf_fe<R: VolumeRead>(vol: &IsoVolume, r: &R, lbn: u32) -> Option<IsoFile> {
     let kind = flags & 7;
     let dir = sec[27] == 4;
     if kind == 3 {
+        if ad > sec.len() || ad.checked_add(ad_len).is_none_or(|end| end > sec.len()) {
+            return None;
+        }
         return Some(IsoFile {
-            extent: vol.part_start + lbn,
+            extent: vol.part_start.checked_add(lbn)?,
             len,
             dir,
             inline: true,
             part: ad as u32,
+            udf_fe_lba: fe_lba,
+            ad_off: ad as u16,
+            ad_len: ad_len as u16,
+            ad_kind: 3,
         });
     }
-    if ad.checked_add(8).is_none_or(|end| end > sec.len()) || ad_len < 8 {
+    let step = match kind {
+        0 => 8usize,
+        1 => 16usize,
+        _ => return None,
+    };
+    if ad_len < step || ad.checked_add(ad_len).is_none_or(|end| end > sec.len()) {
         return None;
     }
-    let (extent, part) = if kind == 1 {
-        (
-            u32::from_le_bytes(sec[ad + 4..ad + 8].try_into().ok()?),
-            vol.part_start,
-        )
-    } else {
-        (
-            u32::from_le_bytes(sec[ad + 4..ad + 8].try_into().ok()?),
-            vol.part_start,
-        )
-    };
     Some(IsoFile {
-        extent,
+        extent: u32::from_le_bytes(sec[ad + 4..ad + 8].try_into().ok()?),
         len,
         dir,
         inline: false,
-        part,
+        part: vol.part_start,
+        udf_fe_lba: fe_lba,
+        ad_off: ad as u16,
+        ad_len: ad_len as u16,
+        ad_kind: kind as u8,
     })
 }
 
-fn udf_dir_base(dir: &IsoFile) -> u64 {
-    if dir.inline {
-        u64::from(dir.extent) * ISO_SECTOR + u64::from(dir.part)
-    } else {
-        u64::from(dir.part + dir.extent) * ISO_SECTOR
+/// Read UDF bytes through inline data or the allocation-descriptor list.
+pub fn read_udf_bytes<R: VolumeRead>(r: &R, file: &IsoFile, pos: u64, out: &mut [u8]) -> Option<usize> {
+    if pos >= file.len {
+        return Some(0);
     }
+    let want = out.len().min((file.len - pos) as usize);
+    if want == 0 {
+        return Some(0);
+    }
+    if file.inline {
+        let mut sec = [0u8; 2048];
+        if !read_sector(r, file.udf_fe_lba, &mut sec) {
+            return None;
+        }
+        let start = usize::from(file.ad_off).checked_add(pos as usize)?;
+        let end = start.checked_add(want)?;
+        if end > sec.len() {
+            return None;
+        }
+        out[..want].copy_from_slice(&sec[start..end]);
+        return Some(want);
+    }
+    if file.ad_kind != 0 && file.ad_kind != 1 {
+        return None;
+    }
+    let mut sec = [0u8; 2048];
+    if !read_sector(r, file.udf_fe_lba, &mut sec) {
+        return None;
+    }
+    let step = if file.ad_kind == 0 { 8usize } else { 16usize };
+    let ad_end = usize::from(file.ad_off).checked_add(usize::from(file.ad_len))?;
+    if ad_end > sec.len() {
+        return None;
+    }
+    let mut p = usize::from(file.ad_off);
+    let mut extent_pos = 0u64;
+    let mut done = 0usize;
+    while p + step <= ad_end && done < want {
+        let raw_len = u32::from_le_bytes(sec[p..p + 4].try_into().ok()?);
+        let ext_type = raw_len >> 30;
+        if ext_type == 3 {
+            return None;
+        }
+        let ext_len = u64::from(raw_len & 0x3FFF_FFFF);
+        if ext_len == 0 {
+            break;
+        }
+        let ext_lbn = u32::from_le_bytes(sec[p + 4..p + 8].try_into().ok()?);
+        let ext_end = extent_pos.checked_add(ext_len)?;
+        let cursor = pos.checked_add(done as u64)?;
+        if cursor >= extent_pos && cursor < ext_end {
+            let in_ext = cursor - extent_pos;
+            let chunk = (want - done).min((ext_end - cursor) as usize);
+            if ext_type == 0 {
+                let abs = u64::from(file.part)
+                    .checked_add(u64::from(ext_lbn))?
+                    .checked_mul(ISO_SECTOR)?
+                    .checked_add(in_ext)?;
+                if !r.read_at(abs, &mut out[done..done + chunk]) {
+                    return None;
+                }
+            } else {
+                out[done..done + chunk].fill(0);
+            }
+            done += chunk;
+        }
+        extent_pos = ext_end;
+        p += step;
+    }
+    if done < want {
+        return None;
+    }
+    Some(done)
 }
 
 fn udf_find<R: VolumeRead>(vol: &IsoVolume, r: &R, dir: IsoFile, name: &[u8]) -> Option<IsoFile> {
-    let base = udf_dir_base(&dir);
-    let mut done = 0u32;
+    let mut done = 0u64;
     let mut win = [0u8; 4096];
     while done < dir.len {
-        let remain = (dir.len - done) as usize;
-        let want = remain.min(win.len());
-        if want < 38 || !r.read_at(base + u64::from(done), &mut win[..want]) {
+        let remain = dir.len - done;
+        let want = remain.min(win.len() as u64) as usize;
+        if want < 38 || read_udf_bytes(r, &dir, done, &mut win[..want])? < want {
             return None;
         }
         if udf_tag(&win) != 257 {
@@ -268,7 +357,7 @@ fn udf_find<R: VolumeRead>(vol: &IsoVolume, r: &R, dir: IsoFile, name: &[u8]) ->
                 return udf_fe(vol, r, icb);
             }
         }
-        done = done.checked_add(step as u32)?;
+        done = done.checked_add(step as u64)?;
     }
     None
 }
@@ -279,10 +368,14 @@ fn root_file<R: VolumeRead>(vol: &IsoVolume, r: &R) -> Option<IsoFile> {
     } else {
         Some(IsoFile {
             extent: vol.root_lba,
-            len: vol.root_len,
+            len: u64::from(vol.root_len),
             dir: true,
             inline: false,
             part: 0,
+            udf_fe_lba: 0,
+            ad_off: 0,
+            ad_len: 0,
+            ad_kind: 0,
         })
     }
 }
@@ -316,7 +409,7 @@ pub fn resolve_from<R: VolumeRead>(
         dir = if vol.kind == IsoKind::Udf {
             udf_find(vol, r, dir, comp)?
         } else {
-            iso_find(r, dir.extent, dir.len, comp)?
+            iso_find(r, dir.extent, dir.len as u32, comp)?
         };
     }
     Some(dir)
@@ -330,23 +423,17 @@ pub fn resolve<R: VolumeRead>(vol: &IsoVolume, r: &R, path: &[u8]) -> Option<Iso
 
 /// Read file bytes at `pos`.
 pub fn read_file<R: VolumeRead>(r: &R, file: &IsoFile, pos: u64, out: &mut [u8]) -> Option<usize> {
-    if file.dir || pos >= u64::from(file.len) {
+    if file.dir || pos >= file.len {
         return Some(0);
     }
-    let want = out.len().min((u64::from(file.len) - pos) as usize);
-    if file.inline {
-        let mut sec = [0u8; 2048];
-        if !read_sector(r, u64::from(file.extent), &mut sec) {
-            return None;
-        }
-        let start = file.part as usize + pos as usize;
-        if start + want > sec.len() {
-            return None;
-        }
-        out[..want].copy_from_slice(&sec[start..start + want]);
-        return Some(want);
+    if file.udf_fe_lba != 0 {
+        return read_udf_bytes(r, file, pos, out);
     }
-    let base = u64::from(file.part + file.extent) * ISO_SECTOR + pos;
+    let want = out.len().min((file.len - pos) as usize);
+    let base = u64::from(file.part)
+        .checked_add(u64::from(file.extent))?
+        .checked_mul(ISO_SECTOR)?
+        .checked_add(pos)?;
     if !r.read_at(base, &mut out[..want]) {
         return None;
     }
@@ -598,5 +685,96 @@ mod tests {
         let mut buf = [0u8; 3];
         assert_eq!(read_file(&r, &bcd, 0, &mut buf), Some(3));
         assert_eq!(&buf, b"bcd");
+    }
+
+    fn udf_shell() -> Vec<u8> {
+        let mut img = vec![0u8; 280 * 2048];
+        let avdp = 256 * 2048;
+        img[avdp..avdp + 2].copy_from_slice(&2u16.to_le_bytes());
+        img[avdp + 16..avdp + 20].copy_from_slice(&2048u32.to_le_bytes());
+        img[avdp + 20..avdp + 24].copy_from_slice(&257u32.to_le_bytes());
+        img[257 * 2048..257 * 2048 + 2].copy_from_slice(&5u16.to_le_bytes());
+        img[257 * 2048 + 188..257 * 2048 + 192].copy_from_slice(&260u32.to_le_bytes());
+        img[258 * 2048..258 * 2048 + 2].copy_from_slice(&6u16.to_le_bytes());
+        img[259 * 2048..259 * 2048 + 2].copy_from_slice(&8u16.to_le_bytes());
+        img[260 * 2048..260 * 2048 + 2].copy_from_slice(&256u16.to_le_bytes());
+        img[260 * 2048 + 404..260 * 2048 + 408].copy_from_slice(&1u32.to_le_bytes());
+        img
+    }
+
+    #[test]
+    fn udf_two_extent_file_reads_across_boundary() {
+        let mut img = udf_shell();
+        let mut root = [0u8; 64];
+        let n = put_fid(&mut root, 0, b"SPAN", 2, 0);
+        put_fe261(&mut img, 261, 3, n as u64, true, 0, &root[..n]);
+        let fe = 262 * 2048;
+        img[fe..fe + 2].copy_from_slice(&261u16.to_le_bytes());
+        img[fe + 0x22..fe + 0x24].copy_from_slice(&0u16.to_le_bytes());
+        img[fe + 0x38..fe + 0x40].copy_from_slice(&8u64.to_le_bytes());
+        img[fe + 27] = 5;
+        img[fe + 0xAC..fe + 0xB0].copy_from_slice(&16u32.to_le_bytes());
+        img[fe + 0xB0..fe + 0xB4].copy_from_slice(&4u32.to_le_bytes());
+        img[fe + 0xB4..fe + 0xB8].copy_from_slice(&3u32.to_le_bytes());
+        img[fe + 0xB8..fe + 0xBC].copy_from_slice(&4u32.to_le_bytes());
+        img[fe + 0xBC..fe + 0xC0].copy_from_slice(&5u32.to_le_bytes());
+        img[263 * 2048..263 * 2048 + 4].copy_from_slice(b"abcd");
+        img[265 * 2048..265 * 2048 + 4].copy_from_slice(b"efgh");
+        let r = Mem(&img);
+        let vol = mount_udf(&r).unwrap();
+        let f = resolve(&vol, &r, b"\\SPAN").unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(read_file(&r, &f, 0, &mut buf), Some(8));
+        assert_eq!(&buf, b"abcdefgh");
+        // Same file described with long_ad.
+        img[fe + 0x22..fe + 0x24].copy_from_slice(&1u16.to_le_bytes());
+        img[fe + 0xAC..fe + 0xB0].copy_from_slice(&32u32.to_le_bytes());
+        img[fe + 0xB0..fe + 0xD0].fill(0);
+        img[fe + 0xB0..fe + 0xB4].copy_from_slice(&4u32.to_le_bytes());
+        img[fe + 0xB4..fe + 0xB8].copy_from_slice(&3u32.to_le_bytes());
+        img[fe + 0xC0..fe + 0xC4].copy_from_slice(&4u32.to_le_bytes());
+        img[fe + 0xC4..fe + 0xC8].copy_from_slice(&5u32.to_le_bytes());
+        let r = Mem(&img);
+        let f = resolve(&vol, &r, b"\\SPAN").unwrap();
+        assert_eq!(f.ad_kind, 1);
+        assert_eq!(read_file(&r, &f, 2, &mut buf), Some(6));
+        assert_eq!(&buf[..6], b"cdefgh");
+    }
+
+    #[test]
+    fn udf_len_above_4gib_and_rejects_ext_ad() {
+        let mut img = udf_shell();
+        let mut root = [0u8; 64];
+        let n = put_fid(&mut root, 0, b"BIG", 2, 0);
+        put_fe261(&mut img, 261, 3, n as u64, true, 0, &root[..n]);
+        put_fe261(&mut img, 262, 0, 5 * 1024 * 1024 * 1024, false, 3, &[]);
+        let r = Mem(&img);
+        let vol = mount_udf(&r).unwrap();
+        let f = resolve(&vol, &r, b"\\BIG").unwrap();
+        assert_eq!(f.len, 5 * 1024 * 1024 * 1024);
+        img[262 * 2048 + 0x22..262 * 2048 + 0x24].copy_from_slice(&2u16.to_le_bytes());
+        let r = Mem(&img);
+        assert!(resolve(&vol, &r, b"\\BIG").is_none());
+    }
+
+    #[test]
+    fn cs0_16bit_does_not_alias_ascii() {
+        let mut img = udf_shell();
+        let dir_fe = 261 * 2048;
+        // Inline root FID: compression 16, char U+0141, not ASCII 'A'.
+        let mut fid = [0u8; 44];
+        fid[0..2].copy_from_slice(&257u16.to_le_bytes());
+        fid[19] = 3;
+        fid[24..28].copy_from_slice(&2u32.to_le_bytes());
+        fid[38] = 16;
+        fid[39] = 0x01;
+        fid[40] = b'A';
+        put_fe261(&mut img, 261, 3, 44, true, 0, &fid);
+        put_fe261(&mut img, 262, 3, 1, false, 0, b"x");
+        let r = Mem(&img);
+        let vol = mount_udf(&r).unwrap();
+        assert!(resolve(&vol, &r, b"\\A").is_none());
+        assert!(resolve(&vol, &r, b"\\?").is_some());
+        let _ = dir_fe;
     }
 }

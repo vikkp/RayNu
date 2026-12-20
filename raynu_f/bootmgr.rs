@@ -19,8 +19,10 @@ pub struct LoadOption<'a> {
 }
 
 fn utf16_path(file_path: &[u8], out: &mut [u8]) -> Option<usize> {
-    // Walk EFI_DEVICE_PATH nodes for Media/File Path (type 4, subtype 4).
+    // Walk every device-path node and join Media/File Path (4, 4) pieces.
     let mut p = 0usize;
+    let mut n = 0usize;
+    let mut saw = false;
     while p + 4 <= file_path.len() {
         let typ = file_path[p];
         let sub = file_path[p + 1];
@@ -32,23 +34,43 @@ fn utf16_path(file_path: &[u8], out: &mut [u8]) -> Option<usize> {
             break;
         }
         if typ == 4 && sub == 4 {
+            saw = true;
             let raw = &file_path[p + 4..p + len];
-            let mut n = 0usize;
             let mut i = 0usize;
-            while i + 1 < raw.len() && n < out.len() {
+            let mut first = true;
+            while i + 1 < raw.len() {
                 let c = u16::from_le_bytes([raw[i], raw[i + 1]]);
+                i += 2;
                 if c == 0 {
                     break;
                 }
-                out[n] = if c < 128 { c as u8 } else { b'?' };
+                let ch = if c < 128 { c as u8 } else { b'?' };
+                if first {
+                    first = false;
+                    if n > 0 && out[n - 1] != b'\\' && ch != b'\\' {
+                        if n >= out.len() {
+                            return None;
+                        }
+                        out[n] = b'\\';
+                        n += 1;
+                    } else if n > 0 && out[n - 1] == b'\\' && ch == b'\\' {
+                        continue;
+                    }
+                }
+                if n >= out.len() {
+                    return None;
+                }
+                out[n] = ch;
                 n += 1;
-                i += 2;
             }
-            return Some(n);
         }
         p += len;
     }
-    None
+    if saw && n > 0 {
+        Some(n)
+    } else {
+        None
+    }
 }
 
 /// Decode one `EFI_LOAD_OPTION`. `path_out` receives the ASCII file path.
@@ -59,17 +81,23 @@ pub fn decode_load_option<'a>(img: &'a [u8], path_out: &'a mut [u8]) -> Option<(
     let attributes = u32::from_le_bytes(img[0..4].try_into().ok()?);
     let path_len = u16::from_le_bytes(img[4..6].try_into().ok()?) as usize;
     let mut p = 6usize;
+    let mut found_nul = false;
     while p + 1 < img.len() {
         let c = u16::from_le_bytes([img[p], img[p + 1]]);
         p += 2;
         if c == 0 {
+            found_nul = true;
             break;
         }
     }
-    if p + path_len > img.len() {
+    if !found_nul {
         return None;
     }
-    let n = utf16_path(&img[p..p + path_len], path_out)?;
+    let end = p.checked_add(path_len)?;
+    if end > img.len() {
+        return None;
+    }
+    let n = utf16_path(&img[p..end], path_out)?;
     Some((attributes, n))
 }
 
@@ -119,17 +147,6 @@ fn boot_name(n: u16) -> [u16; 8] {
     ]
 }
 
-fn name_eq(a: &[u16], b: &str) -> bool {
-    let mut i = 0;
-    for c in b.encode_utf16() {
-        if i >= a.len() || a[i] != c {
-            return false;
-        }
-        i += 1;
-    }
-    i == a.len()
-}
-
 /// Result of one boot-manager pass. `path_len == 0` means fall back to
 /// `DISK_BOOT_CANDIDATES`. `consumed_boot_next_nv` stays set even when the
 /// `BootNext` target is missing, so the NV delete is still flushed.
@@ -156,17 +173,15 @@ pub fn resolve_boot_target(
         }
     });
     if let Some((attrs, n)) = boot_next_val {
-        if true {
-            consumed_nv = attrs & nvram::ATTR_NV != 0;
-            let _ = store.set(EFI_GLOBAL_VARIABLE, &boot_next, attrs, b"", false);
-            if let Some(len) = try_boot(store, n, &mut present, path_out) {
-                set_boot_current(store, n);
-                return BootResolve {
-                    path_len: len,
-                    boot_num: Some(n),
-                    consumed_boot_next_nv: consumed_nv,
-                };
-            }
+        consumed_nv = attrs & nvram::ATTR_NV != 0;
+        let _ = store.set(EFI_GLOBAL_VARIABLE, &boot_next, attrs, b"", false);
+        if let Some(len) = try_boot(store, n, &mut present, path_out) {
+            set_boot_current(store, n);
+            return BootResolve {
+                path_len: len,
+                boot_num: Some(n),
+                consumed_boot_next_nv: consumed_nv,
+            };
         }
     }
     let order_name = [
@@ -187,7 +202,6 @@ pub fn resolve_boot_target(
             i += 2;
         }
     }
-    let _ = name_eq;
     BootResolve {
         path_len: 0,
         boot_num: None,
@@ -325,5 +339,53 @@ mod tests {
         }
         assert!(src.contains("let flush = crate::raynu_f::nvram::take_flush_image"));
         assert!(src.contains("let slot = slot::current();"));
+    }
+
+    fn push_node(out: &mut Vec<u8>, typ: u8, sub: u8, payload: &[u8]) {
+        let len = (4 + payload.len()) as u16;
+        out.push(typ);
+        out.push(sub);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(payload);
+    }
+
+    fn utf16_bytes(s: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        for &b in s {
+            v.push(b);
+            v.push(0);
+        }
+        v.extend_from_slice(&[0, 0]);
+        v
+    }
+
+    #[test]
+    fn load_option_joins_filepath_nodes() {
+        let mut nodes = Vec::new();
+        push_node(&mut nodes, 4, 1, &[0u8; 20]);
+        push_node(&mut nodes, 4, 4, &utf16_bytes(b"\\EFI\\Microsoft\\Boot"));
+        push_node(&mut nodes, 4, 4, &utf16_bytes(b"bootmgfw.efi"));
+        push_node(&mut nodes, 0x7f, 0xff, &[]);
+        let mut img = vec![0u8; 6];
+        img[0..4].copy_from_slice(&LOAD_OPTION_ACTIVE.to_le_bytes());
+        img[4..6].copy_from_slice(&(nodes.len() as u16).to_le_bytes());
+        img.extend_from_slice(&[0, 0]);
+        img.extend_from_slice(&nodes);
+        let mut path = [0u8; 64];
+        let (_, n) = decode_load_option(&img, &mut path).unwrap();
+        assert_eq!(&path[..n], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+        let mut short = [0u8; 8];
+        assert!(decode_load_option(&img, &mut short).is_none());
+    }
+
+    #[test]
+    fn unterminated_description_is_rejected() {
+        let mut img = [0u8; 16];
+        img[0..4].copy_from_slice(&LOAD_OPTION_ACTIVE.to_le_bytes());
+        img[4..6].copy_from_slice(&4u16.to_le_bytes());
+        img[6] = b'A';
+        img[7] = 0;
+        let mut path = [0u8; 8];
+        assert!(decode_load_option(&img, &mut path).is_none());
     }
 }
