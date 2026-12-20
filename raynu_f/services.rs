@@ -1351,7 +1351,7 @@ fn disk_io_transfer(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs, 
         return status;
     }
     let size = a.a4 as usize;
-    if size > 64 * 1024 {
+    if size > 16 * 1024 * 1024 {
         return EFI_INVALID_PARAMETER;
     }
     let mut tmp = [0u8; 4096];
@@ -2217,8 +2217,14 @@ pub fn dispatch(
                 media_id: st.fat_media_id,
                 _mem: &(),
             };
+            let iso_r = FatVolumeReader {
+                read,
+                base: 0,
+                media_id: super::blockio::MEDIA_ID_CD,
+                _mem: &(),
+            };
             let this_handle = FileSystem::handle_for(slot);
-            let (status, handle) = st.fs.open(this_handle, &path[..n], a.a4, &r);
+            let (status, handle) = st.fs.open_with_iso(this_handle, &path[..n], a.a4, &r, &iso_r);
             if status == EFI_SUCCESS {
                 if super::filesystem::path_is_grubx64(&path[..n]) {
                     out.opened_grub = true;
@@ -2268,13 +2274,19 @@ pub fn dispatch(
                 media_id: st.fat_media_id,
                 _mem: &(),
             };
+            let iso_r = FatVolumeReader {
+                read,
+                base: 0,
+                media_id: super::blockio::MEDIA_ID_CD,
+                _mem: &(),
+            };
             let h = FileSystem::handle_for(slot);
             let mut buf = [0u8; 4096];
             let mut done = 0u64;
             let mut status = EFI_SUCCESS;
             while done < want {
                 let chunk = (want - done).min(4096) as usize;
-                let (s, n) = st.fs.read(h, &mut buf[..chunk], &r);
+                let (s, n) = st.fs.read_with_iso(h, &mut buf[..chunk], &r, &iso_r);
                 if s != EFI_SUCCESS {
                     status = s;
                     break;
@@ -2810,6 +2822,64 @@ fn set_variable(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u
         return EFI_INVALID_PARAMETER;
     }
     super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &buf[..n], post_ebs))
+}
+
+#[cfg(test)]
+mod disk_io_cap_test {
+    use super::*;
+    use crate::raynu_f::blockio::BlockMedia;
+    use core::cell::RefCell;
+
+    struct Mem {
+        buf: RefCell<Vec<u8>>,
+    }
+    impl GuestMem for Mem {
+        fn read(&self, addr: u64, buf: &mut [u8]) -> usize {
+            let b = self.buf.borrow();
+            let off = addr as usize;
+            if off + buf.len() > b.len() {
+                return 0;
+            }
+            buf.copy_from_slice(&b[off..off + buf.len()]);
+            buf.len()
+        }
+        fn write(&self, addr: u64, buf: &[u8]) -> usize {
+            let mut b = self.buf.borrow_mut();
+            let off = addr as usize;
+            if off + buf.len() > b.len() {
+                return 0;
+            }
+            b[off..off + buf.len()].copy_from_slice(buf);
+            buf.len()
+        }
+    }
+
+    fn read_pat(_media: u32, off: u64, buf: &mut [u8]) -> bool {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((off as usize + i) % 251) as u8;
+        }
+        true
+    }
+
+    #[test]
+    fn disk_io_read_above_64k() {
+        let mem = Mem {
+            buf: RefCell::new(vec![0u8; 0x20000]),
+        };
+        let rsp = 0x100u64;
+        let buffer = 0x1000u64;
+        mem.write(rsp + STACK_ARG5_OFF, &buffer.to_le_bytes());
+        let mut st = FirmwareState::new();
+        st.diskio_disk = 0x5246_0000_0000_22C0;
+        st.media_disk = BlockMedia::disk(128 * 1024);
+        st.read_blocks = Some(read_pat);
+        let mut args = ServiceArgs::regs(st.diskio_disk, u64::from(st.media_disk.media_id), 0, 72 * 1024);
+        args.rsp = rsp;
+        assert_eq!(disk_io_transfer(&mut st, &mem, args, false), EFI_SUCCESS);
+        let mut got = [0u8; 4];
+        mem.read(buffer, &mut got);
+        assert_eq!(got, [0, 1, 2, 3]);
+    }
 }
 
 fn query_variable_info(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {

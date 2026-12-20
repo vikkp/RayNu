@@ -155,4 +155,17 @@ mod tests {
         assert_eq!(img[509], (509 % 251) as u8);
         assert_eq!(img[520], (520 % 251) as u8);
     }
+
+    #[test]
+    fn read_larger_than_64k() {
+        let img: Vec<u8> = (0..80 * 1024).map(|i| (i % 251) as u8).collect();
+        let media = BlockMedia::disk(img.len() as u64);
+        let mut out = vec![0u8; 72 * 1024];
+        assert!(read_bytes(&media, 3, &mut out, |off, buf| {
+            let at = off as usize;
+            buf.copy_from_slice(&img[at..at + buf.len()]);
+            true
+        }));
+        assert_eq!(&out[..], &img[3..3 + 72 * 1024]);
+    }
 }

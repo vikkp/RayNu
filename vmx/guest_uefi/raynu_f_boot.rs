@@ -299,16 +299,18 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
             &mut boot_path,
         )
     });
-    if let Some((len, _, nv)) = resolved {
-        boot_len = len;
-        if nv {
-            without_guest_lock(|| {
-                let mut img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
-                if let Some((_, idx)) = crate::raynu_f::nvram::take_flush_image(&mut img) {
-                    let slot = slot::current();
-                    let _ = crate::raynu_f::nvram::write_slot_image(slot, idx, &img);
-                }
+    boot_len = resolved.path_len;
+    if resolved.consumed_boot_next_nv {
+        let slot = slot::current();
+        let mut img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
+        let flush = crate::raynu_f::nvram::take_flush_image(&mut img);
+        if let Some((_, idx)) = flush {
+            let wrote = without_guest_lock(|| {
+                crate::raynu_f::nvram::write_slot_image(slot, idx, &img)
             });
+            if !wrote {
+                crate::raynu_f::nvram::mark_dirty_nv();
+            }
         }
     }
     let choice = crate::raynu_f::fat::pick_disk_bootloader(|p| {
@@ -483,6 +485,7 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.fs.volume = Some(vol);
+        st.fs.iso = crate::raynu_f::iso_fs::mount(&LibraryIsoVol { base: 0 });
         st.fat_volume_off = fat_off;
         st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
         st.file_proto_base = layout.file_proto_base;
@@ -616,6 +619,20 @@ pub(super) unsafe fn raynu_f_stage_iso_bootloader(
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.fs.volume = Some(vol);
+        struct IsoAbs<'a> {
+            iso: &'a [u8],
+        }
+        impl crate::raynu_f::fat::VolumeRead for IsoAbs<'_> {
+            fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+                let at = off as usize;
+                if at + buf.len() > self.iso.len() {
+                    return false;
+                }
+                buf.copy_from_slice(&self.iso[at..at + buf.len()]);
+                true
+            }
+        }
+        st.fs.iso = crate::raynu_f::iso_fs::mount(&IsoAbs { iso });
         st.fat_volume_off = fat_off;
         st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
         st.file_proto_base = layout.file_proto_base;

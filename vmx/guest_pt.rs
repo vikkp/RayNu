@@ -1037,6 +1037,11 @@ pub unsafe fn extend_identity_above4g(
     }
     for g in 0..gibs {
         let pd = pd_gpas[g] & ADDR_MASK;
+        if !pd.checked_add(4096).is_some_and(|end| end <= ram_len) {
+            return false;
+        }
+        // SAFETY: `pd + 4096 <= ram_len` and `ram_hpa` is the exclusive slab.
+        core::ptr::write_bytes((ram_hpa.wrapping_add(pd)) as *mut u8, 0, 4096);
         if !write_entry_ram(ram_hpa, ram_len, pdpt, 4 + g as u64, pd | TABLE_FLAGS) {
             return false;
         }
@@ -1482,6 +1487,29 @@ mod guest_pt_test {
                 Some(0x1_7FFF_F000)
             );
             let _ = va_to_gpa;
+        }
+    }
+
+    #[test]
+    fn identity_above4g_partial_gib_leaves_tail_not_present() {
+        identity_set_pat_uc_hole(false);
+        let mut ram = vec![0u8; 0x10000];
+        let ram_hpa = ram.as_mut_ptr() as u64;
+        let ram_len = ram.len() as u64;
+        let pds = [0xC000u64];
+        // SAFETY: exclusive test buffer holds the identity tables and one PD page.
+        unsafe {
+            build_identity_4g(ram_hpa, ram_len, 0).expect("4g");
+            // Dirty the PD so a missing zero would leave stale present bits.
+            core::ptr::write_bytes((ram_hpa + 0xC000) as *mut u8, 0xFF, 4096);
+            assert!(extend_identity_above4g(ram_hpa, ram_len, 0, 512 << 20, &pds));
+            assert_eq!(
+                identity_va_to_gpa(ram_hpa, ram_len, 0, 0x1_0000_0000),
+                Some(0x1_0000_0000)
+            );
+            for i in 256..512u64 {
+                assert_eq!(read_entry_ram(ram_hpa, ram_len, 0xC000, i), Some(0));
+            }
         }
     }
 

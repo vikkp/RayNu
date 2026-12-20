@@ -109,6 +109,10 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     let above = crate::vmx::guest_uefi::ABOVE4G_BYTES.load(Ordering::Acquire);
     if above != 0 {
         let gibs = above.div_ceil(1 << 30);
+        let mut pds = [0u64; 128];
+        if gibs == 0 || gibs > pds.len() as u64 {
+            serial::write_line("boot: B13-B WARN identity PD count above 4 GiB");
+        } else {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         let (status, pd) = st.pool.allocate_pages(
             crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
@@ -119,7 +123,6 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         if status != crate::raynu_f::services::EFI_SUCCESS {
             serial::write_line("boot: B13-B WARN no identity PD pages above 4 GiB");
         } else {
-            let mut pds = [0u64; 64];
             for i in 0..gibs as usize {
                 pds[i] = pd + (i as u64) * 4096;
             }
@@ -133,6 +136,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
             ) {
                 serial::write_line("boot: B13-B WARN identity map above 4 GiB failed");
             }
+        }
         }
     }
     // M8.9.5 / ADR-021 D7: the saved address rides to the guest as a systemd

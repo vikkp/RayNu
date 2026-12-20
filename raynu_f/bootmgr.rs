@@ -130,12 +130,22 @@ fn name_eq(a: &[u16], b: &str) -> bool {
     i == a.len()
 }
 
-/// Pick a boot path. Returns `(path_len, boot_xxxx, consumed_boot_next_nv)`.
+/// Result of one boot-manager pass. `path_len == 0` means fall back to
+/// `DISK_BOOT_CANDIDATES`. `consumed_boot_next_nv` stays set even when the
+/// `BootNext` target is missing, so the NV delete is still flushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootResolve {
+    pub path_len: usize,
+    pub boot_num: Option<u16>,
+    pub consumed_boot_next_nv: bool,
+}
+
+/// Pick a boot path.
 pub fn resolve_boot_target(
     store: &mut NvramStore,
     mut present: impl FnMut(&[u8]) -> bool,
     path_out: &mut [u8],
-) -> Option<(usize, Option<u16>, bool)> {
+) -> BootResolve {
     let boot_next = [b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'N' as u16, b'e' as u16, b'x' as u16, b't' as u16];
     let mut consumed_nv = false;
     let boot_next_val = store.get(&EFI_GLOBAL_VARIABLE, &boot_next, false).and_then(|(attrs, data)| {
@@ -151,7 +161,11 @@ pub fn resolve_boot_target(
             let _ = store.set(EFI_GLOBAL_VARIABLE, &boot_next, attrs, b"", false);
             if let Some(len) = try_boot(store, n, &mut present, path_out) {
                 set_boot_current(store, n);
-                return Some((len, Some(n), consumed_nv));
+                return BootResolve {
+                    path_len: len,
+                    boot_num: Some(n),
+                    consumed_boot_next_nv: consumed_nv,
+                };
             }
         }
     }
@@ -164,13 +178,21 @@ pub fn resolve_boot_target(
             let n = u16::from_le_bytes([data[i], data[i + 1]]);
             if let Some(len) = try_boot(store, n, &mut present, path_out) {
                 set_boot_current(store, n);
-                return Some((len, Some(n), consumed_nv));
+                return BootResolve {
+                    path_len: len,
+                    boot_num: Some(n),
+                    consumed_boot_next_nv: consumed_nv,
+                };
             }
             i += 2;
         }
     }
     let _ = name_eq;
-    None
+    BootResolve {
+        path_len: 0,
+        boot_num: None,
+        consumed_boot_next_nv: consumed_nv,
+    }
 }
 
 fn try_boot(
@@ -234,10 +256,10 @@ mod tests {
         set_var(&mut st, "BootOrder", &[2, 0, 1, 0]);
         set_var(&mut st, "BootNext", &1u16.to_le_bytes());
         let mut path = [0u8; 64];
-        let (len, which, nv) = resolve_boot_target(&mut st, |_| true, &mut path).unwrap();
-        assert_eq!(which, Some(1));
-        assert!(nv);
-        assert_eq!(&path[..len], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+        let res = resolve_boot_target(&mut st, |_| true, &mut path);
+        assert_eq!(res.boot_num, Some(1));
+        assert!(res.consumed_boot_next_nv);
+        assert_eq!(&path[..res.path_len], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
         let boot_next: Vec<u16> = "BootNext".encode_utf16().collect();
         assert!(st.get(&EFI_GLOBAL_VARIABLE, &boot_next, false).is_none());
         let cur: Vec<u16> = "BootCurrent".encode_utf16().collect();
@@ -256,24 +278,52 @@ mod tests {
         set_var(&mut st, "Boot0001", &opt[..n]);
         set_var(&mut st, "BootOrder", &[0, 0, 3, 0, 1, 0]);
         let mut path = [0u8; 64];
-        let (len, which, _) = resolve_boot_target(
+        let res = resolve_boot_target(
             &mut st,
             |p| p == b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
             &mut path,
-        )
-        .unwrap();
-        assert_eq!(which, Some(1));
-        assert_eq!(&path[..len], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+        );
+        assert_eq!(res.boot_num, Some(1));
+        assert_eq!(&path[..res.path_len], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
     }
 
     #[test]
     fn empty_nvram_falls_back() {
         let mut st = NvramStore::new();
         let mut path = [0u8; 64];
-        assert!(resolve_boot_target(&mut st, |_| true, &mut path).is_none());
+        assert_eq!(resolve_boot_target(&mut st, |_| true, &mut path).path_len, 0);
         let picked = crate::raynu_f::fat::pick_disk_bootloader(|p| p == b"\\EFI\\BOOT\\BOOTX64.EFI");
         assert_eq!(picked.unwrap().path, b"\\EFI\\BOOT\\BOOTX64.EFI");
         let ubuntu = crate::raynu_f::fat::pick_disk_bootloader(|p| p == b"\\EFI\\ubuntu\\grubx64.efi");
         assert_eq!(ubuntu.unwrap().path, b"\\EFI\\ubuntu\\grubx64.efi");
+    }
+
+    #[test]
+    fn missing_boot_next_still_reports_nv_consume() {
+        let mut st = NvramStore::new();
+        set_var(&mut st, "BootNext", &9u16.to_le_bytes());
+        let mut path = [0u8; 64];
+        let res = resolve_boot_target(&mut st, |_| false, &mut path);
+        assert_eq!(res.path_len, 0);
+        assert!(res.consumed_boot_next_nv);
+        let boot_next: Vec<u16> = "BootNext".encode_utf16().collect();
+        assert!(st.get(&EFI_GLOBAL_VARIABLE, &boot_next, false).is_none());
+    }
+
+    #[test]
+    fn take_flush_image_stays_outside_without_guest_lock() {
+        let src = include_str!("../vmx/guest_uefi/raynu_f_boot.rs");
+        let mut rest = src;
+        while let Some(at) = rest.find("without_guest_lock") {
+            let body = &rest[at..];
+            let end = body.find("});").unwrap_or(body.len().min(400));
+            assert!(
+                !body[..end].contains("take_flush_image"),
+                "take_flush_image must run under GuestLock"
+            );
+            rest = &rest[at + 1..];
+        }
+        assert!(src.contains("let flush = crate::raynu_f::nvram::take_flush_image"));
+        assert!(src.contains("let slot = slot::current();"));
     }
 }
