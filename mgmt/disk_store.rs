@@ -17,6 +17,23 @@ use crate::mgmt::megaraid::{
 
 pub const DATASTORE_DISK_MAX: usize = 16;
 pub const DISK_MIN_MIB: u64 = 64;
+/// Ordinary carved guest disk. `DISK_MIN_MIB` applies only to this flag.
+pub const DISK_FLAG_GUEST_DISK: u32 = 0;
+pub const DISK_FLAG_TEMPLATE: u32 = 1 << 0;
+pub const DISK_FLAG_NVRAM_POOL: u32 = 1 << 1;
+pub const DISK_FLAG_LARGE_ISO: u32 = 1 << 2;
+pub const DISK_FLAG_SNAPSHOT: u32 = 1 << 3;
+/// One 1 MiB pool: 16 slots of 64 KiB.
+pub const NVRAM_POOL_BYTES: u64 = 1024 * 1024;
+pub const NVRAM_SLOT_BYTES: u64 = 64 * 1024;
+
+fn protected_flags(flags: u32) -> bool {
+    flags & (DISK_FLAG_NVRAM_POOL | DISK_FLAG_LARGE_ISO | DISK_FLAG_SNAPSHOT) != 0
+}
+
+fn guest_visible(flags: u32) -> bool {
+    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE
+}
 const MIB: u64 = 1024 * 1024;
 const ALIGN: u64 = MIB;
 pub const RAYNUDSK: &[u8; 8] = b"RAYNUDSK";
@@ -219,12 +236,19 @@ pub fn clear_attach() {
     with_table(|t| *t = DiskTable::empty(MIB));
 }
 
-/// Disks the Guests list should show. At most `out.len()` entries.
+/// Disks the Guests list should show. Tagged system extents stay hidden.
 pub fn copy_disks(out: &mut [(u64, u64)]) -> usize {
     with_table(|t| {
-        let n = (t.count as usize).min(out.len());
-        for i in 0..n {
-            out[i] = (t.ents[i].spare_off, t.ents[i].disk_bytes);
+        let mut n = 0usize;
+        for e in t.ents[..t.count as usize].iter() {
+            if n >= out.len() {
+                break;
+            }
+            if !guest_visible(e.flags) {
+                continue;
+            }
+            out[n] = (e.spare_off, e.disk_bytes);
+            n += 1;
         }
         n
     })
@@ -241,7 +265,19 @@ pub fn fits_attached(off: u64, bytes: u64) -> bool {
     if off < data_start() || off.saturating_add(bytes) > cap {
         return false;
     }
-    disk_bytes_of(off) == Some(bytes)
+    let Some(ent) = disk_ent_of(off) else {
+        return false;
+    };
+    ent.disk_bytes == bytes && ent.flags == DISK_FLAG_GUEST_DISK
+}
+
+fn disk_ent_of(off: u64) -> Option<DiskEnt> {
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .copied()
+            .find(|e| e.spare_off == off)
+    })
 }
 
 /// Attach in memory. Refuses a second attach, a small VD, and a foreign GPT
@@ -444,6 +480,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
         let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
             return Err("missing");
         };
+        if protected_flags(t.ents[i].flags) {
+            return Err("protected_extent");
+        }
         if need <= t.ents[i].disk_bytes {
             return Err("shrink");
         }
@@ -486,6 +525,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if autostarted(off) {
         return Err("autostart");
     }
+    if disk_ent_of(off).is_some_and(|e| protected_flags(e.flags)) {
+        return Err("protected_extent");
+    }
     let Some(lba) = extent_lba0(off) else {
         return Err("lba0");
     };
@@ -500,6 +542,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
         let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
             return Err("missing");
         };
+        if protected_flags(t.ents[i].flags) {
+            return Err("protected_extent");
+        }
         let prev = *t;
         for j in i + 1..n {
             t.ents[j - 1] = t.ents[j];
@@ -610,10 +655,15 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
     if !put(buf, &mut n, b",\"disks\":[") {
         return 0;
     }
+    let mut shown = 0usize;
     for (i, e) in table.ents[..table.count as usize].iter().enumerate() {
-        if i > 0 && !put(buf, &mut n, b",") {
+        if !guest_visible(e.flags) {
+            continue;
+        }
+        if shown > 0 && !put(buf, &mut n, b",") {
             return 0;
         }
+        shown += 1;
         let max_grow = {
             let active = &table.ents[..table.count as usize];
             let next = active.get(i + 1).map(|x| x.spare_off).unwrap_or(cap);
@@ -943,6 +993,175 @@ fn carved_json(body: &mut [u8; 4096], e: &DiskEnt) -> usize {
     n
 }
 
+/// Find or carve the single 1 MiB NVRAM pool below the datastore ceiling.
+pub fn ensure_nvram_pool() -> Result<u64, &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if let Some(off) = nvram_pool_off() {
+        return Ok(off);
+    }
+    let cap = ceiling().ok_or("ceiling")?;
+    let made = with_table(|t| {
+        if let Some(off) = t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_NVRAM_POOL)
+            .map(|e| e.spare_off)
+        {
+            return Ok(off);
+        }
+        if t.count as usize >= DATASTORE_DISK_MAX {
+            return Err("full");
+        }
+        let Some(off) = first_fit(t, NVRAM_POOL_BYTES, cap) else {
+            return Err("full");
+        };
+        // Lock order matches `commit()`: `disk_store::LOCK` then PercLock.
+        // `nvram_zero_slot_headers_at` takes PercLock per 512-byte sector
+        // and releases it before the next sector. GuestLock is not held.
+        if !nvram_zero_slot_headers_at(off) {
+            return Err("zero");
+        }
+        let ent = DiskEnt {
+            spare_off: off,
+            disk_bytes: NVRAM_POOL_BYTES,
+            flags: DISK_FLAG_NVRAM_POOL,
+        };
+        let prev = *t;
+        let n = t.count as usize;
+        t.ents[n] = ent;
+        t.count += 1;
+        t.gen = t.gen.wrapping_add(1);
+        sort_table(t);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(off)
+    })?;
+    Ok(made)
+}
+
+pub fn nvram_pool_off() -> Option<u64> {
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_NVRAM_POOL)
+            .map(|e| e.spare_off)
+    })
+}
+
+/// LBA of one 64 KiB NVRAM slot. `disk_store::LOCK` is released before return.
+pub fn nvram_slot_lba(idx: usize) -> Option<u64> {
+    if idx >= 16 {
+        return None;
+    }
+    let base = nvram_pool_off()?;
+    Some((base + idx as u64 * NVRAM_SLOT_BYTES) / 512)
+}
+
+#[cfg(test)]
+static TEST_NVRAM: std::sync::Mutex<[u8; 1024 * 1024]> = std::sync::Mutex::new([0; 1024 * 1024]);
+
+/// Read one 64 KiB NVRAM slot. PercLock is taken by the spare READ, outside
+/// `disk_store::LOCK`.
+pub fn nvram_read_slot(idx: usize, out: &mut [u8]) -> bool {
+    if idx >= 16 || out.len() < NVRAM_SLOT_BYTES as usize {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        let g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        let at = idx * NVRAM_SLOT_BYTES as usize;
+        out[..NVRAM_SLOT_BYTES as usize].copy_from_slice(&g[at..at + NVRAM_SLOT_BYTES as usize]);
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let Some(base) = nvram_pool_off() else {
+            return false;
+        };
+        let off = base + idx as u64 * NVRAM_SLOT_BYTES;
+        crate::mgmt::megaraid::perc_spare_read(off / 512, &mut out[..NVRAM_SLOT_BYTES as usize])
+    }
+}
+
+/// Read the 512-byte header sector of one NVRAM pool slot.
+pub fn nvram_read_slot_header(idx: usize, out: &mut [u8; 512]) -> bool {
+    if idx >= 16 {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        let g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        let at = idx * NVRAM_SLOT_BYTES as usize;
+        out.copy_from_slice(&g[at..at + 512]);
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let Some(base) = nvram_pool_off() else {
+            return false;
+        };
+        let off = base + idx as u64 * NVRAM_SLOT_BYTES;
+        crate::mgmt::megaraid::perc_spare_read(off / 512, out)
+    }
+}
+
+/// Zero the first sector of each 64 KiB pool slot so stale bytes are not
+/// mistaken for a `RAYNUVAR` header.
+fn nvram_zero_slot_headers_at(base: u64) -> bool {
+    #[cfg(test)]
+    {
+        let mut g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        for idx in 0..16usize {
+            let at = idx * NVRAM_SLOT_BYTES as usize;
+            g[at..at + 512].fill(0);
+        }
+        let _ = base;
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let zero = [0u8; 512];
+        for idx in 0..16u64 {
+            let off = base + idx * NVRAM_SLOT_BYTES;
+            if !crate::mgmt::megaraid::perc_spare_write(off / 512, &zero) {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+pub fn reset_nvram_for_test() {
+    let mut g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+    g.fill(0);
+}
+
+/// Write one 64 KiB NVRAM slot. Does not hold `disk_store::LOCK`.
+pub fn nvram_write_slot(idx: usize, img: &[u8]) -> bool {
+    if idx >= 16 || img.len() < NVRAM_SLOT_BYTES as usize {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        let mut g = TEST_NVRAM.lock().unwrap_or_else(|e| e.into_inner());
+        let at = idx * NVRAM_SLOT_BYTES as usize;
+        g[at..at + NVRAM_SLOT_BYTES as usize].copy_from_slice(&img[..NVRAM_SLOT_BYTES as usize]);
+        true
+    }
+    #[cfg(not(test))]
+    {
+        let Some(base) = nvram_pool_off() else {
+            return false;
+        };
+        let off = base + idx as u64 * NVRAM_SLOT_BYTES;
+        crate::mgmt::megaraid::perc_spare_write(off / 512, &img[..NVRAM_SLOT_BYTES as usize])
+    }
+}
+
 /// True when `disk_table_lba` is the sector this table uses.
 pub fn table_lba_matches(vd_bytes: u64) -> bool {
     disk_table_lba(vd_bytes).is_some()
@@ -1171,6 +1390,68 @@ mod tests {
             panic!("missing");
         };
         assert_eq!(status, 404);
+        reset_for_test();
+    }
+
+    #[test]
+    fn flags_roundtrip_nvram_pool_and_protected_extents() {
+        let _g = guard();
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        assert_eq!(carve(32).unwrap_err(), "small");
+        let guest = carve(64).unwrap();
+        assert_eq!(guest.flags, DISK_FLAG_GUEST_DISK);
+        let pool = ensure_nvram_pool().unwrap();
+        assert_eq!(ensure_nvram_pool().unwrap(), pool);
+        assert_eq!(nvram_pool_off(), Some(pool));
+        let table = with_table(|t| *t);
+        let ent = table.ents[..table.count as usize]
+            .iter()
+            .find(|e| e.spare_off == pool)
+            .copied()
+            .unwrap();
+        assert_eq!(ent.flags, DISK_FLAG_NVRAM_POOL);
+        assert_eq!(ent.disk_bytes, NVRAM_POOL_BYTES);
+        let mut sector = [0u8; 512];
+        assert!(encode_table(&table, &mut sector));
+        let back = decode_table(&sector).unwrap();
+        assert!(back.ents[..back.count as usize]
+            .iter()
+            .any(|e| e.flags == DISK_FLAG_NVRAM_POOL && e.spare_off == pool));
+
+        // Plant LARGE_ISO and SNAPSHOT the same way the table stores flags.
+        with_table(|t| {
+            let n = t.count as usize;
+            t.ents[n] = DiskEnt {
+                spare_off: pool + NVRAM_POOL_BYTES,
+                disk_bytes: 2 * MIB,
+                flags: DISK_FLAG_LARGE_ISO,
+            };
+            t.ents[n + 1] = DiskEnt {
+                spare_off: pool + NVRAM_POOL_BYTES + 2 * MIB,
+                disk_bytes: MIB,
+                flags: DISK_FLAG_SNAPSHOT,
+            };
+            t.count += 2;
+        });
+        let mut listed = [(0u64, 0u64); 16];
+        let n = copy_disks(&mut listed);
+        assert_eq!(n, 1);
+        assert_eq!(listed[0].0, guest.spare_off);
+        assert!(fits_attached(guest.spare_off, guest.disk_bytes));
+        assert!(!fits_attached(pool, NVRAM_POOL_BYTES));
+        assert_eq!(delete_disk(pool).unwrap_err(), "protected_extent");
+        assert_eq!(grow(pool, 2).unwrap_err(), "protected_extent");
+        let iso = pool + NVRAM_POOL_BYTES;
+        let snap = iso + 2 * MIB;
+        assert_eq!(delete_disk(iso).unwrap_err(), "protected_extent");
+        assert_eq!(grow(snap, 2).unwrap_err(), "protected_extent");
+        let mut img = [0u8; 64 * 1024];
+        img[0] = 0x5a;
+        assert!(nvram_write_slot(0, &img));
+        let mut back_img = [0u8; 64 * 1024];
+        assert!(nvram_read_slot(0, &mut back_img));
+        assert_eq!(back_img[0], 0x5a);
         reset_for_test();
     }
 }

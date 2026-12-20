@@ -142,6 +142,9 @@ pub const IMAGE_GOP_OFF: usize = 0x2200;
 pub const IMAGE_GOP_MODE_OFF: usize = 0x2220;
 /// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION` (36 bytes, BGRA 1024x768).
 pub const IMAGE_GOP_INFO_OFF: usize = 0x2250;
+/// `EFI_RNG_PROTOCOL`: GetInfo, GetRNG.
+pub const IMAGE_RNG_OFF: usize = 0x2280;
+pub const IMAGE_RNG_GUID_OFF: usize = 0x2290;
 pub const CONFIG_TABLE_ENTRY_BYTES: usize = 24;
 pub const CONFIG_TABLE_MAX_ENTRIES: usize = 16;
 /// M8.9.5 / ADR-021 D7: one page for the SMBIOS 3.0 entry point and its
@@ -174,8 +177,8 @@ const _: () = assert!(
 );
 const _: () = assert!(IMAGE_GOP_OFF + 32 == IMAGE_GOP_MODE_OFF);
 const _: () = assert!(IMAGE_GOP_MODE_OFF + 40 <= IMAGE_GOP_INFO_OFF);
-const _: () = assert!(IMAGE_GOP_INFO_OFF + 36 <= 0x2280);
-const _: () = assert!(0x2280 <= IMAGE_SMBIOS_OFF);
+const _: () = assert!(IMAGE_GOP_INFO_OFF + 36 <= IMAGE_RNG_OFF);
+const _: () = assert!(IMAGE_RNG_GUID_OFF + 16 <= IMAGE_SMBIOS_OFF);
 
 /// Handles are opaque non-null values the guest hands back to us. We use
 /// small tagged constants rather than real memory so a stray dereference
@@ -561,6 +564,18 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         }
     }
 
+    put_u64(
+        buf,
+        IMAGE_RNG_OFF,
+        trampoline_slot_gpa(layout.trampolines, ServiceId::RngGetInfo),
+    );
+    put_u64(
+        buf,
+        IMAGE_RNG_OFF + 8,
+        trampoline_slot_gpa(layout.trampolines, ServiceId::RngGetRng),
+    );
+    buf[IMAGE_RNG_GUID_OFF..IMAGE_RNG_GUID_OFF + 16].copy_from_slice(&super::rng::GUID_RNG);
+
     Ok(layout)
 }
 
@@ -590,10 +605,19 @@ pub fn publish_smbios(
     if buf.len() < IMAGE_BYTES {
         return Err(BuildError::BufferTooSmall);
     }
-    let img = super::smbios::write_smbios(
+    let spare = super::nvram::active_disk_owner_key();
+    let id = super::smbios::SmbiosIdentity {
+        uuid: super::smbios::uuid_from_disk(spare),
+        vcpus: crate::guest::slot::vcpus() as u8,
+        ram_bytes: super::memory::LOW_GUEST_RAM_BYTES.saturating_add(
+            crate::vmx::guest_uefi::ABOVE4G_BYTES.load(core::sync::atomic::Ordering::Acquire),
+        ),
+    };
+    let img = super::smbios::write_smbios_with(
         &mut buf[IMAGE_SMBIOS_OFF..IMAGE_SMBIOS_OFF + IMAGE_SMBIOS_BYTES],
         layout.smbios,
         strings,
+        id,
     )
     .map_err(BuildError::Smbios)?;
     let e = IMAGE_CONFIG_TABLE_OFF;

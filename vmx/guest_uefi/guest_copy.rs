@@ -1,6 +1,127 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// 48-bit canonical GVA: bits 63:48 are the sign extension of bit 47.
+pub fn gva_is_canonical(gva: u64) -> bool {
+    let top = gva >> 47;
+    top == 0 || top == 0x1_FFFF
+}
+
+/// Host pointer and byte count for one identity copy above 4 GiB.
+/// `n` is bounded by the published span, the bytes requested, and the page.
+pub fn above4g_identity_span(
+    linear: u64,
+    buf_len: usize,
+    above: u64,
+    hpa: u64,
+) -> Option<(u64, usize)> {
+    if above == 0 || hpa == 0 || buf_len == 0 {
+        return None;
+    }
+    if linear < 0x1_0000_0000 || linear >= 0x1_0000_0000 + above {
+        return None;
+    }
+    let off = linear - 0x1_0000_0000;
+    let remain = (above - off) as usize;
+    let page_left = (0x1000 - (linear & 0xfff)) as usize;
+    let n = buf_len.min(remain).min(page_left);
+    if n == 0 {
+        None
+    } else {
+        Some((hpa + off, n))
+    }
+}
+
+/// 4-level guest walk. `read_pte(gpa)` returns the PTE at that guest physical
+/// address. Supports 4 KiB, 2 MiB, and 1 GiB leaves. `None` on non-canonical,
+/// non-present, or unreadable tables.
+pub fn translate_gva_4level(gva: u64, cr3: u64, mut read_pte: impl FnMut(u64) -> Option<u64>) -> Option<u64> {
+    if !gva_is_canonical(gva) || cr3 == 0 {
+        return None;
+    }
+    let cr3 = cr3 & 0x000f_ffff_ffff_f000;
+    let pml4e = read_pte(cr3 + 8 * ((gva >> 39) & 0x1ff))?;
+    if pml4e & 1 == 0 {
+        return None;
+    }
+    let pdpt = pml4e & 0x000f_ffff_ffff_f000;
+    let pdpte = read_pte(pdpt + 8 * ((gva >> 30) & 0x1ff))?;
+    if pdpte & 1 == 0 {
+        return None;
+    }
+    if pdpte & (1 << 7) != 0 {
+        return Some((pdpte & 0x000f_ffff_c000_0000) | (gva & 0x3fff_ffff));
+    }
+    let pd = pdpte & 0x000f_ffff_ffff_f000;
+    let pde = read_pte(pd + 8 * ((gva >> 21) & 0x1ff))?;
+    if pde & 1 == 0 {
+        return None;
+    }
+    if pde & (1 << 7) != 0 {
+        return Some((pde & 0x000f_ffff_ffe0_0000) | (gva & 0x1f_ffff));
+    }
+    let pt = pde & 0x000f_ffff_ffff_f000;
+    let pte = read_pte(pt + 8 * ((gva >> 12) & 0x1ff))?;
+    if pte & 1 == 0 {
+        return None;
+    }
+    Some((pte & 0x000f_ffff_ffff_f000) | (gva & 0xfff))
+}
+
+/// Read `buf` from a GVA, walking CR3 and translating each GPA through
+/// `gpa_to_hpa`. A fault returns the bytes copied so far (callers treat a
+/// short read as failure).
+pub fn read_gva_pages(
+    gva: u64,
+    buf: &mut [u8],
+    cr3: u64,
+    mut read_pte: impl FnMut(u64) -> Option<u64>,
+    mut gpa_bytes: impl FnMut(u64, &mut [u8]) -> usize,
+) -> usize {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let Some(cur) = gva.checked_add(done as u64) else {
+            break;
+        };
+        let Some(gpa) = translate_gva_4level(cur, cr3, &mut read_pte) else {
+            break;
+        };
+        let page_left = 4096 - (gpa as usize & 0xfff);
+        let n = (buf.len() - done).min(page_left);
+        if gpa_bytes(gpa, &mut buf[done..done + n]) != n {
+            break;
+        }
+        done += n;
+    }
+    done
+}
+
+/// Write `buf` to a GVA with the same walk. False on any fault.
+pub fn write_gva_pages(
+    gva: u64,
+    buf: &[u8],
+    cr3: u64,
+    mut read_pte: impl FnMut(u64) -> Option<u64>,
+    mut gpa_write: impl FnMut(u64, &[u8]) -> usize,
+) -> bool {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let Some(cur) = gva.checked_add(done as u64) else {
+            return false;
+        };
+        let Some(gpa) = translate_gva_4level(cur, cr3, &mut read_pte) else {
+            return false;
+        };
+        let page_left = 4096 - (gpa as usize & 0xfff);
+        let n = (buf.len() - done).min(page_left);
+        if gpa_write(gpa, &buf[done..done + n]) != n {
+            return false;
+        }
+        done += n;
+    }
+    true
+}
+
 /// Keep guest+host CR4.OSXSAVE set (XSAVE / XSETBV). Host-owned bit 18.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn force_guest_cr4_osxsave() {
@@ -27,6 +148,14 @@ pub(super) unsafe fn copy_guest_identity_bytes(linear: u64, buf: &mut [u8]) -> u
         // KANI-TARGET: identity peek low RAM (outside Proven Core).
         let ram = core::slice::from_raw_parts(hpa as *const u8, GUEST_UEFI_LOW_RAM_BYTES as usize);
         return copy_low_ram_at(ram, linear, buf);
+    }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if let Some((hpa, n)) = above4g_identity_span(linear, buf.len(), above, above_hpa) {
+        // SAFETY: published above-4 GiB slab; firmware is VMX-halted.
+        // KANI-TARGET: identity peek above-4 GiB RAM (outside Proven Core).
+        core::ptr::copy_nonoverlapping(hpa as *const u8, buf.as_mut_ptr(), n);
+        return n;
     }
     if guest_uefi_flash_off(linear).is_some() {
         let hpa = FLASH_HPA.load(Ordering::Acquire);
@@ -118,6 +247,14 @@ pub(super) unsafe fn write_guest_identity_bytes(linear: u64, buf: &[u8]) -> usiz
         // SAFETY: exclusive guest-UEFI 32 MiB slab; firmware is VMX-halted.
         // KANI-TARGET: identity poke low RAM for PUSH/POP (outside Proven Core).
         core::ptr::copy_nonoverlapping(buf.as_ptr(), (hpa as *mut u8).add(start), n);
+        return n;
+    }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if let Some((hpa, n)) = above4g_identity_span(linear, buf.len(), above, above_hpa) {
+        // SAFETY: published above-4 GiB slab; firmware is VMX-halted.
+        // KANI-TARGET: identity poke above-4 GiB RAM (outside Proven Core).
+        core::ptr::copy_nonoverlapping(buf.as_ptr(), hpa as *mut u8, n);
         return n;
     }
     if !guest_uefi_report_ram_should_map(linear) {

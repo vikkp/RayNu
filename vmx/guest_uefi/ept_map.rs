@@ -808,7 +808,153 @@ pub fn guest_uefi_gpa_to_hpa(gpa: u64) -> Option<u64> {
         }
         return None;
     }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if above != 0 && hpa != 0 && gpa >= 0x1_0000_0000 && gpa < 0x1_0000_0000 + above {
+        return Some(hpa + (gpa - 0x1_0000_0000));
+    }
     None
+}
+
+/// PDPT index for a guest GPA. 4 GiB is index 4; 64 GiB is index 64.
+pub fn above4g_pdpt_index(gpa: u64) -> usize {
+    ((gpa >> 30) & 0x1ff) as usize
+}
+
+/// Clear one 2 MiB EPT leaf when the page tables are present.
+#[cfg(target_os = "uefi")]
+unsafe fn ept_unmap_2m(gpa: u64) {
+    let pml4 = EPT_PML4.load(Ordering::Acquire);
+    if pml4 == 0 {
+        return;
+    }
+    let pml4_i = ((gpa >> 39) & 0x1ff) as usize;
+    let e0 = core::ptr::read_volatile((pml4 as *const u64).add(pml4_i));
+    if e0 & 0b111 == 0 {
+        return;
+    }
+    let pdpt = e0 & !0xfff;
+    let pdpt_i = ((gpa >> 30) & 0x1ff) as usize;
+    let e1 = core::ptr::read_volatile((pdpt as *const u64).add(pdpt_i));
+    if e1 & 0b111 == 0 || (e1 & (1 << 7)) != 0 {
+        return;
+    }
+    let pd = e1 & !0xfff;
+    let pd_i = ((gpa >> 21) & 0x1ff) as usize;
+    core::ptr::write_volatile((pd as *mut u64).add(pd_i), 0);
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn unmap_above4g_range(start: u64, end: u64) {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let mut gpa = start;
+    while gpa < end {
+        ept_unmap_2m(gpa);
+        gpa += TWO_M;
+    }
+}
+
+/// Allocate, admit, and map the above-4 GiB slab when configured RAM exceeds 2 GiB.
+/// A retained slab is reused. Stop→Start does not take a second run.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ensure_above4g_slab() {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let want = crate::raynu_f::memory::above4g_bytes_for(GUEST_RAM_BYTES.load(Ordering::Acquire));
+    let publish = |bytes: u64| {
+        ABOVE4G_BYTES.store(bytes, Ordering::Release);
+        // SAFETY: current slot firmware state; guest not yet launched.
+        unsafe { &mut *RAYNU_F_STATE.p() }.pool.set_above4g_bytes(bytes);
+    };
+    let prev_published = ABOVE4G_BYTES.load(Ordering::Acquire);
+    if want == 0 {
+        if prev_published != 0 {
+            unmap_above4g_range(0x1_0000_0000, 0x1_0000_0000 + prev_published);
+            crate::arch::host_smp::invept_everywhere();
+        }
+        publish(0);
+        return;
+    }
+    let mut hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    let alloc = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
+    let need_alloc = hpa == 0 || alloc < want;
+    if need_alloc {
+        let chunks = want / TWO_M;
+        let Some(run) = crate::boot::handoff::take_report_ram_extra_run(chunks) else {
+            serial::write_line("boot: B13-A WARN no above-4GiB slab");
+            publish(0);
+            return;
+        };
+        hpa = run;
+        ABOVE4G_HPA.store(hpa, Ordering::Release);
+        ABOVE4G_ALLOC_BYTES.store(want, Ordering::Release);
+        // ADR-027: never hold GuestLock while zeroing a multi-GiB slab.
+        without_guest_lock(|| {
+            core::ptr::write_bytes(hpa as *mut u8, 0, want as usize);
+        });
+    }
+    let claimed = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
+    if !b23_claim_exclusive(hpa, claimed) {
+        serial::write_line("boot: B13-A WARN above-4GiB span overlap");
+        publish(0);
+        return;
+    }
+    // One 2 MiB page holds the PD pages for PDPT[4..]. Retained across Stop.
+    let mut pool = ABOVE4G_PD_POOL.load(Ordering::Acquire);
+    if pool == 0 {
+        let Some(p) = crate::boot::handoff::take_report_ram_extra_2m() else {
+            serial::write_line("boot: B13-A WARN no PD pool");
+            publish(0);
+            return;
+        };
+        pool = p;
+        ABOVE4G_PD_POOL.store(pool, Ordering::Release);
+    }
+    if !b23_claim_exclusive(pool, TWO_M) {
+        serial::write_line("boot: B13-A WARN PD pool overlap");
+        publish(0);
+        return;
+    }
+    let mut next = pool;
+    let end = 0x1_0000_0000 + want;
+    let mut gpa = 0x1_0000_0000u64;
+    // 2 MiB PD pool holds 512 pages; 128 covers a 64 GiB guest (PDPT[4..66]).
+    let mut linked = [false; 128];
+    let mut mapped = true;
+    while gpa < end {
+        let idx = above4g_pdpt_index(gpa);
+        if idx >= linked.len() {
+            mapped = false;
+            break;
+        }
+        if !linked[idx] {
+            if !ept_link_empty_pd(idx, next) {
+                mapped = false;
+                break;
+            }
+            next += 4096;
+            linked[idx] = true;
+        }
+        if !ept_map_2m_hpa_mt(gpa, hpa + (gpa - 0x1_0000_0000), true, true, GUEST_UEFI_EPT_MT_WB, false, false) {
+            serial::write_line("boot: B13-A WARN above-4GiB map failed");
+            mapped = false;
+            break;
+        }
+        gpa += TWO_M;
+    }
+    if prev_published > want {
+        unmap_above4g_range(0x1_0000_0000 + want, 0x1_0000_0000 + prev_published);
+    }
+    crate::arch::host_smp::invept_everywhere();
+    if !mapped || gpa < end {
+        publish(0);
+        return;
+    }
+    publish(want);
+    serial::write_str("boot: B13-A above4g hpa=0x");
+    write_hex(hpa);
+    serial::write_str(" bytes=");
+    write_dec(want);
+    serial::write_line(" (not ISO-INSTALL-OK)");
 }
 
 pub(super) fn report_ram_hpa_for(gpa: u64) -> u64 {

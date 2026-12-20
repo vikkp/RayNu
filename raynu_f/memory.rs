@@ -115,6 +115,16 @@ pub fn attributes_for(typ: u32) -> u64 {
 /// fragments the high region can produce many; 256 × 40 B is a 10 KiB map.
 pub const MAX_DESCRIPTORS: usize = 256;
 
+/// Guest RAM above the 32-bit PCI hole. ADR-026 §12.2.
+pub const ABOVE4G_BASE_GPA: u64 = 0x1_0000_0000;
+/// Low window the lived Ubuntu/Alpine map already publishes.
+pub const LOW_GUEST_RAM_BYTES: u64 = 0x8000_0000;
+
+/// Excess over the 2 GiB low window. Zero when the guest still fits below 4 GiB.
+pub fn above4g_bytes_for(configured: u64) -> u64 {
+    configured.saturating_sub(LOW_GUEST_RAM_BYTES) & !((2 * 1024 * 1024) - 1)
+}
+
 /// Pool header: `[magic u64][pages u64]` immediately before the returned pointer.
 pub const POOL_HEADER_BYTES: u64 = 16;
 pub const POOL_MAGIC: u64 = 0x5246_4C4F_4F50_0001; // "POOL" tagged 'RF'
@@ -180,6 +190,8 @@ pub struct PagePool {
     exited: bool,
     /// Successful `AllocatePages` calls (host marker bookkeeping).
     pub allocs: u32,
+    /// Bytes of conventional RAM published at [`ABOVE4G_BASE_GPA`] for this pool.
+    above4g_bytes: u64,
 }
 
 impl PagePool {
@@ -198,7 +210,17 @@ impl PagePool {
             map_key: 0,
             exited: false,
             allocs: 0,
+            above4g_bytes: 0,
         }
+    }
+
+    /// Publish this slot's above-4 GiB conventional span. Zero hides it.
+    pub fn set_above4g_bytes(&mut self, bytes: u64) {
+        self.above4g_bytes = bytes;
+    }
+
+    pub fn above4g_bytes(&self) -> u64 {
+        self.above4g_bytes
     }
 
     /// Configure the high region from what the hypervisor has EPT-mapped.
@@ -845,16 +867,22 @@ impl PagePool {
         if self.tail_pages != 0 {
             self.emit_tail(&mut push);
         }
-        if n > 0 && n < MAX_DESCRIPTORS {
-            let end = out[n - 1].start + out[n - 1].pages * 4096;
-            if end <= FB_MMIO_BASE {
-                out[n] = MemRun {
-                    typ: EFI_MEMORY_MAPPED_IO,
-                    start: FB_MMIO_BASE,
-                    pages: FB_MMIO_PAGES,
-                };
-                n += 1;
-            }
+        // Framebuffer MMIO sits below 4 GiB. Emit it before the above-4 GiB
+        // conventional span so the map stays strictly ascending (E11).
+        push(
+            EFI_MEMORY_MAPPED_IO,
+            FB_MMIO_BASE,
+            FB_MMIO_BASE + FB_MMIO_PAGES * 4096,
+        );
+        // Above-4 GiB RAM, when this slot is larger than the low window.
+        // A 2 GiB Ubuntu/Alpine guest leaves this at zero.
+        let above = self.above4g_bytes;
+        if above != 0 {
+            push(
+                EFI_CONVENTIONAL_MEMORY,
+                ABOVE4G_BASE_GPA,
+                ABOVE4G_BASE_GPA.saturating_add(above),
+            );
         }
         n
     }

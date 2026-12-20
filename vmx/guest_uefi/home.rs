@@ -1,6 +1,24 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Drop `GuestLock` for `f`, then restore the slot, vCPU, and pending INVEPT.
+#[cfg(target_os = "uefi")]
+pub(super) fn without_guest_lock<R>(f: impl FnOnce() -> R) -> R {
+    let core = crate::arch::host_smp::this_core();
+    let Some(s) = crate::arch::host_smp::held_slot(core) else {
+        return f();
+    };
+    let v = slot::current_vcpu();
+    crate::arch::host_smp::release_guest(s);
+    let out = f();
+    crate::arch::host_smp::acquire_guest(s);
+    slot::set_current(s);
+    slot::set_current_vcpu(v);
+    // SAFETY: this core's pending INVEPT bit. The guest is not loaded.
+    unsafe { crate::arch::host_smp::take_pending_invept() };
+    out
+}
+
 /// Core 0 ticks the standing SPA with no `GuestLock` held.
 #[cfg(target_os = "uefi")]
 fn tick_spa_outside_guest_lock() {
