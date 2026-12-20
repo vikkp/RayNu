@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 75,
+      "lived": 76,
       "in flight": 0,
-      "planned": 59,
+      "planned": 58,
       "total": 134
     }
   },
@@ -235,10 +235,10 @@
         {
           "id": "B10",
           "capability": "Pause / resume a guest",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "Iron PR #476, regular merge `3bfd5b5f195e4b98a4f4e59b7a17ccd813809896`. Gates 1–2 on source `fe87b010` / COM2 `build: sha=3def7241c203 run=50550886471`. Gates 3–4 on source `c4e747b2` / COM2 `build: sha=d0885b9ed1f3 run=50554603594`. Run #2 unsigned SHA-256 `8ecd3fd4a8468576d5e80e9e2c38aac75ba316fa1580fe80236b998cc8cc1419`. Signed stick SHA-256 `f870ca31f87fdf1ee871f3b1b52b6271f353d9a86a3e219bf0e7fa3062ae8e6c`. `current_clocksource=tsc`. `lock_wait_max_us=14376`. Audit `chain_ok=true` `lifecycle=10`. Gate 2 `409 firmware` / `409 paused` lived on `fe87b010` and was not re-run on the `c4e747b2` delta. Evidence `docs/evidence/r640/2026-12-19-d0885b9e-wave-12-b10-pause-resume-ok.md`. Wave 12 stays open. `B11`–`B18` stay planned. S1 stays 68 of 68. Final is 76 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,9 +367,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 13,
+          "lived": 14,
           "in flight": 0,
-          "planned": 10,
+          "planned": 9,
           "total": 23
         }
       }
@@ -1750,11 +1750,11 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "Windows is the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). Wave 12 stays open. `B11`–`B18` stay planned. Windows is the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 0,
+        "lived": 1,
         "in flight": 0,
-        "planned": 9,
+        "planned": 8,
         "total": 9
       },
       "closed": false
@@ -1922,12 +1922,6 @@
       "capability": "Windows guests (UEFI + virtio drivers)",
       "status": "planned",
       "role": "iron thread"
-    },
-    {
-      "id": "B10",
-      "capability": "Pause / resume a guest",
-      "status": "planned",
-      "role": "host-first"
     },
     {
       "id": "B11",
