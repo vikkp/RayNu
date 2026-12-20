@@ -1504,6 +1504,45 @@ pub fn pm_timer_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u32 {
     (pm_ticks_from_tsc(now.wrapping_sub(base), tsc_hz) as u32) & 0x00FF_FFFF
 }
 
+/// Shift Linux PM/HPET/PIT bases by the pause duration. Caller holds
+/// `GuestLock[slot]`. A zero `PIT_NEXT_IRQ_TSC` stays unarmed.
+pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
+    if delta == 0
+        || slot >= crate::guest::slot::MAX_GUESTS
+        || !LINUX_CLOCK_LIVE.of(slot).load(Ordering::Acquire)
+    {
+        return;
+    }
+    let pm = PM_BASE_TSC.of(slot).load(Ordering::Acquire);
+    PM_BASE_TSC
+        .of(slot)
+        .store(pm.wrapping_add(delta), Ordering::Release);
+    let hpet = HPET_BASE_TSC.of(slot).load(Ordering::Acquire);
+    HPET_BASE_TSC
+        .of(slot)
+        .store(hpet.wrapping_add(delta), Ordering::Release);
+    let pit = PIT_START_TSC.of(slot).load(Ordering::Acquire);
+    PIT_START_TSC
+        .of(slot)
+        .store(pit.wrapping_add(delta), Ordering::Release);
+    let next = PIT_NEXT_IRQ_TSC.of(slot).load(Ordering::Acquire);
+    PIT_NEXT_IRQ_TSC.of(slot).store(
+        crate::mgmt::guest_pause::shift_tsc_stamp(next, delta),
+        Ordering::Release,
+    );
+}
+
+#[cfg(test)]
+pub fn pause_clock_snapshot(slot: usize) -> (bool, u64, u64, u64, u64) {
+    (
+        LINUX_CLOCK_LIVE.of(slot).load(Ordering::Acquire),
+        PM_BASE_TSC.of(slot).load(Ordering::Acquire),
+        HPET_BASE_TSC.of(slot).load(Ordering::Acquire),
+        PIT_START_TSC.of(slot).load(Ordering::Acquire),
+        PIT_NEXT_IRQ_TSC.of(slot).load(Ordering::Acquire),
+    )
+}
+
 /// Arm the real-time guest clock once. A second call keeps the first base.
 /// Linux handoff is the caller (`RAYNU_F_LINUX_HANDOFF && !RAYNU_F_MODE`).
 pub fn arm_linux_clock(now: u64) {

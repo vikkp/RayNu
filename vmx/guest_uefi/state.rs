@@ -199,6 +199,13 @@ pub fn any_firmware_phase() -> bool {
         FIRMWARE_PHASE[s].load(Ordering::Acquire) || RAYNU_F_MODE.of(s).load(Ordering::Acquire)
     })
 }
+
+/// True while `slot` is still in RayNu-F / firmware, before Linux owns exits.
+pub fn slot_in_firmware_phase(slot: usize) -> bool {
+    slot < crate::guest::slot::MAX_GUESTS
+        && (FIRMWARE_PHASE[slot].load(Ordering::Acquire)
+            || RAYNU_F_MODE.of(slot).load(Ordering::Acquire))
+}
 /// F2b one-shot: the RayNu-F launch has been attempted on this boot.
 pub(super) static RAYNU_F_RAN: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 /// F2b exit counter (cap guards a runaway guest).

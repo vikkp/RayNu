@@ -267,6 +267,11 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         crate::vmx::vmcs::live_on_vmclear(slot::current(), 0);
         leave_to_e4();
     }
+    let expect_rsp = crate::arch::host_smp::stack_top_of(0);
+    if expect_rsp != 0 && ops::vmwrite(HOST_RSP, expect_rsp).is_err() {
+        serial::write_line("boot: RayNu-F launch failed: HOST_RSP bind");
+        leave_to_e4();
+    }
     let host_rip = ops::vmread(HOST_RIP).unwrap_or(0);
     let host_rsp = ops::vmread(HOST_RSP).unwrap_or(0);
     if !b23_bind_vmcs(vmcs, host_rip, host_rsp) {
@@ -518,6 +523,7 @@ pub(super) unsafe fn raynu_f_reset_vmcs_guest_state(plan: &crate::raynu_f::Launc
         ops::vmwrite(CR0_GUEST_HOST_MASK, 0),
         ops::vmwrite(CR4_GUEST_HOST_MASK, GUEST_UEFI_CR4_HOST_OWNED),
         ops::vmwrite(VMX_PREEMPTION_TIMER_VALUE, VMX_PREEMPTION_TIMER_TICKS),
+        ops::vmwrite(VMCS_TSC_OFFSET, 0),
     ];
     ok.iter().all(|r| r.is_ok())
 }
@@ -610,6 +616,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     smp_collapse();
     let relaunch_slot = slot::current();
     guest_sched::recall_slot(relaunch_slot);
+    crate::mgmt::guest_pause::reset_on_start(relaunch_slot);
     if let Some(block) = crate::arch::host_smp::slot_launch_block(relaunch_slot) {
         crate::arch::host_smp::report_launch_refused(relaunch_slot, block);
         slot::set_on(relaunch_slot, false);

@@ -26,6 +26,8 @@ pub const HOST_GS_SELECTOR: u64 = 0x0000_0C0A;
 pub const HOST_TR_SELECTOR: u64 = 0x0000_0C0C;
 
 // ── 64-bit control ──────────────────────────────────────────────────
+/// TSC offset (SDM Appendix B). Added to the host TSC when offsetting is on.
+pub const VMCS_TSC_OFFSET: u64 = 0x0000_2010;
 pub const IO_BITMAP_A: u64 = 0x0000_2000;
 pub const IO_BITMAP_B: u64 = 0x0000_2002;
 pub const MSR_BITMAP: u64 = 0x0000_2004;
@@ -146,6 +148,9 @@ pub const PIN_BASED_EXTERNAL_INTERRUPT_EXITING: u32 = 1 << 0;
 // ── primary proc-based control bits ─────────────────────────────────
 /// Interrupt-window exiting (inject when guest IF becomes 1).
 pub const CPU_BASED_INTERRUPT_WINDOW_EXITING: u32 = 1 << 2;
+/// Use TSC offsetting (primary bit 3). Guest-UEFI VMCS only (B10).
+/// Guest TSC is host TSC plus `VMCS_TSC_OFFSET`. Do not OR into the E4 SHELL VMCS.
+pub const CPU_BASED_USE_TSC_OFFSETTING: u32 = 1 << 3;
 pub const CPU_BASED_HLT_EXITING: u32 = 1 << 7;
 /// INVLPG exiting (primary bit 9). Often allowed0=1 (cannot clear). Linux
 /// INVLPG is then skip-decoded; do not use stale MMIO `insn_len`.
@@ -366,6 +371,8 @@ mod fields_test {
         assert_eq!(SECONDARY_ENABLE_XSAVES, 1 << 20);
         assert_eq!(SECONDARY_ENABLE_UNRESTRICTED_GUEST, 1 << 7);
         assert_eq!(CPU_BASED_INTERRUPT_WINDOW_EXITING, 1 << 2);
+        assert_eq!(CPU_BASED_USE_TSC_OFFSETTING, 1 << 3);
+        assert_eq!(VMCS_TSC_OFFSET, 0x2010);
         assert_eq!(CPU_BASED_INVLPG_EXITING, 1 << 9);
         assert_eq!(EXIT_REASON_INTERRUPT_WINDOW, 7);
     }

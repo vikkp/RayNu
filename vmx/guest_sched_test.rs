@@ -16,6 +16,7 @@ fn busy() -> Other {
         halted: false,
         work: false,
         waited_tsc: 0,
+        paused: false,
     }
 }
 
@@ -25,7 +26,281 @@ fn halted(work: bool, waited_tsc: u64) -> Other {
         halted: true,
         work,
         waited_tsc,
+        paused: false,
     }
+}
+
+#[test]
+fn core0_has_no_runnable_unit_when_its_guest_is_paused() {
+    // Slot 0 paused on core 0, slot 1 running on core 1: core 0 must idle.
+    let assigned = |u: usize| {
+        if slot::unit_slot(u) == 1 && slot::unit_vcpu(u) == 0 {
+            1
+        } else {
+            0
+        }
+    };
+    let runnable = |u: usize| {
+        let s = slot::unit_slot(u);
+        let v = slot::unit_vcpu(u);
+        v == 0 && s <= 1 && s != 0
+    };
+    assert!(!any_runnable_on_core(0, assigned, runnable));
+    assert!(any_runnable_on_core(1, assigned, runnable));
+    assert_eq!(find_runnable_on_core(0, assigned, runnable), None);
+    assert_eq!(
+        find_runnable_on_core(1, assigned, runnable),
+        Some(slot::unit(1, 0))
+    );
+}
+
+#[test]
+fn leave_picks_the_next_unfrozen_slot() {
+    let on = |s: usize| s <= 2;
+    let frozen = |s: usize| s == 1;
+    assert_eq!(next_runnable_after_leave(0, on, frozen), Some(2));
+    assert_eq!(next_runnable_after_leave(2, on, frozen), Some(0));
+    let all_paused = |s: usize| s != 0;
+    assert_eq!(next_runnable_after_leave(0, on, all_paused), None);
+}
+
+#[test]
+fn pause_freeze_resume_and_idle_keep_vmcs_launch_state() {
+    let home = include_str!("guest_uefi/home.rs");
+    let freeze = home
+        .split_once("unsafe fn freeze_paused_slot")
+        .expect("freeze")
+        .1
+        .split_once("unsafe fn resume_paused_slot")
+        .expect("resume follows freeze")
+        .0;
+    assert!(freeze.contains("switch_out("), "{freeze}");
+    assert!(freeze.contains("home_of("), "{freeze}");
+    assert!(freeze.contains("set_home("), "{freeze}");
+    assert!(freeze.contains("NO_CORE"), "{freeze}");
+    assert!(freeze.contains("AP_NEEDS_LAUNCH"), "{freeze}");
+    let resume = home
+        .split_once("unsafe fn resume_paused_slot")
+        .expect("resume")
+        .1
+        .split_once("unsafe fn pause_core0_idle")
+        .expect("idle follows resume")
+        .0;
+    assert!(resume.contains("vmclear"), "{resume}");
+    assert!(resume.contains("v == 0") || resume.contains("for v in 0.."), "{resume}");
+    assert!(resume.contains("NO_CORE"), "{resume}");
+    assert!(resume.contains("AP_NEEDS_LAUNCH"), "{resume}");
+    assert!(
+        !resume.contains("note_loaded(0)"),
+        "BSP must stay cleared for switch_in VMLAUNCH"
+    );
+    let idle = home
+        .split_once("unsafe fn pause_core0_idle")
+        .expect("idle")
+        .1
+        .split_once("fn copy_exit_frame")
+        .or_else(|| {
+            home.split_once("unsafe fn pause_core0_idle")
+                .unwrap()
+                .1
+                .split_once("#[cfg(not(target_os = \"uefi\"))]")
+        })
+        .expect("idle end")
+        .0;
+    let release = idle.find("release_guest").expect("drop lock");
+    let loop_at = idle.find("loop {").expect("loop");
+    assert!(release < loop_at, "drop GuestLock before the idle loop");
+    assert!(idle.contains("take_home_req()"));
+    assert!(idle.contains("switch_in("));
+    assert!(idle.contains("enter_guest()"));
+    assert!(
+        idle.contains("drain_guest_tx"),
+        "paused idle must drain UART TX so VmPaused prints on COM2"
+    );
+    let idle_resume = idle
+        .split_once("if resume_paused_slot(s)")
+        .expect("idle resume")
+        .1;
+    let idle_ok = idle_resume
+        .split_once("leave_to_e4();")
+        .expect("leave only after a real resume")
+        .0;
+    assert!(idle_ok.contains("release_guest(s)"));
+    assert!(
+        idle_resume.contains("continue;"),
+        "a rejected resume must stay in pause idle"
+    );
+    assert!(
+        !idle.contains("guest_sched::resume"),
+        "idle must not recurse into resume"
+    );
+    let exit = home
+        .split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit")
+        .expect("vmexit")
+        .1;
+    assert!(exit.contains("vmptrld(h_vmcs)"));
+    assert!(exit.contains("set_current_vcpu(prev_vcpu)"));
+    let held_resume = exit
+        .split_once("if held == Some(s)")
+        .expect("held resume")
+        .1
+        .split_once("let prev_vcpu")
+        .expect("mid-exit resume follows held")
+        .0;
+    assert!(held_resume.contains("if resume_paused_slot(s)"));
+    assert!(held_resume.contains("leave_to_e4();"));
+    assert!(
+        held_resume.contains("continue;"),
+        "a rejected held resume must not leave to E4"
+    );
+    let sched = include_str!("guest_sched.rs");
+    let resume_fn = sched
+        .split_once("pub unsafe fn resume(idle: bool)")
+        .expect("resume")
+        .1
+        .split_once("fn beat(")
+        .expect("beat follows resume")
+        .0;
+    let frozen = resume_fn
+        .find("guest_pause::frozen(slot::current())")
+        .expect("frozen branch");
+    let frozen_body = &resume_fn[frozen..frozen + 700];
+    assert!(
+        frozen_body.contains("assigned(u) == 0")
+            || frozen_body.contains("enter_runnable_or_pause_idle"),
+        "{frozen_body}"
+    );
+    let left = sched
+        .split_once("pub unsafe fn on_guest_left()")
+        .expect("left")
+        .1;
+    let stopped = left.find("AuditEvent::VmStopped").expect("VmStopped");
+    let idle_call = left.find("pause_core0_idle()").expect("pause idle");
+    assert!(
+        stopped < idle_call,
+        "VmStopped must run before pause_core0_idle"
+    );
+    assert!(freeze.contains("MAX_VCPUS * 2"));
+    assert!(idle.contains("release_guest(s)"));
+    assert!(
+        !frozen_body.contains("offload(cu)"),
+        "frozen resume must not offload the paused unit"
+    );
+    let launch = sched
+        .split_once("pub unsafe fn launch_on_core(core: usize)")
+        .expect("launch_on_core")
+        .1
+        .split_once("pub unsafe fn reenter")
+        .expect("reenter follows launch")
+        .0;
+    assert!(launch.contains("guest_pause::frozen"), "{launch}");
+    let smp = include_str!("../arch/host_smp.rs");
+    for name in ["fn offload_inner", "fn live_donor_unit", "fn queue_counts"] {
+        let body = smp.split_once(name).expect(name).1;
+        let body = &body[..body.len().min(900)];
+        assert!(
+            body.contains("guest_pause::frozen"),
+            "{name} must skip frozen slots"
+        );
+    }
+    assert!(freeze.contains("pause_pending(s)"));
+    assert!(freeze.contains("clear_home_req_if"));
+    assert!(resume.contains("take_resume(s)"));
+    assert!(resume.contains("shift_clocks_for_pause"));
+    let home_fn = home
+        .split_once("unsafe fn take_core0_home")
+        .expect("home")
+        .1
+        .split_once("fn unit_runnable_on_core0")
+        .expect("runnable follows home")
+        .0;
+    let pause_at = home_fn.find("REQ_PAUSE").expect("pause req");
+    let adopt_at = home_fn.find("adopt_for_home").expect("adopt");
+    assert!(pause_at < adopt_at, "REQ_PAUSE must run before adopt_for_home");
+    let exit = home
+        .split_once("pub unsafe extern \"C\" fn guest_uefi_vmexit")
+        .expect("vmexit")
+        .1;
+    assert!(exit.contains("frozen(s)"));
+    assert!(exit.contains("stop_pending"));
+    assert!(exit.contains("raynu_f_stop(\"spa-stop\")"));
+    let launch_src = include_str!("guest_uefi/raynu_f_launch.rs");
+    let reset = launch_src.find("fn raynu_f_reset_relaunch(").expect("reset");
+    let reset_body = &launch_src[reset..reset + 800];
+    let recall = reset_body.find("recall_slot(").expect("recall");
+    let clear = reset_body.find("reset_on_start(").expect("reset pause");
+    assert!(recall < clear);
+    let stopped = launch_src
+        .split_once("unsafe fn raynu_f_launch_on_stopped_vmcs")
+        .expect("stopped launch")
+        .1
+        .split_once("unsafe fn raynu_f_reset_vmcs_guest_state")
+        .expect("reset guest state follows launch")
+        .0;
+    let bind = stopped.find("stack_top_of(0)").expect("core 0 HOST_RSP");
+    let rebind = stopped.find("b23_bind_vmcs").expect("b23 bind");
+    assert!(
+        bind < rebind,
+        "Stop then Start must rebind HOST_RSP to core 0 before b23_bind_vmcs"
+    );
+    let overlay = launch_src
+        .split_once("unsafe fn raynu_f_reset_vmcs_guest_state")
+        .expect("overlay")
+        .1
+        .split_once("unsafe fn raynu_f_reapply_host_xsave")
+        .expect("xsave follows overlay")
+        .0;
+    assert!(
+        overlay.contains("vmwrite(VMCS_TSC_OFFSET, 0)"),
+        "VMCS reuse must zero hardware TSC offset"
+    );
+    let launch = include_str!("guest_uefi/launch.rs");
+    let halt = launch
+        .split_once("pub unsafe fn ap_halt_pause")
+        .expect("halt")
+        .1
+        .split_once("pub unsafe fn yield_guest_until")
+        .expect("yield follows halt")
+        .0;
+    assert!(halt.contains("guest_pause::frozen"));
+    assert!(halt.contains("pause_pending"));
+    assert!(halt.contains("REQ_PAUSE"));
+    let place = launch
+        .split_once("unsafe fn place_running_vcpu")
+        .expect("place")
+        .1;
+    assert!(place.contains("guest_pause::frozen"));
+    let ap = sched
+        .split_once("unsafe fn resume_on_ap")
+        .expect("ap")
+        .1
+        .split_once("pub unsafe fn launch_on_core")
+        .expect("launch follows ap")
+        .0;
+    assert!(ap.contains("pause_pending"));
+    assert!(ap.contains("REQ_PAUSE"));
+    let net = include_str!("../devices/guest_virtio_net.rs");
+    assert!(net.contains("!crate::mgmt::guest_pause::frozen(s)"));
+}
+
+#[test]
+fn paused_units_are_not_runnable_while_the_slot_stays_on() {
+    crate::guest::slot::set_on(0, true);
+    assert!(crate::guest::slot::is_on(0));
+    let paused = Other {
+        on: true,
+        halted: false,
+        work: false,
+        waited_tsc: 0,
+        paused: true,
+    };
+    assert!(!runnable(paused, STARVE));
+    assert!(!runnable(Other { paused: true, ..busy() }, STARVE));
+    assert_eq!(
+        pick(bsp(0), true, Q, Q, STARVE, |_| paused),
+        Pick::Stay
+    );
+    crate::guest::slot::set_on(0, false);
 }
 
 #[test]

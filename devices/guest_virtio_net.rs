@@ -487,7 +487,7 @@ static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false)
 pub fn note_carrier_change() {
     for s in 0..MAX_GUESTS {
         CARRIER_DIRTY[s].store(true, Ordering::Release);
-        if slot::is_on(s) {
+        if slot::is_on(s) && !crate::mgmt::guest_pause::frozen(s) {
             slot::wake(s);
         }
     }
@@ -965,7 +965,7 @@ pub fn rx_slot_mask(dst: &[u8], macs: &[Option<GuestMacs>; MAX_GUESTS]) -> u8 {
 /// Atomics only: safe to call while `NicLock` is held.
 pub fn active_guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
     core::array::from_fn(|s| {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             return None;
         }
         let config = crate::mgmt::guest_nic_start::packed_mac_of(s)?;
@@ -979,7 +979,7 @@ pub fn active_guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
 /// NIC addresses of the guests that are on, by slot.
 fn guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
     core::array::from_fn(|s| {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             return None;
         }
         slot::with_slot(s, || {

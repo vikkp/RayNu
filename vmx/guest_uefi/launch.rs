@@ -690,9 +690,11 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
             | CPU_BASED_USE_IO_BITMAPS
             | CPU_BASED_UNCONDITIONAL_IO
             | CPU_BASED_USE_MSR_BITMAPS
-            | CPU_BASED_ACTIVATE_SECONDARY,
+            | CPU_BASED_ACTIVATE_SECONDARY
+            | CPU_BASED_USE_TSC_OFFSETTING,
         proc_msr,
     );
+    crate::mgmt::guest_pause::note_tsc_offsetting(primary);
     if primary & CPU_BASED_USE_IO_BITMAPS != 0 {
         primary &= !CPU_BASED_UNCONDITIONAL_IO;
     }
@@ -828,6 +830,8 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
         serial::write_line(" (guest UART line-rate pace; not ISO-INSTALL-OK)");
     }
     vw(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, primary as u64)?;
+    // Offset 0: B9 TSC is bit-for-bit unchanged until a Pause/Resume.
+    vw(VMCS_TSC_OFFSET, 0)?;
     vw(VM_EXIT_CONTROLS, exit_ctls as u64)?;
     vw(VM_ENTRY_CONTROLS, entry_ctls as u64)?;
     // Catch #UD/#DF/#GP/#PF. #UD: iron 0ca02e6 XSAVE without OSXSAVE
@@ -1320,10 +1324,6 @@ pub(super) unsafe extern "C" fn guest_uefi_launch_failed() -> ! {
     leave_to_e4();
 }
 
-/// TSC offset VMCS field (SDM Appendix B). Not in the clone list.
-#[cfg(target_os = "uefi")]
-pub(super) const VMCS_TSC_OFFSET: u64 = 0x2010;
-
 /// Zeroed AP VMCS pages and two scratch pages, or nothing when the pool
 /// cannot hold them. A short pool leaves the slot at one vCPU.
 #[cfg(target_os = "uefi")]
@@ -1521,14 +1521,20 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let start = cpu::rdtsc();
     let deadline = crate::devices::lapic_virt::next_deadline_tsc();
     let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
+    let s = slot::unit_slot(unit);
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
+            || crate::mgmt::guest_pause::frozen(s)
             || (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
             || cpu::rdtsc().wrapping_sub(start) >= slice
     });
-    slot::set_current(slot::unit_slot(unit));
+    slot::set_current(s);
     slot::set_current_vcpu(slot::unit_vcpu(unit));
     if crate::arch::host_smp::recall_waiting(core) {
+        remote_recall_and_park(true);
+    }
+    if crate::mgmt::guest_pause::pause_pending(s) {
+        crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
         remote_recall_and_park(true);
     }
     if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
@@ -1572,7 +1578,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
     }
     let mut loads = [0u8; crate::arch::host_smp::MAX_CORES];
     for s2 in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s2) {
+        if !slot::is_on(s2) || crate::mgmt::guest_pause::frozen(s2) {
             continue;
         }
         for v2 in 0..slot::MAX_VCPUS {

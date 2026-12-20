@@ -1187,6 +1187,32 @@ pub fn reset() {
     AP_SIPI.store(0xFFFF, Ordering::Release);
 }
 
+/// Wrapping-add `delta` to a non-zero LAPIC TSC stamp. Zero stays zero.
+pub fn shift_deadline(stamp: u64, delta: u64) -> u64 {
+    crate::mgmt::guest_pause::shift_tsc_stamp(stamp, delta)
+}
+
+/// Shift every vCPU timer of `slot` by the pause duration. Caller holds
+/// `GuestLock[slot]`. One-shot, periodic, and the stalled-timer relatch
+/// stamp all move so they do not burst-expire on resume.
+pub fn shift_timers_for_pause(slot: usize, delta: u64) {
+    if delta == 0 {
+        return;
+    }
+    for v in 0..slot::MAX_VCPUS {
+        slot::with_vcpu(slot, v, || {
+            let d = TIMER_DEADLINE_TSC.load(Ordering::Acquire);
+            TIMER_DEADLINE_TSC.store(shift_deadline(d, delta), Ordering::Release);
+            // SAFETY: GuestLock[slot] is held; these cells are this vCPU's.
+            // KANI-TARGET: LAPIC pause deadline shift (outside Proven Core).
+            unsafe {
+                *TIMER_START_TSC.p() = shift_deadline(*TIMER_START_TSC.p(), delta);
+                *TIMER_RELA_TSC.p() = shift_deadline(*TIMER_RELA_TSC.p(), delta);
+            }
+        });
+    }
+}
+
 /// Trap x2APIC MSRs in a zeroed MSR bitmap page (read + write maps).
 ///
 /// SAFETY: `bitmap` is a writable zeroed 4K frame.

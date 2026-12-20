@@ -134,17 +134,21 @@ pub const REQ_NONE: u8 = 0;
 pub const REQ_RESET: u8 = 1;
 pub const REQ_LEAVE: u8 = 2;
 pub const REQ_SERVICE: u8 = 3;
+/// Pause: a remote vCPU hands the slot to core 0 so it can freeze.
+/// Leave still outranks everything; reset outranks pause.
+pub const REQ_PAUSE: u8 = 4;
 
 static HOME_REQ: [AtomicU8; crate::guest::slot::MAX_GUESTS] =
     [const { AtomicU8::new(REQ_NONE) }; crate::guest::slot::MAX_GUESTS];
 
-/// Higher rank wins. Leave, then reset, then service. The numeric values
-/// are not the rank: service is 3 and still loses to both of the others.
+/// Higher rank wins. Leave, then reset, then pause, then service. The
+/// numeric values are not the rank: service is 3 and still loses.
 pub fn merge_home_req(cur: u8, req: u8) -> u8 {
     fn rank(r: u8) -> u8 {
         match r {
-            REQ_LEAVE => 3,
-            REQ_RESET => 2,
+            REQ_LEAVE => 4,
+            REQ_RESET => 3,
+            REQ_PAUSE => 2,
             REQ_SERVICE => 1,
             _ => 0,
         }
@@ -172,6 +176,15 @@ pub fn post_home_req(slot: usize, req: u8) {
             Err(seen) => cur = seen,
         }
     }
+}
+
+/// Clear `req` only if it is still the posted request. A higher-ranked
+/// `REQ_LEAVE` or `REQ_RESET` stays.
+pub fn clear_home_req_if(slot: usize, req: u8) {
+    if slot >= crate::guest::slot::MAX_GUESTS || req == REQ_NONE {
+        return;
+    }
+    let _ = HOME_REQ[slot].compare_exchange(req, REQ_NONE, Ordering::AcqRel, Ordering::Acquire);
 }
 
 pub fn home_req_pending(slot: usize) -> bool {
@@ -590,7 +603,7 @@ pub fn queue_counts() -> [u8; MAX_CORES] {
     use crate::guest::slot;
     let mut counts = [0u8; MAX_CORES];
     for s in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             continue;
         }
         for v in 0..slot::MAX_VCPUS {
@@ -667,7 +680,7 @@ fn rebalance_after_release(before: &[u8; MAX_CORES]) {
 fn live_donor_unit(donor: usize) -> Option<usize> {
     use crate::guest::slot;
     for s in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s) {
+        if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             continue;
         }
         for v in 0..slot::MAX_VCPUS {
@@ -977,7 +990,11 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     }
     let s = slot::unit_slot(unit);
     let v = slot::unit_vcpu(unit);
-    if assigned(unit) != 0 || !slot::is_on(s) || !slot::vcpu_up(s, v) {
+    if assigned(unit) != 0
+        || !slot::is_on(s)
+        || !slot::vcpu_up(s, v)
+        || crate::mgmt::guest_pause::frozen(s)
+    {
         return;
     }
     let eligible_bsp = crate::vmx::guest_uefi::bsp_past_firmware(s)
@@ -988,7 +1005,7 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     }
     let mut loads = [0u8; MAX_CORES];
     for s2 in 0..slot::MAX_GUESTS {
-        if !slot::is_on(s2) {
+        if !slot::is_on(s2) || crate::mgmt::guest_pause::frozen(s2) {
             continue;
         }
         for v2 in 0..slot::MAX_VCPUS {
