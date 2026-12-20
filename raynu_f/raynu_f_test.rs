@@ -313,6 +313,7 @@ fn raynu_f_tables_and_console_dispatch() {
     assert!(!is_service_call(0x3f8, false, 4));
 
     // --- dispatcher -----------------------------------------------------
+    crate::raynu_f::nvram::reset_host_store();
     let mut st = FirmwareState::new();
     let clk = ManualClock {
         now: Cell::new(1_000_000),
@@ -402,7 +403,7 @@ fn raynu_f_tables_and_console_dispatch() {
     );
     assert_eq!(
         dispatch(ServiceId::GetNextVariableName, ServiceArgs::regs(base + 0x1900, base + 0x1910, base + 0x1920, 0), &guest, &mut sink3, &mut st, &clk, SLAB).status,
-        0x8000_0000_0000_000E
+        EFI_INVALID_PARAMETER
     );
     // UnloadImage with nothing loaded is a parameter error, not a success.
     assert_eq!(
@@ -3267,6 +3268,7 @@ fn build_fat12_ubuntu_esp() -> Vec<u8> {
 
 #[test]
 fn raynu_f_mok_variable_roundtrip() {
+    crate::raynu_f::nvram::reset_host_store();
     use super::services::STACK_ARG5_OFF;
     let base = 0x1000u64;
     let guest = MockGuest::new(base, vec![0u8; 0x2000]);
@@ -3906,15 +3908,28 @@ fn smbios_type11_credential_rides_the_configuration_table() {
     bad[5] ^= 1;
     assert!(!entry_point_valid(&bad));
 
-    // Structure table: Type 11 (len 5, count 2) + the .network credential +
-    // the sysinit.target drop-in credential (iron d588148f: Ubuntu ships the
-    // generator disabled), then Type 127.
+    // Structure table: Types 0, 1, 4, 17, then Type 11 credentials, then Type 127.
     let t = &mem[tb + IMAGE_SMBIOS_OFF + STRUCTURE_TABLE_OFF..tb + IMAGE_SMBIOS_OFF + STRUCTURE_TABLE_OFF + table_len];
-    assert_eq!(t[0], TYPE_OEM_STRINGS);
-    assert_eq!(t[1], TYPE11_FORMATTED_LEN);
-    assert_eq!(t[4], 2);
+    assert_eq!(t[0], 0);
     let (ranges, n) = type11_strings(t).unwrap();
     assert_eq!(n, 2);
+    let t11 = {
+        let mut p = 0usize;
+        loop {
+            let len = t[p + 1] as usize;
+            if t[p] == TYPE_OEM_STRINGS {
+                break p;
+            }
+            let mut q = p + len;
+            while q + 1 < t.len() && !(t[q] == 0 && t[q + 1] == 0) {
+                q += 1;
+            }
+            p = q + 2;
+        }
+    };
+    assert_eq!(t[t11], TYPE_OEM_STRINGS);
+    assert_eq!(t[t11 + 1], TYPE11_FORMATTED_LEN);
+    assert_eq!(t[t11 + 4], 2);
     let (s0, e0) = ranges[0].unwrap();
     assert_eq!(&t[s0..e0], cred.string_bytes());
     assert!(t[s0..e0].starts_with(CREDENTIAL_BINARY_PREFIX));
@@ -3980,12 +3995,10 @@ fn smbios_type11_credential_rides_the_configuration_table() {
     );
     // An empty string list is a Type 11 with Count = 0 and a double NUL.
     let n0 = publish_smbios(&mut img, &l2, &[]).unwrap();
-    assert_eq!(n0, 5 + 2 + 4 + 2);
     let t0 = &img[IMAGE_SMBIOS_OFF + STRUCTURE_TABLE_OFF..IMAGE_SMBIOS_OFF + STRUCTURE_TABLE_OFF + n0];
-    assert_eq!(t0[4], 0);
-    assert_eq!(&t0[5..7], &[0, 0]);
-    assert_eq!(t0[7], TYPE_END_OF_TABLE);
+    assert_eq!(t0[0], 0);
     assert!(type11_strings(t0).is_some_and(|(_, n)| n == 0));
+    assert!(t0.windows(2).any(|w| w == [127, 4]));
     // The memory map still covers the whole image as runtime code.
     assert_eq!(
         super::launch_plan::plan_f2(SLAB).unwrap().tables_base + IMAGE_BYTES as u64,

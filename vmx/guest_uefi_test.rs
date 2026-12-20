@@ -4037,3 +4037,98 @@ fn mmio_insn_len_is_isolated_per_vcpu() {
     super::state::MMIO_INSN_LEN.at(0, 1).store(0, Ordering::Release);
     slot::set_current_vcpu(0);
 }
+
+#[test]
+fn b13a_above4g_translate_pdpt_and_phys_bits() {
+    use core::sync::atomic::Ordering;
+    crate::guest::slot::set_current(0);
+    assert_eq!(super::above4g_pdpt_index(0x1_0000_0000), 4);
+    assert_eq!(super::above4g_pdpt_index(0x10_0000_0000), 64);
+    assert_eq!(crate::raynu_f::memory::above4g_bytes_for(0x8000_0000), 0);
+    assert_eq!(
+        crate::raynu_f::memory::above4g_bytes_for(4 * 1024 * 1024 * 1024),
+        2 * 1024 * 1024 * 1024
+    );
+    super::ABOVE4G_HPA.store(0x2_0000_0000, Ordering::Release);
+    super::ABOVE4G_BYTES.store(0x4000_0000, Ordering::Release);
+    assert_eq!(
+        super::guest_uefi_gpa_to_hpa(0x1_0000_1000),
+        Some(0x2_0000_1000)
+    );
+    assert!(super::guest_uefi_gpa_to_hpa(0x1_4000_0000).is_none());
+    super::ABOVE4G_HPA.store(0, Ordering::Release);
+    super::ABOVE4G_BYTES.store(0, Ordering::Release);
+    assert_eq!(super::guest_uefi_phys_bits(46), super::GUEST_UEFI_PHYS_BITS_IRON_CAP);
+    assert_eq!(super::guest_uefi_phys_bits_raynu_f(46), 39);
+    assert_eq!(super::guest_uefi_phys_bits_raynu_f(32), 32);
+    let src = super::GUEST_UEFI_SRC;
+    assert!(src.contains("ABOVE4G_HPA"));
+    assert!(src.contains("b23_claim_exclusive(above_hpa, above_bytes)"));
+    crate::raynu_f::memory::set_above4g_map_bytes(0x4000_0000);
+    let pool = crate::raynu_f::memory::PagePool::new();
+    let mut runs = [crate::raynu_f::memory::MemRun {
+        typ: 0,
+        start: 0,
+        pages: 0,
+    }; crate::raynu_f::memory::MAX_DESCRIPTORS];
+    let n = pool.memory_map(0x0200_0000, &mut runs);
+    assert!(runs[..n].iter().any(|r| {
+        r.start == 0x1_0000_0000 && r.pages * 4096 == 0x4000_0000
+    }));
+    crate::raynu_f::memory::set_above4g_map_bytes(0);
+    let n2 = pool.memory_map(0x0200_0000, &mut runs);
+    assert!(!runs[..n2].iter().any(|r| r.start == 0x1_0000_0000));
+}
+
+#[test]
+fn b13a_gva_walker_leaves_and_faults() {
+    // Build a tiny 4-level map in a host buffer keyed by GPA.
+    let mut mem = vec![0u8; 6 * 4096];
+    let cr3 = 0x1000u64;
+    let put = |mem: &mut [u8], gpa: u64, val: u64| {
+        let off = gpa as usize;
+        mem[off..off + 8].copy_from_slice(&val.to_le_bytes());
+    };
+    // PML4[0] -> PDPT at 0x2000
+    put(&mut mem, cr3, 0x2000 | 1);
+    // PDPT[0] 1 GiB leaf at GPA 0
+    put(&mut mem, 0x2000, 0 | 1 | (1 << 7));
+    // PDPT[1] -> PD at 0x3000 for 2 MiB leaf
+    put(&mut mem, 0x2000 + 8, 0x3000 | 1);
+    put(&mut mem, 0x3000, 0x20_0000 | 1 | (1 << 7));
+    // PDPT[2] -> PD 0x4000 -> PT 0x5000 4 KiB
+    put(&mut mem, 0x2000 + 16, 0x4000 | 1);
+    put(&mut mem, 0x4000, 0x5000 | 1);
+    put(&mut mem, 0x5000, 0x8000 | 1);
+    let read = |gpa: u64| {
+        let off = gpa as usize;
+        if off + 8 > mem.len() {
+            return None;
+        }
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&mem[off..off + 8]);
+        Some(u64::from_le_bytes(b))
+    };
+    assert_eq!(super::translate_gva_4level(0x1234, cr3, read), Some(0x1234));
+    assert_eq!(
+        super::translate_gva_4level(0x4000_0100, cr3, read),
+        Some(0x20_0100)
+    );
+    assert_eq!(
+        super::translate_gva_4level(0x8000_0010, cr3, read),
+        Some(0x8010)
+    );
+    assert!(super::translate_gva_4level(0x0000_8000_0000_0000, cr3, read).is_none());
+    assert!(super::translate_gva_4level(0xC000_0000, cr3, read).is_none());
+
+    // Page-crossing read at a high canonical address that is unmapped.
+    let mut out = [0u8; 8];
+    let n = super::read_gva_pages(
+        0xFFFF_F800_0000_0FFC,
+        &mut out,
+        cr3,
+        read,
+        |_, _| 0,
+    );
+    assert_eq!(n, 0);
+}

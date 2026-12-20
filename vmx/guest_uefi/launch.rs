@@ -1045,6 +1045,15 @@ pub(super) fn b23_reregister_retained() -> bool {
     if h1 != 0 && !b23_claim_exclusive(h1, TWO_M) {
         return false;
     }
+    let above_hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    let above_bytes = ABOVE4G_BYTES.load(Ordering::Acquire);
+    if above_hpa != 0 && above_bytes != 0 && !b23_claim_exclusive(above_hpa, above_bytes) {
+        return false;
+    }
+    let pd_pool = ABOVE4G_PD_POOL.load(Ordering::Acquire);
+    if pd_pool != 0 && !b23_claim_exclusive(pd_pool, TWO_M) {
+        return false;
+    }
     for i in 0..REPORT_RAM_ARRAY {
         let hpa = REPORT_RAM_HPA[i].load(Ordering::Acquire);
         let gpa = REPORT_RAM_GPA[i].load(Ordering::Acquire);

@@ -45,7 +45,7 @@ pub const RAYNU_F_SERVICE_PORT: u16 = 0x5246;
 /// Each trampoline slot is 16 bytes (14 used + 2 NOP pad).
 pub const TRAMPOLINE_SLOT_BYTES: usize = 16;
 /// Number of service slots we lay out (11 console + 44 boot + 14 runtime + 4 BlockIo).
-pub const TRAMPOLINE_SLOT_COUNT: usize = 87;
+pub const TRAMPOLINE_SLOT_COUNT: usize = 89;
 /// Exact stub length before padding.
 pub const TRAMPOLINE_STUB_BYTES: usize = 14;
 
@@ -165,6 +165,9 @@ impl ServiceId {
     pub const GopQueryMode: ServiceId = ServiceId(0x600);
     pub const GopSetMode: ServiceId = ServiceId(0x601);
     pub const GopBlt: ServiceId = ServiceId(0x602);
+    pub const RNG_BASE: u32 = 0x700;
+    pub const RngGetInfo: ServiceId = ServiceId(0x700);
+    pub const RngGetRng: ServiceId = ServiceId(0x701);
 
     /// Boot service `i` in `EFI_BOOT_SERVICES` spec order (0 = RaiseTPL).
     pub const fn boot_service(i: usize) -> ServiceId {
@@ -202,6 +205,8 @@ impl ServiceId {
             Some(74 + (v - Self::FILE_BASE) as usize)
         } else if v >= Self::GOP_BASE && v < Self::GOP_BASE + 3 {
             Some(84 + (v - Self::GOP_BASE) as usize)
+        } else if v >= Self::RNG_BASE && v < Self::RNG_BASE + 2 {
+            Some(87 + (v - Self::RNG_BASE) as usize)
         } else {
             None
         }
@@ -223,8 +228,10 @@ impl ServiceId {
             Some(ServiceId(Self::SFS_BASE))
         } else if slot < 84 {
             Some(ServiceId(Self::FILE_BASE + (slot - 74) as u32))
-        } else if slot < TRAMPOLINE_SLOT_COUNT {
+        } else if slot < 87 {
             Some(ServiceId(Self::GOP_BASE + (slot - 84) as u32))
+        } else if slot < TRAMPOLINE_SLOT_COUNT {
+            Some(ServiceId(Self::RNG_BASE + (slot - 87) as u32))
         } else {
             None
         }
@@ -2324,6 +2331,11 @@ pub fn dispatch(
             }
         }
         ServiceId::GopBlt => gop_blt(mem, a),
+        ServiceId::RngGetInfo => super::rng::get_info(mem, a),
+        ServiceId::RngGetRng => {
+            let mut src = super::rng::HostRng;
+            super::rng::get_rng(mem, a, &mut src)
+        }
         ServiceId::Exit => {
             // (ImageHandle, ExitStatus, ExitDataSize, *ExitData). The Linux
             // EFI stub calls this when efi_stub_entry() fails (nested
@@ -2425,12 +2437,12 @@ fn finish(mut out: Dispatched, status: u64) -> Dispatched {
     out
 }
 
-fn read_char16_name(mem: &dyn GuestMem, addr: u64) -> Result<([u16; super::vars::VAR_NAME_MAX], usize), u64> {
+fn read_char16_name(mem: &dyn GuestMem, addr: u64) -> Result<([u16; super::nvram::NAME_MAX], usize), u64> {
     if addr == 0 {
         return Err(EFI_INVALID_PARAMETER);
     }
-    let mut name = [0u16; super::vars::VAR_NAME_MAX];
-    for i in 0..super::vars::VAR_NAME_MAX {
+    let mut name = [0u16; super::nvram::NAME_MAX];
+    for i in 0..super::nvram::NAME_MAX {
         let mut b = [0u8; 2];
         if mem.read(addr + (i as u64) * 2, &mut b) < 2 {
             return Err(EFI_INVALID_PARAMETER);
@@ -2600,13 +2612,22 @@ fn get_variable(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
     let Some(have) = read_u64(mem, a.a4) else {
         return EFI_INVALID_PARAMETER;
     };
-    let Some((attrs, data)) = st.vars.get(&guid, &name[..nlen]) else {
+    let _ = st;
+    let got = super::nvram::with_store(|store| {
+        store.get(&guid, &name[..nlen]).map(|(attrs, data)| {
+            let mut copy = [0u8; super::nvram::DATA_MAX];
+            let n = data.len();
+            copy[..n].copy_from_slice(data);
+            (attrs, copy, n)
+        })
+    });
+    let Some((attrs, data, n)) = got else {
         return PROTO_NOT_FOUND;
     };
-    if !write_u64(mem, a.a4, data.len() as u64) {
+    if !write_u64(mem, a.a4, n as u64) {
         return EFI_INVALID_PARAMETER;
     }
-    if have < data.len() as u64 {
+    if have < n as u64 {
         return EFI_BUFFER_TOO_SMALL;
     }
     if a.a3 != 0 && !write_u32(mem, a.a3, attrs) {
@@ -2615,7 +2636,7 @@ fn get_variable(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
     let Some(data_ptr) = stack_arg(mem, a.rsp, 5) else {
         return EFI_INVALID_PARAMETER;
     };
-    if data_ptr == 0 || mem.write(data_ptr, data) != data.len() {
+    if data_ptr == 0 || mem.write(data_ptr, &data[..n]) != n {
         return EFI_INVALID_PARAMETER;
     }
     EFI_SUCCESS
@@ -2640,18 +2661,19 @@ fn get_next_variable_name(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs
             None => return EFI_INVALID_PARAMETER,
         }
     };
-    match st.vars.next(&guid, &name[..nlen]) {
+    let _ = st;
+    match super::nvram::with_store(|store| store.next(&guid, &name[..nlen])) {
         Err(()) => EFI_INVALID_PARAMETER,
         Ok(None) => PROTO_NOT_FOUND,
-        Ok(Some((g, next))) => {
-            let bytes = (next.len() + 1) * 2;
+        Ok(Some((g, next, nlen_next))) => {
+            let bytes = (nlen_next + 1) * 2;
             if have < bytes as u64 {
                 let _ = write_u64(mem, a.a1, bytes as u64);
                 return EFI_BUFFER_TOO_SMALL;
             }
-            let mut raw = [0u8; super::vars::VAR_NAME_MAX * 2];
-            for (i, c) in next.iter().enumerate() {
-                raw[i * 2..i * 2 + 2].copy_from_slice(&c.to_le_bytes());
+            let mut raw = [0u8; super::nvram::NAME_MAX * 2];
+            for i in 0..nlen_next {
+                raw[i * 2..i * 2 + 2].copy_from_slice(&next[i].to_le_bytes());
             }
             if mem.write(a.a2, &raw[..bytes]) != bytes || mem.write(a.a3, &g) != 16 {
                 return EFI_INVALID_PARAMETER;
@@ -2674,25 +2696,26 @@ fn set_variable(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u
     let Some(guid) = read_guid(mem, a.a2) else {
         return EFI_INVALID_PARAMETER;
     };
+    let _ = st;
     if a.a4 == 0 {
-        return st.vars.set(guid, &name[..nlen], a.a3 as u32, &[]);
+        return super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &[]));
     }
     let Some(data_ptr) = stack_arg(mem, a.rsp, 5) else {
         return EFI_INVALID_PARAMETER;
     };
-    if data_ptr == 0 || a.a4 > super::vars::VAR_DATA_MAX as u64 {
-        return if a.a4 > super::vars::VAR_DATA_MAX as u64 {
+    if data_ptr == 0 || a.a4 > super::nvram::DATA_MAX as u64 {
+        return if a.a4 > super::nvram::DATA_MAX as u64 {
             EFI_OUT_OF_RESOURCES
         } else {
             EFI_INVALID_PARAMETER
         };
     }
-    let mut buf = [0u8; super::vars::VAR_DATA_MAX];
+    let mut buf = [0u8; super::nvram::DATA_MAX];
     let n = a.a4 as usize;
     if mem.read(data_ptr, &mut buf[..n]) != n {
         return EFI_INVALID_PARAMETER;
     }
-    st.vars.set(guid, &name[..nlen], a.a3 as u32, &buf[..n])
+    super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &buf[..n]))
 }
 
 fn query_variable_info(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
@@ -2700,7 +2723,8 @@ fn query_variable_info(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -
     if a.a2 == 0 || a.a3 == 0 || a.a4 == 0 {
         return EFI_INVALID_PARAMETER;
     }
-    match st.vars.query(a.a1 as u32) {
+    let _ = st;
+    match super::nvram::with_store(|store| store.query(a.a1 as u32)) {
         Err(s) => s,
         Ok((max, left, one)) => {
             if write_u64(mem, a.a2, max) && write_u64(mem, a.a3, left) && write_u64(mem, a.a4, one) {

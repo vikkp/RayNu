@@ -186,6 +186,11 @@ pub fn guest_uefi_filter_cpuid(leaf: u32, subleaf: u32) -> CpuidRegs {
             // Firmware often leaves ECX=0x80000008 from the previous leaf.
             let r8 = msr_firewall::filter_cpuid(0x8000_0008, 0);
             r.eax = guest_uefi_cpuid_80000008_eax(r8.eax);
+            #[cfg(not(test))]
+            if RAYNU_F_MODE.load(Ordering::Acquire) || RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire) {
+                let virt = (r.eax >> 8) & 0xFF;
+                r.eax = guest_uefi_phys_bits_raynu_f(r8.eax) | (virt << 8);
+            }
             r.ebx = r8.ebx;
             r.ecx = r8.ecx;
             r.edx = r8.edx;
@@ -325,6 +330,8 @@ pub const GUEST_UEFI_PHYS_BITS_MAX: u32 = 48;
 /// Iron Xeon 4110 is 46. Identity is PDPT[0..3] (PAGE1GB hidden). Cap so
 /// MtrrLib does not walk NP `[4GiB, 2^46)` vs default WB (`be1b028`).
 pub const GUEST_UEFI_PHYS_BITS_IRON_CAP: u32 = 32;
+/// RayNu-F guests may address 512 GiB of GPA space (39 bits).
+pub const GUEST_UEFI_PHYS_BITS_RAYNU_F_CAP: u32 = 39;
 
 /// MAXPHYADDR for guest-UEFI CPUID.80000008 / MTRR masks.
 ///
@@ -339,6 +346,12 @@ pub fn guest_uefi_phys_bits(host_eax: u32) -> u32 {
     } else {
         host.clamp(GUEST_UEFI_PHYS_BITS_MIN, GUEST_UEFI_PHYS_BITS_MAX)
     }
+}
+
+/// RayNu-F MAXPHYADDR: `min(host_phys_bits, 39)`. OVMF keeps the 32-bit cap.
+pub fn guest_uefi_phys_bits_raynu_f(host_eax: u32) -> u32 {
+    let host = host_eax & 0xFF;
+    host.min(GUEST_UEFI_PHYS_BITS_RAYNU_F_CAP)
 }
 
 /// Iron-only: split the 2 MiB at GPA 0 so paging does not span the 1 MiB

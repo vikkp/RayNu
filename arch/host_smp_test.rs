@@ -709,8 +709,8 @@ fn ept_edits_flush_on_every_core() {
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     assert_eq!(
         g.matches("host_smp::invept_everywhere()").count(),
-        8,
-        "plan WP7: eight guest-UEFI flush sites"
+        9,
+        "plan WP7: nine guest-UEFI flush sites"
     );
     assert!(!g.contains("invept_guests()"));
     assert!(!invept_owed_by_a_guest());

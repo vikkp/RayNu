@@ -12,15 +12,14 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     struct Mem;
     impl crate::raynu_f::GuestMem for Mem {
         fn read(&self, addr: u64, buf: &mut [u8]) -> usize {
-            // SAFETY: the guest is VMX-halted on this I/O exit; the walk uses
-            // its live CR3 the same way the insn-dump path does.
+            // SAFETY: the guest is VMX-halted on this I/O exit.
             // KANI-TARGET: RayNu-F guest CHAR16 read (outside Proven Core).
-            unsafe { copy_guest_linear_bytes(addr, buf) }
+            unsafe { raynu_f_service_read(addr, buf) }
         }
         fn write(&self, addr: u64, buf: &[u8]) -> usize {
             // SAFETY: same walk as `read`; only RayNu-F-owned guest RAM.
             // KANI-TARGET: RayNu-F guest OUT-param write (outside Proven Core).
-            if unsafe { write_guest_linear_bytes(addr, buf) } {
+            if unsafe { raynu_f_service_write(addr, buf) } {
                 buf.len()
             } else {
                 0
@@ -93,6 +92,9 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         GUEST_UEFI_LOW_RAM_BYTES,
     );
     *fgpr(0) = d.status;
+    if id == crate::raynu_f::ServiceId::SetVariable && d.status == 0 {
+        raynu_f_flush_nvram();
+    }
     if d.alloc_ok && !RAYNU_F_MEM_LOGGED.swap(true, Ordering::AcqRel) {
         serial::write_line(crate::raynu_f::RAYNU_F_MEM_OK_MARKER);
     }
@@ -352,4 +354,64 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         serial::write_line("boot: RayNu-F WARN StartImage VMWRITE(RIP) failed");
     }
     false
+}
+
+/// Post-EBS and paging: walk guest CR3 first. Otherwise the identity path.
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_service_read(addr: u64, buf: &mut [u8]) -> usize {
+    if raynu_f_walk_runtime() {
+        let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+        return read_gva_pages(
+            addr,
+            buf,
+            cr3,
+            |gpa| read_guest_pte(gpa),
+            |gpa, out| copy_guest_gpa_bytes(gpa, out),
+        );
+    }
+    copy_guest_linear_bytes(addr, buf)
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_service_write(addr: u64, buf: &[u8]) -> bool {
+    if raynu_f_walk_runtime() {
+        let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+        return write_gva_pages(
+            addr,
+            buf,
+            cr3,
+            |gpa| read_guest_pte(gpa),
+            |gpa, bytes| write_guest_gpa_bytes(gpa, bytes),
+        );
+    }
+    write_guest_linear_bytes(addr, buf)
+}
+
+#[cfg(target_os = "uefi")]
+fn raynu_f_walk_runtime() -> bool {
+    let st = unsafe { &*RAYNU_F_STATE.p().cast_const() };
+    let ebs_done = st.pool.exited();
+    // SAFETY: VMX root, guest halted on the RayNu-F service exit.
+    let pg = unsafe { ops::vmread(GUEST_CR0) }.unwrap_or(0) & GUEST_UEFI_CR0_PG != 0;
+    (ebs_done || st.virtual_mode) && pg
+}
+
+/// Serialize NV variables under GuestLock, drop it, write the pool under
+/// PercLock, then take GuestLock again.
+#[cfg(target_os = "uefi")]
+fn raynu_f_flush_nvram() {
+    let mut img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
+    let Some((_gen, idx)) = crate::raynu_f::nvram::take_flush_image(&mut img) else {
+        return;
+    };
+    let slot = crate::guest::slot::current();
+    let held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());
+    if held == Some(slot) {
+        crate::arch::host_smp::release_guest(slot);
+    }
+    let _ = crate::raynu_f::nvram::write_slot_image(idx, &img);
+    if held == Some(slot) {
+        crate::arch::host_smp::acquire_guest(slot);
+        crate::guest::slot::set_current(slot);
+    }
 }

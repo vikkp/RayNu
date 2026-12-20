@@ -118,6 +118,21 @@ pub fn perc_spare_bytes() -> u64 {
     PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire)
 }
 
+/// Write one or more 512-byte sectors to the armed spare. LBA 0 is refused.
+/// Host and QEMU return false. Caller holds no `disk_store` lock.
+pub fn perc_spare_write(lba: u64, buf: &[u8]) -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        perc_spare_write_uefi(lba, buf)
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = (lba, buf);
+        false
+    }
+}
+
 /// One or more 512-byte sectors from the armed spare. Never a WRITE.
 /// Host and QEMU return false. The iron marker prints on the first success.
 pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
@@ -4817,6 +4832,45 @@ fn perc_spare_arm(bar: u64, target: u8, bytes: u64, data_phys: u64, frame_phys: 
 /// Guest IN path. 64 KiB, 4 KiB, or one sector per READ(16). Never a WRITE.
 /// The iron marker prints once, after the first full success.
 ///
+/// Sector WRITE(16) loop for NVRAM and other datastore extents.
+/// LBA 0 is never posted. PercLock is held by [`perc_spare_write`].
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_spare_write_uefi(lba: u64, buf: &[u8]) -> bool {
+    let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+    let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+    let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+    let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+    let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+    if lba == 0
+        || bytes < 512
+        || bar == 0
+        || data == 0
+        || frame == 0
+        || buf.is_empty()
+        || buf.len() % 512 != 0
+        || lba
+            .checked_mul(512)
+            .and_then(|off| off.checked_add(buf.len() as u64))
+            .is_none_or(|end| end > bytes)
+    {
+        return false;
+    }
+    let mut off = 0usize;
+    while off < buf.len() {
+        let sec = lba + (off as u64 / 512);
+        if sec == 0 {
+            return false;
+        }
+        let mut sector = [0u8; 512];
+        sector.copy_from_slice(&buf[off..off + 512]);
+        if !write_sector_readback(bar, target, sec, frame, data, &sector) {
+            return false;
+        }
+        off += 512;
+    }
+    true
+}
+
 /// Linux earlycon share drops [`crate::boot::serial::write_line`]. Iron
 /// `985495be` lived both boot READs and Linux `vdc`, and COM2 never showed
 /// this marker. These lines use the nowait UART path.

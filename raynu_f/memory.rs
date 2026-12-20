@@ -115,6 +115,27 @@ pub fn attributes_for(typ: u32) -> u64 {
 /// fragments the high region can produce many; 256 × 40 B is a 10 KiB map.
 pub const MAX_DESCRIPTORS: usize = 256;
 
+/// Guest RAM above the 32-bit PCI hole. ADR-026 §12.2.
+pub const ABOVE4G_BASE_GPA: u64 = 0x1_0000_0000;
+/// Low window the lived Ubuntu/Alpine map already publishes.
+pub const LOW_GUEST_RAM_BYTES: u64 = 0x8000_0000;
+
+static ABOVE4G_MAP_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Bytes of `EfiConventionalMemory` published at [`ABOVE4G_BASE_GPA`].
+pub fn set_above4g_map_bytes(bytes: u64) {
+    ABOVE4G_MAP_BYTES.store(bytes, core::sync::atomic::Ordering::Release);
+}
+
+pub fn above4g_map_bytes() -> u64 {
+    ABOVE4G_MAP_BYTES.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Excess over the 2 GiB low window. Zero when the guest still fits below 4 GiB.
+pub fn above4g_bytes_for(configured: u64) -> u64 {
+    configured.saturating_sub(LOW_GUEST_RAM_BYTES) & !((2 * 1024 * 1024) - 1)
+}
+
 /// Pool header: `[magic u64][pages u64]` immediately before the returned pointer.
 pub const POOL_HEADER_BYTES: u64 = 16;
 pub const POOL_MAGIC: u64 = 0x5246_4C4F_4F50_0001; // "POOL" tagged 'RF'
@@ -844,6 +865,16 @@ impl PagePool {
         }
         if self.tail_pages != 0 {
             self.emit_tail(&mut push);
+        }
+        // Above-4 GiB RAM, when the configured guest is larger than the
+        // low window. A 2 GiB Ubuntu/Alpine guest leaves this at zero.
+        let above = above4g_map_bytes();
+        if above != 0 {
+            push(
+                EFI_CONVENTIONAL_MEMORY,
+                ABOVE4G_BASE_GPA,
+                ABOVE4G_BASE_GPA.saturating_add(above),
+            );
         }
         if n > 0 && n < MAX_DESCRIPTORS {
             let end = out[n - 1].start + out[n - 1].pages * 4096;

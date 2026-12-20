@@ -49,6 +49,12 @@ pub(super) static PDPT0_SPLIT_PRINTED: PerGuest<AtomicBool> = per_guest!(AtomicB
 pub(super) static DXE_AT_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 pub(super) static ATAPI_AT_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 pub(super) static EPT_PML4: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Contiguous above-4 GiB RAM slab for this slot. Zero when the guest is 2 GiB.
+pub static ABOVE4G_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+pub static ABOVE4G_BYTES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+pub static ABOVE4G_PD_POOL: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Configured guest RAM. Default is the lived 2 GiB map.
+pub static GUEST_RAM_BYTES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0x8000_0000));
 pub(super) static SINK_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 pub(super) static HOLE_ZERO_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 pub(super) static MMIO_SCRATCH_HPA: PerGuest<[AtomicU64; GUEST_UEFI_MMIO_SCRATCH_SLOTS]> = per_guest!([const { AtomicU64::new(0) }; GUEST_UEFI_MMIO_SCRATCH_SLOTS]);

@@ -1,6 +1,96 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// 48-bit canonical GVA: bits 63:48 are the sign extension of bit 47.
+pub fn gva_is_canonical(gva: u64) -> bool {
+    let top = gva >> 47;
+    top == 0 || top == 0x1_FFFF
+}
+
+/// 4-level guest walk. `read_pte(gpa)` returns the PTE at that guest physical
+/// address. Supports 4 KiB, 2 MiB, and 1 GiB leaves. `None` on non-canonical,
+/// non-present, or unreadable tables.
+pub fn translate_gva_4level(gva: u64, cr3: u64, mut read_pte: impl FnMut(u64) -> Option<u64>) -> Option<u64> {
+    if !gva_is_canonical(gva) || cr3 == 0 {
+        return None;
+    }
+    let cr3 = cr3 & !0xfff;
+    let pml4e = read_pte(cr3 + 8 * ((gva >> 39) & 0x1ff))?;
+    if pml4e & 1 == 0 {
+        return None;
+    }
+    let pdpt = pml4e & 0x000f_ffff_ffff_f000;
+    let pdpte = read_pte(pdpt + 8 * ((gva >> 30) & 0x1ff))?;
+    if pdpte & 1 == 0 {
+        return None;
+    }
+    if pdpte & (1 << 7) != 0 {
+        return Some((pdpte & 0x000f_ffff_c000_0000) | (gva & 0x3fff_ffff));
+    }
+    let pd = pdpte & 0x000f_ffff_ffff_f000;
+    let pde = read_pte(pd + 8 * ((gva >> 21) & 0x1ff))?;
+    if pde & 1 == 0 {
+        return None;
+    }
+    if pde & (1 << 7) != 0 {
+        return Some((pde & 0x000f_ffff_ffe0_0000) | (gva & 0x1f_ffff));
+    }
+    let pt = pde & 0x000f_ffff_ffff_f000;
+    let pte = read_pte(pt + 8 * ((gva >> 12) & 0x1ff))?;
+    if pte & 1 == 0 {
+        return None;
+    }
+    Some((pte & 0x000f_ffff_ffff_f000) | (gva & 0xfff))
+}
+
+/// Read `buf` from a GVA, walking CR3 and translating each GPA through
+/// `gpa_to_hpa`. A fault returns the bytes copied so far (callers treat a
+/// short read as failure).
+pub fn read_gva_pages(
+    gva: u64,
+    buf: &mut [u8],
+    cr3: u64,
+    mut read_pte: impl FnMut(u64) -> Option<u64>,
+    mut gpa_bytes: impl FnMut(u64, &mut [u8]) -> usize,
+) -> usize {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let Some(gpa) = translate_gva_4level(gva.wrapping_add(done as u64), cr3, &mut read_pte) else {
+            break;
+        };
+        let page_left = 4096 - (gpa as usize & 0xfff);
+        let n = (buf.len() - done).min(page_left);
+        if gpa_bytes(gpa, &mut buf[done..done + n]) != n {
+            break;
+        }
+        done += n;
+    }
+    done
+}
+
+/// Write `buf` to a GVA with the same walk. False on any fault.
+pub fn write_gva_pages(
+    gva: u64,
+    buf: &[u8],
+    cr3: u64,
+    mut read_pte: impl FnMut(u64) -> Option<u64>,
+    mut gpa_write: impl FnMut(u64, &[u8]) -> usize,
+) -> bool {
+    let mut done = 0usize;
+    while done < buf.len() {
+        let Some(gpa) = translate_gva_4level(gva.wrapping_add(done as u64), cr3, &mut read_pte) else {
+            return false;
+        };
+        let page_left = 4096 - (gpa as usize & 0xfff);
+        let n = (buf.len() - done).min(page_left);
+        if gpa_write(gpa, &buf[done..done + n]) != n {
+            return false;
+        }
+        done += n;
+    }
+    true
+}
+
 /// Keep guest+host CR4.OSXSAVE set (XSAVE / XSETBV). Host-owned bit 18.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn force_guest_cr4_osxsave() {

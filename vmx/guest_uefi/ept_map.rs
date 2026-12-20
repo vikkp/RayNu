@@ -808,7 +808,85 @@ pub fn guest_uefi_gpa_to_hpa(gpa: u64) -> Option<u64> {
         }
         return None;
     }
+    let above = ABOVE4G_BYTES.load(Ordering::Acquire);
+    let hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    if above != 0 && hpa != 0 && gpa >= 0x1_0000_0000 && gpa < 0x1_0000_0000 + above {
+        return Some(hpa + (gpa - 0x1_0000_0000));
+    }
     None
+}
+
+/// PDPT index for a guest GPA. 4 GiB is index 4; 64 GiB is index 64.
+pub fn above4g_pdpt_index(gpa: u64) -> usize {
+    ((gpa >> 30) & 0x1ff) as usize
+}
+
+/// Allocate, admit, and map the above-4 GiB slab when configured RAM exceeds 2 GiB.
+/// A retained slab is reused. Stop→Start does not take a second run.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ensure_above4g_slab() {
+    const TWO_M: u64 = 2 * 1024 * 1024;
+    let want = crate::raynu_f::memory::above4g_bytes_for(GUEST_RAM_BYTES.load(Ordering::Acquire));
+    crate::raynu_f::memory::set_above4g_map_bytes(want);
+    if want == 0 {
+        return;
+    }
+    let mut hpa = ABOVE4G_HPA.load(Ordering::Acquire);
+    let have = ABOVE4G_BYTES.load(Ordering::Acquire);
+    if hpa == 0 || have != want {
+        let chunks = want / TWO_M;
+        let Some(run) = crate::boot::handoff::take_report_ram_extra_run(chunks) else {
+            serial::write_line("boot: B13-A WARN no above-4GiB slab");
+            crate::raynu_f::memory::set_above4g_map_bytes(0);
+            return;
+        };
+        hpa = run;
+        ABOVE4G_HPA.store(hpa, Ordering::Release);
+        ABOVE4G_BYTES.store(want, Ordering::Release);
+    }
+    if !b23_claim_exclusive(hpa, want) {
+        serial::write_line("boot: B13-A WARN above-4GiB span overlap");
+        return;
+    }
+    // One 2 MiB page holds the PD pages for PDPT[4..]. Retained across Stop.
+    let mut pool = ABOVE4G_PD_POOL.load(Ordering::Acquire);
+    if pool == 0 {
+        let Some(p) = crate::boot::handoff::take_report_ram_extra_2m() else {
+            serial::write_line("boot: B13-A WARN no PD pool");
+            return;
+        };
+        pool = p;
+        ABOVE4G_PD_POOL.store(pool, Ordering::Release);
+    }
+    if !b23_claim_exclusive(pool, TWO_M) {
+        serial::write_line("boot: B13-A WARN PD pool overlap");
+        return;
+    }
+    let mut next = pool;
+    let end = 0x1_0000_0000 + want;
+    let mut gpa = 0x1_0000_0000u64;
+    let mut linked = [false; 64];
+    while gpa < end {
+        let idx = above4g_pdpt_index(gpa);
+        if idx < linked.len() && !linked[idx] {
+            if !ept_link_empty_pd(idx, next) {
+                break;
+            }
+            next += 4096;
+            linked[idx] = true;
+        }
+        if !ept_map_2m_hpa_mt(gpa, hpa + (gpa - 0x1_0000_0000), true, true, GUEST_UEFI_EPT_MT_WB, false, false) {
+            serial::write_line("boot: B13-A WARN above-4GiB map failed");
+            break;
+        }
+        gpa += TWO_M;
+    }
+    crate::arch::host_smp::invept_everywhere();
+    serial::write_str("boot: B13-A above4g hpa=0x");
+    write_hex(hpa);
+    serial::write_str(" bytes=");
+    write_dec(want);
+    serial::write_line(" (not ISO-INSTALL-OK)");
 }
 
 pub(super) fn report_ram_hpa_for(gpa: u64) -> u64 {
