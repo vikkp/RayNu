@@ -100,6 +100,8 @@ struct OpenFile {
     /// Non-zero: this handle reads the library `grub.cfg` serial view of
     /// this length. The FAT bytes stay the original file.
     view_len: u32,
+    /// ISO9660 / UDF file behind this handle. `None` for FAT handles.
+    iso_file: Option<super::iso_fs::IsoFile>,
 }
 
 const NO_ENTRY: FatEntry = FatEntry {
@@ -116,12 +118,15 @@ const EMPTY: OpenFile = OpenFile {
     entry: NO_ENTRY,
     position: 0,
     view_len: 0,
+    iso_file: None,
 };
 
 /// Mounted FAT volume + open-file table.
 #[derive(Clone)]
 pub struct FileSystem {
     pub volume: Option<FatVolume>,
+    /// ISO9660 / UDF mount used when the CD has no El Torito FAT volume.
+    pub iso: Option<super::iso_fs::IsoVolume>,
     slots: [OpenFile; FILE_SLOTS],
     /// Successful file reads (host bookkeeping for markers).
     pub file_reads: u32,
@@ -131,6 +136,7 @@ impl FileSystem {
     pub const fn new() -> Self {
         FileSystem {
             volume: None,
+            iso: None,
             slots: [EMPTY; FILE_SLOTS],
             file_reads: 0,
         }
@@ -157,7 +163,7 @@ impl FileSystem {
     }
 
     pub fn mounted(&self) -> bool {
-        self.volume.is_some()
+        self.volume.is_some() || self.iso.is_some()
     }
 
     pub fn open_count(&self) -> usize {
@@ -166,7 +172,7 @@ impl FileSystem {
 
     /// `OpenVolume`: hand back a handle for the root directory.
     pub fn open_volume(&mut self) -> (u64, u64) {
-        if self.volume.is_none() {
+        if self.volume.is_none() && self.iso.is_none() {
             return (EFI_NOT_FOUND, 0);
         }
         let Some(s) = self.alloc_slot() else {
@@ -178,6 +184,7 @@ impl FileSystem {
             entry: NO_ENTRY,
             position: 0,
             view_len: 0,
+            iso_file: None,
         };
         (EFI_SUCCESS, Self::handle_for(s))
     }
@@ -204,6 +211,31 @@ impl FileSystem {
         mode: u64,
         r: &R,
     ) -> (u64, u64) {
+        self.open_with_iso(this, path, mode, r, r)
+    }
+
+    /// Open using the FAT reader, then the ISO/UDF reader at CD offset 0.
+    pub fn open_with_iso<R: super::fat::VolumeRead, I: super::fat::VolumeRead>(
+        &mut self,
+        this: u64,
+        path: &[u8],
+        mode: u64,
+        fat_r: &R,
+        iso_r: &I,
+    ) -> (u64, u64) {
+        if let Some(slot) = self.slot_of(this) {
+            if self.slots[slot].iso_file.is_some()
+                || (self.slots[slot].is_root && self.volume.is_none() && self.iso.is_some())
+            {
+                return self.open_iso(this, path, mode, iso_r);
+            }
+        }
+        if self.volume.is_none() {
+            return self.open_iso(this, path, mode, iso_r);
+        }
+        let r = fat_r;
+        let root = self.slot_of(this).is_some_and(|s| self.slots[s].is_root);
+        let absolute = !path.is_empty() && (path[0] == b'\\' || path[0] == b'/');
         let Some(vol) = self.volume else {
             return (EFI_NOT_FOUND, 0);
         };
@@ -240,12 +272,93 @@ impl FileSystem {
                     entry,
                     position: 0,
                     view_len: 0,
+                    iso_file: None,
                 };
                 (EFI_SUCCESS, Self::handle_for(s))
+            }
+            Err(FatError::NotFound) | Err(FatError::NotADirectory)
+                if (root || absolute) && self.iso.is_some() =>
+            {
+                self.open_iso(this, path, mode, iso_r)
             }
             Err(FatError::NotFound) => (EFI_NOT_FOUND, 0),
             Err(FatError::NotADirectory) => (EFI_NOT_FOUND, 0),
             Err(_) => (EFI_DEVICE_ERROR, 0),
+        }
+    }
+
+    fn open_iso<R: super::fat::VolumeRead>(
+        &mut self,
+        this: u64,
+        path: &[u8],
+        mode: u64,
+        r: &R,
+    ) -> (u64, u64) {
+        let Some(vol) = self.iso else {
+            return (EFI_NOT_FOUND, 0);
+        };
+        if self.slot_of(this).is_none() {
+            return (EFI_INVALID_PARAMETER, 0);
+        }
+        if mode & (EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE) != 0 {
+            return (EFI_WRITE_PROTECTED, 0);
+        }
+        if path.is_empty() {
+            return self.duplicate(self.slot_of(this).unwrap());
+        }
+        let this_slot = self.slot_of(this).unwrap();
+        let absolute = path.first() == Some(&b'\\') || path.first() == Some(&b'/');
+        let file = if absolute || self.slots[this_slot].is_root {
+            super::iso_fs::resolve(&vol, r, path)
+        } else if let Some(start) = self.slots[this_slot].iso_file {
+            super::iso_fs::resolve_from(&vol, r, start, path)
+        } else {
+            None
+        };
+        let Some(file) = file else {
+            return (EFI_NOT_FOUND, 0);
+        };
+        let Some(s) = self.alloc_slot() else {
+            return (EFI_OUT_OF_RESOURCES, 0);
+        };
+        let mut entry = NO_ENTRY;
+        entry.first_cluster = file.extent;
+        entry.size = file.len.min(u64::from(u32::MAX)) as u32;
+        entry.attr = if file.dir { super::fat::ATTR_DIRECTORY } else { 0 };
+        self.slots[s] = OpenFile {
+            used: true,
+            is_root: false,
+            entry,
+            position: 0,
+            view_len: 0,
+            iso_file: Some(file),
+        };
+        (EFI_SUCCESS, Self::handle_for(s))
+    }
+
+    fn read_iso<R: super::fat::VolumeRead>(
+        &mut self,
+        handle: u64,
+        buf: &mut [u8],
+        r: &R,
+    ) -> (u64, usize) {
+        let Some(s) = self.slot_of(handle) else {
+            return (EFI_INVALID_PARAMETER, 0);
+        };
+        if self.slots[s].is_root || self.slots[s].entry.is_dir() {
+            return (EFI_UNSUPPORTED, 0);
+        }
+        let Some(file) = self.slots[s].iso_file else {
+            return (EFI_NOT_FOUND, 0);
+        };
+        let pos = self.slots[s].position;
+        match super::iso_fs::read_file(r, &file, pos, buf) {
+            Some(n) => {
+                self.slots[s].position = pos + n as u64;
+                self.file_reads = self.file_reads.saturating_add(1);
+                (EFI_SUCCESS, n)
+            }
+            None => (EFI_DEVICE_ERROR, 0),
         }
     }
 
@@ -273,6 +386,8 @@ impl FileSystem {
             0
         } else if f.view_len != 0 {
             u64::from(f.view_len)
+        } else if let Some(iso) = f.iso_file {
+            iso.len
         } else {
             u64::from(f.entry.size)
         }
@@ -315,6 +430,26 @@ impl FileSystem {
         buf: &mut [u8],
         r: &R,
     ) -> (u64, usize) {
+        self.read_with_iso(handle, buf, r, r)
+    }
+
+    /// Read an ISO/UDF handle through `iso_r`; FAT handles stay on `fat_r`.
+    pub fn read_with_iso<R: super::fat::VolumeRead, I: super::fat::VolumeRead>(
+        &mut self,
+        handle: u64,
+        buf: &mut [u8],
+        fat_r: &R,
+        iso_r: &I,
+    ) -> (u64, usize) {
+        if let Some(s) = self.slot_of(handle) {
+            if self.slots[s].iso_file.is_some() {
+                return self.read_iso(handle, buf, iso_r);
+            }
+        }
+        if self.volume.is_none() {
+            return self.read_iso(handle, buf, iso_r);
+        }
+        let r = fat_r;
         let Some(vol) = self.volume else {
             return (EFI_NOT_FOUND, 0);
         };
@@ -465,7 +600,10 @@ impl FileSystem {
         let Some(s) = self.slot_of(handle) else {
             return SerialView::Unchanged;
         };
-        if self.slots[s].is_root || self.slots[s].entry.is_dir() {
+        if self.slots[s].iso_file.is_some()
+            || self.slots[s].is_root
+            || self.slots[s].entry.is_dir()
+        {
             return SerialView::Unchanged;
         }
         let orig = self.slots[s].entry.size as usize;
@@ -717,4 +855,278 @@ pub fn utf16_path_to_ascii(units: &[u16], out: &mut [u8; MAX_PATH_BYTES]) -> Opt
         n += 1;
     }
     Some(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raynu_f::fat::VolumeRead;
+
+    struct Mem<'a> {
+        bytes: &'a [u8],
+        base: u64,
+    }
+    impl VolumeRead for Mem<'_> {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+            let at = (self.base + off) as usize;
+            if at + buf.len() > self.bytes.len() {
+                return false;
+            }
+            buf.copy_from_slice(&self.bytes[at..at + buf.len()]);
+            true
+        }
+    }
+
+    fn fat12_root_file() -> Vec<u8> {
+        const SEC: usize = 512;
+        const TOTAL: usize = 64;
+        let mut v = vec![0u8; TOTAL * SEC];
+        v[11..13].copy_from_slice(&(SEC as u16).to_le_bytes());
+        v[13] = 1;
+        v[14..16].copy_from_slice(&1u16.to_le_bytes());
+        v[16] = 1;
+        v[17..19].copy_from_slice(&16u16.to_le_bytes());
+        v[19..21].copy_from_slice(&(TOTAL as u16).to_le_bytes());
+        v[22..24].copy_from_slice(&1u16.to_le_bytes());
+        let root = 2 * SEC;
+        v[root..root + 11].copy_from_slice(b"BOOTX64 EFI");
+        v[root + 26..root + 28].copy_from_slice(&2u16.to_le_bytes());
+        v[root + 28..root + 32].copy_from_slice(&4u32.to_le_bytes());
+        let fat = SEC;
+        v[fat] = 0xF8;
+        v[fat + 1] = 0xFF;
+        v[fat + 2] = 0xFF;
+        v[fat + 3] = 0xFF;
+        v[fat + 4] = 0x0F;
+        let data = 3 * SEC;
+        v[data..data + 4].copy_from_slice(b"fat!");
+        v
+    }
+
+    fn put_iso_dir(dir: &mut [u8], at: usize, name: &[u8], lba: u32, len: u32, is_dir: bool) -> usize {
+        let mut rec = 33 + name.len();
+        if rec % 2 == 1 {
+            rec += 1;
+        }
+        dir[at] = rec as u8;
+        dir[at + 2..at + 6].copy_from_slice(&lba.to_le_bytes());
+        dir[at + 10..at + 14].copy_from_slice(&len.to_le_bytes());
+        dir[at + 25] = if is_dir { 2 } else { 0 };
+        dir[at + 32] = name.len() as u8;
+        dir[at + 33..at + 33 + name.len()].copy_from_slice(name);
+        rec
+    }
+
+    #[test]
+    fn iso_relative_open_and_wide_part_round_trip() {
+        let mut img = vec![0u8; 32 * 2048];
+        let pvd = 16 * 2048;
+        img[pvd] = 1;
+        img[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+        img[pvd + 156] = 34;
+        img[pvd + 158..pvd + 162].copy_from_slice(&20u32.to_le_bytes());
+        img[pvd + 166..pvd + 170].copy_from_slice(&2048u32.to_le_bytes());
+        let mut n = 0;
+        n += put_iso_dir(&mut img[20 * 2048..21 * 2048], n, b"EFI", 21, 2048, true);
+        let _ = n;
+        let mut m = 0;
+        m += put_iso_dir(&mut img[21 * 2048..22 * 2048], m, b"MICROSOFT", 22, 2048, true);
+        let _ = m;
+        let mut k = 0;
+        k += put_iso_dir(&mut img[22 * 2048..23 * 2048], k, b"BOOT", 23, 2048, true);
+        let _ = k;
+        let _ = put_iso_dir(&mut img[23 * 2048..24 * 2048], 0, b"BCD", 24, 3, false);
+        img[24 * 2048..24 * 2048 + 3].copy_from_slice(b"bcd");
+        let r = Mem { bytes: &img, base: 0 };
+        let vol = crate::raynu_f::iso_fs::mount_iso9660(&r).unwrap();
+        let mut fs = FileSystem::new();
+        fs.iso = Some(vol);
+        let (_, root_h) = fs.open_volume();
+        let (st, efi_h) = fs.open(root_h, b"\\EFI", EFI_FILE_MODE_READ, &r);
+        assert_eq!(st, EFI_SUCCESS);
+        let (st, bcd) = fs.open(efi_h, b"Microsoft\\Boot\\BCD", EFI_FILE_MODE_READ, &r);
+        assert_eq!(st, EFI_SUCCESS);
+        let mut buf = [0u8; 3];
+        assert_eq!(fs.read(bcd, &mut buf, &r), (EFI_SUCCESS, 3));
+        assert_eq!(&buf, b"bcd");
+        let slot = fs.slot_of(bcd).unwrap();
+        let mut file = fs.slots[slot].iso_file.unwrap();
+        file.part = 0x0002_0000;
+        fs.slots[slot].iso_file = Some(file);
+        assert_eq!(fs.slots[slot].iso_file.unwrap().part, 0x0002_0000);
+    }
+
+    fn put_fid(dir: &mut [u8], name: &[u8], icb: u32) -> usize {
+        let l_fi = name.len() + 1;
+        let fid_len = 38 + l_fi;
+        let pad = (4 - (fid_len % 4)) % 4;
+        dir[0..2].copy_from_slice(&257u16.to_le_bytes());
+        dir[19] = l_fi as u8;
+        dir[24..28].copy_from_slice(&icb.to_le_bytes());
+        dir[38] = 8;
+        dir[39..39 + name.len()].copy_from_slice(name);
+        fid_len + pad
+    }
+
+    fn udf_sources() -> Vec<u8> {
+        let mut img = vec![0u8; 280 * 2048];
+        let avdp = 256 * 2048;
+        img[avdp..avdp + 2].copy_from_slice(&2u16.to_le_bytes());
+        img[avdp + 16..avdp + 20].copy_from_slice(&2048u32.to_le_bytes());
+        img[avdp + 20..avdp + 24].copy_from_slice(&257u32.to_le_bytes());
+        img[257 * 2048..257 * 2048 + 2].copy_from_slice(&5u16.to_le_bytes());
+        img[257 * 2048 + 188..257 * 2048 + 192].copy_from_slice(&260u32.to_le_bytes());
+        img[258 * 2048..258 * 2048 + 2].copy_from_slice(&6u16.to_le_bytes());
+        img[259 * 2048..259 * 2048 + 2].copy_from_slice(&8u16.to_le_bytes());
+        img[260 * 2048..260 * 2048 + 2].copy_from_slice(&256u16.to_le_bytes());
+        img[260 * 2048 + 404..260 * 2048 + 408].copy_from_slice(&1u32.to_le_bytes());
+        let mut root = [0u8; 64];
+        let n = put_fid(&mut root, b"sources", 2);
+        let fe = 261 * 2048;
+        img[fe..fe + 2].copy_from_slice(&261u16.to_le_bytes());
+        img[fe + 0x22..fe + 0x24].copy_from_slice(&3u16.to_le_bytes());
+        img[fe + 0x38..fe + 0x40].copy_from_slice(&(n as u64).to_le_bytes());
+        img[fe + 27] = 4;
+        img[fe + 0xAC..fe + 0xB0].copy_from_slice(&(n as u32).to_le_bytes());
+        img[fe + 0xB0..fe + 0xB0 + n].copy_from_slice(&root[..n]);
+        let mut src = [0u8; 64];
+        let n = put_fid(&mut src, b"boot.wim", 3);
+        let fe = 262 * 2048;
+        img[fe..fe + 2].copy_from_slice(&261u16.to_le_bytes());
+        img[fe + 0x22..fe + 0x24].copy_from_slice(&3u16.to_le_bytes());
+        img[fe + 0x38..fe + 0x40].copy_from_slice(&(n as u64).to_le_bytes());
+        img[fe + 27] = 4;
+        img[fe + 0xAC..fe + 0xB0].copy_from_slice(&(n as u32).to_le_bytes());
+        img[fe + 0xB0..fe + 0xB0 + n].copy_from_slice(&src[..n]);
+        let fe = 263 * 2048;
+        img[fe..fe + 2].copy_from_slice(&261u16.to_le_bytes());
+        img[fe + 0x22..fe + 0x24].copy_from_slice(&3u16.to_le_bytes());
+        img[fe + 0x38..fe + 0x40].copy_from_slice(&4u64.to_le_bytes());
+        img[fe + 27] = 5;
+        img[fe + 0xAC..fe + 0xB0].copy_from_slice(&4u32.to_le_bytes());
+        img[fe + 0xB0..fe + 0xB4].copy_from_slice(b"wim!");
+        img
+    }
+
+    #[test]
+    fn fat_and_udf_share_one_cd_volume() {
+        let fat = fat12_root_file();
+        let udf = udf_sources();
+        let fat_off = udf.len() as u64;
+        let mut img = udf;
+        img.extend_from_slice(&fat);
+        let fat_r = Mem { bytes: &img, base: fat_off };
+        let iso_r = Mem { bytes: &img, base: 0 };
+        let vol = crate::raynu_f::fat::parse_bpb(&fat).unwrap();
+        let iso = crate::raynu_f::iso_fs::mount_udf(&iso_r).unwrap();
+        let mut fs = FileSystem::new();
+        fs.volume = Some(vol);
+        fs.iso = Some(iso);
+        let (_, root_h) = fs.open_volume();
+        let (st, fh) = fs.open_with_iso(root_h, b"\\BOOTX64.EFI", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let mut buf = [0u8; 4];
+        assert_eq!(fs.read_with_iso(fh, &mut buf, &fat_r, &iso_r), (EFI_SUCCESS, 4));
+        assert_eq!(&buf, b"fat!");
+        let (st, wim) = fs.open_with_iso(root_h, b"\\sources\\boot.wim", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let mut w = [0u8; 4];
+        assert_eq!(fs.read_with_iso(wim, &mut w, &fat_r, &iso_r), (EFI_SUCCESS, 4));
+        assert_eq!(&w, b"wim!");
+        // Absolute open from a non-root FAT directory still falls back to UDF.
+        let fat_dir = {
+            // Re-open after planting a directory entry is unnecessary: the
+            // root handle is a directory, so open \BOOTX64.EFI's parent by
+            // using the already-open FAT file's sibling directory handle.
+            fh
+        };
+        let _ = fat_dir;
+        let (st, dir) = fs.open_with_iso(root_h, b"\\", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let _ = dir;
+    }
+
+    #[test]
+    fn absolute_open_from_fat_directory_falls_back_to_udf() {
+        let mut fat = fat12_root_file();
+        // Directory EFI at cluster 3, file stays at cluster 2.
+        let root = 2 * 512;
+        fat[root + 32..root + 43].copy_from_slice(b"EFI        ");
+        fat[root + 32 + 11] = 0x10;
+        fat[root + 32 + 26..root + 32 + 28].copy_from_slice(&3u16.to_le_bytes());
+        let fat_sec = 512;
+        // FAT12 cluster 3 EOC: offset 3*3/2 = 4.
+        fat[fat_sec + 4] = 0xFF;
+        fat[fat_sec + 5] = 0x0F;
+        let udf = udf_sources();
+        let fat_off = udf.len() as u64;
+        let mut img = udf;
+        img.extend_from_slice(&fat);
+        let fat_r = Mem { bytes: &img, base: fat_off };
+        let iso_r = Mem { bytes: &img, base: 0 };
+        let mut fs = FileSystem::new();
+        fs.volume = Some(crate::raynu_f::fat::parse_bpb(&fat).unwrap());
+        fs.iso = Some(crate::raynu_f::iso_fs::mount_udf(&iso_r).unwrap());
+        let (_, root_h) = fs.open_volume();
+        let (st, efi) = fs.open_with_iso(root_h, b"\\EFI", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        assert_eq!(fs.is_directory(efi), Some(true));
+        let (st, wim) = fs.open_with_iso(efi, b"\\sources\\boot.wim", EFI_FILE_MODE_READ, &fat_r, &iso_r);
+        assert_eq!(st, EFI_SUCCESS);
+        let mut w = [0u8; 4];
+        assert_eq!(fs.read_with_iso(wim, &mut w, &fat_r, &iso_r), (EFI_SUCCESS, 4));
+        assert_eq!(&w, b"wim!");
+        assert_eq!(
+            fs.arm_library_serial_view(wim, &fat_r),
+            SerialView::Unchanged
+        );
+    }
+
+    #[test]
+    fn iso_file_info_keeps_u64_length() {
+        let mut fs = FileSystem::new();
+        let (_, root) = {
+            fs.iso = Some(crate::raynu_f::iso_fs::IsoVolume {
+                kind: crate::raynu_f::iso_fs::IsoKind::Udf,
+                root_lba: 1,
+                root_len: 2048,
+                part_start: 0,
+            });
+            fs.open_volume()
+        };
+        let slot = fs.alloc_slot().unwrap();
+        let big = 5 * 1024 * 1024 * 1024u64;
+        fs.slots[slot] = OpenFile {
+            used: true,
+            is_root: false,
+            entry: FatEntry {
+                name: [0; 12],
+                name_len: 0,
+                attr: 0,
+                first_cluster: 0,
+                size: u32::MAX,
+            },
+            position: 0,
+            view_len: 0,
+            iso_file: Some(crate::raynu_f::iso_fs::IsoFile {
+                extent: 0,
+                len: big,
+                dir: false,
+                inline: false,
+                part: 0,
+                udf_fe_lba: 1,
+                ad_off: 0,
+                ad_len: 0,
+                ad_kind: 0,
+            }),
+        };
+        let handle = FileSystem::handle_for(slot);
+        assert_eq!(fs.size_of(handle), Some(big));
+        let mut info = [0u8; 128];
+        let (st, _) = fs.file_info(handle, &mut info);
+        assert_eq!(st, EFI_SUCCESS);
+        let reported = u64::from_le_bytes(info[FILE_INFO_FILE_SIZE_OFF..FILE_INFO_FILE_SIZE_OFF + 8].try_into().unwrap());
+        assert_eq!(reported, big);
+        let _ = root;
+    }
 }

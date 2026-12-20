@@ -285,19 +285,51 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
         st.loaded_image_proto = layout.loaded_image;
         st.system_table = layout.system_table;
     }
+    let mut boot_path = [0u8; 80];
+    let mut boot_len = 0usize;
+    let resolved = crate::raynu_f::nvram::with_store(|store| {
+        crate::raynu_f::bootmgr::resolve_boot_target(
+            store,
+            |p| {
+                matches!(
+                    crate::raynu_f::fat::resolve_path(&vol, &vol_reader, p),
+                    Ok(e) if !e.is_dir()
+                )
+            },
+            &mut boot_path,
+        )
+    });
+    boot_len = resolved.path_len;
+    if resolved.consumed_boot_next_nv {
+        let slot = slot::current();
+        let mut img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
+        let flush = crate::raynu_f::nvram::take_flush_image(&mut img);
+        if let Some((_, idx)) = flush {
+            let wrote = without_guest_lock(|| {
+                crate::raynu_f::nvram::write_slot_image(slot, idx, &img)
+            });
+            if !wrote {
+                crate::raynu_f::nvram::mark_dirty_nv();
+            }
+        }
+    }
     let choice = crate::raynu_f::fat::pick_disk_bootloader(|p| {
         matches!(
             crate::raynu_f::fat::resolve_path(&vol, &vol_reader, p),
             Ok(e) if !e.is_dir()
         )
     });
-    let Some(choice) = choice else {
+    let path: &[u8] = if boot_len != 0 {
+        &boot_path[..boot_len]
+    } else if let Some(choice) = choice {
+        choice.path
+    } else {
         serial::write_line(
             "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the disk ESP (F7; not ISO-INSTALL-OK)",
         );
         return None;
     };
-    let entry = match crate::raynu_f::fat::resolve_path(&vol, &vol_reader, choice.path) {
+    let entry = match crate::raynu_f::fat::resolve_path(&vol, &vol_reader, path) {
         Ok(e) if !e.is_dir() => e,
         _ => {
             serial::write_line(
@@ -306,7 +338,6 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
             return None;
         }
     };
-    let path = choice.path;
     serial::write_str("boot: RayNu-F found ");
     for &b in path {
         serial::write_byte(b);
@@ -315,6 +346,11 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
     write_dec(u64::from(entry.size));
     serial::write_line(" (F7 disk; not ISO-INSTALL-OK)");
     raynu_f_note_esp_grub_cfg(&vol, &vol_reader, path);
+    let publish_file_path = crate::raynu_f::fat::DISK_BOOT_CANDIDATES
+        .iter()
+        .find(|c| c.path.eq_ignore_ascii_case(path))
+        .map(|c| c.publish_file_path)
+        .unwrap_or(true);
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         let mem = SlabMem {
@@ -332,13 +368,13 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
             st,
             &mem,
             &esp,
-            choice.publish_file_path,
+            publish_file_path,
             &spec,
         ) {
             serial::write_line(
                 "boot: RayNu-F disk whole-disk path (F7; not ISO-INSTALL-OK)",
             );
-            if choice.publish_file_path {
+            if publish_file_path {
                 serial::write_str("boot: RayNu-F ESP handle part=");
                 write_dec(u64::from(esp.partition_number));
                 serial::write_str(" lba=");
@@ -347,13 +383,13 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
                 write_dec(esp.size_lba());
                 serial::write_line(" (GRUB hd0,gpt1; not ISO-INSTALL-OK)");
             }
-        } else if choice.publish_file_path {
+        } else if publish_file_path {
             serial::write_line(
                 "boot: RayNu-F WARN ESP handle not published (GRUB may stay at grub>)",
             );
         }
     }
-    let file_path = if choice.publish_file_path { Some(path) } else { None };
+    let file_path = if publish_file_path { Some(path) } else { None };
     let loaded = raynu_f_stage_bootloader_from_volume(
         &vol,
         &vol_reader,
@@ -423,6 +459,21 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
     let vol = match crate::raynu_f::fat::parse_bpb(&boot) {
         Ok(v) => v,
         Err(_) => {
+            let raw = LibraryIsoVol { base: 0 };
+            if let Some(iso) = crate::raynu_f::iso_fs::mount(&raw) {
+                let st = unsafe { &mut *RAYNU_F_STATE.p() };
+                st.fs.iso = Some(iso);
+                st.fat_volume_off = 0;
+                st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
+                st.file_proto_base = layout.file_proto_base;
+                st.sfs = layout.sfs;
+                let _ = st.protocols.install(
+                    crate::raynu_f::HANDLE_CD,
+                    crate::raynu_f::protocol::GUID_SIMPLE_FILE_SYSTEM,
+                    layout.sfs,
+                );
+                serial::write_line("boot: B13-B CD SimpleFileSystem is ISO9660/UDF");
+            }
             serial::write_str("boot: RayNu-F library El Torito image is not FAT lba=");
             write_dec(u64::from(et.load_lba));
             serial::write_line(" (test app stays)");
@@ -434,6 +485,7 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.fs.volume = Some(vol);
+        st.fs.iso = crate::raynu_f::iso_fs::mount(&LibraryIsoVol { base: 0 });
         st.fat_volume_off = fat_off;
         st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
         st.file_proto_base = layout.file_proto_base;
@@ -529,6 +581,33 @@ pub(super) unsafe fn raynu_f_stage_iso_bootloader(
     let vol = match crate::raynu_f::fat::parse_bpb(&boot) {
         Ok(v) => v,
         Err(_) => {
+            struct IsoAbs<'a> {
+                iso: &'a [u8],
+            }
+            impl crate::raynu_f::fat::VolumeRead for IsoAbs<'_> {
+                fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+                    let at = off as usize;
+                    if at + buf.len() > self.iso.len() {
+                        return false;
+                    }
+                    buf.copy_from_slice(&self.iso[at..at + buf.len()]);
+                    true
+                }
+            }
+            if let Some(iso_vol) = crate::raynu_f::iso_fs::mount(&IsoAbs { iso }) {
+                let st = unsafe { &mut *RAYNU_F_STATE.p() };
+                st.fs.iso = Some(iso_vol);
+                st.fat_volume_off = 0;
+                st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
+                st.file_proto_base = layout.file_proto_base;
+                st.sfs = layout.sfs;
+                let _ = st.protocols.install(
+                    crate::raynu_f::HANDLE_CD,
+                    crate::raynu_f::protocol::GUID_SIMPLE_FILE_SYSTEM,
+                    layout.sfs,
+                );
+                serial::write_line("boot: B13-B CD SimpleFileSystem is ISO9660/UDF");
+            }
             serial::write_str("boot: RayNu-F El Torito image is not FAT lba=");
             write_dec(u64::from(et.load_lba));
             serial::write_line(" (test app stays)");
@@ -540,6 +619,20 @@ pub(super) unsafe fn raynu_f_stage_iso_bootloader(
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         st.fs.volume = Some(vol);
+        struct IsoAbs<'a> {
+            iso: &'a [u8],
+        }
+        impl crate::raynu_f::fat::VolumeRead for IsoAbs<'_> {
+            fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+                let at = off as usize;
+                if at + buf.len() > self.iso.len() {
+                    return false;
+                }
+                buf.copy_from_slice(&self.iso[at..at + buf.len()]);
+                true
+            }
+        }
+        st.fs.iso = crate::raynu_f::iso_fs::mount(&IsoAbs { iso });
         st.fat_volume_off = fat_off;
         st.fat_media_id = crate::raynu_f::MEDIA_ID_CD;
         st.file_proto_base = layout.file_proto_base;
@@ -735,6 +828,19 @@ pub(super) unsafe fn raynu_f_publish_block_devices(
         crate::raynu_f::HANDLE_DISK,
         crate::raynu_f::GUID_BLOCK_IO,
         layout.blockio_disk,
+    );
+    st.diskio_cd = layout.diskio_cd;
+    st.diskio_disk = layout.diskio_disk;
+    st.diskio_esp = layout.diskio_esp;
+    let _ = st.protocols.install(
+        crate::raynu_f::HANDLE_CD,
+        crate::raynu_f::protocol::GUID_DISK_IO,
+        layout.diskio_cd,
+    );
+    let _ = st.protocols.install(
+        crate::raynu_f::HANDLE_DISK,
+        crate::raynu_f::protocol::GUID_DISK_IO,
+        layout.diskio_disk,
     );
     serial::write_str("boot: RayNu-F BlockIo cd_bytes=");
     write_dec(iso_bytes);

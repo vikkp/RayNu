@@ -21,8 +21,11 @@
 
 pub mod acpi_publish;
 pub mod blockio;
+pub mod bootmgr;
 pub mod cd_serial;
 pub mod diskboot;
+pub mod diskio;
+pub mod iso_fs;
 pub mod events;
 pub mod ext4;
 pub mod fat;

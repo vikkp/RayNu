@@ -106,6 +106,39 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // Map above-4 GiB RAM before SMBIOS so Type 17 sees the real size.
     // SAFETY: slot RAM is exclusive; guest not yet launched.
     unsafe { ensure_above4g_slab() };
+    let above = crate::vmx::guest_uefi::ABOVE4G_BYTES.load(Ordering::Acquire);
+    if above != 0 {
+        let gibs = above.div_ceil(1 << 30);
+        let mut pds = [0u64; 128];
+        if gibs == 0 || gibs > pds.len() as u64 {
+            serial::write_line("boot: B13-B WARN identity PD count above 4 GiB");
+        } else {
+        let st = unsafe { &mut *RAYNU_F_STATE.p() };
+        let (status, pd) = st.pool.allocate_pages(
+            crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
+            crate::raynu_f::memory::EFI_BOOT_SERVICES_DATA,
+            gibs,
+            0,
+        );
+        if status != crate::raynu_f::services::EFI_SUCCESS {
+            serial::write_line("boot: B13-B WARN no identity PD pages above 4 GiB");
+        } else {
+            for i in 0..gibs as usize {
+                pds[i] = pd + (i as u64) * 4096;
+            }
+            // SAFETY: identity tables and the new PD pages sit in the guest slab.
+            if !crate::vmx::guest_pt::extend_identity_above4g(
+                ram_hpa,
+                GUEST_UEFI_LOW_RAM_BYTES,
+                plan.cr3,
+                above,
+                &pds[..gibs as usize],
+            ) {
+                serial::write_line("boot: B13-B WARN identity map above 4 GiB failed");
+            }
+        }
+        }
+    }
     // M8.9.5 / ADR-021 D7: the saved address rides to the guest as a systemd
     // credential in SMBIOS Type 11, found through `EFI_SMBIOS3_TABLE_GUID`
     // in the configuration table. Architected input; the disk is not written.

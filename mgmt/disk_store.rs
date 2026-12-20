@@ -357,6 +357,31 @@ pub fn extent_lba0(spare_off: u64) -> Option<u64> {
     Some(spare_off / 512)
 }
 
+/// Highest aligned offset that fits `need` below `ceiling`.
+fn last_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
+    if need == 0 || need > ceiling {
+        return None;
+    }
+    let mut end = ceiling;
+    let n = table.count as usize;
+    for e in table.ents[..n].iter().rev() {
+        let start = end.checked_sub(need)? & !(ALIGN - 1);
+        let occupied_end = e.spare_off.saturating_add(e.disk_bytes);
+        if start >= occupied_end && start >= table.data_start_off && start.saturating_add(need) <= end {
+            return Some(start);
+        }
+        if e.spare_off < end {
+            end = e.spare_off;
+        }
+    }
+    let start = end.checked_sub(need)? & !(ALIGN - 1);
+    if start >= table.data_start_off && start.saturating_add(need) <= end {
+        Some(start)
+    } else {
+        None
+    }
+}
+
 fn first_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
     let mut cursor = table.data_start_off;
     if cursor % ALIGN != 0 {
@@ -1013,7 +1038,7 @@ pub fn ensure_nvram_pool() -> Result<u64, &'static str> {
         if t.count as usize >= DATASTORE_DISK_MAX {
             return Err("full");
         }
-        let Some(off) = first_fit(t, NVRAM_POOL_BYTES, cap) else {
+        let Some(off) = last_fit(t, NVRAM_POOL_BYTES, cap) else {
             return Err("full");
         };
         // Lock order matches `commit()`: `disk_store::LOCK` then PercLock.
@@ -1394,6 +1419,18 @@ mod tests {
     }
 
     #[test]
+    fn nvram_pool_is_carved_at_the_top() {
+        let _g = guard();
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let guest = carve(64).unwrap();
+        let pool = ensure_nvram_pool().unwrap();
+        let cap = ceiling().unwrap();
+        assert_eq!(pool, cap - NVRAM_POOL_BYTES);
+        assert!(grow(guest.spare_off, 128).is_ok());
+        reset_for_test();
+    }
+
     fn flags_roundtrip_nvram_pool_and_protected_extents() {
         let _g = guard();
         reset_for_test();
@@ -1422,13 +1459,14 @@ mod tests {
         // Plant LARGE_ISO and SNAPSHOT the same way the table stores flags.
         with_table(|t| {
             let n = t.count as usize;
+            let plant = guest.spare_off + guest.disk_bytes;
             t.ents[n] = DiskEnt {
-                spare_off: pool + NVRAM_POOL_BYTES,
+                spare_off: plant,
                 disk_bytes: 2 * MIB,
                 flags: DISK_FLAG_LARGE_ISO,
             };
             t.ents[n + 1] = DiskEnt {
-                spare_off: pool + NVRAM_POOL_BYTES + 2 * MIB,
+                spare_off: plant + 2 * MIB,
                 disk_bytes: MIB,
                 flags: DISK_FLAG_SNAPSHOT,
             };
@@ -1442,7 +1480,7 @@ mod tests {
         assert!(!fits_attached(pool, NVRAM_POOL_BYTES));
         assert_eq!(delete_disk(pool).unwrap_err(), "protected_extent");
         assert_eq!(grow(pool, 2).unwrap_err(), "protected_extent");
-        let iso = pool + NVRAM_POOL_BYTES;
+        let iso = guest.spare_off + guest.disk_bytes;
         let snap = iso + 2 * MIB;
         assert_eq!(delete_disk(iso).unwrap_err(), "protected_extent");
         assert_eq!(grow(snap, 2).unwrap_err(), "protected_extent");

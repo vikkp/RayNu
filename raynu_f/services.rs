@@ -45,7 +45,7 @@ pub const RAYNU_F_SERVICE_PORT: u16 = 0x5246;
 /// Each trampoline slot is 16 bytes (14 used + 2 NOP pad).
 pub const TRAMPOLINE_SLOT_BYTES: usize = 16;
 /// Number of service slots we lay out (11 console + 44 boot + 14 runtime + 4 BlockIo).
-pub const TRAMPOLINE_SLOT_COUNT: usize = 89;
+pub const TRAMPOLINE_SLOT_COUNT: usize = 91;
 /// Exact stub length before padding.
 pub const TRAMPOLINE_STUB_BYTES: usize = 14;
 
@@ -168,6 +168,9 @@ impl ServiceId {
     pub const RNG_BASE: u32 = 0x700;
     pub const RngGetInfo: ServiceId = ServiceId(0x700);
     pub const RngGetRng: ServiceId = ServiceId(0x701);
+    pub const DISKIO_BASE: u32 = 0x800;
+    pub const DiskIoRead: ServiceId = ServiceId(0x800);
+    pub const DiskIoWrite: ServiceId = ServiceId(0x801);
 
     /// Boot service `i` in `EFI_BOOT_SERVICES` spec order (0 = RaiseTPL).
     pub const fn boot_service(i: usize) -> ServiceId {
@@ -207,6 +210,8 @@ impl ServiceId {
             Some(84 + (v - Self::GOP_BASE) as usize)
         } else if v >= Self::RNG_BASE && v < Self::RNG_BASE + 2 {
             Some(87 + (v - Self::RNG_BASE) as usize)
+        } else if v >= Self::DISKIO_BASE && v < Self::DISKIO_BASE + 2 {
+            Some(89 + (v - Self::DISKIO_BASE) as usize)
         } else {
             None
         }
@@ -230,8 +235,10 @@ impl ServiceId {
             Some(ServiceId(Self::FILE_BASE + (slot - 74) as u32))
         } else if slot < 87 {
             Some(ServiceId(Self::GOP_BASE + (slot - 84) as u32))
-        } else if slot < TRAMPOLINE_SLOT_COUNT {
+        } else if slot < 89 {
             Some(ServiceId(Self::RNG_BASE + (slot - 87) as u32))
+        } else if slot < TRAMPOLINE_SLOT_COUNT {
+            Some(ServiceId(Self::DISKIO_BASE + (slot - 89) as u32))
         } else {
             None
         }
@@ -307,6 +314,8 @@ impl ServiceId {
             ServiceId::GopQueryMode => "Gop.QueryMode",
             ServiceId::GopSetMode => "Gop.SetMode",
             ServiceId::GopBlt => "Gop.Blt",
+            ServiceId::DiskIoRead => "DiskIo.ReadDisk",
+            ServiceId::DiskIoWrite => "DiskIo.WriteDisk",
             ServiceId::SetVirtualAddressMap => "RT.SetVirtualAddressMap",
             ServiceId::GetVariable => "RT.GetVariable",
             ServiceId::GetNextVariableName => "RT.GetNextVariableName",
@@ -443,6 +452,9 @@ pub struct FirmwareState {
     /// `This` of the ESP partition BlockIo. Zero until the Ubuntu disk path
     /// publishes it. Reads add [`Self::esp_byte_off`].
     pub blockio_esp: u64,
+    pub diskio_cd: u64,
+    pub diskio_disk: u64,
+    pub diskio_esp: u64,
     pub media_cd: BlockMedia,
     pub media_disk: BlockMedia,
     pub media_esp: BlockMedia,
@@ -529,6 +541,9 @@ impl FirmwareState {
             blockio_cd: 0,
             blockio_disk: 0,
             blockio_esp: 0,
+            diskio_cd: 0,
+            diskio_disk: 0,
+            diskio_esp: 0,
             media_cd: BlockMedia::cd(0),
             media_disk: BlockMedia::disk(0),
             media_esp: BlockMedia::disk(0),
@@ -1309,6 +1324,92 @@ fn locate_device_path(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs
     } else {
         EFI_INVALID_PARAMETER
     }
+}
+
+fn disk_io_media(st: &FirmwareState, this: u64) -> Option<(BlockMedia, u64)> {
+    if this != 0 && this == st.diskio_cd {
+        Some((st.media_cd, 0))
+    } else if this != 0 && this == st.diskio_disk {
+        Some((st.media_disk, 0))
+    } else if this != 0 && this == st.diskio_esp {
+        Some((st.media_esp, st.esp_byte_off))
+    } else {
+        None
+    }
+}
+
+/// `ReadDisk` / `WriteDisk`: `(This, MediaId, Offset, BufferSize, *Buffer)`.
+fn disk_io_transfer(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs, write: bool) -> u64 {
+    let Some(buffer) = stack_arg(mem, a.rsp, 5) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let Some((media, base)) = disk_io_media(st, a.a1) else {
+        return EFI_INVALID_PARAMETER;
+    };
+    let status = super::diskio::validate(&media, a.a2 as u32, a.a3, a.a4, buffer, write);
+    if status != EFI_SUCCESS || a.a4 == 0 {
+        return status;
+    }
+    let size = a.a4 as usize;
+    if size > 16 * 1024 * 1024 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mut tmp = [0u8; 4096];
+    let bs = u64::from(media.block_size);
+    let read = st.read_blocks;
+    let write_fn = st.write_blocks;
+    let media_id = media.media_id;
+    let mut sector = |off: u64, buf: &mut [u8]| -> bool {
+        let Some(r) = read else {
+            return false;
+        };
+        let Some(abs) = base.checked_add(off) else {
+            return false;
+        };
+        r(media_id, abs, buf)
+    };
+    if !write {
+        let mut done = 0usize;
+        while done < size {
+            let n = (size - done).min(4096);
+            if !super::diskio::read_bytes(&media, a.a3 + done as u64, &mut tmp[..n], &mut sector) {
+                return super::diskio::EFI_DEVICE_ERROR;
+            }
+            if mem.write(buffer + done as u64, &tmp[..n]) != n {
+                return super::diskio::EFI_DEVICE_ERROR;
+            }
+            done += n;
+        }
+        return EFI_SUCCESS;
+    }
+    let mut done = 0usize;
+    while done < size {
+        let n = (size - done).min(4096);
+        if mem.read(buffer + done as u64, &mut tmp[..n]) != n {
+            return super::diskio::EFI_DEVICE_ERROR;
+        }
+        let ok = super::diskio::write_bytes(
+            &media,
+            a.a3 + done as u64,
+            &tmp[..n],
+            &mut sector,
+            |off, buf| {
+                let Some(w) = write_fn else {
+                    return false;
+                };
+                let Some(abs) = base.checked_add(off) else {
+                    return false;
+                };
+                w(media_id, abs, buf)
+            },
+        );
+        if !ok {
+            return super::diskio::EFI_DEVICE_ERROR;
+        }
+        done += n;
+    }
+    let _ = bs;
+    EFI_SUCCESS
 }
 
 /// `ReadBlocks` / `WriteBlocks`: `(This, MediaId, Lba, BufferSize, *Buffer)`.
@@ -2122,8 +2223,14 @@ pub fn dispatch(
                 media_id: st.fat_media_id,
                 _mem: &(),
             };
+            let iso_r = FatVolumeReader {
+                read,
+                base: 0,
+                media_id: super::blockio::MEDIA_ID_CD,
+                _mem: &(),
+            };
             let this_handle = FileSystem::handle_for(slot);
-            let (status, handle) = st.fs.open(this_handle, &path[..n], a.a4, &r);
+            let (status, handle) = st.fs.open_with_iso(this_handle, &path[..n], a.a4, &r, &iso_r);
             if status == EFI_SUCCESS {
                 if super::filesystem::path_is_grubx64(&path[..n]) {
                     out.opened_grub = true;
@@ -2173,13 +2280,19 @@ pub fn dispatch(
                 media_id: st.fat_media_id,
                 _mem: &(),
             };
+            let iso_r = FatVolumeReader {
+                read,
+                base: 0,
+                media_id: super::blockio::MEDIA_ID_CD,
+                _mem: &(),
+            };
             let h = FileSystem::handle_for(slot);
             let mut buf = [0u8; 4096];
             let mut done = 0u64;
             let mut status = EFI_SUCCESS;
             while done < want {
                 let chunk = (want - done).min(4096) as usize;
-                let (s, n) = st.fs.read(h, &mut buf[..chunk], &r);
+                let (s, n) = st.fs.read_with_iso(h, &mut buf[..chunk], &r, &iso_r);
                 if s != EFI_SUCCESS {
                     status = s;
                     break;
@@ -2333,6 +2446,8 @@ pub fn dispatch(
             let mut src = super::rng::HostRng;
             super::rng::get_rng(mem, a, &mut src)
         }
+        ServiceId::DiskIoRead => disk_io_transfer(st, mem, a, false),
+        ServiceId::DiskIoWrite => disk_io_transfer(st, mem, a, true),
         ServiceId::Exit => {
             // (ImageHandle, ExitStatus, ExitDataSize, *ExitData). The Linux
             // EFI stub calls this when efi_stub_entry() fails (nested
@@ -2713,6 +2828,64 @@ fn set_variable(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u
         return EFI_INVALID_PARAMETER;
     }
     super::nvram::with_store(|store| store.set(guid, &name[..nlen], a.a3 as u32, &buf[..n], post_ebs))
+}
+
+#[cfg(test)]
+mod disk_io_cap_test {
+    use super::*;
+    use crate::raynu_f::blockio::BlockMedia;
+    use core::cell::RefCell;
+
+    struct Mem {
+        buf: RefCell<Vec<u8>>,
+    }
+    impl GuestMem for Mem {
+        fn read(&self, addr: u64, buf: &mut [u8]) -> usize {
+            let b = self.buf.borrow();
+            let off = addr as usize;
+            if off + buf.len() > b.len() {
+                return 0;
+            }
+            buf.copy_from_slice(&b[off..off + buf.len()]);
+            buf.len()
+        }
+        fn write(&self, addr: u64, buf: &[u8]) -> usize {
+            let mut b = self.buf.borrow_mut();
+            let off = addr as usize;
+            if off + buf.len() > b.len() {
+                return 0;
+            }
+            b[off..off + buf.len()].copy_from_slice(buf);
+            buf.len()
+        }
+    }
+
+    fn read_pat(_media: u32, off: u64, buf: &mut [u8]) -> bool {
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = ((off as usize + i) % 251) as u8;
+        }
+        true
+    }
+
+    #[test]
+    fn disk_io_read_above_64k() {
+        let mem = Mem {
+            buf: RefCell::new(vec![0u8; 0x20000]),
+        };
+        let rsp = 0x100u64;
+        let buffer = 0x1000u64;
+        mem.write(rsp + STACK_ARG5_OFF, &buffer.to_le_bytes());
+        let mut st = FirmwareState::new();
+        st.diskio_disk = 0x5246_0000_0000_22C0;
+        st.media_disk = BlockMedia::disk(128 * 1024);
+        st.read_blocks = Some(read_pat);
+        let mut args = ServiceArgs::regs(st.diskio_disk, u64::from(st.media_disk.media_id), 0, 72 * 1024);
+        args.rsp = rsp;
+        assert_eq!(disk_io_transfer(&mut st, &mem, args, false), EFI_SUCCESS);
+        let mut got = [0u8; 4];
+        mem.read(buffer, &mut got);
+        assert_eq!(got, [0, 1, 2, 3]);
+    }
 }
 
 fn query_variable_info(st: &FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
