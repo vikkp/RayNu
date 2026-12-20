@@ -34,6 +34,8 @@ pub const VIRTIO_PIC_IRQ: u8 = 11;
 pub const UART_GSI: u8 = 4;
 /// ISA i8042 keyboard. Edge IRQ 1. PIC and IOAPIC both see it.
 pub const KBC_GSI: u8 = 1;
+/// ISA i8042 AUX / PS/2 mouse. Edge IRQ 12. PIC and IOAPIC both see it.
+pub const MOUSE_GSI: u8 = 12;
 /// ISA PIT. Linux `noapic` uses PIC IRQ 0 for jiffies / HLT wakeup.
 pub const PIT_IRQ: u8 = 0;
 /// MADT IRQ0 ISO GSI 2 (8259 cascade pin). Do not raise PIC IRQ 2.
@@ -448,6 +450,14 @@ pub fn raise_kbd() {
 
 pub fn lower_kbd() {
     lower_gsi(KBC_GSI);
+}
+
+pub fn raise_mouse() {
+    raise_gsi(MOUSE_GSI);
+}
+
+pub fn lower_mouse() {
+    lower_gsi(MOUSE_GSI);
 }
 
 pub fn lower_gsi(gsi: u8) {

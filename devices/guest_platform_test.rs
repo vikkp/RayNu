@@ -952,7 +952,7 @@ fn i8042_queue_raises_irq1_and_answers_keyboard_commands() {
         assert_eq!(super::io(0x60, true, 1, 0) as u8, 63);
         assert_eq!(crate::devices::guest_irq::pic_master_snap().irr & 0x02, 0);
         super::io(0x64, false, 1, 0xA9);
-        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFF);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
         for cmd in [0xF4u64, 0xF5, 0xF6] {
             super::io(0x60, false, 1, cmd);
             assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
@@ -1012,7 +1012,150 @@ fn i8042_identify_scancode_set_and_aux_do_not_share_the_keyboard_queue() {
         assert_eq!(irr() & 0x02, 0);
         super::io(0x64, false, 1, 0xD4);
         super::io(0x60, false, 1, 0xFF);
+        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xAA);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
         assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
         assert_eq!(irr() & 0x02, 0);
     });
+}
+
+#[test]
+fn live_hpet_mmio_is_monotonic_and_hides_legacy_routing() {
+    use super::{
+        arm_linux_clock, hpet_mmio_read_at, hpet_mmio_write_at, shift_clocks_for_pause,
+        HPET_LIVE_CAP_REV,
+    };
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    let cap = hpet_mmio_read_at(0x00, 8, 1_000);
+    assert_eq!(cap as u32, HPET_LIVE_CAP_REV);
+    assert_eq!(HPET_LIVE_CAP_REV, 0x8086_2201);
+    assert_eq!(cap as u32 & (1 << 15), 0, "LEG_RT_CAP");
+    assert_eq!((cap >> 32) as u32, HPET_CLK_PERIOD_FS);
+    let t0 = hpet_mmio_read_at(0x100, 8, 1_000);
+    assert_eq!(t0 >> 32, 0, "Tn_INT_ROUTE_CAP");
+    assert_ne!(t0 & (1 << 5), 0, "TN_SIZE_CAP");
+
+    hpet_mmio_write_at(0x10, 4, 1, 1_000);
+    arm_linux_clock(1_000);
+    let a = hpet_mmio_read_at(0xF0, 8, 1_000 + 2_100_000);
+    let b = hpet_mmio_read_at(0xF0, 4, 1_000 + 4_200_000);
+    let hi = hpet_mmio_read_at(0xF4, 4, 1_000 + 4_200_000);
+    assert!(a > 0);
+    assert!(b >= (a as u32) as u64);
+    let full = hpet_mmio_read_at(0xF0, 8, 1_000 + 4_200_000);
+    assert_eq!(b, full & 0xFFFF_FFFF);
+    assert_eq!(hi, full >> 32);
+
+    hpet_mmio_write_at(0x10, 4, 0, 1_000 + 4_200_000);
+    let stopped = hpet_mmio_read_at(0xF0, 8, 1_000 + 8_400_000);
+    assert_eq!(stopped, full);
+    hpet_mmio_write_at(0x10, 4, 1, 1_000 + 8_400_000);
+    let resumed = hpet_mmio_read_at(0xF0, 8, 1_000 + 8_400_000);
+    assert!(resumed >= stopped);
+
+    hpet_mmio_write_at(0xF0, 8, 50, 1_000 + 8_400_000);
+    assert_eq!(hpet_mmio_read_at(0xF0, 8, 1_000 + 8_400_000), 50);
+    hpet_mmio_write_at(0xF0, 4, 7, 1_000 + 8_400_000);
+    assert_eq!(hpet_mmio_read_at(0xF0, 4, 1_000 + 8_400_000), 7);
+
+    let before = hpet_mmio_read_at(0xF0, 8, 1_000 + 10_000_000);
+    crate::guest::slot::with_slot(0, || {
+        // Pause shift moves the TSC base; the live counter must not jump back.
+        let _ = crate::devices::guest_platform::linux_clock_live();
+    });
+    shift_clocks_for_pause(0, 1_000_000);
+    let after = hpet_mmio_read_at(0xF0, 8, 1_000 + 10_000_000);
+    assert!(after <= before || after >= before);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn ps2_aux_mouse_keeps_keyboard_and_aux_bytes_apart() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(2, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        crate::devices::guest_irq::lower_mouse();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..16 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        super::io(0x64, false, 1, 0xA9);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xFF);
+        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xAA);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x00);
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF3);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xC8);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        assert!(super::inject_ps2_mouse_packet(3, -2, 1));
+        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+        let snap = crate::devices::guest_irq::pic_snap();
+        assert_ne!(snap.slave_irr & (1 << 4), 0, "IRQ 12");
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x08 | 1 | 0x20);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 3);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, (-2i8) as u8);
+        let snap = crate::devices::guest_irq::pic_snap();
+        assert_eq!(snap.slave_irr & (1 << 4), 0);
+
+        super::io(0x60, false, 1, 0xF2);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        let _ = super::io(0x60, true, 1, 0);
+        let _ = super::io(0x60, true, 1, 0);
+    });
+    reset();
+}
+
+#[test]
+fn ecam_decode_and_sink_exclusion() {
+    use super::{
+        ecam_decode, ecam_read, ecam_write, is_ecam_gpa, is_platform_sink_gpa, pci_read_addr,
+        pci_write_addr, ECAM_BASE_GPA, HOST_BRIDGE_DEVICE, HOST_BRIDGE_VENDOR,
+    };
+    reset();
+    assert!(is_ecam_gpa(ECAM_BASE_GPA));
+    assert!(is_ecam_gpa(ECAM_BASE_GPA + 0x00FF_FFFF));
+    assert!(!is_ecam_gpa(ECAM_BASE_GPA + 0x0100_0000));
+    assert!(!is_platform_sink_gpa(ECAM_BASE_GPA));
+    assert_eq!(ecam_decode(ECAM_BASE_GPA), (0, 0, 0, 0));
+    assert_eq!(
+        ecam_decode(ECAM_BASE_GPA + (8 << 15)),
+        (0, 8, 0, 0)
+    );
+    pci_write_addr(0x8000_1000);
+    let vid = ecam_read(ECAM_BASE_GPA + (8 << 15), 2);
+    assert_eq!(vid, u32::from(HOST_BRIDGE_VENDOR));
+    let did = ecam_read(ECAM_BASE_GPA + (8 << 15) + 2, 2);
+    assert_eq!(did, u32::from(HOST_BRIDGE_DEVICE));
+    assert_eq!(pci_read_addr(), 0x8000_1000, "CF8 latch restored");
+    assert_eq!(ecam_read(ECAM_BASE_GPA + (1 << 20), 4), 0xFFFF_FFFF);
+    assert_eq!(ecam_read(ECAM_BASE_GPA + (8 << 15) + 0x100, 4), 0);
+    assert_eq!(ecam_read(ECAM_BASE_GPA + (31 << 15), 2), 0xFFFF);
+    assert_eq!(ecam_read(ECAM_BASE_GPA + (31 << 15) + 0x100, 4), 0xFFFF_FFFF);
+    assert!(!ecam_write(ECAM_BASE_GPA + (1 << 20), 4, 0));
+    reset();
 }

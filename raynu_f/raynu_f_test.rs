@@ -779,6 +779,15 @@ fn raynu_f_memory_events_timer_services() {
         let typ = u32::from_le_bytes(t);
         let start = guest.u64_at(d0 + 8);
         let pages = guest.u64_at(d0 + 24);
+        if start == crate::devices::guest_platform::ECAM_BASE_GPA {
+            assert_eq!(typ, super::memory::EFI_MEMORY_MAPPED_IO);
+            assert_eq!(
+                pages * 4096,
+                crate::devices::guest_platform::ECAM_BYTES
+            );
+            assert_eq!(guest.u64_at(d0 + 32), super::memory::EFI_MEMORY_UC);
+            continue;
+        }
         if start == super::memory::FB_MMIO_BASE {
             assert_eq!(typ, super::memory::EFI_MEMORY_MAPPED_IO);
             assert_eq!(pages, super::memory::FB_MMIO_PAGES);
@@ -2096,7 +2105,7 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let n = pool.memory_map(SLAB, &mut runs);
     let mut cursor = 0;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor);
@@ -2137,7 +2146,7 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let mut cursor = 0;
     let mut high_conv = 0u64;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor, "gap before {r:?}");
@@ -2211,7 +2220,7 @@ fn raynu_f_high_ram_and_launch_loaded_image() {
     let mut cursor = 0;
     let mut loader_pages = 0u64;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor);
@@ -2291,7 +2300,7 @@ fn raynu_f_premapped_tail_is_allocatable() {
     let mut cursor = 0u64;
     let mut high_conv = 0u64;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor, "gap before {r:?}");
@@ -2321,7 +2330,7 @@ fn raynu_f_premapped_tail_is_allocatable() {
     let mut loader = 0u64;
     let mut conv = 0u64;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor);
@@ -2358,7 +2367,7 @@ fn raynu_f_below_1m_trampoline_window() {
     let mut cursor = 0u64;
     let mut below = None;
     for r in &runs[..n] {
-        if r.start == 0xE000_0000 {
+        if r.start == 0xE000_0000 || r.start == 0xB000_0000 {
             continue;
         }
         assert_eq!(r.start, cursor);
@@ -4053,10 +4062,29 @@ fn gop_is_on_conout_and_blt_crosses_the_framebuffer_split() {
 
     let mut runs = [MemRun { typ: 0, start: 0, pages: 0 }; MAX_DESCRIPTORS];
     let n = PagePool::new().memory_map(SLAB, &mut runs);
+    let ecam = runs[..n]
+        .iter()
+        .find(|r| r.start == crate::devices::guest_platform::ECAM_BASE_GPA)
+        .expect("ECAM window");
+    assert_eq!(ecam.typ, EFI_MEMORY_MAPPED_IO);
+    assert_eq!(
+        ecam.pages * 4096,
+        crate::devices::guest_platform::ECAM_BYTES
+    );
+    assert_eq!(attributes_for(ecam.typ), EFI_MEMORY_UC);
     let mmio = runs[..n].iter().find(|r| r.start == FB_MMIO_BASE).expect("fb window");
     assert_eq!(mmio.typ, EFI_MEMORY_MAPPED_IO);
     assert_eq!(mmio.pages, FB_MMIO_PAGES);
     assert_eq!(attributes_for(mmio.typ), EFI_MEMORY_UC);
+    let ecam_i = runs[..n]
+        .iter()
+        .position(|r| r.start == crate::devices::guest_platform::ECAM_BASE_GPA)
+        .unwrap();
+    let fb_i = runs[..n].iter().position(|r| r.start == FB_MMIO_BASE).unwrap();
+    assert!(ecam_i < fb_i);
+    for i in 1..n {
+        assert!(runs[i - 1].start < runs[i].start);
+    }
     let mut desc = [0u8; 40];
     encode_descriptor(mmio, &mut desc);
     assert_eq!(u32::from_le_bytes(desc[0..4].try_into().unwrap()), EFI_MEMORY_MAPPED_IO);

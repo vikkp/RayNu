@@ -5,6 +5,7 @@
 //! VERIFICATION: N/A
 
 pub mod guest_acpi;
+pub mod guest_hyperv;
 pub mod guest_irq;
 pub mod guest_msix;
 pub mod guest_platform;

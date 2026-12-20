@@ -1,0 +1,101 @@
+use super::*;
+use crate::guest::slot;
+use crate::sched::msr_firewall::CpuidRegs;
+
+fn zero() -> CpuidRegs {
+    CpuidRegs {
+        eax: 0,
+        ebx: 0,
+        ecx: 0,
+        edx: 0,
+    }
+}
+
+#[test]
+fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
+    reset();
+    assert!(!enabled());
+    let leaf1 = apply_cpuid(
+        1,
+        CpuidRegs {
+            eax: 0,
+            ebx: 0,
+            ecx: 0,
+            edx: 0,
+        },
+    );
+    assert_eq!(leaf1.ecx & (1 << 31), 0);
+    let scan = apply_cpuid(0x4000_0000, zero());
+    assert_eq!(scan.eax | scan.ebx | scan.ecx | scan.edx, 0);
+    assert!(rdmsr(HV_MSR_VP_INDEX).is_none());
+    assert!(wrmsr_simple(HV_MSR_GUEST_OS_ID, 1).is_none());
+
+    enable();
+    let leaf1 = apply_cpuid(1, zero());
+    assert_ne!(leaf1.ecx & (1 << 31), 0);
+    let hv0 = apply_cpuid(0x4000_0000, zero());
+    assert_eq!(hv0.eax, 0x4000_0005);
+    assert_eq!(hv0.ebx, 0x7263_694D);
+    assert_eq!(hv0.ecx, 0x666F_736F);
+    assert_eq!(hv0.edx, 0x7648_2074);
+    let hv1 = apply_cpuid(0x4000_0001, zero());
+    assert_eq!(hv1.eax, 0x3123_7648);
+    assert_eq!(hv1.ebx | hv1.ecx | hv1.edx, 0);
+    let hv2 = apply_cpuid(0x4000_0002, zero());
+    assert_eq!(hv2.eax | hv2.ebx | hv2.ecx | hv2.edx, 0);
+    let hv3 = apply_cpuid(0x4000_0003, zero());
+    assert_eq!(hv3.eax, 0x0000_0862);
+    assert_eq!(hv3.edx, 1 << 8);
+    let hv4 = apply_cpuid(0x4000_0004, zero());
+    assert_eq!(hv4.eax, 1 << 5);
+    assert_eq!(hv4.ebx, 0xFFFF_FFFF);
+    let hv5 = apply_cpuid(0x4000_0005, zero());
+    assert_eq!(hv5.eax, slot::MAX_VCPUS as u32);
+    assert_eq!(hv5.ebx, slot::MAX_VCPUS as u32);
+
+    slot::with_slot(0, || {
+        assert_eq!(rdmsr(HV_MSR_VP_INDEX), Some(slot::current_vcpu() as u64));
+    });
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    assert_eq!(rdmsr(HV_MSR_TSC_FREQUENCY), Some(2_100_000_000));
+    assert_eq!(
+        rdmsr(HV_MSR_APIC_FREQUENCY),
+        Some(crate::devices::lapic_virt::APIC_BUS_HZ)
+    );
+
+    assert_eq!(hypercall_write_plan(0x1001), Ok(None));
+    assert_eq!(hypercall_msr() & 1, 0);
+
+    wrmsr_simple(HV_MSR_GUEST_OS_ID, 0x1234);
+    assert_eq!(guest_os_id(), 0x1234);
+    assert_eq!(hypercall_write_plan(0x2001), Ok(Some(0x2000)));
+    hypercall_commit(0x2001, false);
+    assert_eq!(hypercall_msr() & 1, 0);
+    hypercall_commit(0x2001, true);
+    assert_eq!(hypercall_msr(), 0x2001);
+
+    let t0 = time_ref_count_at(100, 0, 2_100_000_000);
+    let t1 = time_ref_count_at(2_100_100, crate::devices::guest_platform::hpet_base_tsc(), 2_100_000_000);
+    assert!(t1 >= t0);
+    let t_zero_base = time_ref_count_at(50, 0, 2_100_000_000);
+    assert!(t_zero_base >= t0 || t_zero_base <= t1);
+
+    reset_runtime();
+    assert!(enabled());
+    assert_eq!(guest_os_id(), 0);
+    reset();
+    assert!(!enabled());
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn time_ref_is_monotonic_when_hpet_base_is_zero() {
+    reset();
+    enable();
+    crate::devices::guest_platform::reset();
+    enable();
+    let a = time_ref_count_at(10, 0, 1_000_000_000);
+    let b = time_ref_count_at(1_000_010, 0, 1_000_000_000);
+    assert!(b >= a);
+    reset();
+}

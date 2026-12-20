@@ -980,3 +980,64 @@ pub(super) unsafe fn handle_xapic_ept(gpa: u64, qual: u64) -> bool {
     }
     skip_insn()
 }
+
+/// Trap-and-emulate live HPET MMIO (`0xFED0_0000`, 4 KiB).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
+    let is_write = (qual & 2) != 0;
+    let off = (gpa.wrapping_sub(crate::devices::guest_platform::HPET_GPA)) as u16;
+    let mut buf = [0u8; 16];
+    let (n, insn_len) = copy_mmio_insn(&mut buf);
+    let Some(op) = decode_mmio_or_retry(&buf, n, insn_len) else {
+        return skip_insn();
+    };
+    if op.size != 4 && op.size != 8 {
+        return skip_insn();
+    }
+    if op.is_write != is_write {
+        return skip_insn();
+    }
+    if is_write {
+        let val = if op.has_imm {
+            op.imm
+        } else {
+            mmio_gpr_in(op)
+        };
+        crate::devices::guest_platform::hpet_mmio_write(off, op.size, val);
+    } else {
+        let val = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+        mmio_gpr_out(op, val);
+    }
+    skip_insn()
+}
+
+/// Trap-and-emulate PCIe ECAM (`0xB000_0000`, 16 MiB).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn handle_ecam_ept(gpa: u64, qual: u64) -> bool {
+    let is_write = (qual & 2) != 0;
+    let mut buf = [0u8; 16];
+    let (n, insn_len) = copy_mmio_insn(&mut buf);
+    let Some(op) = decode_mmio_or_retry(&buf, n, insn_len) else {
+        return skip_insn();
+    };
+    if op.size != 1 && op.size != 2 && op.size != 4 {
+        return skip_insn();
+    }
+    if op.is_write != is_write {
+        return skip_insn();
+    }
+    if is_write {
+        let val = if op.has_imm {
+            op.imm as u32
+        } else {
+            mmio_gpr_in(op) as u32
+        };
+        if crate::devices::guest_platform::ecam_write(gpa, op.size, val) {
+            ept_trap_programmed_virtio_bars();
+        }
+    } else {
+        let val = u64::from(crate::devices::guest_platform::ecam_read(gpa, op.size));
+        mmio_gpr_out(op, val);
+    }
+    skip_insn()
+}

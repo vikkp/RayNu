@@ -391,6 +391,7 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
         return Err("alias EPT walk");
     }
     crate::devices::guest_platform::reset();
+    crate::devices::guest_hyperv::reset();
     EPT_PML4.store(pml4, Ordering::Release);
 
     let Some(sink_hpa) = take_report_ram_extra_2m() else {
