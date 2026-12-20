@@ -1048,6 +1048,15 @@ pub fn nvram_pool_off() -> Option<u64> {
     })
 }
 
+/// LBA of one 64 KiB NVRAM slot. `disk_store::LOCK` is released before return.
+pub fn nvram_slot_lba(idx: usize) -> Option<u64> {
+    if idx >= 16 {
+        return None;
+    }
+    let base = nvram_pool_off()?;
+    Some((base + idx as u64 * NVRAM_SLOT_BYTES) / 512)
+}
+
 #[cfg(test)]
 static TEST_NVRAM: std::sync::Mutex<[u8; 1024 * 1024]> = std::sync::Mutex::new([0; 1024 * 1024]);
 

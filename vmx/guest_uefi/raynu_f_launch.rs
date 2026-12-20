@@ -143,12 +143,14 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     if nv_held == Some(nv_slot) {
         crate::arch::host_smp::release_guest(nv_slot);
     }
+    let mut nv_img = [0u8; crate::raynu_f::nvram::NVRAM_IMAGE_BYTES];
     let _ = crate::mgmt::disk_store::ensure_nvram_pool();
-    crate::raynu_f::nvram::load_owner(owner);
+    let (pool_slot, nv_ok) = crate::raynu_f::nvram::fetch_owner_image(owner, &mut nv_img);
     if nv_held == Some(nv_slot) {
         crate::arch::host_smp::acquire_guest(nv_slot);
         slot::set_current(nv_slot);
     }
+    crate::raynu_f::nvram::install_owner_image(nv_slot, owner, pool_slot, nv_ok, &nv_img);
     serial::write_str("boot: RayNu-F below-1M conventional base=0x");
     write_hex(crate::raynu_f::memory::BELOW1M_BASE);
     serial::write_str(" pages=");

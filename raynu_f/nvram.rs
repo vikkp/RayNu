@@ -471,30 +471,52 @@ pub fn reset_host_store() {
     }
 }
 
-/// Load `owner`'s 64 KiB slot. Diskless boots stay volatile.
-/// Callers that hold `GuestLock` must drop it before this PERC scan.
-pub fn load_owner(owner: u64) {
+/// Scan and read `owner`'s pool image. Does not touch the per-guest store.
+/// Call with `GuestLock` released. Diskless boots return `(None, false)`.
+pub fn fetch_owner_image(owner: u64, img: &mut [u8; NVRAM_IMAGE_BYTES]) -> (Option<usize>, bool) {
     if owner == 0 {
-        with_store(|st| {
-            st.reset(0);
-            st.pool_slot = None;
-        });
-        return;
+        return (None, false);
     }
-    let slot = scan_pool_slot(owner);
-    let mut img = [0u8; NVRAM_IMAGE_BYTES];
-    let ok = slot
-        .map(|idx| crate::mgmt::disk_store::nvram_read_slot(idx, &mut img))
+    let pool_slot = scan_pool_slot(owner);
+    let ok = pool_slot
+        .map(|idx| crate::mgmt::disk_store::nvram_read_slot(idx, img))
         .unwrap_or(false);
+    (pool_slot, ok)
+}
+
+/// Install a fetched image into the current guest store. Call under `GuestLock`.
+pub fn install_owner_image(
+    guest_slot: usize,
+    owner: u64,
+    pool_slot: Option<usize>,
+    ok: bool,
+    img: &[u8; NVRAM_IMAGE_BYTES],
+) {
+    let guest_slot = guest_slot.min(crate::guest::slot::MAX_GUESTS - 1);
     with_store(|st| {
-        if ok && NvramStore::decode_into(st, &img, owner) {
+        if owner != 0 && ok && NvramStore::decode_into(st, img, owner) {
             st.dirty_nv = false;
-            st.pool_slot = slot;
+            st.pool_slot = pool_slot;
+            LAST_FLUSHED_GEN[guest_slot].store(st.gen, core::sync::atomic::Ordering::Release);
             return;
         }
         st.reset(owner);
-        st.pool_slot = slot;
+        st.pool_slot = if owner == 0 { None } else { pool_slot };
+        LAST_FLUSHED_GEN[guest_slot].store(0, core::sync::atomic::Ordering::Release);
     });
+}
+
+/// Load `owner`'s 64 KiB slot. Host tests use this; launch splits the two halves.
+pub fn load_owner(owner: u64) {
+    let mut img = [0u8; NVRAM_IMAGE_BYTES];
+    let (pool_slot, ok) = fetch_owner_image(owner, &mut img);
+    install_owner_image(
+        crate::guest::slot::current(),
+        owner,
+        pool_slot,
+        ok,
+        &img,
+    );
 }
 
 /// Serialize the current store into `out` when a non-volatile write is pending.
@@ -514,20 +536,35 @@ pub fn take_flush_image(out: &mut [u8; NVRAM_IMAGE_BYTES]) -> Option<(u64, usize
     })
 }
 
-pub fn write_slot_image(idx: usize, img: &[u8; NVRAM_IMAGE_BYTES]) -> bool {
+pub fn write_slot_image(guest_slot: usize, idx: usize, img: &[u8; NVRAM_IMAGE_BYTES]) -> bool {
     let gen = u64::from_le_bytes(img[20..28].try_into().unwrap_or([0; 8]));
-    let slot = crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
-    // PercLock serializes the generation check with the spare WRITE.
-    let _perc = crate::mgmt::perc_lock::Guard::lock();
-    let last = LAST_FLUSHED_GEN[slot].load(core::sync::atomic::Ordering::Acquire);
+    let guest_slot = guest_slot.min(crate::guest::slot::MAX_GUESTS - 1);
+    // Resolve the LBA under disk_store::LOCK, then drop that lock before PercLock.
+    #[cfg(not(test))]
+    let Some(lba) = crate::mgmt::disk_store::nvram_slot_lba(idx) else {
+        return false;
+    };
+    let perc = crate::mgmt::perc_lock::Guard::lock();
+    let last = LAST_FLUSHED_GEN[guest_slot].load(core::sync::atomic::Ordering::Acquire);
     if gen < last {
         return true;
     }
-    if !crate::mgmt::disk_store::nvram_write_slot(idx, img) {
+    #[cfg(test)]
+    let wrote = crate::mgmt::disk_store::nvram_write_slot(idx, img);
+    #[cfg(not(test))]
+    let wrote = crate::mgmt::megaraid::perc_spare_write_locked(&perc, lba, img);
+    if !wrote {
         return false;
     }
-    LAST_FLUSHED_GEN[slot].store(gen, core::sync::atomic::Ordering::Release);
+    LAST_FLUSHED_GEN[guest_slot].store(gen, core::sync::atomic::Ordering::Release);
+    let _ = perc;
     true
+}
+
+#[cfg(test)]
+pub fn last_flushed_gen(guest_slot: usize) -> u64 {
+    LAST_FLUSHED_GEN[guest_slot.min(crate::guest::slot::MAX_GUESTS - 1)]
+        .load(core::sync::atomic::Ordering::Acquire)
 }
 
 // Silence unused import when only status constants are referenced by callers.
@@ -639,7 +676,7 @@ mod tests {
         });
         let mut img = [0u8; NVRAM_IMAGE_BYTES];
         let (gen_a, idx_a) = take_flush_image(&mut img).unwrap();
-        assert!(write_slot_image(idx_a, &img));
+        assert!(write_slot_image(0, idx_a, &img));
         let _ = gen_a;
 
         reset_host_store();
@@ -651,7 +688,7 @@ mod tests {
         });
         let ( _, idx_b) = take_flush_image(&mut img).unwrap();
         assert_ne!(idx_a, idx_b);
-        assert!(write_slot_image(idx_b, &img));
+        assert!(write_slot_image(0, idx_b, &img));
 
         reset_host_store();
         load_owner(owner_a);
@@ -678,6 +715,47 @@ mod tests {
         assert!(crate::mgmt::disk_store::nvram_read_slot_header(idx_a, &mut hdr));
         assert_eq!(&hdr[..8], RAYNUVAR);
         assert_eq!(u64::from_le_bytes(hdr[12..20].try_into().unwrap()), owner_a);
+    }
+
+    #[test]
+    fn write_slot_image_resolves_lba_before_one_perc_lock() {
+        let src = include_str!("nvram.rs");
+        let start = src.find("pub fn write_slot_image").expect("write_slot_image");
+        let body = &src[start..];
+        let end = body.find("\n#[cfg(test)]\npub fn last_flushed_gen").expect("end");
+        let body = &body[..end];
+        assert!(body.contains("nvram_slot_lba"));
+        assert!(body.contains("perc_spare_write_locked"));
+        assert!(!body.contains("perc_spare_write("));
+        assert!(!body.contains("slot::current()"));
+        let lba_at = body.find("nvram_slot_lba").unwrap();
+        let lock_at = body.find("perc_lock::Guard::lock()").unwrap();
+        assert!(lba_at < lock_at, "LBA must be resolved before PercLock");
+        assert_eq!(body.matches("perc_lock::Guard::lock()").count(), 1);
+    }
+
+    #[test]
+    fn last_flushed_gen_resets_on_fresh_load_owner() {
+        crate::guest::slot::set_current(0);
+        crate::mgmt::disk_store::reset_nvram_for_test();
+        reset_host_store();
+        let owner = 8192u64 << 20;
+        let g = [0x8bu8; 16];
+        let (name, n) = utf16("Boot0001");
+        load_owner(owner);
+        with_store(|st| {
+            assert_eq!(st.set(g, &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"once", false), EFI_SUCCESS);
+        });
+        let mut img = [0u8; NVRAM_IMAGE_BYTES];
+        let (_gen, idx) = take_flush_image(&mut img).unwrap();
+        assert!(write_slot_image(0, idx, &img));
+        assert!(last_flushed_gen(0) > 0);
+        crate::mgmt::disk_store::reset_nvram_for_test();
+        load_owner(owner);
+        assert_eq!(last_flushed_gen(0), 0);
+        with_store(|st| {
+            assert!(st.get(&g, &name[..n], false).is_none());
+        });
     }
 
     #[test]

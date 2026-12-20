@@ -121,14 +121,24 @@ pub fn perc_spare_bytes() -> u64 {
 /// Write one or more 512-byte sectors to the armed spare. LBA 0 is refused.
 /// Host and QEMU return false. Caller holds no `disk_store` lock.
 pub fn perc_spare_write(lba: u64, buf: &[u8]) -> bool {
-    let _perc = crate::mgmt::perc_lock::Guard::lock();
+    let perc = crate::mgmt::perc_lock::Guard::lock();
+    perc_spare_write_locked(&perc, lba, buf)
+}
+
+/// Same WRITE as [`perc_spare_write`], with PercLock already held.
+/// Does not take PercLock again.
+pub fn perc_spare_write_locked(
+    _perc: &crate::mgmt::perc_lock::Guard,
+    lba: u64,
+    buf: &[u8],
+) -> bool {
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         perc_spare_write_uefi(lba, buf)
     }
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
-        let _ = (lba, buf);
+        let _ = (_perc, lba, buf);
         false
     }
 }

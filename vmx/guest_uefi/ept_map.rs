@@ -837,8 +837,8 @@ pub(super) unsafe fn ensure_above4g_slab() {
         return;
     }
     let mut hpa = ABOVE4G_HPA.load(Ordering::Acquire);
-    let have = ABOVE4G_BYTES.load(Ordering::Acquire);
-    let fresh = hpa == 0 || (have != 0 && have != want);
+    let alloc = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
+    let fresh = hpa == 0 || alloc != want;
     if fresh {
         let chunks = want / TWO_M;
         let Some(run) = crate::boot::handoff::take_report_ram_extra_run(chunks) else {
@@ -848,6 +848,7 @@ pub(super) unsafe fn ensure_above4g_slab() {
         };
         hpa = run;
         ABOVE4G_HPA.store(hpa, Ordering::Release);
+        ABOVE4G_ALLOC_BYTES.store(want, Ordering::Release);
         // ADR-027: never hold GuestLock while zeroing a multi-GiB slab.
         let slot = crate::guest::slot::current();
         let held = crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core());

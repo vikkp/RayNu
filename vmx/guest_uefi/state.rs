@@ -52,6 +52,8 @@ pub(super) static EPT_PML4: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 /// Contiguous above-4 GiB RAM slab for this slot. Zero when the guest is 2 GiB.
 pub static ABOVE4G_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 pub static ABOVE4G_BYTES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Allocated slab size. Kept when a later map fails and `ABOVE4G_BYTES` returns to 0.
+pub static ABOVE4G_ALLOC_BYTES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 pub static ABOVE4G_PD_POOL: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 /// Configured guest RAM. Default is the lived 2 GiB map.
 pub static GUEST_RAM_BYTES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0x8000_0000));

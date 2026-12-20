@@ -409,7 +409,7 @@ fn raynu_f_flush_nvram() {
     if held == Some(slot) {
         crate::arch::host_smp::release_guest(slot);
     }
-    let _ = crate::raynu_f::nvram::write_slot_image(idx, &img);
+    let _ = crate::raynu_f::nvram::write_slot_image(slot, idx, &img);
     if held == Some(slot) {
         crate::arch::host_smp::acquire_guest(slot);
         crate::guest::slot::set_current(slot);
