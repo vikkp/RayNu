@@ -38,6 +38,8 @@ pub const KBC_GSI: u8 = 1;
 pub const MOUSE_GSI: u8 = 12;
 /// i440FX slot 6 INTA. PCI IRQ 10 / GSI 10.
 pub const NVME_GSI: u8 = 10;
+/// i440FX slot 7 INTA. PCI IRQ 5 / GSI 5 (`e1000e`).
+pub const E1000E_GSI: u8 = 5;
 /// ISA PIT. Linux `noapic` uses PIC IRQ 0 for jiffies / HLT wakeup.
 pub const PIT_IRQ: u8 = 0;
 /// MADT IRQ0 ISO GSI 2 (8259 cascade pin). Do not raise PIC IRQ 2.
@@ -45,7 +47,7 @@ pub const PIT_IOAPIC_GSI: u8 = 2;
 /// IOAPIC pins that must beat PIT pin 2. Sequential peek 0..23 would
 /// always take virtual-wire GSI 2 and starve ATA/virtio/UART.
 /// IOAPIC I/O over PIT. firmware virtual-wire GSI 14. Not `ISO-INSTALL-OK`.
-const IOAPIC_IO_PINS: [u8; 7] = [
+const IOAPIC_IO_PINS: [u8; 8] = [
     ATA_GSI,
     VIRTIO_GSI,
     VIRTIO_ISO_GSI,
@@ -53,6 +55,7 @@ const IOAPIC_IO_PINS: [u8; 7] = [
     UART_GSI,
     KBC_GSI,
     NVME_GSI,
+    E1000E_GSI,
 ];
 
 const RTE_MASK: u64 = 1 << 16;
@@ -471,6 +474,14 @@ pub fn lower_nvme() {
     lower_gsi(NVME_GSI);
 }
 
+pub fn raise_e1000e() {
+    raise_gsi(E1000E_GSI);
+}
+
+pub fn lower_e1000e() {
+    lower_gsi(E1000E_GSI);
+}
+
 pub fn lower_gsi(gsi: u8) {
     with_irq(|c| {
         if (gsi as usize) < IOAPIC_PINS {
@@ -486,7 +497,7 @@ pub fn lower_gsi(gsi: u8) {
 /// `handle_edge_irq` EOIs and `vp_interrupt` reads ISR.
 /// linux virtio PIC level INTx. Not `ISO-INSTALL-OK`.
 fn pic_level_intx(irq: u8) -> bool {
-    irq == VIRTIO_PIC_IRQ || irq == NVME_GSI
+    irq == VIRTIO_PIC_IRQ || irq == NVME_GSI || irq == E1000E_GSI
 }
 
 fn unmask_pic_locked(c: &mut IrqChip, irq: u8) {
@@ -926,6 +937,7 @@ fn ioapic_pin_is_io(pin: u8) -> bool {
         || pin == UART_GSI
         || pin == KBC_GSI
         || pin == NVME_GSI
+        || pin == E1000E_GSI
 }
 
 /// Prefer ATA/virtio over PIT pin 2. Hold/once beats UART only (apk jiffies
@@ -1054,7 +1066,9 @@ fn pic_take(c: &mut IrqChip) -> Option<u8> {
         }
     }
     if irq < 8 {
-        c.master.irr &= !(1 << irq);
+        if !pic_level_intx(irq) {
+            c.master.irr &= !(1 << irq);
+        }
         if !c.master.aeoi {
             c.master.isr |= 1 << irq;
         }
@@ -1076,6 +1090,11 @@ fn pic_take(c: &mut IrqChip) -> Option<u8> {
 }
 
 /// 8259 PIC + ELCR. Lab path does not call this.
+#[cfg(test)]
+pub fn pic_take_for_test() -> Option<u8> {
+    with_irq(pic_take)
+}
+
 pub fn pic_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
     let mask = match size {
         1 => 0xffu64,

@@ -34,7 +34,7 @@ pub const MCFG_OFF: usize = 0x500;
 pub const FACP_LEN: usize = 129;
 pub const FACS_LEN: usize = 64;
 pub const MADT_LEN: usize = 74;
-pub const DSDT_LEN: usize = 376;
+pub const DSDT_LEN: usize = 389;
 pub const HPET_LEN: usize = 56;
 pub const MCFG_LEN: usize = 60;
 
@@ -57,7 +57,7 @@ const _: () = assert!(MADT_OFF + madt_len(crate::guest::slot::MAX_VCPUS) <= XSDT
 const _: () = assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
 const _: () = assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
 const _: () = assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
-const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x2D8);
+const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x2E5);
 
 /// `EFI_ACPI_TABLE_GUID` (`eb9d2d30-2d88-11d3-9a16-0090273fc14d`).
 pub const ACPI10_GUID: [u8; 16] = [
@@ -195,7 +195,7 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
 /// `Scope(\_SB){ Device(PCI0) }` from the fw_cfg DSDT, with slot 2 and
 /// slot 3 INTA on PIC IRQ 11 instead of GSI 17 and 18. Slots 4 and 5
 /// are already GSI 11 (spare disk and virtio-net `00:05.0`).
-fn pci_scope_irq11() -> Option<[u8; 225]> {
+fn pci_scope_irq11() -> Option<[u8; 238]> {
     let body = crate::devices::guest_acpi::dsdt_aml_body();
     if body.len() != 213 {
         return None;
@@ -217,18 +217,21 @@ fn pci_scope_irq11() -> Option<[u8; 225]> {
     {
         return None;
     }
-    let mut scope = [0u8; 225];
-    scope[..93].copy_from_slice(&patched[..93]);
-    scope[93..105].copy_from_slice(&[
+    let mut scope = [0u8; 238];
+    scope[..43].copy_from_slice(&patched[..43]);
+    scope[43..46].copy_from_slice(&[0x4B, 0x04, 0x06]);
+    scope[46..94].copy_from_slice(&patched[45..93]);
+    scope[94..106].copy_from_slice(&[
         0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A,
     ]);
-    scope[105..].copy_from_slice(&patched[93..]);
-    scope[1] = 0x40;
+    scope[106..118].copy_from_slice(&[
+        0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x07, 0x00, 0x00, 0x00, 0x0A, 0x05,
+    ]);
+    scope[118..].copy_from_slice(&patched[93..]);
+    scope[1] = 0x4D;
     scope[2] = 0x0E;
-    scope[9] = 0x48;
-    scope[10] = 0x0D;
-    scope[43] = 0x3E;
-    scope[44] = 0x05;
+    scope[9] = 0x45;
+    scope[10] = 0x0E;
     Some(scope)
 }
 
@@ -377,7 +380,7 @@ mod acpi_publish_test {
         assert_eq!(&page[DSDT_OFF..DSDT_OFF + 4], b"DSDT");
         assert_eq!(&page[FACS_OFF..FACS_OFF + 4], b"FACS");
         let dsdt_len = u32::from_le_bytes(page[DSDT_OFF + 4..DSDT_OFF + 8].try_into().unwrap()) as usize;
-        assert_eq!(dsdt_len, 376);
+        assert_eq!(dsdt_len, 389);
         assert!(DSDT_OFF + dsdt_len <= FACS_OFF);
         assert_eq!(
             u16::from_le_bytes(page[FACP_OFF + 109..FACP_OFF + 111].try_into().unwrap()),
@@ -400,12 +403,16 @@ mod acpi_publish_test {
         assert!(dsdt
             .windows(12)
             .any(|w| w == [0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A]));
-        assert!(dsdt.windows(4).any(|w| w == [0x5B, 0x82, 0x48, 0x0D]));
-        assert!(dsdt.windows(3).any(|w| w == [0x12, 0x3E, 0x05]));
-        assert!(dsdt.windows(17).any(|w| w
+        assert!(dsdt.windows(3).any(|w| w == [0x10, 0x4D, 0x0E]));
+        assert!(dsdt.windows(4).any(|w| w == [0x5B, 0x82, 0x45, 0x0E]));
+        assert!(dsdt.windows(4).any(|w| w == [0x12, 0x4B, 0x04, 0x06]));
+        assert!(dsdt.windows(12).any(|w| w
+            == [0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x07, 0x00, 0x00, 0x00, 0x0A, 0x05]));
+        assert!(dsdt.windows(29).any(|w| w
             == [
-                0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A, 0x08, b'_',
-                b'C', b'R', b'S'
+                0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A, 0x12, 0x0B,
+                0x04, 0x0C, 0xFF, 0xFF, 0x07, 0x00, 0x00, 0x00, 0x0A, 0x05, 0x08, b'_', b'C', b'R',
+                b'S'
             ]));
         assert!(!dsdt.windows(2).any(|w| w == [0x0A, 0x11]));
         assert_eq!(sum(dsdt), 0);

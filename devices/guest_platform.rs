@@ -907,6 +907,9 @@ pub fn is_platform_sink_gpa(gpa: u64) -> bool {
     if crate::devices::guest_nvme::is_nvme_bar_2m_gpa(gpa) {
         return false;
     }
+    if crate::devices::guest_e1000e::is_e1000e_bar_2m_gpa(gpa) {
+        return false;
+    }
     if crate::devices::guest_irq::is_hpet_split_2m_gpa(gpa) {
         return false;
     }
@@ -2451,6 +2454,7 @@ struct PciLatch {
     blk: u32,
     net: u32,
     nvme: u32,
+    e1000e: u32,
 }
 
 fn pci_latch_save() -> PciLatch {
@@ -2460,6 +2464,7 @@ fn pci_latch_save() -> PciLatch {
         blk: crate::devices::guest_virtio_blk::pci_read_addr(),
         net: crate::devices::guest_virtio_net::pci_read_addr(),
         nvme: crate::devices::guest_nvme::pci_read_addr(),
+        e1000e: crate::devices::guest_e1000e::pci_read_addr(),
     }
 }
 
@@ -2469,6 +2474,7 @@ fn pci_latch_restore(s: PciLatch) {
     crate::devices::guest_virtio_blk::pci_write_addr(s.blk);
     crate::devices::guest_virtio_net::pci_write_addr(s.net);
     crate::devices::guest_nvme::pci_write_addr(s.nvme);
+    crate::devices::guest_e1000e::pci_write_addr(s.e1000e);
 }
 
 fn pci_cfg_addr(bus: u8, dev: u8, func: u8, reg: u16) -> u32 {
@@ -2494,6 +2500,9 @@ fn pci_cfg_read_latched(port: u16, size: u8) -> u32 {
     if crate::devices::guest_nvme::pci_selects(crate::devices::guest_nvme::pci_read_addr()) {
         return crate::devices::guest_nvme::pci_read_data(port, size);
     }
+    if crate::devices::guest_e1000e::pci_selects(crate::devices::guest_e1000e::pci_read_addr()) {
+        return crate::devices::guest_e1000e::pci_read_data(port, size);
+    }
     crate::devices::ide_cdrom::pci_read_data(port, size)
 }
 
@@ -2503,6 +2512,7 @@ fn pci_cfg_write_latched(port: u16, size: u8, val: u32) {
     crate::devices::guest_virtio_blk::pci_write_data(port, size, val);
     crate::devices::guest_virtio_net::pci_write_data(port, size, val);
     crate::devices::guest_nvme::pci_write_data(port, size, val);
+    crate::devices::guest_e1000e::pci_write_data(port, size, val);
 }
 
 fn pci_select_bdf(bus: u8, dev: u8, func: u8, reg: u16) {
@@ -2512,6 +2522,7 @@ fn pci_select_bdf(bus: u8, dev: u8, func: u8, reg: u16) {
     crate::devices::guest_virtio_blk::pci_write_addr(addr);
     crate::devices::guest_virtio_net::pci_write_addr(addr);
     crate::devices::guest_nvme::pci_write_addr(addr);
+    crate::devices::guest_e1000e::pci_write_addr(addr);
 }
 
 fn ecam_all_ones(size: u8) -> u32 {

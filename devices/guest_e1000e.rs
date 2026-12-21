@@ -1,0 +1,1562 @@
+//! Virtual PCIe Intel 82574L (`e1000e`) for Windows inbox `e1i*` / `e1r`.
+//!
+//! Pillar: [Z] [D]
+//! Proven Core: **outside** (ADR-002 / ADR-026)
+//! VERIFICATION: L1 (host tests)
+//!
+//! Linux guests keep `enabled() == false`. PCI `00:07.0` and both BARs stay
+//! absent until a Windows guest opts in. virtio-net `00:05.0` is unchanged.
+
+use crate::guest::slot::{self, PerGuest, PerGuestCell, MAX_GUESTS};
+use crate::per_guest;
+use crate::per_guest_cell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+pub const GUEST_E1000E_PCI_DEV: u8 = 7;
+pub const GUEST_E1000E_PCI_FN: u8 = 0;
+pub const GUEST_E1000E_VENDOR: u16 = 0x8086;
+pub const GUEST_E1000E_DEVICE: u16 = 0x10D3;
+pub const GUEST_E1000E_BAR0_DEFAULT: u64 = 0xFE02_0000;
+pub const GUEST_E1000E_BAR0_SIZE: u64 = 0x2_0000;
+pub const GUEST_E1000E_BAR0_MASK: u32 = 0xFFFE_0000;
+pub const GUEST_E1000E_BAR3_DEFAULT: u64 = 0xFE04_0000;
+pub const GUEST_E1000E_BAR3_SIZE: u64 = 0x4000;
+pub const GUEST_E1000E_BAR3_MASK: u32 = 0xFFFF_C000;
+
+const PCI_CMD_MASK: u16 = 0x0002 | 0x0004 | 0x0400;
+const MSIX_EN: u16 = 1 << 15;
+const MSIX_FM: u16 = 1 << 14;
+const ICR_TXDW: u32 = 1 << 0;
+const ICR_LSC: u32 = 1 << 2;
+const ICR_RXT0: u32 = 1 << 7;
+const ICR_RXQ0: u32 = 1 << 20;
+const ICR_TXQ0: u32 = 1 << 22;
+const ICR_OTHER: u32 = 1 << 24;
+const ICR_INT_ASSERTED: u32 = 1 << 31;
+const TX_MAX: usize = 1514;
+const MSIX_N: usize = 5;
+
+static ENABLED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static E1000E_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static E1000E_TX_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static E1000E_TX_RECHECK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static MAC_CACHED: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static E1000E_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
+static STATE: PerGuestCell<E1000e> = per_guest_cell!(E1000e::empty());
+static TX_BUF: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; 2048]));
+
+struct TxBuf([u8; 2048]);
+
+#[cfg(test)]
+pub(super) static TEST_TX_LEN: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(super) static TEST_TX_FRAME: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; 2048]));
+#[cfg(test)]
+pub(super) static TEST_BUMP_GEN_DURING_TX: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_BUMP_RESET_DURING_TX: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_RESET_REARM_TDT: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
+
+#[derive(Clone, Copy)]
+struct MsixEnt {
+    addr: u64,
+    data: u32,
+    masked: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TxCtx {
+    ipcss: u8,
+    ipcso: u8,
+    ipcse: u16,
+    tucss: u8,
+    tucso: u8,
+    tucse: u16,
+    is_tcp: bool,
+}
+
+#[derive(Clone, Copy)]
+struct E1000e {
+    pci_addr: u32,
+    pci_cmd: u16,
+    bar0: u32,
+    bar3: u32,
+    bar0_probing: bool,
+    bar3_probing: bool,
+    irq_line: u8,
+    pmcsr: u16,
+    msix_ctrl: u16,
+    msix: [MsixEnt; MSIX_N],
+    pba: u8,
+    devctl: u16,
+    lnkctl: u16,
+    intx: bool,
+    ctrl: u32,
+    ctrl_ext: u32,
+    eerd: u32,
+    mdic: u32,
+    icr: u32,
+    itr: u32,
+    ims: u32,
+    iam: u32,
+    eiac: u32,
+    ivar: u32,
+    rctl: u32,
+    tctl: u32,
+    tipg: u32,
+    rxcsum: u32,
+    rfctl: u32,
+    rdba: u64,
+    rdlen: u32,
+    rdh: u32,
+    rdt: u32,
+    rdtr: u32,
+    rxdctl: u32,
+    radv: u32,
+    tdba: u64,
+    tdlen: u32,
+    tdh: u32,
+    tdt: u32,
+    tidv: u32,
+    txdctl: u32,
+    tadv: u32,
+    ral: [u32; 16],
+    rah: [u32; 16],
+    mta: [u32; 128],
+    eeprom: [u16; 64],
+    phy: [u16; 32],
+    extcnf: u32,
+    swsm: u32,
+    pba_reg: u32,
+    gprc: u32,
+    gptc: u32,
+    gorcl: u32,
+    gotcl: u32,
+    tx_ctx: TxCtx,
+    tx_len: usize,
+}
+
+impl E1000e {
+    const fn empty() -> Self {
+        Self {
+            pci_addr: 0,
+            pci_cmd: 0,
+            bar0: GUEST_E1000E_BAR0_DEFAULT as u32,
+            bar3: GUEST_E1000E_BAR3_DEFAULT as u32,
+            bar0_probing: false,
+            bar3_probing: false,
+            irq_line: crate::devices::guest_irq::E1000E_GSI,
+            pmcsr: 0x0008,
+            msix_ctrl: 0,
+            msix: [MsixEnt {
+                addr: 0,
+                data: 0,
+                masked: true,
+            }; MSIX_N],
+            pba: 0,
+            devctl: 0,
+            lnkctl: 0,
+            intx: false,
+            ctrl: 0,
+            ctrl_ext: 0,
+            eerd: 0,
+            mdic: 0,
+            icr: 0,
+            itr: 0,
+            ims: 0,
+            iam: 0,
+            eiac: 0,
+            ivar: 0,
+            rctl: 0,
+            tctl: 0,
+            tipg: 0,
+            rxcsum: 0,
+            rfctl: 0,
+            rdba: 0,
+            rdlen: 0,
+            rdh: 0,
+            rdt: 0,
+            rdtr: 0,
+            rxdctl: 0,
+            radv: 0,
+            tdba: 0,
+            tdlen: 0,
+            tdh: 0,
+            tdt: 0,
+            tidv: 0,
+            txdctl: 0,
+            tadv: 0,
+            ral: [0; 16],
+            rah: [0; 16],
+            mta: [0; 128],
+            eeprom: [0; 64],
+            phy: [0; 32],
+            extcnf: 0,
+            swsm: 0,
+            pba_reg: 0x0010_0010,
+            gprc: 0,
+            gptc: 0,
+            gorcl: 0,
+            gotcl: 0,
+            tx_ctx: TxCtx {
+                ipcss: 0,
+                ipcso: 0,
+                ipcse: 0,
+                tucss: 0,
+                tucso: 0,
+                tucse: 0,
+                is_tcp: false,
+            },
+            tx_len: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IrqBatch {
+    pub intx: Option<bool>,
+    pub msix: [(u64, u8); MSIX_N],
+    pub msix_n: usize,
+}
+
+impl IrqBatch {
+    fn push_msix(&mut self, addr: u64, vec: u8) {
+        if self.msix_n < MSIX_N {
+            self.msix[self.msix_n] = (addr, vec);
+            self.msix_n += 1;
+        }
+    }
+    fn merge(&mut self, other: IrqBatch) {
+        if other.intx.is_some() {
+            self.intx = other.intx;
+        }
+        for i in 0..other.msix_n {
+            self.push_msix(other.msix[i].0, other.msix[i].1);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainOutcome {
+    Done,
+    Discarded,
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+pub fn enabled_of(slot: usize) -> bool {
+    ENABLED.of(slot).load(Ordering::Acquire)
+}
+
+fn fallback_mac(slot: usize) -> [u8; 6] {
+    [0x52, 0x54, 0x00, 0x12, 0x34, 0x56u8.wrapping_add(slot as u8)]
+}
+
+fn pack_mac(mac: &[u8; 6]) -> u64 {
+    let mut v = 0u64;
+    for (i, b) in mac.iter().enumerate() {
+        v |= u64::from(*b) << (8 * i);
+    }
+    v
+}
+
+fn unpack_mac(v: u64) -> [u8; 6] {
+    let mut m = [0u8; 6];
+    for i in 0..6 {
+        m[i] = (v >> (8 * i)) as u8;
+    }
+    m
+}
+
+fn load_mac(slot: usize) -> [u8; 6] {
+    if let Some(p) = crate::mgmt::guest_nic_start::packed_mac_of(slot) {
+        unpack_mac(p)
+    } else {
+        fallback_mac(slot)
+    }
+}
+
+fn sync_mac_locked(e: &mut E1000e, mac: [u8; 6]) {
+    MAC_CACHED.store(pack_mac(&mac), Ordering::Release);
+    e.ral[0] = u32::from_le_bytes([mac[0], mac[1], mac[2], mac[3]]);
+    e.rah[0] = u32::from(mac[4]) | (u32::from(mac[5]) << 8) | (1 << 31);
+    fill_eeprom(e, mac);
+}
+
+fn fill_eeprom(e: &mut E1000e, mac: [u8; 6]) {
+    e.eeprom = [0; 64];
+    e.eeprom[0] = u16::from_le_bytes([mac[0], mac[1]]);
+    e.eeprom[1] = u16::from_le_bytes([mac[2], mac[3]]);
+    e.eeprom[2] = u16::from_le_bytes([mac[4], mac[5]]);
+    e.eeprom[0x0A] = 0x0402;
+    e.eeprom[0x0B] = 0x10D3;
+    e.eeprom[0x0C] = 0x8086;
+    e.eeprom[0x0D] = 0x10D3;
+    e.eeprom[0x0E] = 0x8086;
+    e.eeprom[0x12] = 0x4000;
+    e.eeprom[0x19] = 0x2400;
+    let mut sum = 0u16;
+    for w in &e.eeprom[..0x3F] {
+        sum = sum.wrapping_add(*w);
+    }
+    e.eeprom[0x3F] = 0xBABAu16.wrapping_sub(sum);
+}
+
+fn phy_reset(e: &mut E1000e) {
+    e.phy = [0; 32];
+    e.phy[0] = 0x1140;
+    e.phy[1] = if carrier_up() { 0x796D } else { 0x7949 };
+    e.phy[2] = 0x0141;
+    e.phy[3] = 0x0CB0;
+    e.phy[4] = 0x01E1;
+    e.phy[5] = 0x45E1;
+    e.phy[9] = 0x0200;
+    e.phy[10] = 0x3800;
+    e.phy[15] = 0x3000;
+    e.phy[17] = if carrier_up() { 0xAC00 } else { 0x0000 };
+}
+
+fn carrier_up() -> bool {
+    crate::mgmt::host_link::guest_carrier()
+}
+
+pub fn packed_mac_of(slot: usize) -> Option<u64> {
+    if !enabled_of(slot) {
+        return None;
+    }
+    let v = MAC_CACHED.of(slot).load(Ordering::Acquire);
+    if v == 0 {
+        None
+    } else {
+        Some(v)
+    }
+}
+
+pub fn enable() {
+    ENABLED.store(true, Ordering::Release);
+    let mac = load_mac(slot::current());
+    with_e1000e(|e| sync_mac_locked(e, mac));
+}
+
+fn bump_reset_gen() {
+    E1000E_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+}
+
+fn with_e1000e<R>(f: impl FnOnce(&mut E1000e) -> R) -> R {
+    while E1000E_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: E1000E_LOCK held; this slot's cell is exclusive.
+    // KANI-TARGET: guest e1000e mutex (outside Proven Core).
+    let out = unsafe { f(&mut *STATE.p()) };
+    E1000E_LOCK.store(false, Ordering::Release);
+    out
+}
+
+fn apply_irq(batch: IrqBatch) {
+    match batch.intx {
+        Some(true) => crate::devices::guest_irq::raise_e1000e(),
+        Some(false) => crate::devices::guest_irq::lower_e1000e(),
+        None => {}
+    }
+    for i in 0..batch.msix_n {
+        let (addr, vec) = batch.msix[i];
+        crate::devices::lapic_virt::latch_irr_msi(addr, vec);
+    }
+}
+
+fn write_u16_cfg(reg: &mut u16, reg_off: u8, off: u8, size: u8, val: u32) -> bool {
+    let mut hit = false;
+    let mut i = 0u8;
+    while i < size {
+        let byte_off = off.saturating_add(i);
+        let byte = ((val >> (8 * u32::from(i))) & 0xFF) as u8;
+        if byte_off == reg_off {
+            *reg = (*reg & 0xFF00) | u16::from(byte);
+            hit = true;
+        } else if byte_off == reg_off.saturating_add(1) {
+            *reg = (*reg & 0x00FF) | (u16::from(byte) << 8);
+            hit = true;
+        }
+        i += 1;
+    }
+    hit
+}
+
+fn tx_buf_mut() -> &'static mut [u8] {
+    // SAFETY: this slot's TX assembly buffer; drain_tx is serialized.
+    unsafe { &mut (*TX_BUF.p()).0 }
+}
+
+pub fn note_carrier_change() {
+    for s in 0..MAX_GUESTS {
+        CARRIER_DIRTY[s].store(true, Ordering::Release);
+    }
+}
+
+pub fn apply_carrier_dirty() {
+    let cur = slot::current();
+    if cur >= MAX_GUESTS || !enabled() {
+        return;
+    }
+    if !CARRIER_DIRTY[cur].swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let batch = with_e1000e(|e| {
+        e.phy[1] = if carrier_up() { 0x796D } else { 0x7949 };
+        e.phy[17] = if carrier_up() { 0xAC00 } else { 0x0000 };
+        e.icr |= ICR_LSC | ICR_OTHER;
+        eval_irq(e)
+    });
+    apply_irq(batch);
+}
+
+/// Stop / fresh slot: drop the opt-in and the controller.
+pub fn reset() {
+    ENABLED.store(false, Ordering::Release);
+    reset_runtime();
+}
+
+/// Keep [`ENABLED`]. Restore BAR, rings, MSI-X, and INTx.
+pub fn reset_runtime() {
+    bump_reset_gen();
+    let slot = slot::current();
+    let mac = load_mac(slot);
+    with_e1000e(|e| {
+        let addr = e.pci_addr;
+        *e = E1000e::empty();
+        e.pci_addr = addr;
+        phy_reset(e);
+        sync_mac_locked(e, mac);
+    });
+    if slot < MAX_GUESTS {
+        CARRIER_DIRTY[slot].store(false, Ordering::Release);
+    }
+    E1000E_TX_RECHECK.store(false, Ordering::Release);
+    crate::devices::guest_virtio_net::stage_clear_slot(slot);
+    crate::devices::guest_irq::lower_e1000e();
+}
+
+fn pci_bdf_match(addr: u32) -> bool {
+    (addr & 0x8000_0000) != 0
+        && ((addr >> 16) & 0xFF) == 0
+        && ((addr >> 11) & 0x1F) as u8 == GUEST_E1000E_PCI_DEV
+        && ((addr >> 8) & 7) as u8 == GUEST_E1000E_PCI_FN
+}
+
+pub fn pci_write_addr(addr: u32) {
+    with_e1000e(|e| e.pci_addr = addr);
+}
+
+pub fn pci_read_addr() -> u32 {
+    with_e1000e(|e| e.pci_addr)
+}
+
+pub fn pci_selects(addr: u32) -> bool {
+    enabled() && pci_bdf_match(addr)
+}
+
+fn shift_cfg(dword: u32, off: u8, size: u8) -> u32 {
+    let shifted = dword >> ((off & 3) * 8);
+    match size {
+        1 => shifted & 0xFF,
+        2 => shifted & 0xFFFF,
+        _ => shifted,
+    }
+}
+
+fn cfg_dword(e: &E1000e, off: u8) -> u32 {
+    match off {
+        0x00 => u32::from(GUEST_E1000E_VENDOR) | (u32::from(GUEST_E1000E_DEVICE) << 16),
+        0x04 => {
+            let mut st = 0x0010u16;
+            if e.intx {
+                st |= 0x0008;
+            }
+            u32::from(e.pci_cmd) | (u32::from(st) << 16)
+        }
+        0x08 => 0x0200_0000,
+        0x0C => 0,
+        0x10 => {
+            if e.bar0_probing {
+                GUEST_E1000E_BAR0_MASK
+            } else {
+                e.bar0 & GUEST_E1000E_BAR0_MASK
+            }
+        }
+        0x14 | 0x18 | 0x20 | 0x24 | 0x30 => 0,
+        0x1C => {
+            if e.bar3_probing {
+                GUEST_E1000E_BAR3_MASK
+            } else {
+                e.bar3 & GUEST_E1000E_BAR3_MASK
+            }
+        }
+        0x2C => u32::from(GUEST_E1000E_VENDOR) | (u32::from(GUEST_E1000E_DEVICE) << 16),
+        0x34 => 0x40,
+        0x3C => u32::from(e.irq_line) | 0x0000_0100,
+        0x40 => 0x0003_5001,
+        0x44 => u32::from(e.pmcsr),
+        0x50 => (u32::from(e.msix_ctrl | 0x0004) << 16) | 0x6011,
+        0x54 => 0x0000_0003,
+        0x58 => 0x0000_2003,
+        0x60 => 0x0002_0010,
+        0x64 => 0,
+        0x68 => u32::from(e.devctl),
+        0x6C => 0x0000_0011,
+        0x70 => 0x0011_0000 | u32::from(e.lnkctl),
+        _ => 0,
+    }
+}
+
+pub fn pci_read_data(port: u16, size: u8) -> u32 {
+    with_e1000e(|e| {
+        if !enabled() || !pci_bdf_match(e.pci_addr) {
+            return 0xFFFF_FFFF;
+        }
+        let off = crate::devices::guest_platform::pci_cfg_offset(e.pci_addr, port);
+        shift_cfg(cfg_dword(e, off & 0xFC), off, size)
+    })
+}
+
+fn cfg_write_bytes(e: &mut E1000e, off: u8, size: u8, val: u32) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    if write_u16_cfg(&mut e.pci_cmd, 0x04, off, size, val) {
+        e.pci_cmd &= PCI_CMD_MASK;
+        batch.merge(reeval_intx(e));
+    }
+    if size == 4 && off == 0x10 {
+        if (val & GUEST_E1000E_BAR0_MASK) == GUEST_E1000E_BAR0_MASK {
+            e.bar0_probing = true;
+        } else {
+            e.bar0_probing = false;
+            e.bar0 = val & GUEST_E1000E_BAR0_MASK;
+        }
+    }
+    if size == 4 && off == 0x1C {
+        if (val & GUEST_E1000E_BAR3_MASK) == GUEST_E1000E_BAR3_MASK {
+            e.bar3_probing = true;
+        } else {
+            e.bar3_probing = false;
+            e.bar3 = val & GUEST_E1000E_BAR3_MASK;
+        }
+    }
+    if off <= 0x3C && off.saturating_add(size) > 0x3C {
+        e.irq_line = (val >> ((0x3C - off) * 8)) as u8;
+    }
+    if off <= 0x44 && off.saturating_add(size) > 0x44 {
+        let ps = ((val >> ((0x44 - off) * 8)) as u16) & 3;
+        e.pmcsr = (e.pmcsr & !3) | ps | 0x0008;
+    }
+    let _ = write_u16_cfg(&mut e.devctl, 0x68, off, size, val);
+    let _ = write_u16_cfg(&mut e.lnkctl, 0x70, off, size, val);
+    let mut ctrl = e.msix_ctrl;
+    if write_u16_cfg(&mut ctrl, 0x52, off, size, val) {
+        let old = e.msix_ctrl;
+        e.msix_ctrl = ctrl & (MSIX_EN | MSIX_FM | 0x0004);
+        if (old & MSIX_EN) != 0 && (e.msix_ctrl & MSIX_EN) == 0 {
+            e.pba = 0;
+        }
+        batch.merge(reeval_intx(e));
+        if (e.msix_ctrl & MSIX_EN) != 0 && (e.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
+            flush_msix(e, &mut batch);
+        }
+    }
+    batch
+}
+
+pub fn pci_write_data(port: u16, size: u8, val: u32) {
+    let irq = with_e1000e(|e| {
+        if !enabled() || !pci_bdf_match(e.pci_addr) {
+            return IrqBatch::default();
+        }
+        let off = crate::devices::guest_platform::pci_cfg_offset(e.pci_addr, port);
+        cfg_write_bytes(e, off, size, val)
+    });
+    apply_irq(irq);
+}
+
+fn bar_ok(probing: bool, bar: u32) -> Option<u64> {
+    if !enabled() || probing || bar == 0 {
+        None
+    } else {
+        Some(u64::from(bar))
+    }
+}
+
+pub fn bar0_gpa() -> Option<u64> {
+    with_e1000e(|e| bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK))
+}
+
+pub fn bar3_gpa() -> Option<u64> {
+    with_e1000e(|e| bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK))
+}
+
+pub fn covers(gpa: u64) -> bool {
+    if let Some(b) = bar0_gpa() {
+        if gpa >= b && gpa < b + GUEST_E1000E_BAR0_SIZE {
+            return true;
+        }
+    }
+    if let Some(b) = bar3_gpa() {
+        if gpa >= b && gpa < b + GUEST_E1000E_BAR3_SIZE {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn is_e1000e_bar_2m_gpa(gpa: u64) -> bool {
+    let page = gpa & !0x1F_FFFF;
+    if let Some(b) = bar0_gpa() {
+        if b < 0x1_0000_0000 && page == (b & !0x1F_FFFF) {
+            return true;
+        }
+    }
+    if let Some(b) = bar3_gpa() {
+        if b < 0x1_0000_0000 && page == (b & !0x1F_FFFF) {
+            return true;
+        }
+    }
+    false
+}
+
+fn status_reg() -> u32 {
+    if carrier_up() {
+        0x0000_0083
+    } else {
+        0x0000_0081
+    }
+}
+
+fn fire_msix(e: &mut E1000e, iv: u8) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    let i = iv as usize;
+    if i >= MSIX_N {
+        return batch;
+    }
+    if (e.msix_ctrl & MSIX_FM) != 0 || e.msix[i].masked {
+        e.pba |= 1 << i;
+        return batch;
+    }
+    e.pba &= !(1 << i);
+    let vec = (e.msix[i].data & 0xFF) as u8;
+    if (e.msix[i].addr & !0xF_FFFF) != 0xFEE0_0000 || vec < 32 {
+        return batch;
+    }
+    batch.push_msix(e.msix[i].addr, vec);
+    batch
+}
+
+fn flush_msix(e: &mut E1000e, batch: &mut IrqBatch) {
+    let bits = e.pba;
+    for i in 0..MSIX_N as u8 {
+        if bits & (1 << i) != 0 && !e.msix[i as usize].masked {
+            batch.merge(fire_msix(e, i));
+        }
+    }
+}
+
+fn eval_irq(e: &mut E1000e) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    if (e.msix_ctrl & MSIX_EN) != 0 {
+        if e.intx {
+            e.intx = false;
+            batch.intx = Some(false);
+        }
+        let pending = e.icr & e.ims;
+        if pending & (ICR_RXT0 | ICR_RXQ0) != 0 {
+            let v = if e.ivar & (1 << 3) != 0 {
+                (e.ivar & 7) as u8
+            } else {
+                0
+            };
+            batch.merge(fire_msix(e, v));
+            if e.eiac & ICR_RXQ0 != 0 {
+                e.icr &= !(ICR_RXQ0 | ICR_RXT0);
+            }
+        }
+        if pending & (ICR_TXDW | ICR_TXQ0) != 0 {
+            let v = if e.ivar & (1 << 11) != 0 {
+                ((e.ivar >> 8) & 7) as u8
+            } else {
+                0
+            };
+            batch.merge(fire_msix(e, v));
+            if e.eiac & ICR_TXQ0 != 0 {
+                e.icr &= !(ICR_TXQ0 | ICR_TXDW);
+            }
+        }
+        if pending & (ICR_LSC | ICR_OTHER) != 0 {
+            let v = if e.ivar & (1 << 19) != 0 {
+                ((e.ivar >> 16) & 7) as u8
+            } else {
+                0
+            };
+            batch.merge(fire_msix(e, v));
+            if e.eiac & ICR_OTHER != 0 {
+                e.icr &= !(ICR_OTHER | ICR_LSC);
+            }
+        }
+        return batch;
+    }
+    reeval_intx(e)
+}
+
+fn reeval_intx(e: &mut E1000e) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    if (e.msix_ctrl & MSIX_EN) != 0 {
+        if e.intx {
+            e.intx = false;
+            batch.intx = Some(false);
+        }
+        return batch;
+    }
+    let want = (e.pci_cmd & 0x0400) == 0 && (e.icr & e.ims) != 0;
+    if want && !e.intx {
+        e.intx = true;
+        batch.intx = Some(true);
+    } else if !want && e.intx {
+        e.intx = false;
+        batch.intx = Some(false);
+    }
+    batch
+}
+
+fn soft_reset(e: &mut E1000e) {
+    bump_reset_gen();
+    let mac = load_mac(slot::current());
+    e.ctrl &= !((1 << 26) | (1 << 31));
+    e.icr = 0;
+    e.ims = 0;
+    e.rctl = 0;
+    e.tctl = 0;
+    e.rdh = 0;
+    e.rdt = 0;
+    e.tdh = 0;
+    e.tdt = 0;
+    e.tx_len = 0;
+    e.mta = [0; 128];
+    e.eiac = 0;
+    e.iam = 0;
+    e.ivar = 0;
+    e.rxcsum = 0;
+    e.rfctl = 0;
+    e.tx_ctx = TxCtx::default();
+    e.ral = [0; 16];
+    e.rah = [0; 16];
+    e.swsm = 0;
+    phy_reset(e);
+    sync_mac_locked(e, mac);
+}
+
+fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
+    match off {
+        0x0000 => e.ctrl,
+        0x0008 => status_reg(),
+        0x0010 => 0x0380,
+        0x0014 => e.eerd,
+        0x0018 => e.ctrl_ext,
+        0x0020 => e.mdic,
+        0x00C0 => {
+            let v = e.icr
+                | if e.icr & e.ims != 0 {
+                    ICR_INT_ASSERTED
+                } else {
+                    0
+                };
+            e.icr = 0;
+            if e.ctrl_ext & (1 << 27) != 0 {
+                e.ims &= !e.iam;
+            }
+            v
+        }
+        0x00C4 => e.itr,
+        0x00C8 => e.icr,
+        0x00D0 => e.ims,
+        0x00D8 => e.ims,
+        0x00DC => e.eiac,
+        0x00E0 => e.iam,
+        0x00E4 => e.ivar,
+        0x0100 => e.rctl,
+        0x0400 => e.tctl,
+        0x0410 => e.tipg,
+        0x0F00 => e.extcnf,
+        0x1000 => e.pba_reg,
+        0x2800 => e.rdba as u32,
+        0x2804 => (e.rdba >> 32) as u32,
+        0x2808 => e.rdlen,
+        0x2810 => e.rdh,
+        0x2818 => e.rdt,
+        0x2820 => e.rdtr,
+        0x2828 => e.rxdctl,
+        0x282C => e.radv,
+        0x3800 => e.tdba as u32,
+        0x3804 => (e.tdba >> 32) as u32,
+        0x3808 => e.tdlen,
+        0x3810 => e.tdh,
+        0x3818 => e.tdt,
+        0x3820 => e.tidv,
+        0x3828 => e.txdctl,
+        0x382C => e.tadv,
+        0x4074 => {
+            let v = e.gprc;
+            e.gprc = 0;
+            v
+        }
+        0x4080 => {
+            let v = e.gptc;
+            e.gptc = 0;
+            v
+        }
+        0x4088 => {
+            let v = e.gorcl;
+            e.gorcl = 0;
+            v
+        }
+        0x4090 => {
+            let v = e.gotcl;
+            e.gotcl = 0;
+            v
+        }
+        0x5000 => e.rxcsum,
+        0x5008 => e.rfctl,
+        0x5200..=0x53FF => e.mta[((off - 0x5200) / 4) as usize],
+        0x5400..=0x547F => {
+            let i = ((off - 0x5400) / 8) as usize;
+            if (off - 0x5400) % 8 == 0 {
+                e.ral[i]
+            } else {
+                e.rah[i]
+            }
+        }
+        0x5820 => 0,
+        0x5B50 => {
+            let v = e.swsm;
+            e.swsm |= 1;
+            v
+        }
+        0x5B54 => 0,
+        _ => 0,
+    }
+}
+
+fn mmio_read_bar3(e: &E1000e, off: u32) -> u32 {
+    if off < 0x50 {
+        let i = (off / 16) as usize;
+        let b = off % 16;
+        let ent = e.msix[i];
+        match b {
+            0 => ent.addr as u32,
+            4 => (ent.addr >> 32) as u32,
+            8 => ent.data,
+            _ => u32::from(ent.masked),
+        }
+    } else if off == 0x2000 {
+        u32::from(e.pba)
+    } else {
+        0
+    }
+}
+
+pub fn mmio_read(gpa: u64, size: u8) -> u64 {
+    let v = with_e1000e(|e| {
+        if !enabled() {
+            return (0, IrqBatch::default());
+        }
+        let mut val = 0u64;
+        let mut i = 0u8;
+        let mut icr_read = false;
+        let mut cache: Option<(u8, u32, u32)> = None;
+        while i < size {
+            let g = gpa + u64::from(i);
+            let mut kind = 2u8;
+            let mut aligned = 0u32;
+            if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
+                if g >= b && g < b + GUEST_E1000E_BAR0_SIZE {
+                    kind = 0;
+                    aligned = ((g - b) as u32) & !3;
+                }
+            }
+            if kind == 2 {
+                if let Some(b3) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
+                    if g >= b3 && g < b3 + GUEST_E1000E_BAR3_SIZE {
+                        kind = 1;
+                        aligned = ((g - b3) as u32) & !3;
+                    }
+                }
+            }
+            let d = if let Some((ck, co, cd)) = cache {
+                if ck == kind && co == aligned {
+                    cd
+                } else {
+                    let cd = match kind {
+                        0 => mmio_read_bar0(e, aligned),
+                        1 => mmio_read_bar3(e, aligned),
+                        _ => 0,
+                    };
+                    cache = Some((kind, aligned, cd));
+                    cd
+                }
+            } else {
+                let cd = match kind {
+                    0 => mmio_read_bar0(e, aligned),
+                    1 => mmio_read_bar3(e, aligned),
+                    _ => 0,
+                };
+                cache = Some((kind, aligned, cd));
+                cd
+            };
+            if kind == 0 && aligned == 0x00C0 {
+                icr_read = true;
+            }
+            val |= u64::from((d >> (((g as u32) & 3) * 8)) as u8) << (8 * i);
+            i += 1;
+        }
+        let irq = if icr_read {
+            reeval_intx(e)
+        } else {
+            IrqBatch::default()
+        };
+        (val, irq)
+    });
+    apply_irq(v.1);
+    v.0
+}
+
+fn mdic_write(e: &mut E1000e, val: u32) {
+    let op = (val >> 26) & 3;
+    let phy = (val >> 21) & 0x1F;
+    let reg = ((val >> 16) & 0x1F) as usize;
+    if phy != 1 {
+        e.mdic = 0x5000_0000 | (val & 0x0FFF_FFFF);
+        return;
+    }
+    if op == 1 {
+        match reg {
+            0 => {
+                if (val as u16) & 0x8000 != 0 {
+                    phy_reset(e);
+                } else {
+                    e.phy[0] = val as u16;
+                }
+            }
+            4 | 9 => e.phy[reg] = val as u16,
+            _ => {}
+        }
+        e.mdic = (1 << 28) | (val & 0x0FFF_FFFF);
+    } else {
+        let data = e.phy.get(reg).copied().unwrap_or(0);
+        e.mdic = (1 << 28) | (val & 0xFFFF_0000) | u32::from(data);
+    }
+}
+
+fn eerd_write(e: &mut E1000e, val: u32) {
+    if val & 1 != 0 {
+        let addr = ((val >> 2) & 0x3FFF) as usize;
+        let word = e.eeprom.get(addr).copied().unwrap_or(0);
+        e.eerd = (u32::from(word) << 16) | ((addr as u32) << 2) | 0x0002;
+    } else {
+        e.eerd = val;
+    }
+}
+
+fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
+    let mut tdt = false;
+    match off {
+        0x0000 => {
+            e.ctrl = val & !((1 << 26) | (1 << 31));
+            if val & (1 << 26) != 0 {
+                soft_reset(e);
+            }
+        }
+        0x0014 => eerd_write(e, val),
+        0x0018 => e.ctrl_ext = val,
+        0x0020 => mdic_write(e, val),
+        0x00C0 => e.icr &= !val,
+        0x00C4 => e.itr = val,
+        0x00C8 => e.icr |= val,
+        0x00D0 => e.ims |= val,
+        0x00D8 => e.ims &= !val,
+        0x00DC => e.eiac = val,
+        0x00E0 => e.iam = val,
+        0x00E4 => e.ivar = val,
+        0x0100 => e.rctl = val,
+        0x0400 => e.tctl = val,
+        0x0410 => e.tipg = val,
+        0x0F00 => e.extcnf = val,
+        0x1000 => e.pba_reg = val,
+        0x2800 => e.rdba = (e.rdba & !0xFFFF_FFFF) | u64::from(val),
+        0x2804 => e.rdba = (e.rdba & 0xFFFF_FFFF) | (u64::from(val) << 32),
+        0x2808 => e.rdlen = val & !0x7F,
+        0x2810 => e.rdh = val,
+        0x2818 => e.rdt = val,
+        0x2820 => e.rdtr = val,
+        0x2828 => e.rxdctl = val,
+        0x282C => e.radv = val,
+        0x3800 => e.tdba = (e.tdba & !0xFFFF_FFFF) | u64::from(val),
+        0x3804 => e.tdba = (e.tdba & 0xFFFF_FFFF) | (u64::from(val) << 32),
+        0x3808 => e.tdlen = val & !0x7F,
+        0x3810 => e.tdh = val,
+        0x3818 => {
+            e.tdt = val;
+            tdt = true;
+        }
+        0x3820 => e.tidv = val,
+        0x3828 => e.txdctl = val,
+        0x382C => e.tadv = val,
+        0x5000 => e.rxcsum = val,
+        0x5008 => e.rfctl = val,
+        0x5200..=0x53FF => e.mta[((off - 0x5200) / 4) as usize] = val,
+        0x5400..=0x547F => {
+            let i = ((off - 0x5400) / 8) as usize;
+            if (off - 0x5400) % 8 == 0 {
+                e.ral[i] = val;
+            } else {
+                e.rah[i] = val;
+            }
+            if i == 0 && e.rah[0] & (1 << 31) != 0 {
+                let mac = [
+                    e.ral[0] as u8,
+                    (e.ral[0] >> 8) as u8,
+                    (e.ral[0] >> 16) as u8,
+                    (e.ral[0] >> 24) as u8,
+                    e.rah[0] as u8,
+                    (e.rah[0] >> 8) as u8,
+                ];
+                MAC_CACHED.store(pack_mac(&mac), Ordering::Release);
+            }
+        }
+        0x5B50 => e.swsm = val & 0x3,
+        _ => {}
+    }
+    let irq = if matches!(off, 0x00C8 | 0x00D0) {
+        eval_irq(e)
+    } else if matches!(off, 0x0000 | 0x00C0 | 0x00D8 | 0x00E4) {
+        reeval_intx(e)
+    } else {
+        IrqBatch::default()
+    };
+    (irq, tdt)
+}
+
+fn mmio_write_bar3(e: &mut E1000e, off: u32, size: u8, val: u64) -> IrqBatch {
+    if off < 0x50 {
+        let i = (off / 16) as usize;
+        let b = off % 16;
+        if i < MSIX_N {
+            if b == 0 && size >= 4 {
+                e.msix[i].addr = (e.msix[i].addr & !0xFFFF_FFFF) | (val & 0xFFFF_FFFF);
+                if size == 8 {
+                    e.msix[i].addr = val;
+                }
+            } else if b == 4 && size == 4 {
+                e.msix[i].addr = (e.msix[i].addr & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32);
+            } else if b == 8 && size >= 4 {
+                e.msix[i].data = val as u32;
+                if size == 8 {
+                    let was = e.msix[i].masked;
+                    e.msix[i].masked = ((val >> 32) & 1) != 0;
+                    if was && !e.msix[i].masked && e.pba & (1 << i) != 0 && (e.msix_ctrl & MSIX_EN) != 0
+                    {
+                        return fire_msix(e, i as u8);
+                    }
+                }
+            } else if b == 12 {
+                let was = e.msix[i].masked;
+                e.msix[i].masked = val & 1 != 0;
+                if was && !e.msix[i].masked && e.pba & (1 << i) != 0 && (e.msix_ctrl & MSIX_EN) != 0 {
+                    return fire_msix(e, i as u8);
+                }
+            }
+        }
+    }
+    IrqBatch::default()
+}
+
+/// MMIO write. `true` means the caller must `drain_tx` outside `E1000E_LOCK`.
+pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
+    let mut tdt = false;
+    let irq = with_e1000e(|e| {
+        if !enabled() {
+            return IrqBatch::default();
+        }
+        if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
+            if gpa >= b && gpa + u64::from(size) <= b + GUEST_E1000E_BAR0_SIZE {
+                let off = ((gpa - b) as u32) & !3;
+                let (mut irq, kick) = mmio_write_bar0(e, off, val as u32);
+                tdt = kick;
+                if size == 8 {
+                    let (irq_hi, kick_hi) = mmio_write_bar0(e, off + 4, (val >> 32) as u32);
+                    irq.merge(irq_hi);
+                    tdt |= kick_hi;
+                }
+                return irq;
+            }
+        }
+        if let Some(b) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
+            if gpa >= b && gpa + u64::from(size) <= b + GUEST_E1000E_BAR3_SIZE {
+                return mmio_write_bar3(e, (gpa - b) as u32, size, val);
+            }
+        }
+        IrqBatch::default()
+    });
+    apply_irq(irq);
+    tdt
+}
+
+fn read_bytes(translate: &impl Fn(u64) -> Option<u64>, gpa: u64, dst: &mut [u8]) -> bool {
+    let mut done = 0usize;
+    while done < dst.len() {
+        let g = gpa.wrapping_add(done as u64);
+        let Some(hpa) = translate(g) else {
+            return false;
+        };
+        let take = (dst.len() - done).min((0x1000 - (g & 0xFFF)) as usize);
+        if take == 0 {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(hpa as *const u8, dst[done..].as_mut_ptr(), take);
+        }
+        done += take;
+    }
+    true
+}
+
+fn write_bytes(translate: &impl Fn(u64) -> Option<u64>, gpa: u64, src: &[u8]) -> bool {
+    let mut done = 0usize;
+    while done < src.len() {
+        let g = gpa.wrapping_add(done as u64);
+        let Some(hpa) = translate(g) else {
+            return false;
+        };
+        let take = (src.len() - done).min((0x1000 - (g & 0xFFF)) as usize);
+        if take == 0 {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(src[done..].as_ptr(), hpa as *mut u8, take);
+        }
+        done += take;
+    }
+    true
+}
+
+fn mta_hash(dst: &[u8], mo: u32) -> u16 {
+    let b4 = u16::from(dst[4]);
+    let b5 = u16::from(dst[5]);
+    match mo & 3 {
+        0 => ((b5 << 4) | (b4 >> 4)) & 0xFFF,
+        1 => ((b5 << 5) | (b4 >> 3)) & 0xFFF,
+        2 => ((b5 << 6) | (b4 >> 2)) & 0xFFF,
+        _ => ((b5 << 8) | b4) & 0xFFF,
+    }
+}
+
+fn rx_accept(e: &E1000e, eth: &[u8]) -> bool {
+    if eth.len() < 14 {
+        return false;
+    }
+    let dst = &eth[..6];
+    if dst == [0xFF; 6] {
+        return e.rctl & ((1 << 15) | (1 << 4)) != 0;
+    }
+    if dst[0] & 1 != 0 {
+        if e.rctl & (1 << 4) != 0 {
+            return true;
+        }
+        let hash = mta_hash(dst, (e.rctl >> 12) & 3);
+        return e.mta[(hash >> 5) as usize] & (1u32 << (hash & 31)) != 0;
+    }
+    if e.rctl & (1 << 3) != 0 {
+        return true;
+    }
+    for i in 0..16 {
+        if e.rah[i] & (1 << 31) == 0 {
+            continue;
+        }
+        let mac = [
+            e.ral[i] as u8,
+            (e.ral[i] >> 8) as u8,
+            (e.ral[i] >> 16) as u8,
+            (e.ral[i] >> 24) as u8,
+            e.rah[i] as u8,
+            (e.rah[i] >> 8) as u8,
+        ];
+        if dst == mac {
+            return true;
+        }
+    }
+    false
+}
+
+fn rx_buf_size(rctl: u32) -> usize {
+    let bsize = (rctl >> 16) & 3;
+    let bsex = rctl & (1 << 25) != 0;
+    match (bsize, bsex) {
+        (0, false) => 2048,
+        (1, false) => 1024,
+        (2, false) => 512,
+        (3, false) => 256,
+        (1, true) => 16384,
+        (2, true) => 8192,
+        (3, true) => 4096,
+        _ => 2048,
+    }
+}
+
+/// Deliver one Ethernet frame into the RX ring.
+pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
+    if !enabled() || eth.len() < 14 {
+        return false;
+    }
+    let snap = with_e1000e(|e| {
+        (
+            e.rctl,
+            e.rfctl,
+            e.rdba,
+            e.rdlen,
+            e.rdh,
+            e.rdt,
+            rx_accept(e, eth),
+        )
+    });
+    let (rctl, rfctl, rdba, rdlen, rdh, rdt, accept) = snap;
+    if rctl & 2 == 0 || rdlen < 16 || rdba == 0 || rdh == rdt || !accept {
+        return false;
+    }
+    let n_desc = rdlen / 16;
+    if n_desc == 0 {
+        return false;
+    }
+    let mut desc = [0u8; 16];
+    let desc_gpa = rdba + u64::from(rdh % n_desc) * 16;
+    if !read_bytes(translate, desc_gpa, &mut desc) {
+        return false;
+    }
+    let buf = u64::from_le_bytes(desc[0..8].try_into().unwrap());
+    let max = rx_buf_size(rctl);
+    let secrc = rctl & (1 << 26) != 0;
+    let body = eth.len().min(max);
+    if buf == 0 || !write_bytes(translate, buf, &eth[..body]) {
+        return false;
+    }
+    let mut copy = body;
+    if !secrc && eth.len() + 4 <= max && write_bytes(translate, buf + eth.len() as u64, &[0u8; 4]) {
+        copy = eth.len() + 4;
+    }
+    let ext = ((rctl >> 10) & 3) == 1 || (rfctl & (1 << 15)) != 0;
+    if ext {
+        desc = [0u8; 16];
+        desc[8..12].copy_from_slice(&0x0000_0003u32.to_le_bytes());
+        desc[12..14].copy_from_slice(&(copy as u16).to_le_bytes());
+        desc[14..16].copy_from_slice(&[0, 0]);
+    } else {
+        desc[8..10].copy_from_slice(&(copy as u16).to_le_bytes());
+        desc[10..12].copy_from_slice(&[0, 0]);
+        desc[12] = 0x03;
+        desc[13] = 0;
+        desc[14..16].copy_from_slice(&[0, 0]);
+    }
+    if !write_bytes(translate, desc_gpa, &desc) {
+        return false;
+    }
+    let irq = with_e1000e(|e| {
+        e.rdh = (e.rdh + 1) % n_desc;
+        e.icr |= ICR_RXT0 | ICR_RXQ0;
+        e.gprc = e.gprc.wrapping_add(1);
+        e.gorcl = e.gorcl.wrapping_add(copy as u32);
+        eval_irq(e)
+    });
+    apply_irq(irq);
+    true
+}
+
+fn csum16(buf: &[u8], start: usize, end_incl: usize) -> u16 {
+    if start >= buf.len() {
+        return 0xFFFF;
+    }
+    let end = end_incl.min(buf.len().saturating_sub(1));
+    let mut sum = 0u32;
+    let mut i = start;
+    while i + 1 <= end {
+        sum += u32::from(u16::from_be_bytes([buf[i], buf[i + 1]]));
+        i += 2;
+    }
+    if i <= end {
+        sum += u32::from(buf[i]) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn write_csum(buf: &mut [u8], off: usize, csum: u16) {
+    if off + 1 < buf.len() {
+        buf[off] = (csum >> 8) as u8;
+        buf[off + 1] = csum as u8;
+    }
+}
+
+fn send_frame(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
+    #[cfg(test)]
+    {
+        let _ = translate;
+        let n = eth.len().min(2048);
+        // SAFETY: test capture buffer for this slot.
+        unsafe {
+            (&mut (*TEST_TX_FRAME.p()).0)[..n].copy_from_slice(&eth[..n]);
+        }
+        TEST_TX_LEN.store(n, Ordering::Release);
+        if TEST_BUMP_GEN_DURING_TX.swap(false, Ordering::AcqRel) {
+            slot::bump_slot_gen(slot::current());
+        }
+        if TEST_BUMP_RESET_DURING_TX.swap(false, Ordering::AcqRel) {
+            bump_reset_gen();
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x0400,
+                4,
+                2,
+            );
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x3810,
+                4,
+                1,
+            );
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x3818,
+                4,
+                u64::from(TEST_RESET_REARM_TDT.load(Ordering::Acquire)),
+            );
+            E1000E_TX_RECHECK.store(true, Ordering::Release);
+        }
+        return true;
+    }
+    #[cfg(not(test))]
+    {
+        matches!(
+            crate::devices::guest_virtio_net::tx_eth_frame(eth, translate),
+            crate::mgmt::bcm5720_mmio::EgressSend::Sent(_)
+        )
+    }
+}
+
+fn completion_live(s: usize, snap_gen: u64, reset_gen: u64) -> (bool, bool) {
+    let slot_ok = crate::devices::guest_virtio_blk::completion_still_live(s, snap_gen);
+    let rst_ok = E1000E_RESET_GEN.of(s).load(Ordering::Acquire) == reset_gen;
+    (slot_ok, rst_ok)
+}
+
+/// Drain the TX ring. Completions discarded after a slot change return [`DrainOutcome::Discarded`].
+pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
+    if E1000E_TX_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        E1000E_TX_RECHECK.store(true, Ordering::Release);
+        return DrainOutcome::Done;
+    }
+    struct ClearTxFlight;
+    impl Drop for ClearTxFlight {
+        fn drop(&mut self) {
+            E1000E_TX_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let _flight = ClearTxFlight;
+    for _ in 0..8 {
+        let mut n = 0u32;
+        loop {
+            if n >= 64 {
+                break;
+            }
+            let snap = with_e1000e(|e| (e.tdba, e.tdlen, e.tdh, e.tdt, e.tctl, e.tx_ctx, e.tx_len));
+            let (tdba, tdlen, tdh, tdt, tctl, ctx, mut flen) = snap;
+            if (tctl & 2) == 0 || tdlen < 16 || tdba == 0 || tdh == tdt {
+                break;
+            }
+            let n_desc = tdlen / 16;
+            if n_desc == 0 {
+                break;
+            }
+            let mut raw = [0u8; 16];
+            if !read_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &mut raw) {
+                break;
+            }
+            let cmd_type = u32::from_le_bytes(raw[8..12].try_into().unwrap());
+            let cmd = raw[11];
+            let dext = cmd & 0x20 != 0 || cmd_type & (1 << 29) != 0;
+            let dtyp = ((cmd_type >> 20) & 0xF) as u8;
+            let context = dext && dtyp == 0;
+            if dext && dtyp != 0 && dtyp != 1 {
+                with_e1000e(|e| {
+                    e.tdh = (e.tdh + 1) % n_desc;
+                });
+                n += 1;
+                continue;
+            }
+            if context {
+                let ctx = TxCtx {
+                    ipcss: raw[0],
+                    ipcso: raw[1],
+                    ipcse: u16::from_le_bytes([raw[2], raw[3]]),
+                    tucss: raw[4],
+                    tucso: raw[5],
+                    tucse: u16::from_le_bytes([raw[6], raw[7]]),
+                    is_tcp: raw[11] & 1 != 0,
+                };
+                let rs = cmd & 0x08 != 0 || cmd_type & (1 << 27) != 0;
+                if rs {
+                    raw[12] |= 1;
+                    let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
+                }
+                with_e1000e(|e| {
+                    e.tx_ctx = ctx;
+                    e.tdh = (e.tdh + 1) % n_desc;
+                });
+                n += 1;
+                continue;
+            }
+            let addr = u64::from_le_bytes(raw[0..8].try_into().unwrap());
+            let dlen = if dext {
+                (cmd_type & 0xF_FFFF) as usize
+            } else {
+                u16::from_le_bytes([raw[8], raw[9]]) as usize
+            };
+            let eop = cmd & 1 != 0 || cmd_type & (1 << 24) != 0;
+            let rs = cmd & 0x08 != 0 || cmd_type & (1 << 27) != 0;
+            let take = dlen.min(TX_MAX.saturating_sub(flen));
+            if take != 0 && addr != 0 {
+                let buf = tx_buf_mut();
+                if !read_bytes(&translate, addr, &mut buf[flen..flen + take]) {
+                    break;
+                }
+                flen += take;
+            }
+            if eop {
+                if tctl & (1 << 3) != 0 && flen < 60 {
+                    tx_buf_mut()[flen..60].fill(0);
+                    flen = 60;
+                }
+                let olinfo = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+                let ixsm = dext && (olinfo & 0x100 != 0 || raw[13] & 1 != 0);
+                let txsm = dext && (olinfo & 0x200 != 0 || raw[13] & 2 != 0);
+                {
+                    let buf = tx_buf_mut();
+                    if ixsm {
+                        let off = ctx.ipcso as usize;
+                        if off + 1 < flen {
+                            buf[off] = 0;
+                            buf[off + 1] = 0;
+                        }
+                        let end = if ctx.ipcse == 0 {
+                            flen.saturating_sub(1)
+                        } else {
+                            (ctx.ipcse as usize).min(flen.saturating_sub(1))
+                        };
+                        let c = csum16(buf, ctx.ipcss as usize, end);
+                        write_csum(buf, off, c);
+                    }
+                    if txsm {
+                        let end = if ctx.tucse == 0 {
+                            flen.saturating_sub(1)
+                        } else {
+                            (ctx.tucse as usize).min(flen.saturating_sub(1))
+                        };
+                        let mut c = csum16(buf, ctx.tucss as usize, end);
+                        if !ctx.is_tcp && c == 0 {
+                            c = 0xFFFF;
+                        }
+                        write_csum(buf, ctx.tucso as usize, c);
+                    }
+                    if !dext && cmd & 0x04 != 0 {
+                        let css = raw[14] as usize;
+                        let cso = raw[10] as usize;
+                        let c = csum16(buf, css, flen.saturating_sub(1));
+                        write_csum(buf, cso, c);
+                    }
+                }
+                let s = slot::current();
+                let snap_gen = slot::slot_gen(s);
+                let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
+                let frame_len = flen;
+                let ok = send_frame(&tx_buf_mut()[..frame_len], &translate);
+                let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
+                if !slot_ok {
+                    return DrainOutcome::Discarded;
+                }
+                if !rst_ok {
+                    break;
+                }
+                let _ = ok;
+                if rs {
+                    raw[12] |= 1;
+                    let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
+                }
+                let irq = with_e1000e(|e| {
+                    e.tdh = (e.tdh + 1) % n_desc;
+                    e.tx_len = 0;
+                    e.icr |= ICR_TXDW | ICR_TXQ0;
+                    e.gptc = e.gptc.wrapping_add(1);
+                    e.gotcl = e.gotcl.wrapping_add(frame_len as u32);
+                    eval_irq(e)
+                });
+                apply_irq(irq);
+            } else {
+                if rs {
+                    raw[12] |= 1;
+                    let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
+                }
+                with_e1000e(|e| {
+                    e.tx_len = flen;
+                    e.tdh = (e.tdh + 1) % n_desc;
+                });
+            }
+            n += 1;
+        }
+        if !E1000E_TX_RECHECK.swap(false, Ordering::AcqRel) {
+            break;
+        }
+    }
+    DrainOutcome::Done
+}
+
+#[cfg(test)]
+pub fn icr() -> u32 {
+    with_e1000e(|e| e.icr)
+}
+
+#[cfg(test)]
+pub fn rdh() -> u32 {
+    with_e1000e(|e| e.rdh)
+}
+
+#[cfg(test)]
+pub fn tdh() -> u32 {
+    with_e1000e(|e| e.tdh)
+}
+
+#[cfg(test)]
+pub fn pba() -> u8 {
+    with_e1000e(|e| e.pba)
+}
+
+#[cfg(test)]
+pub fn eeprom_word(i: usize) -> u16 {
+    with_e1000e(|e| e.eeprom[i])
+}
+
+#[cfg(test)]
+pub fn tx_capture() -> Vec<u8> {
+    let n = TEST_TX_LEN.load(Ordering::Acquire);
+    // SAFETY: test capture.
+    unsafe { (&(*TEST_TX_FRAME.p()).0)[..n].to_vec() }
+}
+
+#[cfg(test)]
+#[path = "guest_e1000e_test.rs"]
+mod guest_e1000e_test;

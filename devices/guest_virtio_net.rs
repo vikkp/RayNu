@@ -233,7 +233,8 @@ fn staged_len(slot: usize) -> usize {
 /// Copy this slot's staged frames into its virtio RX ring. Frames are
 /// dropped when the driver has not set `DRIVER_OK`.
 fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
-    let ok = with_net(|n| n.status & STATUS_DRIVER_OK != 0);
+    let e1000e = crate::devices::guest_e1000e::enabled();
+    let ok = e1000e || with_net(|n| n.status & STATUS_DRIVER_OK != 0);
     let slot = slot::current();
     for _ in 0..STAGE_CAP {
         let Some(frame) = pop_staged(slot) else {
@@ -243,8 +244,47 @@ fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
             continue;
         }
         let n = frame.len as usize;
-        let _ = post_rx(&frame.data[..n], translate);
+        if e1000e {
+            let _ = crate::devices::guest_e1000e::deliver_rx(&frame.data[..n], translate);
+        } else {
+            let _ = post_rx(&frame.data[..n], translate);
+        }
     }
+}
+
+/// Drop every staged frame for `slot`. Caller must not hold `E1000E_LOCK`.
+pub fn stage_clear_slot(slot: usize) {
+    let _guard = crate::devices::nic_lock::Guard::lock();
+    if slot < MAX_GUESTS {
+        let ring = stage_ring(slot);
+        ring.head = 0;
+        ring.len = 0;
+    }
+}
+
+/// Hand one Ethernet frame to peers or the `:39` egress path.
+pub fn tx_eth_frame(
+    eth: &[u8],
+    translate: &impl Fn(u64) -> Option<u64>,
+) -> crate::mgmt::bcm5720_mmio::EgressSend {
+    if eth.len() < 14 {
+        return crate::mgmt::bcm5720_mmio::EgressSend::Held;
+    }
+    TX_SRC_MAC.store(pack_mac(&eth[6..12]), Ordering::Release);
+    if slot::shared() && deliver_to_peers(eth, translate) {
+        TX_SENT_N.fetch_add(1, Ordering::AcqRel);
+        return crate::mgmt::bcm5720_mmio::EgressSend::Sent(eth.len());
+    }
+    let result = crate::mgmt::bcm5720_mmio::egress_send(eth);
+    match result {
+        crate::mgmt::bcm5720_mmio::EgressSend::Sent(_) => {
+            TX_SENT_N.fetch_add(1, Ordering::AcqRel);
+        }
+        crate::mgmt::bcm5720_mmio::EgressSend::Held => {
+            TX_HELD_N.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+    result
 }
 
 /// Stop or relaunch of the current slot. The SPA NIC record and guest MAC stay.
@@ -326,6 +366,9 @@ pub fn pci_read_addr() -> u32 {
 }
 
 pub fn pci_selects(addr: u32) -> bool {
+    if crate::devices::guest_e1000e::enabled() {
+        return false;
+    }
     if addr & 0x8000_0000 == 0 || armed_start().is_none() {
         return false;
     }
@@ -424,7 +467,7 @@ fn shift(dword: u32, off: u8, size: u8) -> u32 {
 }
 
 pub fn covers(gpa: u64) -> bool {
-    if armed_start().is_none() {
+    if crate::devices::guest_e1000e::enabled() || armed_start().is_none() {
         return false;
     }
     let bar = with_net(|n| u64::from(n.bar & BAR_MASK));
@@ -432,7 +475,7 @@ pub fn covers(gpa: u64) -> bool {
 }
 
 pub fn bar_gpa() -> Option<u64> {
-    if armed_start().is_none() {
+    if crate::devices::guest_e1000e::enabled() || armed_start().is_none() {
         None
     } else {
         Some(with_net(|n| u64::from(n.bar & BAR_MASK)))
@@ -492,6 +535,7 @@ pub fn link_status_word() -> u16 {
 static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
 
 pub fn note_carrier_change() {
+    crate::devices::guest_e1000e::note_carrier_change();
     for s in 0..MAX_GUESTS {
         CARRIER_DIRTY[s].store(true, Ordering::Release);
         if slot::is_on(s) && !crate::mgmt::guest_pause::frozen(s) {
@@ -880,22 +924,7 @@ fn drain_one(translate: &impl Fn(u64) -> Option<u64>) -> bool {
             crate::boot::serial::write_line("boot: M8.9 virtio-net tx done (not ISO-INSTALL-OK)");
         }
     }
-    TX_SRC_MAC.store(pack_mac(&eth[6..12]), Ordering::Release);
-    if slot::shared() && deliver_to_peers(eth, translate) {
-        // Unicast to another guest on this host. The wire would not bring
-        // it back.
-        TX_SENT_N.fetch_add(1, Ordering::AcqRel);
-        return true;
-    }
-    let result = crate::mgmt::bcm5720_mmio::egress_send(eth);
-    match result {
-        crate::mgmt::bcm5720_mmio::EgressSend::Sent(_) => {
-            TX_SENT_N.fetch_add(1, Ordering::AcqRel);
-        }
-        crate::mgmt::bcm5720_mmio::EgressSend::Held => {
-            TX_HELD_N.fetch_add(1, Ordering::AcqRel);
-        }
-    }
+    let result = tx_eth_frame(eth, translate);
     if !LOGGED_TX.swap(true, Ordering::AcqRel) {
         #[cfg(feature = "uefi-bin")]
         {
@@ -975,7 +1004,17 @@ pub fn active_guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
         if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
             return None;
         }
-        let config = crate::mgmt::guest_nic_start::packed_mac_of(s)?;
+        if !crate::devices::guest_e1000e::enabled_of(s)
+            && crate::mgmt::guest_nic_start::packed_mac_of(s).is_none()
+        {
+            return None;
+        }
+        let config = if crate::devices::guest_e1000e::enabled_of(s) {
+            crate::devices::guest_e1000e::packed_mac_of(s)
+                .or_else(|| crate::mgmt::guest_nic_start::packed_mac_of(s))
+        } else {
+            crate::mgmt::guest_nic_start::packed_mac_of(s)
+        }?;
         Some(GuestMacs {
             config,
             learned: TX_SRC_MAC.of(s).load(Ordering::Acquire),
@@ -990,10 +1029,17 @@ fn guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
             return None;
         }
         slot::with_slot(s, || {
-            armed_start().map(|n| GuestMacs {
-                config: pack_mac(&n.mac),
-                learned: TX_SRC_MAC.load(Ordering::Acquire),
-            })
+            if crate::devices::guest_e1000e::enabled() {
+                crate::devices::guest_e1000e::packed_mac_of(s).map(|config| GuestMacs {
+                    config,
+                    learned: TX_SRC_MAC.load(Ordering::Acquire),
+                })
+            } else {
+                armed_start().map(|n| GuestMacs {
+                    config: pack_mac(&n.mac),
+                    learned: TX_SRC_MAC.load(Ordering::Acquire),
+                })
+            }
         })
     })
 }
@@ -1007,7 +1053,11 @@ fn post_to_slots(eth: &[u8], mask: u8, translate: &impl Fn(u64) -> Option<u64>) 
             continue;
         }
         if t == cur {
-            let ok = post_rx(eth, translate);
+            let ok = if crate::devices::guest_e1000e::enabled() {
+                crate::devices::guest_e1000e::deliver_rx(eth, translate)
+            } else {
+                post_rx(eth, translate)
+            };
             #[cfg(feature = "uefi-bin")]
             if ok && !LOGGED_RX.swap(true, Ordering::AcqRel) {
                 crate::boot::serial::write_line("boot: M8.9 virtio-net rx (not ISO-INSTALL-OK)");
@@ -1062,6 +1112,7 @@ fn deliver_to_peers(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool
 pub fn raise_deferred_tx_irq(now: u64) {
     let _ = now;
     apply_carrier_dirty();
+    crate::devices::guest_e1000e::apply_carrier_dirty();
     let tx = TX_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
     let rx = RX_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
     let cfg = CFG_IRQ_ARM.swap(0, Ordering::AcqRel) == 1;
@@ -1103,12 +1154,13 @@ fn ethernet_from_virtio(buf: &[u8]) -> Option<&[u8]> {
 /// so a drain that runs only on virtio MMIO never sees the SYN-ACK.
 pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
     apply_carrier_dirty();
+    crate::devices::guest_e1000e::apply_carrier_dirty();
     drain_staged(&translate);
     if slot::shared() || crate::mgmt::port_roles::is_single_port() {
         poll_rx_shared(&translate);
         return;
     }
-    if armed_start().is_none() {
+    if armed_start().is_none() && !crate::devices::guest_e1000e::enabled() {
         return;
     }
     for _ in 0..4 {
@@ -1119,7 +1171,12 @@ pub fn poll_rx(translate: impl Fn(u64) -> Option<u64>) {
         if n < 14 {
             continue;
         }
-        if !post_rx(&buf[..n], &translate) {
+        let posted = if crate::devices::guest_e1000e::enabled() {
+            crate::devices::guest_e1000e::deliver_rx(&buf[..n], &translate)
+        } else {
+            post_rx(&buf[..n], &translate)
+        };
+        if !posted {
             #[cfg(feature = "uefi-bin")]
             if !LOGGED_RX_IDLE.swap(true, Ordering::AcqRel) {
                 crate::boot::serial::write_line(
@@ -1249,6 +1306,16 @@ fn post_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     RX_IRQ_ARM.store(1, Ordering::Release);
     RX_POSTED_N.fetch_add(1, Ordering::AcqRel);
     true
+}
+
+#[cfg(test)]
+pub fn stage_push_for_test(slot: usize, eth: &[u8]) {
+    stage_push(slot, eth);
+}
+
+#[cfg(test)]
+pub fn drain_staged_for_test(translate: &impl Fn(u64) -> Option<u64>) {
+    drain_staged(translate);
 }
 
 #[cfg(test)]
