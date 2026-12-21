@@ -74,6 +74,7 @@ struct Queue {
 }
 
 struct Net {
+    pci_addr: u32,
     bar: u32,
     sizing: bool,
     cmd: u16,
@@ -93,6 +94,7 @@ struct Net {
 }
 
 static NET: PerGuestCell<Net> = per_guest_cell!(Net {
+    pci_addr: 0,
     bar: GUEST_NET_BAR,
     sizing: false,
     cmd: 0,
@@ -248,6 +250,7 @@ fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
 /// Stop or relaunch of the current slot. The SPA NIC record and guest MAC stay.
 pub fn reset_keep_config() {
     with_net(|n| {
+        n.pci_addr = 0;
         n.bar = GUEST_NET_BAR;
         n.sizing = false;
         n.cmd = 0;
@@ -315,7 +318,11 @@ fn with_net<R>(f: impl FnOnce(&mut Net) -> R) -> R {
 }
 
 pub fn pci_write_addr(addr: u32) {
-    let _ = addr;
+    with_net(|n| n.pci_addr = addr);
+}
+
+pub fn pci_read_addr() -> u32 {
+    with_net(|n| n.pci_addr)
 }
 
 pub fn pci_selects(addr: u32) -> bool {

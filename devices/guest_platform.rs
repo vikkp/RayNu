@@ -478,33 +478,71 @@ const KBC_STAT_OBF: u8 = 0x01;
 const KBC_STAT_SYS: u8 = 0x04;
 /// 8042 status: keyboard unlocked (not IBF; unhandled `IN` was `0xFF`).
 const KBC_STAT_UNLOCK: u8 = 0x10;
+/// 8042 status: the front queue byte came from the AUX / mouse port.
+const KBC_STAT_AUXB: u8 = 0x20;
 const KBC_QCAP: usize = 64;
 const KBC_EXPECT_NONE: u8 = 0;
 const KBC_EXPECT_CCB: u8 = 1;
 const KBC_EXPECT_OUT: u8 = 2;
 const KBC_EXPECT_LED: u8 = 3;
 const KBC_EXPECT_EXTRA: u8 = 4;
-/// Next data byte is for the aux port (`0xD4`). No mouse is attached.
+/// Next data byte is for the aux port (`0xD4`).
 const KBC_EXPECT_AUX: u8 = 5;
 /// Next data byte is the `0xF0` scancode-set argument.
 const KBC_EXPECT_SCANCODE: u8 = 6;
+/// Next data byte is the `0xD3` AUX loopback payload.
+const KBC_EXPECT_AUX_LOOP: u8 = 7;
 /// Command-byte default: translate + enable + system flag (QEMU 8042).
 const KBC_CCB_DEFAULT: u8 = 0x47;
+/// Command-byte bit 5: AUX / mouse clock disabled.
+const KBC_CCB_AUX_DISABLE: u8 = 0x20;
 
 fn kbc_status(p: &Platform) -> u8 {
     let mut s = KBC_STAT_UNLOCK | p.kbc_sys;
     if p.kbc_n > 0 {
         s |= KBC_STAT_OBF;
+        if p.kbc_q_aux[0] {
+            s |= KBC_STAT_AUXB;
+        }
     }
     s
 }
 
-fn kbc_push(p: &mut Platform, b: u8) {
+fn kbc_irq_sync(p: &Platform) {
+    if p.kbc_n == 0 {
+        crate::devices::guest_irq::lower_kbd();
+        crate::devices::guest_irq::lower_mouse();
+        return;
+    }
+    if p.kbc_q_aux[0] {
+        crate::devices::guest_irq::lower_kbd();
+        if p.kbc_ccb & 0x02 != 0 {
+            crate::devices::guest_irq::raise_mouse();
+        } else {
+            crate::devices::guest_irq::lower_mouse();
+        }
+    } else {
+        crate::devices::guest_irq::lower_mouse();
+        if p.kbc_ccb & 0x01 != 0 {
+            crate::devices::guest_irq::raise_kbd();
+        } else {
+            crate::devices::guest_irq::lower_kbd();
+        }
+    }
+}
+
+fn kbc_push_tagged(p: &mut Platform, b: u8, is_aux: bool) {
     let n = p.kbc_n as usize;
     if n < KBC_QCAP {
         p.kbc_q[n] = b;
+        p.kbc_q_aux[n] = is_aux;
         p.kbc_n = p.kbc_n.saturating_add(1);
+        kbc_irq_sync(p);
     }
+}
+
+fn kbc_push(p: &mut Platform, b: u8) {
+    kbc_push_tagged(p, b, false);
 }
 
 fn kbc_pop(p: &mut Platform) -> u8 {
@@ -515,12 +553,51 @@ fn kbc_pop(p: &mut Platform) -> u8 {
     let n = p.kbc_n as usize;
     for i in 1..n {
         p.kbc_q[i - 1] = p.kbc_q[i];
+        p.kbc_q_aux[i - 1] = p.kbc_q_aux[i];
     }
     p.kbc_n -= 1;
-    if p.kbc_n > 0 && p.kbc_ccb & 0x01 != 0 {
-        crate::devices::guest_irq::raise_kbd();
-    }
+    kbc_irq_sync(p);
     b
+}
+
+fn kbc_mouse_cmd(p: &mut Platform, cmd: u8) {
+    if p.mouse_expect_arg {
+        p.mouse_expect_arg = false;
+        kbc_push_tagged(p, 0xFA, true);
+        return;
+    }
+    match cmd {
+        0xFF => {
+            p.mouse_reporting = false;
+            p.mouse_expect_arg = false;
+            kbc_push_tagged(p, 0xFA, true);
+            kbc_push_tagged(p, 0xAA, true);
+            kbc_push_tagged(p, 0x00, true);
+        }
+        0xF2 => {
+            kbc_push_tagged(p, 0xFA, true);
+            kbc_push_tagged(p, 0x00, true);
+        }
+        0xE9 => {
+            kbc_push_tagged(p, 0xFA, true);
+            kbc_push_tagged(p, if p.mouse_reporting { 0x20 } else { 0 }, true);
+            kbc_push_tagged(p, 0x02, true);
+            kbc_push_tagged(p, 0x64, true);
+        }
+        0xE8 | 0xF3 => {
+            kbc_push_tagged(p, 0xFA, true);
+            p.mouse_expect_arg = true;
+        }
+        0xF4 => {
+            p.mouse_reporting = true;
+            kbc_push_tagged(p, 0xFA, true);
+        }
+        0xF5 | 0xF6 => {
+            p.mouse_reporting = false;
+            kbc_push_tagged(p, 0xFA, true);
+        }
+        _ => kbc_push_tagged(p, 0xFA, true),
+    }
 }
 
 fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
@@ -531,20 +608,21 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
             kbc_push(p, 0x55);
         }
         0xAB => kbc_push(p, 0x00),
+        0xA9 => kbc_push(p, 0x00),
         0x20 => kbc_push(p, p.kbc_ccb),
         0x60 => p.kbc_expect = KBC_EXPECT_CCB,
         0xD1 => p.kbc_expect = KBC_EXPECT_OUT,
+        0xD3 => p.kbc_expect = KBC_EXPECT_AUX_LOOP,
         0xD4 => p.kbc_expect = KBC_EXPECT_AUX,
-        // No aux port. Linux `i8042_check_aux` stops on `0xFF`.
-        0xA9 => kbc_push(p, 0xFF),
-        0xAD | 0xAE | 0xA7 | 0xA8 => {}
+        0xA7 => p.kbc_ccb |= KBC_CCB_AUX_DISABLE,
+        0xA8 => p.kbc_ccb &= !KBC_CCB_AUX_DISABLE,
+        0xAD | 0xAE => {}
         _ => {}
     }
 }
 
 fn kbc_write_data(p: &mut Platform, data: u8) {
-    let before = p.kbc_n;
-    let prev_irq = p.kbc_ccb & 0x01;
+    let prev_ccb = p.kbc_ccb;
     match p.kbc_expect {
         KBC_EXPECT_CCB => {
             p.kbc_ccb = data;
@@ -554,9 +632,12 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
             p.kbc_expect = KBC_EXPECT_NONE;
         }
         KBC_EXPECT_AUX => {
-            // The byte was for a mouse that is not attached. Do not put a
-            // keyboard ACK on the queue.
             p.kbc_expect = KBC_EXPECT_NONE;
+            kbc_mouse_cmd(p, data);
+        }
+        KBC_EXPECT_AUX_LOOP => {
+            p.kbc_expect = KBC_EXPECT_NONE;
+            kbc_push_tagged(p, data, true);
         }
         KBC_EXPECT_SCANCODE => {
             p.kbc_expect = KBC_EXPECT_NONE;
@@ -597,10 +678,8 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
             _ => kbc_push(p, 0xFA),
         },
     }
-    if (p.kbc_n > before && p.kbc_ccb & 0x01 != 0)
-        || (prev_irq == 0 && p.kbc_ccb & 0x01 != 0 && p.kbc_n > 0)
-    {
-        crate::devices::guest_irq::raise_kbd();
+    if p.kbc_ccb != prev_ccb {
+        kbc_irq_sync(p);
     }
 }
 
@@ -828,6 +907,10 @@ pub fn is_platform_sink_gpa(gpa: u64) -> bool {
     if crate::devices::guest_irq::is_hpet_split_2m_gpa(gpa) {
         return false;
     }
+    // ECAM is a trapped MMIO window, never the shared sink or scratch.
+    if is_ecam_gpa(gpa) {
+        return false;
+    }
     gpa >= PLATFORM_REPORT_RAM_BYTES && gpa < FW_FLOOR
 }
 
@@ -842,7 +925,22 @@ pub const HPET_GPA: u64 = 0xFED0_0000;
 pub const HPET_SINK_PAGE: u64 = 0xFEC0_0000;
 pub const HPET_SINK_OFF: usize = (HPET_GPA - HPET_SINK_PAGE) as usize;
 /// Rev 1, 3 timers, 64-bit, Intel vendor — same shape as QEMU `hpet.c`.
+/// Bit 15 is `LEG_RT_CAP`. The live table and MMIO clear that bit so Linux
+/// never routes the PIT through unimplemented HPET legacy-replacement IRQs.
 pub const HPET_CAP_REV: u32 = 0x8086_A201;
+/// Live HPET ID: [`HPET_CAP_REV`] with `LEG_RT_CAP` clear (`0x8086_2201`).
+pub const HPET_LIVE_CAP_REV: u32 = HPET_CAP_REV & !(1 << 15);
+
+/// PCIe ECAM window. 16 buses × 1 MiB = 16 MiB at `0xB000_0000`.
+pub const ECAM_BASE_GPA: u64 = 0xB000_0000;
+pub const ECAM_BUS_COUNT: u64 = 16;
+pub const ECAM_BYTES: u64 = ECAM_BUS_COUNT * (1 << 20);
+pub const ECAM_PAGES: u64 = ECAM_BYTES / 4096;
+
+/// GPA in `[ECAM_BASE_GPA, ECAM_BASE_GPA + ECAM_BYTES)`.
+pub fn is_ecam_gpa(gpa: u64) -> bool {
+    gpa >= ECAM_BASE_GPA && gpa < ECAM_BASE_GPA.wrapping_add(ECAM_BYTES)
+}
 /// 10 ns period in femtoseconds.
 pub const HPET_CLK_PERIOD_FS: u32 = 10_000_000;
 /// ~1 s of HPET time (10 ns ticks) on preemption / HLT / HPET-EPT.
@@ -1007,10 +1105,21 @@ struct Platform {
     isa_cfg: [u8; 256],
     /// 8042 output queue (`0x60` reads). Not keystrokes.
     kbc_q: [u8; KBC_QCAP],
+    /// True when the matching `kbc_q` byte is an AUX / mouse byte.
+    kbc_q_aux: [bool; KBC_QCAP],
     kbc_n: u8,
     kbc_expect: u8,
     kbc_sys: u8,
     kbc_ccb: u8,
+    /// Next AUX data byte is a mouse argument (`0xE8` / `0xF3`), not a command.
+    mouse_expect_arg: bool,
+    mouse_reporting: bool,
+    hpet_cfg: u64,
+    hpet_offset: u64,
+    hpet_stopped_val: u64,
+    hpet_last_main: u64,
+    hpet_timer_conf: [u64; 3],
+    hpet_timer_comp: [u64; 3],
 }
 
 impl Platform {
@@ -1042,10 +1151,19 @@ impl Platform {
             pm1_cnt: PM1_CNT_SCI_EN,
             isa_cfg: [0u8; 256],
             kbc_q: [0u8; KBC_QCAP],
+            kbc_q_aux: [false; KBC_QCAP],
             kbc_n: 0,
             kbc_expect: KBC_EXPECT_NONE,
             kbc_sys: 0,
             kbc_ccb: KBC_CCB_DEFAULT,
+            mouse_expect_arg: false,
+            mouse_reporting: false,
+            hpet_cfg: 0,
+            hpet_offset: 0,
+            hpet_stopped_val: 0,
+            hpet_last_main: 0,
+            hpet_timer_conf: [0; 3],
+            hpet_timer_comp: [0; 3],
         }
     }
 }
@@ -1543,6 +1661,18 @@ pub fn pause_clock_snapshot(slot: usize) -> (bool, u64, u64, u64, u64) {
     )
 }
 
+/// TSC sample used as the HPET / Hyper-V time-ref base. 0 before the clock is armed.
+pub fn hpet_base_tsc() -> u64 {
+    HPET_BASE_TSC.load(Ordering::Acquire)
+}
+
+/// Arm [`HPET_BASE_TSC`] once when a live counter is first read.
+pub fn arm_hpet_base(now: u64) {
+    if HPET_BASE_TSC.load(Ordering::Acquire) == 0 {
+        HPET_BASE_TSC.store(now, Ordering::Release);
+    }
+}
+
 /// Arm the real-time guest clock once. A second call keeps the first base.
 /// Linux handoff is the caller (`RAYNU_F_LINUX_HANDOFF && !RAYNU_F_MODE`).
 pub fn arm_linux_clock(now: u64) {
@@ -1550,7 +1680,7 @@ pub fn arm_linux_clock(now: u64) {
         return;
     }
     PM_BASE_TSC.store(now, Ordering::Release);
-    HPET_BASE_TSC.store(now, Ordering::Release);
+    arm_hpet_base(now);
     PIT_START_TSC.store(now, Ordering::Release);
     PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
 }
@@ -2158,11 +2288,314 @@ pub fn push_kbd_scancodes(slot: usize, bytes: &[u8]) -> usize {
                 kbc_push(p, b);
                 n += 1;
             }
-            if n > 0 && p.kbc_ccb & 0x01 != 0 {
-                crate::devices::guest_irq::raise_kbd();
-            }
             n
         })
+    })
+}
+
+fn hpet_tsc_hz() -> u64 {
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
+    if hz == 0 {
+        crate::devices::lapic_virt::TSC_HZ_FALLBACK
+    } else {
+        hz
+    }
+}
+
+fn hpet_now() -> u64 {
+    crate::arch::cpu::rdtsc()
+}
+
+fn hpet_arm_base_if_needed(now: u64) {
+    if HPET_BASE_TSC.load(Ordering::Acquire) == 0 {
+        HPET_BASE_TSC.store(now, Ordering::Release);
+    }
+}
+
+fn hpet_live_raw(now: u64) -> u64 {
+    hpet_arm_base_if_needed(now);
+    let base = HPET_BASE_TSC.load(Ordering::Acquire);
+    // `arm_linux_clock(0)` is a valid host-test base. A zero base with a
+    // later `now` still counts from 0. `now < base` (pause / skew) must
+    // not wrap. `now == base` is the arm sample and stays 0.
+    if now < base || (base != 0 && now == base) {
+        return 0;
+    }
+    if base == 0 && now == 0 {
+        return 0;
+    }
+    hpet_from_tsc(now, base, hpet_tsc_hz())
+}
+
+fn hpet_main_locked(p: &mut Platform, now: u64) -> u64 {
+    if p.hpet_cfg & 1 == 0 {
+        return p.hpet_stopped_val;
+    }
+    let live = hpet_live_raw(now).wrapping_add(p.hpet_offset);
+    let v = live.max(p.hpet_last_main);
+    p.hpet_last_main = v;
+    v
+}
+
+fn hpet_gcap() -> u64 {
+    u64::from(HPET_LIVE_CAP_REV) | (u64::from(HPET_CLK_PERIOD_FS) << 32)
+}
+
+fn hpet_timer_conf_read(p: &Platform, n: usize) -> u64 {
+    // Tn_INT_ROUTE_CAP stays 0. TN_SIZE_CAP (bit 5) advertises a 64-bit comparator.
+    (p.hpet_timer_conf[n] & 0x0000_0000_FFFF_FFFF) | (1 << 5)
+}
+
+fn hpet_read64(p: &mut Platform, off: u16, now: u64) -> u64 {
+    match off {
+        0x00 => hpet_gcap(),
+        0x10 => p.hpet_cfg & 1,
+        0x20 => 0,
+        0xF0 => hpet_main_locked(p, now),
+        0x100 | 0x120 | 0x140 => {
+            let n = ((off - 0x100) / 0x20) as usize;
+            hpet_timer_conf_read(p, n)
+        }
+        0x108 | 0x128 | 0x148 => {
+            let n = ((off - 0x108) / 0x20) as usize;
+            p.hpet_timer_comp[n]
+        }
+        _ => 0,
+    }
+}
+
+fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) {
+    match off {
+        0x10 => {
+            let next = val & 1;
+            let prev = p.hpet_cfg & 1;
+            if prev == 0 && next == 1 {
+                let live = hpet_live_raw(now);
+                p.hpet_offset = p.hpet_stopped_val.wrapping_sub(live);
+                p.hpet_last_main = p.hpet_stopped_val;
+            } else if prev == 1 && next == 0 {
+                p.hpet_stopped_val = hpet_main_locked(p, now);
+            }
+            p.hpet_cfg = next;
+        }
+        0x20 => {}
+        0xF0 => {
+            if p.hpet_cfg & 1 == 0 {
+                p.hpet_stopped_val = val;
+                p.hpet_last_main = val;
+            } else {
+                let live = hpet_live_raw(now);
+                p.hpet_offset = val.wrapping_sub(live);
+                p.hpet_last_main = val;
+            }
+        }
+        0x100 | 0x120 | 0x140 => {
+            let n = ((off - 0x100) / 0x20) as usize;
+            p.hpet_timer_conf[n] = val & 0x0000_0000_FFFF_FFFF;
+        }
+        0x108 | 0x128 | 0x148 => {
+            let n = ((off - 0x108) / 0x20) as usize;
+            p.hpet_timer_comp[n] = val;
+        }
+        _ => {}
+    }
+}
+
+/// Live HPET MMIO read. `off` is relative to [`HPET_GPA`]. Size is 4 or 8.
+pub fn hpet_mmio_read(off: u16, size: u8) -> u64 {
+    hpet_mmio_read_at(off, size, hpet_now())
+}
+
+pub fn hpet_mmio_read_at(off: u16, size: u8, now: u64) -> u64 {
+    with_plat(|p| {
+        let aligned = off & !7;
+        let v = hpet_read64(p, aligned, now);
+        if size >= 8 {
+            v
+        } else if off & 4 != 0 {
+            v >> 32
+        } else {
+            v & 0xFFFF_FFFF
+        }
+    })
+}
+
+/// Live HPET MMIO write. `off` is relative to [`HPET_GPA`]. Size is 4 or 8.
+pub fn hpet_mmio_write(off: u16, size: u8, val: u64) {
+    hpet_mmio_write_at(off, size, val, hpet_now());
+}
+
+pub fn hpet_mmio_write_at(off: u16, size: u8, val: u64, now: u64) {
+    with_plat(|p| {
+        let aligned = off & !7;
+        if size >= 8 {
+            hpet_write64(p, aligned, val, now);
+            return;
+        }
+        let cur = hpet_read64(p, aligned, now);
+        let next = if off & 4 != 0 {
+            (cur & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32)
+        } else {
+            (cur & !0xFFFF_FFFF) | (val & 0xFFFF_FFFF)
+        };
+        hpet_write64(p, aligned, next, now);
+    });
+}
+
+struct PciLatch {
+    plat: u32,
+    ide: u32,
+    blk: u32,
+    net: u32,
+}
+
+fn pci_latch_save() -> PciLatch {
+    PciLatch {
+        plat: pci_read_addr(),
+        ide: crate::devices::ide_cdrom::pci_read_addr(),
+        blk: crate::devices::guest_virtio_blk::pci_read_addr(),
+        net: crate::devices::guest_virtio_net::pci_read_addr(),
+    }
+}
+
+fn pci_latch_restore(s: PciLatch) {
+    pci_write_addr(s.plat);
+    crate::devices::ide_cdrom::pci_write_addr(s.ide);
+    crate::devices::guest_virtio_blk::pci_write_addr(s.blk);
+    crate::devices::guest_virtio_net::pci_write_addr(s.net);
+}
+
+fn pci_cfg_addr(bus: u8, dev: u8, func: u8, reg: u16) -> u32 {
+    0x8000_0000
+        | (u32::from(bus) << 16)
+        | (u32::from(dev) << 11)
+        | (u32::from(func) << 8)
+        | u32::from(reg & 0xFC)
+}
+
+fn pci_cfg_read_latched(port: u16, size: u8) -> u32 {
+    if let Some(p) = pci_read_data(port, size) {
+        return p;
+    }
+    if crate::devices::guest_virtio_net::pci_selects(crate::devices::ide_cdrom::pci_read_addr()) {
+        return crate::devices::guest_virtio_net::pci_read_data(port, size);
+    }
+    if crate::devices::guest_virtio_blk::pci_addr_selects_owned(
+        crate::devices::guest_virtio_blk::pci_read_addr(),
+    ) {
+        return crate::devices::guest_virtio_blk::pci_read_data(port, size);
+    }
+    crate::devices::ide_cdrom::pci_read_data(port, size)
+}
+
+fn pci_cfg_write_latched(port: u16, size: u8, val: u32) {
+    pci_write_data(port, size, val);
+    crate::devices::ide_cdrom::pci_write_data(port, size, val);
+    crate::devices::guest_virtio_blk::pci_write_data(port, size, val);
+    crate::devices::guest_virtio_net::pci_write_data(port, size, val);
+}
+
+fn pci_select_bdf(bus: u8, dev: u8, func: u8, reg: u16) {
+    let addr = pci_cfg_addr(bus, dev, func, reg);
+    pci_write_addr(addr);
+    crate::devices::ide_cdrom::pci_write_addr(addr);
+    crate::devices::guest_virtio_blk::pci_write_addr(addr);
+    crate::devices::guest_virtio_net::pci_write_addr(addr);
+}
+
+fn ecam_all_ones(size: u8) -> u32 {
+    match size {
+        1 => 0xFF,
+        2 => 0xFFFF,
+        _ => 0xFFFF_FFFF,
+    }
+}
+
+fn ecam_mask(size: u8, v: u32) -> u32 {
+    match size {
+        1 => v & 0xFF,
+        2 => v & 0xFFFF,
+        _ => v,
+    }
+}
+
+fn ecam_device_present(dev: u8, func: u8) -> bool {
+    pci_select_bdf(0, dev, func, 0);
+    ecam_mask(2, pci_cfg_read_latched(0xCFC, 2)) != 0xFFFF
+}
+
+/// Decode an ECAM GPA into `(bus, dev, func, reg)`.
+pub fn ecam_decode(gpa: u64) -> (u8, u8, u8, u16) {
+    let off = gpa.wrapping_sub(ECAM_BASE_GPA);
+    let bus = ((off >> 20) & 0xFF) as u8;
+    let dev = ((off >> 15) & 0x1F) as u8;
+    let func = ((off >> 12) & 0x7) as u8;
+    let reg = (off & 0xFFF) as u16;
+    (bus, dev, func, reg)
+}
+
+/// ECAM config read. Size is 1, 2, or 4. Does not clobber the `0xCF8` latch.
+pub fn ecam_read(gpa: u64, size: u8) -> u32 {
+    if !matches!(size, 1 | 2 | 4) {
+        return ecam_all_ones(size);
+    }
+    let (bus, dev, func, reg) = ecam_decode(gpa);
+    let saved = pci_latch_save();
+    let v = if bus != 0 {
+        ecam_all_ones(size)
+    } else if reg >= 256 {
+        if ecam_device_present(dev, func) {
+            0
+        } else {
+            ecam_all_ones(size)
+        }
+    } else {
+        pci_select_bdf(0, dev, func, reg);
+        let port = 0xCFC + (reg & 3);
+        ecam_mask(size, pci_cfg_read_latched(port, size))
+    };
+    pci_latch_restore(saved);
+    v
+}
+
+/// ECAM config write. Size is 1, 2, or 4. BAR writes return true so the
+/// caller can trap programmed virtio pages.
+pub fn ecam_write(gpa: u64, size: u8, val: u32) -> bool {
+    if !matches!(size, 1 | 2 | 4) {
+        return false;
+    }
+    let (bus, dev, func, reg) = ecam_decode(gpa);
+    if bus != 0 || reg >= 256 {
+        return false;
+    }
+    let saved = pci_latch_save();
+    pci_select_bdf(0, dev, func, reg);
+    let port = 0xCFC + (reg & 3);
+    pci_cfg_write_latched(port, size, val);
+    pci_latch_restore(saved);
+    (0x10..=0x24).contains(&(reg & 0xFC))
+}
+
+/// Queue a 3-byte PS/2 mouse packet when reporting is enabled.
+pub fn inject_ps2_mouse_packet(dx: i8, dy: i8, buttons: u8) -> bool {
+    with_plat(|p| {
+        if !p.mouse_reporting || (p.kbc_ccb & KBC_CCB_AUX_DISABLE) != 0 {
+            return false;
+        }
+        if (p.kbc_n as usize) + 3 > KBC_QCAP {
+            return false;
+        }
+        let mut b0 = 0x08 | (buttons & 7);
+        if dx < 0 {
+            b0 |= 0x10;
+        }
+        if dy < 0 {
+            b0 |= 0x20;
+        }
+        kbc_push_tagged(p, b0, true);
+        kbc_push_tagged(p, dx as u8, true);
+        kbc_push_tagged(p, dy as u8, true);
+        true
     })
 }
 

@@ -207,6 +207,7 @@ pub(super) unsafe fn handle_cpuid() -> bool {
             slot::vcpus() as u32,
         );
     }
+    r = crate::devices::guest_hyperv::apply_cpuid(leaf, r);
     if linux_user && leaf == 0 && USER_CPUID_VENDOR_N.fetch_add(1, Ordering::AcqRel) < 2 {
         serial::write_str_nowait("boot: RayNu-F user cpuid vendor ebx=0x");
         write_hex_nowait(u64::from(r.ebx));
@@ -579,6 +580,11 @@ pub(super) unsafe fn guest_uefi_rdmsr(msr: u32) -> u64 {
     if let Some(v) = crate::devices::lapic_virt::rdmsr(msr) {
         return v;
     }
+    if crate::devices::guest_hyperv::enabled() {
+        if let Some(v) = crate::devices::guest_hyperv::rdmsr(msr) {
+            return v;
+        }
+    }
     match msr_firewall::classify_msr(msr, msr_firewall::MsrAccess::Read) {
         msr_firewall::MsrAction::HostPassthrough => cpu::rdmsr(msr),
         msr_firewall::MsrAction::VmcsEfer => ops::vmread(GUEST_IA32_EFER).unwrap_or(0),
@@ -626,6 +632,45 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
     }
     if crate::devices::lapic_virt::wrmsr(msr, v).is_some() {
         return skip_cpuid_msr();
+    }
+    if crate::devices::guest_hyperv::enabled() {
+        if msr == crate::devices::guest_hyperv::HV_MSR_HYPERCALL {
+            match crate::devices::guest_hyperv::hypercall_write_plan(v) {
+                Ok(None) => return skip_cpuid_msr(),
+                Ok(Some(gpa)) => {
+                    let flash = guest_uefi_flash_off(gpa).is_some();
+                    let wrote = if !flash {
+                        match (
+                            guest_uefi_gpa_to_hpa(gpa),
+                            guest_uefi_gpa_to_hpa(gpa.wrapping_add(15)),
+                        ) {
+                            (Some(hpa), Some(_)) => {
+                                // SAFETY: GPA is writable guest RAM, not flash;
+                                // the 16-byte stub stays inside the same page.
+                                // KANI-TARGET: Hyper-V hypercall stub GPA write (outside Proven Core).
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        crate::devices::guest_hyperv::HYPERCALL_STUB.as_ptr(),
+                                        hpa as *mut u8,
+                                        crate::devices::guest_hyperv::HYPERCALL_STUB.len(),
+                                    );
+                                }
+                                true
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    crate::devices::guest_hyperv::hypercall_commit(v, wrote);
+                    return skip_cpuid_msr();
+                }
+                Err(()) => return skip_cpuid_msr(),
+            }
+        }
+        if crate::devices::guest_hyperv::wrmsr_simple(msr, v).is_some() {
+            return skip_cpuid_msr();
+        }
     }
     if guest_uefi_misc_enable_write(msr, v) {
         return skip_cpuid_msr();

@@ -9,6 +9,12 @@ pub(super) unsafe fn handle_ept(gpa: u64, qual: u64) -> bool {
     if crate::devices::guest_irq::is_ioapic_gpa(gpa) {
         return handle_ioapic_ept(gpa, qual);
     }
+    if crate::devices::guest_platform::is_hpet_gpa(gpa) {
+        return handle_hpet_ept(gpa, qual);
+    }
+    if crate::devices::guest_platform::is_ecam_gpa(gpa) {
+        return handle_ecam_ept(gpa, qual);
+    }
     if crate::devices::lapic_virt::is_xapic_mmio_gpa(gpa) {
         return handle_xapic_ept(gpa, qual);
     }
@@ -227,7 +233,12 @@ pub(super) unsafe fn ept_install_ioapic_trap(pt_hpa: u64) -> bool {
     }
     core::ptr::write_bytes(pt_hpa as *mut u8, 0, 4096);
     let pt = pt_hpa as *mut u64;
+    // Index 0 is IOAPIC `0xFEC00000`. Index 256 is HPET `0xFED00000`.
+    // Both stay unmapped so every guest access traps.
     for i in 1..512u64 {
+        if i == 256 {
+            continue;
+        }
         let hpa = sink + i * 4096;
         if !admit_hpa(hpa, 4096) {
             return false;

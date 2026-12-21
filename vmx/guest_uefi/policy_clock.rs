@@ -160,6 +160,9 @@ pub const GUEST_UEFI_IO_QUAL_REP_INSW_1F0: u64 =
 /// shared sink (`0xFEC00000`). Not bulk 2–4 GiB (`73576cc` ASSERT).
 pub fn guest_uefi_mmio_needs_scratch(gpa: u64) -> bool {
     let g = guest_uefi_pf_gpa32(gpa);
+    if crate::devices::guest_platform::is_ecam_gpa(g) {
+        return false;
+    }
     crate::devices::guest_platform::is_platform_sink_gpa(g)
         && (g & !0x1F_FFFF) != crate::devices::guest_platform::HPET_SINK_PAGE
 }

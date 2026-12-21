@@ -444,6 +444,15 @@ fn marker_and_residual_honest() {
     assert_eq!(linux_kvm.ebx, 0);
     assert_eq!(linux_kvm.ecx, 0);
     assert_eq!(linux_kvm.edx, 0);
+    crate::devices::guest_hyperv::reset();
+    let linux_hv = crate::devices::guest_hyperv::apply_cpuid(0x4000_0000, linux_kvm);
+    assert_eq!(linux_hv.eax | linux_hv.ebx | linux_hv.ecx | linux_hv.edx, 0);
+    let linux1_hv = crate::devices::guest_hyperv::apply_cpuid(1, linux1);
+    assert!(!guest_uefi_cpuid_has_hypervisor(linux1_hv.ecx));
+    crate::devices::guest_hyperv::enable();
+    let win = crate::devices::guest_hyperv::apply_cpuid(0x4000_0000, linux_kvm);
+    assert_eq!(win.ebx, 0x7263_694D);
+    crate::devices::guest_hyperv::reset();
     assert!(!guest_uefi_cpuid_is_kvm(linux_kvm.ebx, linux_kvm.ecx, linux_kvm.edx));
     assert!(guest_uefi_cpuid_leaf_is_hypervisor_scan(0x4000_3d00));
     assert!(guest_uefi_cpuid_leaf_is_hypervisor_scan(0x4000_bd00));
@@ -684,6 +693,7 @@ fn marker_and_residual_honest() {
     assert!(guest_uefi_mmio_needs_scratch(GUEST_UEFI_IRON_PF_TRUNC32_CR2));
     assert!(!guest_uefi_mmio_needs_scratch(0xFED0_0000));
     assert!(!guest_uefi_mmio_needs_scratch(0xFEC0_0000));
+    assert!(!guest_uefi_mmio_needs_scratch(0xB000_0000));
     assert_eq!(guest_uefi_pf_gpa32(GUEST_UEFI_IRON_PF_TRUNC32_CR2), 0x9680_8086);
     assert!(guest_uefi_pf_should_map_mmio(0x2, GUEST_UEFI_IRON_PF_TRUNC32_CR2));
     assert!(guest_uefi_insn_is_poison_fill(0xAF, 0xAF, 0xAF, 0xAF));
@@ -4073,6 +4083,10 @@ fn b13a_above4g_translate_pdpt_and_phys_bits() {
         pages: 0,
     }; crate::raynu_f::memory::MAX_DESCRIPTORS];
     let n = pool.memory_map(0x0200_0000, &mut runs);
+    let ecam = runs[..n]
+        .iter()
+        .position(|r| r.start == crate::devices::guest_platform::ECAM_BASE_GPA)
+        .expect("B13-C1 ECAM");
     let fb = runs[..n]
         .iter()
         .position(|r| r.start == crate::raynu_f::memory::FB_MMIO_BASE)
@@ -4081,8 +4095,14 @@ fn b13a_above4g_translate_pdpt_and_phys_bits() {
         .iter()
         .position(|r| r.start == 0x1_0000_0000 && r.pages * 4096 == 0x4000_0000)
         .expect("above-4 GiB RAM");
+    assert_eq!(runs[ecam].typ, crate::raynu_f::memory::EFI_MEMORY_MAPPED_IO);
+    assert_eq!(
+        runs[ecam].pages * 4096,
+        crate::devices::guest_platform::ECAM_BYTES
+    );
     assert_eq!(runs[fb].typ, crate::raynu_f::memory::EFI_MEMORY_MAPPED_IO);
     assert_eq!(runs[above].typ, crate::raynu_f::memory::EFI_CONVENTIONAL_MEMORY);
+    assert!(ecam < fb);
     assert!(fb < above);
     for i in 1..n {
         assert!(runs[i - 1].start < runs[i].start);
@@ -4206,5 +4226,30 @@ fn b13a_above4g_identity_span_bounds() {
         let at = src.find(sig).unwrap_or_else(|| panic!("missing {sig}"));
         let body = &src[at..at + 12000.min(src.len() - at)];
         assert!(body.contains("without_guest_lock"), "{sig} must drop GuestLock through the helper");
+    }
+}
+
+#[test]
+fn b13c1_hpet_and_ecam_rmw_alu_before_write_mismatch() {
+    let src = super::GUEST_UEFI_SRC;
+    for sig in ["fn handle_hpet_ept(", "fn handle_ecam_ept("] {
+        let at = src.find(sig).unwrap_or_else(|| panic!("missing {sig}"));
+        let rest = &src[at + sig.len()..];
+        let end = rest.find("\n/// ").unwrap_or(rest.len());
+        let body = &src[at..at + sig.len() + end];
+        let alu = body
+            .find("if op.alu != 0 {")
+            .unwrap_or_else(|| panic!("{sig} missing RMW ALU write block"));
+        let mismatch = body
+            .find("if op.is_write != is_write")
+            .unwrap_or_else(|| panic!("{sig} missing is_write mismatch check"));
+        assert!(
+            alu < mismatch,
+            "{sig} must handle op.alu != 0 before op.is_write != is_write"
+        );
+        assert!(
+            !body.contains("if op.alu != 0 && (op.alu_reg_left || !op.is_write)"),
+            "{sig} must not skip memory-destination RMW ALU writes"
+        );
     }
 }

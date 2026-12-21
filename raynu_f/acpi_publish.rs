@@ -12,22 +12,31 @@
 //! `0xFEE00000` and the I/O APIC at `0xFEC00000` instead of staying in
 //! virtual wire. IRQ 0 overrides to GSI 2. IRQ 11 has no override, so it
 //! is I/O APIC pin 11, the pin virtio already raises.
+//!
+//! B13-C1 adds `HPET` and `MCFG` plus DSDT `PS2M` (`PNP0F13`, IRQ 12).
+//! The XSDT moves past the MADT so four 8-byte entries fit on the page.
 
 /// Page inside the firmware image (`tables::IMAGE_ACPI_OFF`).
 pub const ACPI_PAGE: usize = 0x1000;
 
 pub const RSDP_OFF: usize = 0x000;
 pub const RSDT_OFF: usize = 0x040;
-pub const XSDT_OFF: usize = 0x080;
 pub const FACP_OFF: usize = 0x0C0;
 pub const DSDT_OFF: usize = 0x160;
 pub const FACS_OFF: usize = 0x300;
 /// After the FACS. Header, one local APIC, one I/O APIC, IRQ 0 → GSI 2.
 pub const MADT_OFF: usize = 0x340;
+/// After the MADT. Four 8-byte entries: FACP, APIC, HPET, MCFG.
+pub const XSDT_OFF: usize = 0x440;
+pub const HPET_OFF: usize = 0x4C0;
+pub const MCFG_OFF: usize = 0x500;
 
 pub const FACP_LEN: usize = 129;
 pub const FACS_LEN: usize = 64;
 pub const MADT_LEN: usize = 74;
+pub const DSDT_LEN: usize = 364;
+pub const HPET_LEN: usize = 56;
+pub const MCFG_LEN: usize = 60;
 
 /// MADT length for `n` local APICs, one I/O APIC and the IRQ 0 override.
 pub const fn madt_len(n: usize) -> usize {
@@ -35,8 +44,20 @@ pub const fn madt_len(n: usize) -> usize {
 }
 
 const _: () = assert!(madt_len(1) == MADT_LEN);
-const RSDT_LEN: usize = 44;
-const XSDT_LEN: usize = 52;
+const RSDT_LEN: usize = 52;
+const XSDT_LEN: usize = 68;
+const RSDP_LEN: usize = 36;
+
+const _: () = assert!(RSDP_OFF + RSDP_LEN <= RSDT_OFF);
+const _: () = assert!(RSDT_OFF + RSDT_LEN <= FACP_OFF);
+const _: () = assert!(FACP_OFF + FACP_LEN <= DSDT_OFF);
+const _: () = assert!(DSDT_OFF + DSDT_LEN <= FACS_OFF);
+const _: () = assert!(FACS_OFF + FACS_LEN <= MADT_OFF);
+const _: () = assert!(MADT_OFF + madt_len(crate::guest::slot::MAX_VCPUS) <= XSDT_OFF);
+const _: () = assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
+const _: () = assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
+const _: () = assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
+const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x2CC);
 
 /// `EFI_ACPI_TABLE_GUID` (`eb9d2d30-2d88-11d3-9a16-0090273fc14d`).
 pub const ACPI10_GUID: [u8; 16] = [
@@ -65,6 +86,8 @@ pub fn write_acpi_page(page: &mut [u8], gpa: u64) -> bool {
     let madt = gpa + MADT_OFF as u64;
     let rsdt = gpa + RSDT_OFF as u64;
     let xsdt = gpa + XSDT_OFF as u64;
+    let hpet = gpa + HPET_OFF as u64;
+    let mcfg = gpa + MCFG_OFF as u64;
 
     write_facs(&mut page[FACS_OFF..FACS_OFF + FACS_LEN]);
     let dsdt_len = write_dsdt(&mut page[DSDT_OFF..]);
@@ -73,13 +96,15 @@ pub fn write_acpi_page(page: &mut [u8], gpa: u64) -> bool {
     }
     let n = crate::guest::slot::vcpus().clamp(1, crate::guest::slot::MAX_VCPUS);
     let mlen = madt_len(n);
-    if MADT_OFF + mlen > ACPI_PAGE {
+    if MADT_OFF + mlen > XSDT_OFF {
         return false;
     }
     write_facp(&mut page[FACP_OFF..FACP_OFF + FACP_LEN], facs, dsdt);
     write_madt(&mut page[MADT_OFF..MADT_OFF + mlen], n);
-    write_rsdt(&mut page[RSDT_OFF..RSDT_OFF + RSDT_LEN], facp, madt);
-    write_xsdt(&mut page[XSDT_OFF..XSDT_OFF + XSDT_LEN], facp, madt);
+    write_hpet(&mut page[HPET_OFF..HPET_OFF + HPET_LEN]);
+    write_mcfg(&mut page[MCFG_OFF..MCFG_OFF + MCFG_LEN]);
+    write_rsdt(&mut page[RSDT_OFF..RSDT_OFF + RSDT_LEN], facp, madt, hpet, mcfg);
+    write_xsdt(&mut page[XSDT_OFF..XSDT_OFF + XSDT_LEN], facp, madt, hpet, mcfg);
     write_rsdp(&mut page[RSDP_OFF..RSDP_OFF + 36], rsdt, xsdt);
     true
 }
@@ -141,10 +166,16 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         0x22, 0x02, 0x00,
         0x79, 0x00,
     ];
+    // Device(PS2M) PNP0F13, IRQ 12. Same DSDT root as PS2K.
+    const PS2M: &[u8] = &[
+        0x5B, 0x82, 0x1D, b'P', b'S', b'2', b'M',
+        0x08, b'_', b'H', b'I', b'D', 0x0C, 0x41, 0xD0, 0x0F, 0x13,
+        0x08, b'_', b'C', b'R', b'S', 0x11, 0x08, 0x0A, 0x05, 0x22, 0x00, 0x10, 0x79, 0x00,
+    ];
     let Some(scope) = pci_scope_irq11() else {
         return 0;
     };
-    let len = 36 + BUTTON.len() + PS2K.len() + scope.len();
+    let len = 36 + BUTTON.len() + PS2K.len() + PS2M.len() + scope.len();
     if buf.len() < len || DSDT_OFF + len > FACS_OFF {
         return 0;
     }
@@ -154,6 +185,8 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
     at += BUTTON.len();
     buf[at..at + PS2K.len()].copy_from_slice(PS2K);
     at += PS2K.len();
+    buf[at..at + PS2M.len()].copy_from_slice(PS2M);
+    at += PS2M.len();
     buf[at..len].copy_from_slice(&scope);
     fix_checksum(&mut buf[..len], 9);
     len
@@ -214,17 +247,46 @@ fn write_facp(buf: &mut [u8], facs: u64, dsdt: u64) {
     fix_checksum(buf, 9);
 }
 
-fn write_rsdt(buf: &mut [u8], facp: u64, madt: u64) {
+fn write_rsdt(buf: &mut [u8], facp: u64, madt: u64, hpet: u64, mcfg: u64) {
     sdt_header(buf, b"RSDT", RSDT_LEN as u32, 1);
     put_u32(buf, 36, facp as u32);
     put_u32(buf, 40, madt as u32);
+    put_u32(buf, 44, hpet as u32);
+    put_u32(buf, 48, mcfg as u32);
     fix_checksum(buf, 9);
 }
 
-fn write_xsdt(buf: &mut [u8], facp: u64, madt: u64) {
+fn write_xsdt(buf: &mut [u8], facp: u64, madt: u64, hpet: u64, mcfg: u64) {
     sdt_header(buf, b"XSDT", XSDT_LEN as u32, 1);
     put_u64(buf, 36, facp);
     put_u64(buf, 44, madt);
+    put_u64(buf, 52, hpet);
+    put_u64(buf, 60, mcfg);
+    fix_checksum(buf, 9);
+}
+
+fn write_hpet(buf: &mut [u8]) {
+    sdt_header(buf, b"HPET", HPET_LEN as u32, 1);
+    put_u32(buf, 36, crate::devices::guest_platform::HPET_LIVE_CAP_REV);
+    buf[40] = 0; // SystemMemory
+    buf[41] = 64;
+    buf[42] = 0;
+    buf[43] = 0;
+    put_u64(buf, 44, crate::devices::guest_platform::HPET_GPA);
+    buf[52] = 0;
+    put_u16(buf, 53, 128);
+    buf[55] = 0;
+    fix_checksum(buf, 9);
+}
+
+fn write_mcfg(buf: &mut [u8]) {
+    sdt_header(buf, b"MCFG", MCFG_LEN as u32, 1);
+    put_u64(buf, 36, 0);
+    put_u64(buf, 44, crate::devices::guest_platform::ECAM_BASE_GPA);
+    put_u16(buf, 52, 0);
+    buf[54] = 0;
+    buf[55] = 15;
+    put_u32(buf, 56, 0);
     fix_checksum(buf, 9);
 }
 
@@ -275,6 +337,10 @@ fn write_rsdp(buf: &mut [u8], rsdt: u64, xsdt: u64) {
 mod acpi_publish_test {
     use super::*;
 
+    fn checksum_ok(bytes: &[u8]) -> bool {
+        sum(bytes) == 0
+    }
+
     #[test]
     fn the_page_has_a_power_button_and_a_madt() {
         let gpa = 0x804000u64;
@@ -291,7 +357,7 @@ mod acpi_publish_test {
         assert_eq!(&page[DSDT_OFF..DSDT_OFF + 4], b"DSDT");
         assert_eq!(&page[FACS_OFF..FACS_OFF + 4], b"FACS");
         let dsdt_len = u32::from_le_bytes(page[DSDT_OFF + 4..DSDT_OFF + 8].try_into().unwrap()) as usize;
-        assert_eq!(dsdt_len, 333);
+        assert_eq!(dsdt_len, 364);
         assert!(DSDT_OFF + dsdt_len <= FACS_OFF);
         assert_eq!(
             u16::from_le_bytes(page[FACP_OFF + 109..FACP_OFF + 111].try_into().unwrap()),
@@ -304,6 +370,9 @@ mod acpi_publish_test {
         assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01]));
         assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0x64, 0x00, 0x64, 0x00, 0x01, 0x01]));
         assert!(dsdt.windows(3).any(|w| w == [0x22, 0x02, 0x00]));
+        assert!(dsdt.windows(4).any(|w| w == *b"PS2M"));
+        assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0F, 0x13]));
+        assert!(dsdt.windows(3).any(|w| w == [0x22, 0x00, 0x10]));
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0A, 0x03]));
         assert!(dsdt.windows(9).any(|w| w == [0xFF, 0xFF, 0x02, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x12]));
         assert!(dsdt.windows(8).any(|w| w == [0xFF, 0xFF, 0x05, 0x00, 0x00, 0x00, 0x0A, 0x0B]));
@@ -312,13 +381,81 @@ mod acpi_publish_test {
         assert_eq!(sum(dsdt), 0);
         assert_eq!(sum(&page[FACP_OFF..FACP_OFF + FACP_LEN]), 0);
         assert_eq!(
+            u32::from_le_bytes(page[RSDT_OFF + 4..RSDT_OFF + 8].try_into().unwrap()),
+            RSDT_LEN as u32
+        );
+        assert_eq!(
+            u32::from_le_bytes(page[RSDT_OFF + 36..RSDT_OFF + 40].try_into().unwrap()) as u64,
+            gpa + FACP_OFF as u64
+        );
+        assert_eq!(
+            u32::from_le_bytes(page[RSDT_OFF + 40..RSDT_OFF + 44].try_into().unwrap()) as u64,
+            gpa + MADT_OFF as u64
+        );
+        assert_eq!(
+            u32::from_le_bytes(page[RSDT_OFF + 44..RSDT_OFF + 48].try_into().unwrap()) as u64,
+            gpa + HPET_OFF as u64
+        );
+        assert_eq!(
+            u32::from_le_bytes(page[RSDT_OFF + 48..RSDT_OFF + 52].try_into().unwrap()) as u64,
+            gpa + MCFG_OFF as u64
+        );
+        assert!(checksum_ok(&page[RSDT_OFF..RSDT_OFF + RSDT_LEN]));
+        assert_eq!(
             u32::from_le_bytes(page[XSDT_OFF + 4..XSDT_OFF + 8].try_into().unwrap()),
             XSDT_LEN as u32
+        );
+        assert_eq!(
+            u64::from_le_bytes(page[XSDT_OFF + 36..XSDT_OFF + 44].try_into().unwrap()),
+            gpa + FACP_OFF as u64
         );
         assert_eq!(
             u64::from_le_bytes(page[XSDT_OFF + 44..XSDT_OFF + 52].try_into().unwrap()),
             gpa + MADT_OFF as u64
         );
+        assert_eq!(
+            u64::from_le_bytes(page[XSDT_OFF + 52..XSDT_OFF + 60].try_into().unwrap()),
+            gpa + HPET_OFF as u64
+        );
+        assert_eq!(
+            u64::from_le_bytes(page[XSDT_OFF + 60..XSDT_OFF + 68].try_into().unwrap()),
+            gpa + MCFG_OFF as u64
+        );
+        assert!(checksum_ok(&page[XSDT_OFF..XSDT_OFF + XSDT_LEN]));
+        assert_eq!(&page[HPET_OFF..HPET_OFF + 4], b"HPET");
+        assert_eq!(
+            u32::from_le_bytes(page[HPET_OFF + 36..HPET_OFF + 40].try_into().unwrap()),
+            0x8086_2201
+        );
+        assert_eq!(page[HPET_OFF + 40], 0);
+        assert_eq!(page[HPET_OFF + 41], 64);
+        assert_eq!(
+            u64::from_le_bytes(page[HPET_OFF + 44..HPET_OFF + 52].try_into().unwrap()),
+            0xFED0_0000
+        );
+        assert_eq!(page[HPET_OFF + 52], 0);
+        assert_eq!(
+            u16::from_le_bytes(page[HPET_OFF + 53..HPET_OFF + 55].try_into().unwrap()),
+            128
+        );
+        assert_eq!(page[HPET_OFF + 55], 0);
+        assert!(checksum_ok(&page[HPET_OFF..HPET_OFF + HPET_LEN]));
+        assert_eq!(&page[MCFG_OFF..MCFG_OFF + 4], b"MCFG");
+        assert_eq!(
+            u64::from_le_bytes(page[MCFG_OFF + 36..MCFG_OFF + 44].try_into().unwrap()),
+            0
+        );
+        assert_eq!(
+            u64::from_le_bytes(page[MCFG_OFF + 44..MCFG_OFF + 52].try_into().unwrap()),
+            0xB000_0000
+        );
+        assert_eq!(
+            u16::from_le_bytes(page[MCFG_OFF + 52..MCFG_OFF + 54].try_into().unwrap()),
+            0
+        );
+        assert_eq!(page[MCFG_OFF + 54], 0);
+        assert_eq!(page[MCFG_OFF + 55], 15);
+        assert!(checksum_ok(&page[MCFG_OFF..MCFG_OFF + MCFG_LEN]));
         assert_eq!(&page[MADT_OFF..MADT_OFF + 4], b"APIC");
         assert_eq!(sum(&page[MADT_OFF..MADT_OFF + MADT_LEN]), 0);
         assert_eq!(
@@ -337,6 +474,12 @@ mod acpi_publish_test {
             u32::from_le_bytes(page[MADT_OFF + 4..MADT_OFF + 8].try_into().unwrap()),
             MADT_LEN as u32
         );
+        assert!(RSDP_OFF + 36 <= RSDT_OFF);
+        assert!(RSDT_OFF + RSDT_LEN <= FACP_OFF);
+        assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
+        assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
+        assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
+        assert_eq!(XSDT_OFF, 0x440);
     }
 
     #[test]
@@ -368,6 +511,7 @@ mod acpi_publish_test {
             assert_eq!(m[ovr], 2);
             assert_eq!(m[ovr + 1], 10);
             assert_eq!(u32::from_le_bytes(m[ovr + 4..ovr + 8].try_into().unwrap()), 2);
+            assert!(MADT_OFF + len <= XSDT_OFF);
         }
         crate::guest::slot::set_vcpus(1);
     }

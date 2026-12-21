@@ -867,6 +867,14 @@ impl PagePool {
         if self.tail_pages != 0 {
             self.emit_tail(&mut push);
         }
+        // PCIe ECAM sits below the framebuffer. Emit it first so the map
+        // stays strictly ascending (B13-C1, then E11).
+        push(
+            EFI_MEMORY_MAPPED_IO,
+            crate::devices::guest_platform::ECAM_BASE_GPA,
+            crate::devices::guest_platform::ECAM_BASE_GPA
+                + crate::devices::guest_platform::ECAM_BYTES,
+        );
         // Framebuffer MMIO sits below 4 GiB. Emit it before the above-4 GiB
         // conventional span so the map stays strictly ascending (E11).
         push(
