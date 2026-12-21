@@ -73,6 +73,13 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
     assert_eq!(hypercall_msr() & 1, 0);
     hypercall_commit(0x2001, true);
     assert_eq!(hypercall_msr(), 0x2001);
+    wrmsr_simple(HV_MSR_GUEST_OS_ID, 0);
+    assert_eq!(guest_os_id(), 0);
+    assert_eq!(
+        hypercall_msr() & 1,
+        0,
+        "clearing GUEST_OS_ID disables hypercall page bit 0"
+    );
 
     let t0 = time_ref_count_at(100, 0, 2_100_000_000);
     let t1 = time_ref_count_at(2_100_100, crate::devices::guest_platform::hpet_base_tsc(), 2_100_000_000);

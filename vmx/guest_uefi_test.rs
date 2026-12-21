@@ -4228,3 +4228,28 @@ fn b13a_above4g_identity_span_bounds() {
         assert!(body.contains("without_guest_lock"), "{sig} must drop GuestLock through the helper");
     }
 }
+
+#[test]
+fn b13c1_hpet_and_ecam_rmw_alu_before_write_mismatch() {
+    let src = super::GUEST_UEFI_SRC;
+    for sig in ["fn handle_hpet_ept(", "fn handle_ecam_ept("] {
+        let at = src.find(sig).unwrap_or_else(|| panic!("missing {sig}"));
+        let rest = &src[at + sig.len()..];
+        let end = rest.find("\n/// ").unwrap_or(rest.len());
+        let body = &src[at..at + sig.len() + end];
+        let alu = body
+            .find("if op.alu != 0 {")
+            .unwrap_or_else(|| panic!("{sig} missing RMW ALU write block"));
+        let mismatch = body
+            .find("if op.is_write != is_write")
+            .unwrap_or_else(|| panic!("{sig} missing is_write mismatch check"));
+        assert!(
+            alu < mismatch,
+            "{sig} must handle op.alu != 0 before op.is_write != is_write"
+        );
+        assert!(
+            !body.contains("if op.alu != 0 && (op.alu_reg_left || !op.is_write)"),
+            "{sig} must not skip memory-destination RMW ALU writes"
+        );
+    }
+}

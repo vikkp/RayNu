@@ -2579,7 +2579,7 @@ pub fn ecam_write(gpa: u64, size: u8, val: u32) -> bool {
 /// Queue a 3-byte PS/2 mouse packet when reporting is enabled.
 pub fn inject_ps2_mouse_packet(dx: i8, dy: i8, buttons: u8) -> bool {
     with_plat(|p| {
-        if !p.mouse_reporting {
+        if !p.mouse_reporting || (p.kbc_ccb & KBC_CCB_AUX_DISABLE) != 0 {
             return false;
         }
         if (p.kbc_n as usize) + 3 > KBC_QCAP {

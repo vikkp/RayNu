@@ -192,6 +192,9 @@ pub fn wrmsr_simple(msr: u32, val: u64) -> Option<bool> {
     match msr {
         HV_MSR_GUEST_OS_ID => {
             GUEST_OS_ID.store(val, Ordering::Release);
+            if val == 0 {
+                HYPERCALL_MSR.fetch_and(!1, Ordering::AcqRel);
+            }
             Some(true)
         }
         HV_MSR_VP_INDEX | HV_MSR_TIME_REF_COUNT | HV_MSR_TSC_FREQUENCY | HV_MSR_APIC_FREQUENCY => {

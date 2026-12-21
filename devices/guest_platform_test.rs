@@ -1215,6 +1215,20 @@ fn i8042_ccb_mouse_irq_kbd_behind_aux_and_full_packet() {
             n += 1;
         }
         assert_eq!(n, 62, "full queue must not accept a partial mouse packet");
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        super::io(0x64, false, 1, 0xA7);
+        assert!(
+            !super::inject_ps2_mouse_packet(1, 0, 0),
+            "0xA7 AUX disable blocks mouse packets"
+        );
+        super::io(0x64, false, 1, 0xA8);
+        assert!(
+            super::inject_ps2_mouse_packet(1, 0, 0),
+            "0xA8 AUX enable restores mouse packets"
+        );
     });
     reset();
 }
