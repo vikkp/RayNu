@@ -104,6 +104,12 @@ paths:
   /console/kbd/{slot}:
     post:
       summary: PS/2 scancodes for one guest
+  /console/mouse:
+    post:
+      summary: PS/2 mouse packets for the console owner
+  /console/mouse/{slot}:
+    post:
+      summary: PS/2 mouse packets for one guest
   /vms:
     get:
       summary: List guests

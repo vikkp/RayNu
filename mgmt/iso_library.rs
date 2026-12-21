@@ -44,6 +44,26 @@ static CD_BOOT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static DISK_BOOTED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 /// One library POST should not print the per-exchange SOL lines.
 static LOG_QUIET: AtomicBool = AtomicBool::new(false);
+static LARGE_EXTENT: AtomicBool = AtomicBool::new(false);
+
+/// Bytes the high-end library occupies. A large ISO lives in the disk table,
+/// so guest placement must not also reserve the high end for it.
+pub fn high_end_held_bytes() -> u64 {
+    if LARGE_EXTENT.load(Ordering::Acquire) {
+        0
+    } else {
+        held_bytes()
+    }
+}
+
+pub fn library_clear_busy() -> bool {
+    for s in 0..crate::guest::slot::MAX_GUESTS {
+        if crate::guest::slot::is_on(s) && CD_BOOT.of(s).load(Ordering::Acquire) {
+            return true;
+        }
+    }
+    false
+}
 
 /// COM2 progress step during a multi-gigabyte copy. Not every 4 KiB chunk.
 const LIBRARY_PROGRESS_STEP: u64 = 64 * 1024 * 1024;
@@ -198,7 +218,11 @@ pub fn library_chunk_lba(off: u64) -> Option<u64> {
         return None;
     }
     let spare = place.spare_off.checked_add(off)?;
-    if spare < PERC_IMAGE_BYTES {
+    if !LARGE_EXTENT.load(Ordering::Acquire) {
+        if spare < PERC_IMAGE_BYTES {
+            return None;
+        }
+    } else if spare < 2048 * 512 {
         return None;
     }
     Some(spare / 512)
@@ -320,9 +344,13 @@ pub fn note_installed_disk_booted() -> bool {
 /// file and does not touch UBUNTU0, the 8 GiB window, or an installed tail.
 /// Returns false when no file is held or the signature wipe fails.
 pub fn clear_library_operator() -> bool {
+    if library_clear_busy() {
+        return false;
+    }
     if held().is_none() {
         return false;
     }
+    let was_large = LARGE_EXTENT.load(Ordering::Acquire);
     let zeros = [0u8; 512];
     if !write_upload_bytes(ISO_PVD_OFF, &zeros) {
         return false;
@@ -334,6 +362,9 @@ pub fn clear_library_operator() -> bool {
     clear_held();
     RECEIVED.store(0, Ordering::Release);
     DISK_BOOTED.store(false, Ordering::Release);
+    if was_large {
+        let _ = crate::mgmt::disk_store::delete_large_iso_extent();
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         crate::boot::serial::write_line_nowait(
@@ -354,6 +385,7 @@ fn clear_held() {
     RECEIVED.store(0, Ordering::Release);
     sha_reset();
     ISO_NAME_LEN.store(0, Ordering::Release);
+    LARGE_EXTENT.store(false, Ordering::Release);
     for slot in 0..crate::guest::slot::MAX_GUESTS {
         CD_BOOT.of(slot).store(false, Ordering::Release);
     }
@@ -676,6 +708,26 @@ pub fn restore_iso_meta(meta: &IsoMeta) -> bool {
     if meta.total_bytes == 0 || meta.received_bytes > meta.total_bytes {
         return false;
     }
+    let Some(meta_end) = meta.spare_off.checked_add(meta.total_bytes) else {
+        return false;
+    };
+    let spare = spare_for_upload();
+    let high = library_floor(spare, meta.total_bytes);
+    let at_high_end = high.is_some_and(|floor| meta.spare_off == floor);
+    if !at_high_end {
+        let Some((off, bytes)) = crate::mgmt::disk_store::large_iso_extent() else {
+            return false;
+        };
+        let Some(ext_end) = off.checked_add(bytes) else {
+            return false;
+        };
+        if meta.spare_off < off || meta_end > ext_end {
+            return false;
+        }
+        LARGE_EXTENT.store(true, Ordering::Release);
+    } else {
+        LARGE_EXTENT.store(false, Ordering::Release);
+    }
     LIB_OFF.store(meta.spare_off, Ordering::Release);
     LIB_LEN.store(meta.total_bytes, Ordering::Release);
     RECEIVED.store(meta.received_bytes, Ordering::Release);
@@ -744,10 +796,11 @@ pub fn library_status_json(buf: &mut [u8]) -> usize {
     if let Some(dig) = held_sha256() {
         n += hex32(&dig, &mut buf[n..]);
     }
-    let end: &[u8] = if present_as_cd() {
-        b"\",\"cd\":true}"
-    } else {
-        b"\",\"cd\":false}"
+    let end: &[u8] = match (present_as_cd(), LARGE_EXTENT.load(Ordering::Acquire)) {
+        (true, true) => b"\",\"cd\":true,\"large\":true}",
+        (true, false) => b"\",\"cd\":true,\"large\":false}",
+        (false, true) => b"\",\"cd\":false,\"large\":true}",
+        (false, false) => b"\",\"cd\":false,\"large\":false}",
     };
     buf[n..n + end.len()].copy_from_slice(end);
     n + end.len()
@@ -860,7 +913,16 @@ pub fn accept_upload(off: u64, total: u64, body: &[u8], name: &[u8]) -> Result<(
         let spare = spare_for_upload();
         let occupied = crate::mgmt::guest_catalog::occupied_guest_end();
         if begin_library(spare, occupied, total).is_none() {
-            return fail_upload(total, "place");
+            if !crate::mgmt::disk_store::attached() {
+                return fail_upload(total, "place");
+            }
+            let Ok(extent_off) = crate::mgmt::disk_store::ensure_large_iso_extent(total) else {
+                return fail_upload(total, "place");
+            };
+            LIB_OFF.store(extent_off, Ordering::Release);
+            LIB_LEN.store(total, Ordering::Release);
+            LARGE_EXTENT.store(true, Ordering::Release);
+            forget_cd_everywhere();
         }
         if !name.is_empty() {
             set_iso_name(name);
@@ -1049,7 +1111,9 @@ pub fn library_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
         return Some(library_status(401, b"{\"ok\":false,\"reason\":\"auth\"}", out));
     }
     if head.lines().next().is_some_and(|line| line.starts_with("POST /perc/library/clear ")) {
-        return Some(if clear_library_operator() {
+        return Some(if library_clear_busy() {
+            library_status(409, b"{\"ok\":false,\"reason\":\"busy\"}", out)
+        } else if clear_library_operator() {
             library_status(200, b"{\"ok\":true,\"cleared\":true}", out)
         } else {
             library_status(409, b"{\"ok\":false,\"reason\":\"empty\"}", out)
@@ -1439,11 +1503,53 @@ mod iso_library_test {
         hex32(&hex, &mut text);
         let hex_s = core::str::from_utf8(&text).unwrap();
         assert!(done.contains(hex_s), "{done}");
-        let mut status = [0u8; 256];
+        let mut status = [0u8; 512];
         let sn = library_status_json(&mut status);
         let st = core::str::from_utf8(&status[..sn]).unwrap();
         assert!(st.contains("\"state\":\"ready\""), "{st}");
         assert!(st.contains("\"cd\":false"), "{st}");
+        assert!(st.contains("\"large\":false"), "{st}");
+        assert_eq!(high_end_held_bytes(), held_bytes());
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn large_iso_fallback_hides_high_end_hold_and_clear_busy() {
+        let _iso = super::iso_test_lock();
+        clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::disk_store::attach_vd(
+            1,
+            crate::mgmt::megaraid::IRON_LD1_BYTES,
+            false,
+            true,
+            false,
+        )
+        .unwrap();
+        let total = 5 * 1024 * 1024u64;
+        // High-end placement still wins for a file that fits. Force the
+        // fallback by asking for a size the high end cannot hold.
+        let huge = crate::mgmt::megaraid::IRON_LD1_BYTES;
+        assert!(begin_library(crate::mgmt::megaraid::IRON_LD1_BYTES, 0, huge).is_none());
+        let off = crate::mgmt::disk_store::ensure_large_iso_extent(total).unwrap();
+        LIB_OFF.store(off, Ordering::Release);
+        LIB_LEN.store(total, Ordering::Release);
+        LARGE_EXTENT.store(true, Ordering::Release);
+        assert_eq!(high_end_held_bytes(), 0);
+        assert!(library_chunk_lba(0).is_some());
+        let mut st = [0u8; 512];
+        let n = library_status_json(&mut st);
+        let text = core::str::from_utf8(&st[..n]).unwrap();
+        assert!(text.contains("\"large\":true"), "{text}");
+        crate::guest::slot::set_on(0, true);
+        CD_BOOT.of(0).store(true, Ordering::Release);
+        assert!(library_clear_busy());
+        assert!(!clear_library_operator());
+        crate::guest::slot::set_on(0, false);
+        CD_BOOT.of(0).store(false, Ordering::Release);
+        assert!(clear_library_operator());
+        assert!(crate::mgmt::disk_store::large_iso_extent().is_none());
+        crate::mgmt::disk_store::reset_for_test();
         clear_library_for_test();
     }
 
@@ -1492,6 +1598,24 @@ mod iso_library_test {
         let sn = library_status_json(&mut status);
         let st = core::str::from_utf8(&status[..sn]).unwrap();
         assert!(st.contains("lab_guest.iso"), "{st}");
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn restore_iso_meta_rejects_offset_overflow() {
+        let _iso = super::iso_test_lock();
+        clear_library_for_test();
+        let meta = IsoMeta {
+            flags: 0,
+            spare_off: u64::MAX - 8,
+            total_bytes: 16,
+            received_bytes: 0,
+            sha_h: [0; 8],
+            sha_final: [0; 32],
+            name_len: 0,
+            name: [0; 64],
+        };
+        assert!(!restore_iso_meta(&meta));
         clear_library_for_test();
     }
 }

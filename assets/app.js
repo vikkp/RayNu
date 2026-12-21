@@ -1,0 +1,138 @@
+(function () {
+  var R = window.__raynu;
+  if (!R) return;
+
+  var cv = document.getElementById("fb-cv");
+  var accX = 0;
+  var accY = 0;
+  var buttons = 0;
+  var lastPost = 0;
+  var dragging = false;
+  var lastX = 0;
+  var lastY = 0;
+  var mq = Promise.resolve();
+
+  function slotPath() {
+    var sel = document.getElementById("g-slot");
+    var v = sel ? sel.value : "";
+    return v === "" ? "/console/mouse" : "/console/mouse/" + v;
+  }
+
+  function postMouse(dx, dy, btn) {
+    var body = String(dx) + " " + String(dy) + " " + String(btn);
+    mq = mq.then(function () {
+      return fetch(slotPath(), {
+        method: "POST",
+        headers: { Authorization: R.auth(), "Content-Type": "text/plain" },
+        body: body
+      });
+    }).catch(function () {});
+  }
+
+  function flush(force) {
+    var now = Date.now();
+    if (!force && now - lastPost < 40) return;
+    if (accX === 0 && accY === 0 && !force) return;
+    var dx = accX;
+    var dy = accY;
+    accX = 0;
+    accY = 0;
+    lastPost = now;
+    postMouse(dx, dy, buttons);
+  }
+
+  function addDelta(dx, dy) {
+    accX += dx;
+    accY += -dy;
+    flush(false);
+  }
+
+  function canvasCaptured() {
+    return dragging || document.pointerLockElement === cv || buttons !== 0;
+  }
+
+  function releaseCapture() {
+    if (!canvasCaptured()) return;
+    if (document.pointerLockElement === cv && document.exitPointerLock) {
+      document.exitPointerLock();
+    }
+    dragging = false;
+    buttons = 0;
+    flush(true);
+  }
+
+  if (cv) {
+    cv.addEventListener("click", function () {
+      if (cv.requestPointerLock) cv.requestPointerLock();
+    });
+    cv.addEventListener("contextmenu", function (e) {
+      e.preventDefault();
+    });
+    cv.addEventListener("mousedown", function (e) {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      if (e.button === 0) buttons |= 1;
+      if (e.button === 2) buttons |= 2;
+      if (e.button === 1) buttons |= 4;
+      flush(true);
+    });
+    window.addEventListener("mouseup", function (e) {
+      var had = canvasCaptured();
+      if (e.button === 0) buttons &= ~1;
+      if (e.button === 2) buttons &= ~2;
+      if (e.button === 1) buttons &= ~4;
+      dragging = false;
+      if (had) flush(true);
+    });
+    window.addEventListener("mousemove", function (e) {
+      var locked = document.pointerLockElement === cv;
+      if (!locked && !dragging) return;
+      var dx = locked ? e.movementX : e.clientX - lastX;
+      var dy = locked ? e.movementY : e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      addDelta(dx || 0, dy || 0);
+    });
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") releaseCapture();
+    });
+    window.addEventListener("blur", releaseCapture);
+    setInterval(function () { flush(false); }, 40);
+  }
+
+  var image = document.getElementById("f-image");
+  if (image) {
+    image.addEventListener("change", function () {
+      if (image.value !== "windows_iso") return;
+      var ram = document.getElementById("f-ram");
+      var disk = document.getElementById("f-disk");
+      if (ram && R.num("f-ram", 0) < 4096) ram.value = "4096";
+      if (disk && R.num("f-disk", 0) < 40960) disk.value = "40960";
+    });
+  }
+
+  var createBtn = document.getElementById("btn-create");
+  if (createBtn) {
+    createBtn.addEventListener("click", function (e) {
+      var typ = (document.getElementById("f-image") || {}).value || "none";
+      if (typ !== "windows_iso") return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (R.isUp()) return;
+      var disk = R.num("f-disk", 40960);
+      var ram = R.num("f-ram", 4096);
+      var cpu = R.num("f-cpu", 2);
+      var path = "/perc/guests/1/windows/" + disk + "/" + ram + "/" + cpu;
+      R.setS("Choosing windows_iso…");
+      R.api("POST", path).then(function (res) {
+        return res.text().then(function (t) {
+          R.setS(res.ok ? "Choice accepted" : ("Refused (" + res.status + ") " + t));
+          return R.loadSpare();
+        });
+      }).catch(function () {
+        R.setS("Create dropped");
+      });
+    }, true);
+  }
+})();

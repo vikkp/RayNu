@@ -44,6 +44,8 @@ pub const API_V1_PATHS: &[&str] = &[
     "/console/fb/{slot}/{y}/{hash}",
     "/console/kbd",
     "/console/kbd/{slot}",
+    "/console/mouse",
+    "/console/mouse/{slot}",
     "/vms",
     "/images",
     "/perc/guests",

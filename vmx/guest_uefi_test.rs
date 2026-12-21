@@ -3525,6 +3525,8 @@ fn raynu_f_linux_cea_idt_pt_walk() {
     assert!(src.contains("write_str_nowait(\"boot: guest-UEFI linux syscall WRMSR"));
     assert!(src.contains("write_str_nowait(\" efer=0x\")"));
     assert_eq!(super::RAYNU_F_RESET_MAX, 1);
+    assert_eq!(super::reset_limit(false), 1);
+    assert_eq!(super::reset_limit(true), 8);
     assert_eq!(super::RAYNU_F_GDT_LIMIT, 0x27);
     assert_eq!(super::RAYNU_F_TR_SELECTOR, 0x18);
     let tss = super::raynu_f_tss64_desc(0x00A1_0040, super::RAYNU_F_TSS_LIMIT);
@@ -4328,4 +4330,44 @@ fn b13c3a_e1000e_bar_ept_and_pci_traps() {
         .expect("leave_to_e4")
         .1;
     assert!(leave.contains("crate::devices::guest_e1000e::reset();"));
+}
+
+#[test]
+fn b13c3b_slot_reset_and_windows_bar_trap() {
+    let src = super::GUEST_UEFI_SRC;
+    assert!(src.contains("pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool"));
+    let handle = src
+        .split_once("pub(super) unsafe fn handle_io(qual: u64) -> bool")
+        .expect("handle_io")
+        .1;
+    let handle_body = handle.split_once("fn finish_cd_library_read").unwrap().0;
+    assert!(handle_body.contains("if emulate_io_port(port, is_in, size)"));
+    assert!(!handle_body.contains("finish_cd_library_read()"));
+    let string = src
+        .split_once("pub(super) unsafe fn handle_io_string(")
+        .expect("handle_io_string")
+        .1;
+    let string_body = string.split_once("fn maybe_virtio_stall_dump").unwrap().0;
+    assert!(string_body.contains("if emulate_io_port(port, is_in, u64::from(size))"));
+    assert!(!string_body.contains("finish_cd_library_read()"));
+    let finish = src
+        .split_once("fn finish_cd_library_read() -> bool")
+        .expect("finish")
+        .1;
+    let finish_body = finish.split_once("fn maybe_print_fwcfg_pei").unwrap().0;
+    let begin = finish_body.find("try_begin_cd_flight()").expect("flight");
+    let take = finish_body.find("take_library_read()").expect("take");
+    assert!(begin < take, "flight must be acquired before CD_PEND is taken");
+    assert!(finish_body.contains("CdCompletion::SlotReset => true"));
+    assert!(finish_body.contains("CdCompletion::CdReset => false"));
+    let profile = src
+        .split_once("pub(super) unsafe fn apply_profile_for_start()")
+        .expect("apply_profile")
+        .1;
+    let profile_body = profile.split_once("pub fn reset_limit").unwrap().0;
+    let enable = profile_body.find("guest_e1000e::enable()").expect("e1000e");
+    let trap = profile_body
+        .find("ept_trap_programmed_virtio_bars()")
+        .expect("bar trap");
+    assert!(enable < trap, "Windows start must trap BARs after enable");
 }

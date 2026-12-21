@@ -4,8 +4,14 @@ use super::*;
 fn webui_embedded_and_branded() {
     assert!(webui_present());
     assert!(webui_len() > 500);
+    assert!(app_js_len() > 100);
+    assert!(app_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+    assert!(webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_html_wires_api());
     assert!(spa_operator_surface_present());
+    let html = include_str!("../assets/webui.html");
+    assert!(html.contains("window.__raynu"));
+    assert!(html.contains("<script src=\"/app.js\"></script>"));
     assert_eq!(SECTION_WEBUI, ".aswebui");
     assert!(SECTION_WEBUI.len() <= 8);
 }
@@ -148,6 +154,57 @@ fn bracket_fault(js: &str) -> Option<String> {
     } else {
         Some(format!("unclosed {stack:?}"))
     }
+}
+
+#[test]
+fn app_js_brackets_and_http_headers() {
+    let js = include_str!("../assets/app.js");
+    assert!(bracket_fault(js).is_none(), "app.js brackets: {:?}", bracket_fault(js));
+    assert!(js.contains("function canvasCaptured()"));
+    assert!(js.contains("if (!canvasCaptured()) return;"));
+    assert!(js.contains("if (had) flush(true);"));
+    let mut table = crate::mgmt::VmTable::new();
+    let mut images = crate::mgmt::datastore::ImageTable::new();
+    let mut iso_plan = crate::mgmt::iso::IsoDeployPlan::empty();
+    let mut iso_install = crate::mgmt::iso_install::InstallToDiskPlan::empty();
+    let mut out = [0u8; crate::mgmt::http::HTTP_RESPONSE_CAP];
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /app.js HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 200"), "{s}");
+    assert!(s.contains("application/javascript"), "{s}");
+    assert!(s.contains("X-Content-Type-Options: nosniff"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "POST /app.js HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 400"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET / HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("Content-Security-Policy:"), "{s}");
+    assert!(s.contains("X-Content-Type-Options: nosniff"), "{s}");
+    assert!(s.contains("\r\n\r\n"), "headers truncated");
 }
 
 fn regex_here(prev: u8) -> bool {

@@ -35,6 +35,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     }
     smp_collapse();
     apply_vcpus_for_start();
+    apply_profile_for_start();
     use crate::raynu_f::{
         build_firmware_image, build_test_app, load_pe32plus, plan_f2, IMAGE_BYTES,
         TESTAPP_FILE_BYTES,
@@ -208,6 +209,12 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         || sticky
         || pin
         || iso_forbidden;
+    if RAYNU_F_RESET_N.load(Ordering::Acquire) > 0
+        && disk_has
+        && crate::mgmt::perc_boot_choice::tail_install_chosen()
+    {
+        let _ = crate::mgmt::perc_boot_choice::promote_tail_install_to_boot();
+    }
     // SPA clean reinstall forces the ISO even when this disk already has
     // an ESP. Steady state keeps disk-before-ISO.
     let force_iso = crate::mgmt::perc_boot_choice::installer_iso_forced();
@@ -495,7 +502,7 @@ pub(super) unsafe fn raynu_f_on_guest_reset(src: crate::devices::guest_platform:
     serial::write_str_nowait(" n=");
     write_dec_nowait(u64::from(n));
     serial::write_line_nowait(" (F7; not ISO-INSTALL-OK)");
-    if n > RAYNU_F_RESET_MAX {
+    if n > reset_limit(crate::devices::guest_hyperv::enabled()) {
         raynu_f_stop("reset-cap");
     }
     raynu_f_reset_relaunch(src);

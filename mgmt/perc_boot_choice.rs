@@ -143,6 +143,15 @@ pub fn armed_tail() -> Option<(u64, u64)> {
     }
 }
 
+/// After the first Windows reset, boot the installed tail and keep the CD.
+pub fn promote_tail_install_to_boot() -> bool {
+    if CHOICE.load(Ordering::Acquire) != CHOICE_TAIL {
+        return false;
+    }
+    CHOICE.store(CHOICE_TAIL_BOOT, Ordering::Release);
+    true
+}
+
 /// ISO staging for a window reinstall or a new tail disk. Boot-as-is and
 /// Start of an existing tail disk are false.
 pub fn installer_iso_forced() -> bool {
@@ -285,7 +294,7 @@ pub fn apply_tail_choice(
             window,
             true,
             spare_off,
-            crate::mgmt::iso_library::held_bytes(),
+            crate::mgmt::iso_library::high_end_held_bytes(),
             disk_bytes,
         )
     };
@@ -342,7 +351,7 @@ pub fn apply_tail_boot_at(
         window,
         true,
         spare_off,
-        crate::mgmt::iso_library::held_bytes(),
+        crate::mgmt::iso_library::high_end_held_bytes(),
         disk_bytes,
     ) else {
         return PercChoiceApply::NoImage;

@@ -44,7 +44,11 @@ pub const SLICE1_WINDOW_BYTES: u64 = PERC_IMAGE_BYTES;
 pub enum CatalogAction {
     Start,
     Linux { disk_mib: u32 },
-    Windows { disk_mib: u32 },
+    Windows {
+        disk_mib: u32,
+        ram_mib: u32,
+        cpu: u8,
+    },
 }
 
 /// Why a Guests action does not become a boot choice.
@@ -360,7 +364,15 @@ pub fn guest_catalog_rest(method: RestMethod, path: &str, authed: bool) -> Guest
             return pause_or_resume(method, authed, Some(off), false);
         }
         Some(GuestRoute::Linux(mib)) => CatalogAction::Linux { disk_mib: mib },
-        Some(GuestRoute::Windows(mib)) => CatalogAction::Windows { disk_mib: mib },
+        Some(GuestRoute::Windows {
+            disk_mib,
+            ram_mib,
+            cpu,
+        }) => CatalogAction::Windows {
+            disk_mib,
+            ram_mib,
+            cpu,
+        },
         Some(GuestRoute::Bad) => {
             if !authed {
                 return GuestCatalogHttp::Unauthorized;
@@ -390,7 +402,11 @@ enum GuestRoute {
     Resume,
     ResumeDisk(u64),
     Linux(u32),
-    Windows(u32),
+    Windows {
+        disk_mib: u32,
+        ram_mib: u32,
+        cpu: u8,
+    },
     Bad,
 }
 
@@ -432,10 +448,7 @@ fn parse_guest_route(path: &str) -> Option<GuestRoute> {
         });
     }
     if let Some(rest) = path.strip_prefix(WINDOWS_PREFIX) {
-        return Some(match parse_mib(rest) {
-            Some(mib) => GuestRoute::Windows(mib),
-            None => GuestRoute::Bad,
-        });
+        return Some(parse_windows(rest));
     }
     if path.starts_with("/perc/guests/") {
         return Some(GuestRoute::Bad);
@@ -927,6 +940,35 @@ fn note_launch(slot: usize, restarted: bool) {
     }
 }
 
+fn parse_windows(rest: &str) -> GuestRoute {
+    let mut parts = rest.split('/');
+    let Some(disk) = parts.next().and_then(parse_mib) else {
+        return GuestRoute::Bad;
+    };
+    let ram = match parts.next() {
+        None => 4096,
+        Some(s) => match parse_mib(s) {
+            Some(v) => v,
+            None => return GuestRoute::Bad,
+        },
+    };
+    let cpu = match parts.next() {
+        None => 2.min(crate::mgmt::guest_cpu::cpu_max()),
+        Some(s) => match parse_mib(s) {
+            Some(v) if v <= u32::from(u8::MAX) => v as u8,
+            _ => return GuestRoute::Bad,
+        },
+    };
+    if parts.next().is_some() {
+        return GuestRoute::Bad;
+    }
+    GuestRoute::Windows {
+        disk_mib: disk,
+        ram_mib: ram,
+        cpu,
+    }
+}
+
 fn parse_mib(s: &str) -> Option<u32> {
     if s.is_empty() || s.len() > 7 || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -937,6 +979,16 @@ fn parse_mib(s: &str) -> Option<u32> {
 fn apply_action(action: CatalogAction) -> GuestCatalogHttp {
     let installed = crate::mgmt::megaraid::perc_image_boot_latched();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
+    if let CatalogAction::Windows {
+        disk_mib,
+        ram_mib,
+        cpu,
+    } = action
+    {
+        if crate::mgmt::disk_store::attached() {
+            return create_windows(disk_mib, ram_mib, cpu, spare);
+        }
+    }
     if let CatalogAction::Linux { disk_mib } = action {
         if crate::mgmt::disk_store::attached() {
             let bytes = mib_to_bytes(disk_mib);
@@ -946,7 +998,7 @@ fn apply_action(action: CatalogAction) -> GuestCatalogHttp {
             }
         }
     }
-    let library = crate::mgmt::iso_library::held_bytes();
+    let library = crate::mgmt::iso_library::high_end_held_bytes();
     let occupied = occupied_guest_end();
     match decide_with_layout(
         spare,
@@ -992,6 +1044,57 @@ fn apply_action(action: CatalogAction) -> GuestCatalogHttp {
             let n = fill_tail_json(&mut body, disk_bytes, placeable_bytes);
             ready(409, &body[..n], None)
         }
+    }
+}
+
+fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCatalogHttp {
+    if !crate::mgmt::iso_library::library_complete() {
+        return ready(409, b"{\"ok\":false,\"reason\":\"noiso\"}", None);
+    }
+    if !(2048..=16384).contains(&ram_mib) || ram_mib % 2 != 0 {
+        return ready(409, b"{\"ok\":false,\"reason\":\"ram\"}", None);
+    }
+    let cap = crate::mgmt::guest_cpu::cpu_max();
+    if cpu == 0 || cpu > cap {
+        return cpu_refused(cpu, cap);
+    }
+    if u64::from(disk_mib) < crate::mgmt::disk_store::DISK_MIN_MIB {
+        return ready(409, b"{\"ok\":false,\"reason\":\"baddisk\"}", None);
+    }
+    let slot = match slot_for_install() {
+        Ok(s) => s,
+        Err(body) => return ready(200, body, None),
+    };
+    // A new Windows disk has no profile row yet. `u64::MAX` is not a spare
+    // offset, so this is a free-row check before the spare is carved.
+    if !crate::mgmt::guest_cpu::has_capacity_for(u64::MAX) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+    }
+    match crate::mgmt::disk_store::carve(u64::from(disk_mib)) {
+        Ok(e) => {
+            if !crate::mgmt::guest_cpu::has_capacity_for(e.spare_off) {
+                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+            }
+            if crate::mgmt::guest_cpu::save_profile(e.spare_off, cpu, true, ram_mib).is_err() {
+                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+            }
+            crate::mgmt::megaraid::flush_guest_cpu();
+            crate::guest::slot::with_slot(slot, || {
+                let installed = crate::mgmt::megaraid::perc_image_boot_latched()
+                    || crate::mgmt::disk_store::attached();
+                let res = store_tail(slot, installed, spare, e.spare_off, e.disk_bytes);
+                if matches!(res, GuestCatalogHttp::Ready { status, .. } if status != 200) {
+                    let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                    crate::mgmt::guest_cpu::remove(e.spare_off);
+                    crate::mgmt::megaraid::flush_guest_cpu();
+                }
+                res
+            })
+        }
+        Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
+        Err(_) => ready(409, b"{\"ok\":false,\"reason\":\"baddisk\"}", None),
     }
 }
 
@@ -1125,6 +1228,8 @@ fn store_tail(
             note_launch(slot, restarted);
             let _ = crate::mgmt::iso_library::choose_held_library();
             crate::boot::raynu_f_flag::request_from_spa();
+            crate::mgmt::guest_cpu::on_accepted_start(spare_off);
+            crate::mgmt::guest_nic_start::on_accepted_start(spare_off);
             let mut body = [0u8; 576];
             let n = fill_tail_ok(&mut body, spare_off, disk_bytes);
             ready(200, &body[..n], Some(CHOICE_TAIL))
@@ -1395,7 +1500,7 @@ fn cached_tails() -> ([FoundDisk; GUEST_DISK_MAX], usize) {
         let spare = crate::mgmt::megaraid::perc_spare_bytes();
         let installed = crate::mgmt::megaraid::perc_image_boot_latched();
         let limit = if installed {
-            crate::mgmt::iso_library::library_floor(spare, crate::mgmt::iso_library::held_bytes())
+            crate::mgmt::iso_library::library_floor(spare, crate::mgmt::iso_library::high_end_held_bytes())
                 .unwrap_or(spare)
         } else {
             0
@@ -1558,7 +1663,13 @@ fn write_list_json(
         w.u(disk.disk_bytes / (1024 * 1024));
         w.s(",\"off_mib\":");
         w.u(disk.spare_off / (1024 * 1024));
-        w.s(",\"image_type\":\"linux_iso\",\"start\":");
+        if crate::mgmt::guest_cpu::is_windows(disk.spare_off) {
+            w.s(",\"image_type\":\"windows_iso\",\"ram_mib\":");
+            w.u(u64::from(crate::mgmt::guest_cpu::ram_mib(disk.spare_off)));
+            w.s(",\"start\":");
+        } else {
+            w.s(",\"image_type\":\"linux_iso\",\"start\":");
+        }
         w.s(if start { "true" } else { "false" });
         w.s(",\"stop\":");
         w.s(if stop { "true" } else { "false" });
@@ -2398,7 +2509,11 @@ mod guest_catalog_test {
                 spare,
                 window,
                 true,
-                CatalogAction::Windows { disk_mib: 8192 }
+                CatalogAction::Windows {
+                    disk_mib: 8192,
+                    ram_mib: 4096,
+                    cpu: 2,
+                }
             ),
             CatalogDecision::Refuse(CatalogRefuse::WindowsLater)
         );
@@ -2631,5 +2746,64 @@ mod guest_catalog_test {
         let flush = route.find("flush_guest_cpu()").unwrap();
         let audit = route.find("AuditEvent::GuestCpuSaved").unwrap();
         assert!(flush < audit, "the save is audited after the spare flush");
+    }
+
+    #[test]
+    fn windows_create_rolls_back_disk_and_profile_when_store_tail_refuses() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        let sector = [0xA5u8; 512];
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"POST /perc/library/0/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 512\r\n\r\n",
+        );
+        raw.extend_from_slice(&sector);
+        let mut out = [0u8; 512];
+        let n = crate::mgmt::iso_library::library_http_response(&raw, &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("200"));
+        raw.clear();
+        raw.extend_from_slice(
+            b"POST /perc/library/512/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 512\r\n\r\n",
+        );
+        raw.extend_from_slice(&sector);
+        let n = crate::mgmt::iso_library::library_http_response(&raw, &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("200"));
+        assert!(crate::mgmt::iso_library::library_complete());
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let spare = crate::mgmt::megaraid::perc_spare_bytes();
+        let first = create_windows(64, 4096, 2, spare);
+        match first {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = core::str::from_utf8(&body[..len]).unwrap_or("");
+                assert_eq!(status, 200, "{text}");
+            }
+            other => panic!("first Windows create: {other:?}"),
+        }
+        let mut disks = [(0u64, 0u64); 4];
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let first_off = disks[0].0;
+        assert!(crate::mgmt::guest_cpu::is_windows(first_off));
+        let second = create_windows(64, 4096, 2, spare);
+        match second {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = core::str::from_utf8(&body[..len]).unwrap_or("");
+                assert_eq!(status, 409, "{text}");
+                assert!(text.contains("chosen"), "{text}");
+            }
+            other => panic!("second Windows create: {other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        assert_eq!(disks[0].0, first_off);
+        assert!(crate::mgmt::guest_cpu::is_windows(first_off));
+        let shown = crate::mgmt::guest_cpu::shown();
+        assert_eq!(shown.iter().filter(|(off, _)| *off != 0).count(), 1);
+        assert_eq!(shown[0].0, first_off);
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
     }
 }

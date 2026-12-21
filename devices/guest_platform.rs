@@ -2598,6 +2598,14 @@ pub fn ecam_write(gpa: u64, size: u8, val: u32) -> bool {
     (0x10..=0x24).contains(&(reg & 0xFC))
 }
 
+/// Queue one mouse packet for `slot`. Same lock order as keyboard injection.
+pub fn push_mouse_packet(slot: usize, dx: i8, dy: i8, buttons: u8) -> bool {
+    if slot >= crate::guest::slot::MAX_GUESTS {
+        return false;
+    }
+    crate::guest::slot::with_slot(slot, || inject_ps2_mouse_packet(dx, dy, buttons))
+}
+
 /// Queue a 3-byte PS/2 mouse packet when reporting is enabled.
 pub fn inject_ps2_mouse_packet(dx: i8, dy: i8, buttons: u8) -> bool {
     with_plat(|p| {
