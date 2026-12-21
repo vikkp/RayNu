@@ -54,6 +54,7 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
             crate::devices::guest_platform::pci_write_addr(addr);
             crate::devices::guest_virtio_blk::pci_write_addr(addr);
             crate::devices::guest_virtio_net::pci_write_addr(addr);
+            crate::devices::guest_nvme::pci_write_addr(addr);
             LAST_CF8.store(addr, Ordering::Release);
             if (addr & 0x8000_0000) != 0 {
                 LAST_CF8_EN.store(addr, Ordering::Release);
@@ -84,6 +85,10 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
                 crate::devices::guest_virtio_blk::pci_read_addr(),
             ) {
                 u64::from(crate::devices::guest_virtio_blk::pci_read_data(port, size))
+            } else if crate::devices::guest_nvme::pci_selects(
+                crate::devices::guest_nvme::pci_read_addr(),
+            ) {
+                u64::from(crate::devices::guest_nvme::pci_read_data(port, size))
             } else {
                 u64::from(crate::devices::ide_cdrom::pci_read_data(port, size))
             };
@@ -96,6 +101,7 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
             crate::devices::ide_cdrom::pci_write_data(port, size, *fgpr(0) as u32);
             crate::devices::guest_virtio_blk::pci_write_data(port, size, *fgpr(0) as u32);
             crate::devices::guest_virtio_net::pci_write_data(port, size, *fgpr(0) as u32);
+            crate::devices::guest_nvme::pci_write_data(port, size, *fgpr(0) as u32);
             let cfg = crate::devices::ide_cdrom::pci_read_addr()
                 | u32::from(port.wrapping_sub(0xCFC) & 3);
             trace_pci_cfg(cfg, *fgpr(0) as u32, size, true);
@@ -105,7 +111,7 @@ pub(super) unsafe fn handle_pci(port: u16, is_in: bool, size: u8) {
                 crate::devices::guest_virtio_blk::pci_read_addr(),
                 port,
             );
-            if (bar_off & 0xFC) == 0x10 {
+            if (bar_off & 0xFC) == 0x10 || (bar_off & 0xFC) == 0x14 {
                 ept_trap_programmed_virtio_bars();
             }
         }
@@ -1071,6 +1077,62 @@ pub(super) unsafe fn handle_ecam_ept(gpa: u64, qual: u64) -> bool {
         }
     } else {
         let val = u64::from(crate::devices::guest_platform::ecam_read(gpa, op.size));
+        mmio_gpr_out(op, val);
+    }
+    skip_insn()
+}
+
+/// Trap-and-emulate NVMe BAR0 (`16 KiB`).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
+    let is_write = (qual & 2) != 0;
+    let mut buf = [0u8; 16];
+    let (n, insn_len) = copy_mmio_insn(&mut buf);
+    let Some(op) = decode_mmio_or_retry(&buf, n, insn_len) else {
+        return skip_insn();
+    };
+    if op.size != 1 && op.size != 2 && op.size != 4 && op.size != 8 {
+        return skip_insn();
+    }
+    if op.test || op.cmp {
+        let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        let _ = mmio_apply_test_cmp(op, cur);
+        return skip_insn();
+    }
+    if op.alu != 0 {
+        let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        let val = mmio_alu_result(op, cur);
+        if op.alu_reg_left || !op.is_write {
+            if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
+                mmio_gpr_out(op, val);
+            }
+        } else if let Some(qid) = crate::devices::guest_nvme::mmio_write(gpa, op.size, val) {
+            if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
+                == crate::devices::guest_nvme::DrainOutcome::Discarded
+            {
+                return true;
+            }
+        }
+        return skip_insn();
+    }
+    if op.is_write != is_write {
+        return skip_insn();
+    }
+    if is_write {
+        let val = if op.has_imm {
+            op.imm
+        } else {
+            mmio_gpr_in(op)
+        };
+        if let Some(qid) = crate::devices::guest_nvme::mmio_write(gpa, op.size, val) {
+            if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
+                == crate::devices::guest_nvme::DrainOutcome::Discarded
+            {
+                return true;
+            }
+        }
+    } else {
+        let val = crate::devices::guest_nvme::mmio_read(gpa, op.size);
         mmio_gpr_out(op, val);
     }
     skip_insn()

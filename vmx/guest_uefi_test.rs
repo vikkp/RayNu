@@ -3798,6 +3798,16 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
     assert!(exit.contains("net_trace_tick(reason & 0xFFFF, rip);"));
     let stop = src.split_once("unsafe fn raynu_f_stop(why: &str)").unwrap().1;
     assert!(stop.split_once("leave_to_e4();").unwrap().0.contains("net_trace_on_stop();"));
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_nvme::reset();"));
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_hyperv::reset();"));
     assert!(include_str!("../devices/guest_irq.rs").contains("pub fn pic_snap()"));
     assert!(include_str!("../devices/guest_virtio_net.rs").contains("pub fn irq_state()"));
 }
@@ -4252,4 +4262,28 @@ fn b13c1_hpet_and_ecam_rmw_alu_before_write_mismatch() {
             "{sig} must not skip memory-destination RMW ALU writes"
         );
     }
+}
+
+#[test]
+fn b13c2_nvme_bar_ept_and_pci_traps() {
+    let src = super::GUEST_UEFI_SRC;
+    let at = src.find("fn handle_nvme_bar_ept(").expect("handle_nvme_bar_ept");
+    let rest = &src[at + 22..];
+    let end = rest.find("\n/// ").unwrap_or(rest.len());
+    let body = &src[at..at + 22 + end];
+    let alu = body.find("if op.alu != 0 {").expect("alu");
+    let mismatch = body.find("if op.is_write != is_write").expect("mismatch");
+    assert!(alu < mismatch, "NVMe BAR must handle RMW ALU before write mismatch");
+
+    let trap = src
+        .find("fn ept_trap_programmed_virtio_bars(")
+        .expect("trap");
+    let trap_body = &src[trap..trap + 800.min(src.len() - trap)];
+    let nvme = trap_body.find("guest_nvme::bar_gpa()").expect("nvme trap");
+    let armed = trap_body.find("queues_armed()").expect("queues_armed");
+    assert!(nvme < armed, "NVMe 4-page trap must precede queues_armed");
+
+    let pci = src.find("fn handle_pci(").expect("handle_pci");
+    let pci_body = &src[pci..pci + 4000.min(src.len() - pci)];
+    assert!(pci_body.contains("(bar_off & 0xFC) == 0x10 || (bar_off & 0xFC) == 0x14"));
 }
