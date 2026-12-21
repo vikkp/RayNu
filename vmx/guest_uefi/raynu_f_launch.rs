@@ -855,6 +855,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     zero_hpet_main_for_boot();
     crate::devices::guest_platform::reset();
     crate::devices::guest_hyperv::reset_runtime();
+    crate::devices::guest_nvme::reset_runtime();
     crate::devices::lapic_virt::reset();
     crate::devices::guest_virtio_blk::reset_keep_disk();
     let _ = slot::bump_slot_gen(slot::current());

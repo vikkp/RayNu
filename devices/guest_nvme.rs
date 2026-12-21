@@ -1,0 +1,1499 @@
+//! Virtual PCIe NVMe 1.4 controller for Windows inbox `stornvme.sys`.
+//!
+//! Pillar: [Z]
+//! Proven Core: **outside** (ADR-002 / ADR-026)
+//! VERIFICATION: L1 (host tests)
+//!
+//! Linux guests keep `enabled() == false`. PCI `00:06.0`, the BAR window,
+//! and the 2 MiB sink exclusion stay absent until a Windows guest opts in.
+
+use crate::guest::slot::{self, PerGuest, PerGuestCell};
+use crate::per_guest;
+use crate::per_guest_cell;
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+
+pub const GUEST_NVME_PCI_DEV: u8 = 6;
+pub const GUEST_NVME_PCI_FN: u8 = 0;
+pub const GUEST_NVME_VENDOR: u16 = 0x1B36;
+pub const GUEST_NVME_DEVICE: u16 = 0x0010;
+pub const GUEST_NVME_BAR0_DEFAULT: u64 = 0xFE00_4000;
+pub const GUEST_NVME_BAR0_SIZE: u64 = 0x4000;
+pub const GUEST_NVME_BAR0_MASK: u32 = 0xFFFF_C000;
+pub const MAX_IO_QUEUES: u16 = 4;
+pub const MAX_XFER_BYTES: usize = 65536;
+const MAX_Q: usize = 5;
+const QMAX: u16 = 64;
+const PAGE: u64 = 4096;
+const SQE: u64 = 64;
+const CQE: u64 = 16;
+const PCI_CMD_MASK: u16 = 0x0002 | 0x0004 | 0x0400;
+const MSIX_EN: u16 = 1 << 15;
+const MSIX_FM: u16 = 1 << 14;
+
+static ENABLED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static NVME_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static NVME_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static NVME_RECHECK_MASK: PerGuest<AtomicU16> = per_guest!(AtomicU16::new(0));
+static NVME_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+
+struct Bounce([u8; MAX_XFER_BYTES]);
+static XFER_BOUNCE: PerGuestCell<Bounce> = per_guest_cell!(Bounce([0; MAX_XFER_BYTES]));
+static STATE: PerGuestCell<Nvme> = per_guest_cell!(Nvme::empty());
+
+#[cfg(test)]
+static TEST_DISK_PTR: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static TEST_DISK_LEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+pub(super) static TEST_BUMP_GEN_DURING_IO: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_BUMP_RESET_DURING_IO: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_SAW_GUEST_LOCK: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_REENTER_DOORBELL: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+struct Sq {
+    base: u64,
+    size: u16,
+    head: u16,
+    tail: u16,
+    cqid: u16,
+    active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Cq {
+    base: u64,
+    size: u16,
+    head: u16,
+    tail: u16,
+    phase: bool,
+    iv: u8,
+    ien: bool,
+    active: bool,
+}
+
+#[derive(Clone, Copy)]
+struct MsixEnt {
+    addr: u64,
+    data: u32,
+    masked: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Aer {
+    cid: u16,
+    sq_head: u16,
+}
+
+#[derive(Clone, Copy)]
+struct Nvme {
+    pci_addr: u32,
+    pci_cmd: u16,
+    bar_lo: u32,
+    bar_hi: u32,
+    bar0_probing: bool,
+    bar1_probing: bool,
+    irq_line: u8,
+    pmcsr: u16,
+    msix_ctrl: u16,
+    msix: [MsixEnt; 4],
+    pba: u8,
+    intms: u32,
+    cc: u32,
+    csts: u32,
+    aqa: u32,
+    asq: u64,
+    acq: u64,
+    sq: [Sq; MAX_Q],
+    cq: [Cq; MAX_Q],
+    aer: [Aer; 4],
+    aer_n: u8,
+    feat: [u32; 12],
+    devctl: u16,
+    lnkctl: u16,
+    intx: bool,
+}
+
+impl Nvme {
+    const fn empty() -> Self {
+        Self {
+            pci_addr: 0,
+            pci_cmd: 0,
+            bar_lo: GUEST_NVME_BAR0_DEFAULT as u32,
+            bar_hi: 0,
+            bar0_probing: false,
+            bar1_probing: false,
+            irq_line: crate::devices::guest_irq::NVME_GSI,
+            pmcsr: 0x0008,
+            msix_ctrl: 0,
+            msix: [MsixEnt {
+                addr: 0,
+                data: 0,
+                masked: true,
+            }; 4],
+            pba: 0,
+            intms: 0,
+            cc: 0,
+            csts: 0,
+            aqa: 0,
+            asq: 0,
+            acq: 0,
+            sq: [Sq {
+                base: 0,
+                size: 0,
+                head: 0,
+                tail: 0,
+                cqid: 0,
+                active: false,
+            }; MAX_Q],
+            cq: [Cq {
+                base: 0,
+                size: 0,
+                head: 0,
+                tail: 0,
+                phase: true,
+                iv: 0,
+                ien: false,
+                active: false,
+            }; MAX_Q],
+            aer: [Aer { cid: 0, sq_head: 0 }; 4],
+            aer_n: 0,
+            feat: [0, 0, 0, 0, 0, 0, 1, 0x0003_0003, 0, 0, 0, 0],
+            devctl: 0,
+            lnkctl: 0,
+            intx: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IrqAction {
+    None,
+    Msix { addr: u64, vec: u8 },
+    IntxRaise,
+    IntxLower,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrainOutcome {
+    Done,
+    Discarded,
+}
+
+#[derive(Clone, Copy)]
+struct Sqe {
+    opc: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+    cdw13: u32,
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+pub fn enable() {
+    ENABLED.store(true, Ordering::Release);
+}
+
+fn bump_reset_gen() {
+    NVME_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+}
+
+fn with_nvme<R>(f: impl FnOnce(&mut Nvme) -> R) -> R {
+    while NVME_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: NVME_LOCK held; this slot's cell is exclusive.
+    // KANI-TARGET: guest NVMe mutex (outside Proven Core).
+    let out = unsafe { f(&mut *STATE.p()) };
+    NVME_LOCK.store(false, Ordering::Release);
+    out
+}
+
+fn apply_irq(act: IrqAction) {
+    match act {
+        IrqAction::None => {}
+        IrqAction::Msix { addr, vec } => crate::devices::lapic_virt::latch_irr_msi(addr, vec),
+        IrqAction::IntxRaise => crate::devices::guest_irq::raise_nvme(),
+        IrqAction::IntxLower => crate::devices::guest_irq::lower_nvme(),
+    }
+}
+
+fn disk_bytes() -> u64 {
+    #[cfg(test)]
+    {
+        let n = TEST_DISK_LEN.load(Ordering::Acquire);
+        if n != 0 {
+            return n;
+        }
+    }
+    crate::devices::guest_virtio_blk::disk_bytes()
+}
+
+fn backing_read(off: u64, buf: &mut [u8]) -> bool {
+    #[cfg(test)]
+    {
+        if TEST_REENTER_DOORBELL.swap(false, Ordering::AcqRel) {
+            NVME_RECHECK_MASK.fetch_or(1 << 1, Ordering::AcqRel);
+        }
+        let ptr = TEST_DISK_PTR.load(Ordering::Acquire);
+        let len = TEST_DISK_LEN.load(Ordering::Acquire);
+        if ptr != 0 && off.saturating_add(buf.len() as u64) <= len {
+            // SAFETY: test disk stays alive for the test.
+            unsafe {
+                core::ptr::copy_nonoverlapping((ptr + off) as *const u8, buf.as_mut_ptr(), buf.len());
+            }
+            return true;
+        }
+    }
+    if crate::mgmt::megaraid::perc_image_boot_latched() {
+        crate::mgmt::megaraid::perc_image_read(off, buf)
+    } else {
+        false
+    }
+}
+
+fn backing_write(off: u64, buf: &[u8]) -> bool {
+    #[cfg(test)]
+    {
+        let ptr = TEST_DISK_PTR.load(Ordering::Acquire);
+        let len = TEST_DISK_LEN.load(Ordering::Acquire);
+        if ptr != 0 && off.saturating_add(buf.len() as u64) <= len {
+            unsafe {
+                core::ptr::copy_nonoverlapping(buf.as_ptr(), (ptr + off) as *mut u8, buf.len());
+            }
+            return true;
+        }
+    }
+    if crate::mgmt::megaraid::perc_image_boot_latched() {
+        crate::mgmt::megaraid::perc_image_write(off, buf)
+    } else {
+        false
+    }
+}
+
+fn backing_flush() -> bool {
+    #[cfg(test)]
+    {
+        if TEST_DISK_PTR.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+    }
+    if crate::mgmt::megaraid::perc_image_boot_latched() {
+        crate::mgmt::megaraid::perc_image_flush()
+    } else {
+        true
+    }
+}
+
+/// Drop `GuestLock` around blocking PERC I/O. `false` discards the completion.
+fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
+    let core = crate::arch::host_smp::this_core();
+    let Some(s) = crate::arch::host_smp::held_slot(core) else {
+        #[cfg(test)]
+        {
+            TEST_SAW_GUEST_LOCK.store(false, Ordering::Release);
+        }
+        return (f(), true);
+    };
+    let v = slot::current_vcpu();
+    let gen = slot::slot_gen(s);
+    let reset_gen = NVME_RESET_GEN.of(s).load(Ordering::Acquire);
+    crate::arch::host_smp::release_guest(s);
+    let out = f();
+    #[cfg(test)]
+    {
+        TEST_SAW_GUEST_LOCK.store(
+            crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()).is_some(),
+            Ordering::Release,
+        );
+        if TEST_BUMP_GEN_DURING_IO.swap(false, Ordering::AcqRel) {
+            slot::bump_slot_gen(s);
+        }
+        if TEST_BUMP_RESET_DURING_IO.swap(false, Ordering::AcqRel) {
+            bump_reset_gen();
+        }
+    }
+    crate::arch::host_smp::acquire_guest(s);
+    slot::set_current(s);
+    slot::set_current_vcpu(v);
+    unsafe { crate::arch::host_smp::take_pending_invept() };
+    let live = crate::devices::guest_virtio_blk::completion_still_live(s, gen)
+        && NVME_RESET_GEN.of(s).load(Ordering::Acquire) == reset_gen;
+    (out, live)
+}
+
+fn bounce_mut() -> &'static mut [u8] {
+    // SAFETY: this slot's bounce; drain does not re-enter the buffer.
+    unsafe { &mut (*XFER_BOUNCE.p()).0 }
+}
+
+/// Stop / fresh slot: drop the opt-in and the controller.
+pub fn reset() {
+    ENABLED.store(false, Ordering::Release);
+    reset_runtime();
+}
+
+/// Keep [`ENABLED`]. Restore BAR, queues, MSI-X, and INTx.
+pub fn reset_runtime() {
+    bump_reset_gen();
+    with_nvme(|n| {
+        let addr = n.pci_addr;
+        *n = Nvme::empty();
+        n.pci_addr = addr;
+    });
+    NVME_RECHECK_MASK.store(0, Ordering::Release);
+    NVME_IN_FLIGHT.store(false, Ordering::Release);
+    crate::devices::guest_irq::lower_nvme();
+}
+
+fn pci_bdf_match(addr: u32) -> bool {
+    (addr & 0x8000_0000) != 0
+        && ((addr >> 16) & 0xFF) == 0
+        && ((addr >> 11) & 0x1F) as u8 == GUEST_NVME_PCI_DEV
+        && ((addr >> 8) & 7) as u8 == GUEST_NVME_PCI_FN
+}
+
+pub fn pci_write_addr(addr: u32) {
+    with_nvme(|n| n.pci_addr = addr);
+}
+
+pub fn pci_read_addr() -> u32 {
+    with_nvme(|n| n.pci_addr)
+}
+
+pub fn pci_selects(addr: u32) -> bool {
+    enabled() && pci_bdf_match(addr)
+}
+
+fn shift_cfg(dword: u32, off: u8, size: u8) -> u32 {
+    let shifted = dword >> ((off & 3) * 8);
+    match size {
+        1 => shifted & 0xFF,
+        2 => shifted & 0xFFFF,
+        _ => shifted,
+    }
+}
+
+fn cfg_dword(n: &Nvme, off: u8) -> u32 {
+    match off {
+        0x00 => u32::from(GUEST_NVME_VENDOR) | (u32::from(GUEST_NVME_DEVICE) << 16),
+        0x04 => {
+            let mut st = 0x0010u16;
+            if n.intx {
+                st |= 0x0008;
+            }
+            u32::from(n.pci_cmd) | (u32::from(st) << 16)
+        }
+        0x08 => 0x0108_0202,
+        0x0C => 0,
+        0x10 => {
+            if n.bar0_probing {
+                GUEST_NVME_BAR0_MASK | 0x04
+            } else {
+                (n.bar_lo & GUEST_NVME_BAR0_MASK) | 0x04
+            }
+        }
+        0x14 => {
+            if n.bar1_probing {
+                0xFFFF_FFFF
+            } else {
+                n.bar_hi
+            }
+        }
+        0x2C => u32::from(GUEST_NVME_VENDOR) | (u32::from(GUEST_NVME_DEVICE) << 16),
+        0x34 => 0x40,
+        0x3C => u32::from(n.irq_line) | 0x0000_0100,
+        0x40 => 0x0003_5001,
+        0x44 => u32::from(n.pmcsr),
+        0x50 => (u32::from(n.msix_ctrl | 0x0003) << 16) | 0x6011,
+        0x54 => 0x0000_2000,
+        0x58 => 0x0000_3000,
+        0x60 => 0x0002_0010,
+        0x64 => 0,
+        0x68 => u32::from(n.devctl),
+        0x6C => 0x0003_FC43,
+        0x70 => 0x0043_0000 | u32::from(n.lnkctl),
+        0x84 => 0x0000_0010,
+        _ => 0,
+    }
+}
+
+pub fn pci_read_data(port: u16, size: u8) -> u32 {
+    with_nvme(|n| {
+        if !enabled() || !pci_bdf_match(n.pci_addr) {
+            return 0xFFFF_FFFF;
+        }
+        let off = crate::devices::guest_platform::pci_cfg_offset(n.pci_addr, port);
+        shift_cfg(cfg_dword(n, off & 0xFC), off, size)
+    })
+}
+
+fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqAction {
+    let mut irq = IrqAction::None;
+    if off <= 0x04 && off.saturating_add(size) > 0x04 {
+        let shift = if off <= 0x04 { (0x04 - off) * 8 } else { 0 };
+        n.pci_cmd = ((val >> shift) as u16) & PCI_CMD_MASK;
+        irq = reeval_intx(n);
+    }
+    if size == 4 && off == 0x10 {
+        if val == 0xFFFF_FFFF {
+            n.bar0_probing = true;
+        } else {
+            n.bar0_probing = false;
+            n.bar_lo = val & GUEST_NVME_BAR0_MASK;
+        }
+    }
+    if size == 4 && off == 0x14 {
+        if val == 0xFFFF_FFFF {
+            n.bar1_probing = true;
+        } else {
+            n.bar1_probing = false;
+            n.bar_hi = val;
+        }
+    }
+    if off <= 0x3C && off.saturating_add(size) > 0x3C {
+        n.irq_line = (val >> ((0x3C - off) * 8)) as u8;
+    }
+    if off <= 0x44 && off.saturating_add(size) > 0x44 {
+        let ps = ((val >> ((0x44 - off) * 8)) as u16) & 3;
+        n.pmcsr = (n.pmcsr & !3) | ps | 0x0008;
+    }
+    if off <= 0x68 && off.saturating_add(size) > 0x68 {
+        n.devctl = (val >> ((0x68 - off) * 8)) as u16;
+    }
+    if off <= 0x70 && off.saturating_add(size) > 0x70 {
+        n.lnkctl = (val >> ((0x70 - off) * 8)) as u16;
+    }
+    if off <= 0x52 && off.saturating_add(size) > 0x52 {
+        let old = n.msix_ctrl;
+        let mut ctrl = n.msix_ctrl;
+        if off <= 0x52 && off + size > 0x52 {
+            ctrl = (ctrl & 0xFF00) | ((val >> ((0x52 - off) * 8)) as u16);
+        }
+        if off <= 0x53 && off + size > 0x53 {
+            ctrl = (ctrl & 0x00FF) | (((val >> ((0x53 - off) * 8)) as u16) << 8);
+        }
+        n.msix_ctrl = ctrl & (MSIX_EN | MSIX_FM | 0x0003);
+        if (old & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_EN) == 0 {
+            n.pba = 0;
+        }
+        irq = if (old & MSIX_FM) != 0 && (n.msix_ctrl & MSIX_FM) == 0 {
+            flush_msix(n)
+        } else {
+            reeval_intx(n)
+        };
+    }
+    irq
+}
+
+pub fn pci_write_data(port: u16, size: u8, val: u32) {
+    let irq = with_nvme(|n| {
+        if !enabled() || !pci_bdf_match(n.pci_addr) {
+            return IrqAction::None;
+        }
+        let off = crate::devices::guest_platform::pci_cfg_offset(n.pci_addr, port);
+        cfg_write_bytes(n, off, size, val)
+    });
+    apply_irq(irq);
+}
+
+pub fn bar_gpa() -> Option<u64> {
+    with_nvme(|n| {
+        if !enabled() || n.bar0_probing || n.bar1_probing || (n.bar_lo == 0 && n.bar_hi == 0) {
+            None
+        } else {
+            Some((u64::from(n.bar_hi) << 32) | u64::from(n.bar_lo & GUEST_NVME_BAR0_MASK))
+        }
+    })
+}
+
+pub fn covers(gpa: u64) -> bool {
+    match bar_gpa() {
+        Some(b) => gpa >= b && gpa < b + GUEST_NVME_BAR0_SIZE,
+        None => false,
+    }
+}
+
+pub fn is_nvme_bar_2m_gpa(gpa: u64) -> bool {
+    match bar_gpa() {
+        Some(b) if b < 0x1_0000_0000 => (gpa & !0x1F_FFFF) == (b & !0x1F_FFFF),
+        _ => false,
+    }
+}
+
+fn any_cq_pending(n: &Nvme) -> bool {
+    n.cq.iter().any(|c| c.active && c.ien && c.head != c.tail)
+}
+
+fn reeval_intx(n: &mut Nvme) -> IrqAction {
+    if (n.msix_ctrl & MSIX_EN) != 0 {
+        if n.intx {
+            n.intx = false;
+            return IrqAction::IntxLower;
+        }
+        return IrqAction::None;
+    }
+    let want = (n.pci_cmd & 0x0400) == 0 && (n.intms & 1) == 0 && any_cq_pending(n);
+    if want && !n.intx {
+        n.intx = true;
+        IrqAction::IntxRaise
+    } else if !want && n.intx {
+        n.intx = false;
+        IrqAction::IntxLower
+    } else {
+        IrqAction::None
+    }
+}
+
+fn fire_msix(n: &mut Nvme, iv: u8) -> IrqAction {
+    let i = iv as usize;
+    if i >= 4 {
+        return IrqAction::None;
+    }
+    if (n.msix_ctrl & MSIX_FM) != 0 || n.msix[i].masked {
+        n.pba |= 1 << i;
+        return IrqAction::None;
+    }
+    n.pba &= !(1 << i);
+    let vec = (n.msix[i].data & 0xFF) as u8;
+    if n.msix[i].addr & 0xFFF0_0000 != 0xFEE0_0000 || vec < 16 {
+        return IrqAction::None;
+    }
+    IrqAction::Msix {
+        addr: n.msix[i].addr,
+        vec,
+    }
+}
+
+fn flush_msix(n: &mut Nvme) -> IrqAction {
+    let bits = n.pba;
+    let mut last = IrqAction::None;
+    for i in 0..4u8 {
+        if bits & (1 << i) != 0 {
+            let a = fire_msix(n, i);
+            if a != IrqAction::None {
+                apply_irq(a);
+                last = a;
+            }
+        }
+    }
+    last
+}
+
+fn mmio_read_u32(n: &Nvme, off: u32) -> u32 {
+    match off {
+        0x0000 => 0x1401_003F,
+        0x0004 => 0x0000_0020,
+        0x0008 => 0x0001_0400,
+        0x000C | 0x0010 => n.intms,
+        0x0014 => n.cc,
+        0x001C => n.csts,
+        0x0024 => n.aqa,
+        0x0028 => n.asq as u32,
+        0x002C => (n.asq >> 32) as u32,
+        0x0030 => n.acq as u32,
+        0x0034 => (n.acq >> 32) as u32,
+        0x2000..=0x203F => {
+            let i = ((off - 0x2000) / 16) as usize;
+            let b = (off - 0x2000) % 16;
+            let e = n.msix[i];
+            match b {
+                0 => e.addr as u32,
+                4 => (e.addr >> 32) as u32,
+                8 => e.data,
+                _ => u32::from(e.masked),
+            }
+        }
+        0x3000 => u32::from(n.pba),
+        0x3004 => 0,
+        _ => 0,
+    }
+}
+
+pub fn mmio_read(gpa: u64, size: u8) -> u64 {
+    let Some(bar) = bar_gpa() else {
+        return 0;
+    };
+    if gpa < bar || gpa + u64::from(size) > bar + GUEST_NVME_BAR0_SIZE {
+        return 0;
+    }
+    let off = (gpa - bar) as u32;
+    with_nvme(|n| {
+        let mut v = 0u64;
+        let mut i = 0u8;
+        while i < size {
+            let o = off + u32::from(i);
+            let d = mmio_read_u32(n, o & !3);
+            v |= u64::from((d >> ((o & 3) * 8)) as u8) << (8 * i);
+            i += 1;
+        }
+        v
+    })
+}
+
+fn q_ok(size: u16) -> bool {
+    (2..=QMAX).contains(&size)
+}
+
+fn enable_ctrl(n: &mut Nvme) -> bool {
+    let mps = (n.cc >> 7) & 0xF;
+    let css = (n.cc >> 4) & 7;
+    let asqs = ((n.aqa & 0xFFF) + 1) as u16;
+    let acqs = (((n.aqa >> 16) & 0xFFF) + 1) as u16;
+    if mps != 0 || css != 0 || n.asq == 0 || n.acq == 0 || n.asq & 0xFFF != 0 || n.acq & 0xFFF != 0 {
+        return false;
+    }
+    if !q_ok(asqs) || !q_ok(acqs) {
+        return false;
+    }
+    n.sq[0] = Sq {
+        base: n.asq,
+        size: asqs,
+        head: 0,
+        tail: 0,
+        cqid: 0,
+        active: true,
+    };
+    n.cq[0] = Cq {
+        base: n.acq,
+        size: acqs,
+        head: 0,
+        tail: 0,
+        phase: true,
+        iv: 0,
+        ien: true,
+        active: true,
+    };
+    n.csts = (n.csts & !0x0D) | 1;
+    true
+}
+
+fn disable_ctrl(n: &mut Nvme) -> IrqAction {
+    bump_reset_gen();
+    n.csts &= !0x0D;
+    for i in 1..MAX_Q {
+        n.sq[i].active = false;
+        n.cq[i].active = false;
+    }
+    n.sq[0].head = 0;
+    n.sq[0].tail = 0;
+    n.cq[0].head = 0;
+    n.cq[0].tail = 0;
+    n.cq[0].phase = true;
+    n.intms = 0;
+    n.aer_n = 0;
+    NVME_RECHECK_MASK.store(0, Ordering::Release);
+    reeval_intx(n)
+}
+
+/// MMIO write. `Some(qid)` means the caller must drain that SQ outside the lock.
+pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
+    let bar = bar_gpa()?;
+    if gpa < bar || gpa + u64::from(size) > bar + GUEST_NVME_BAR0_SIZE {
+        return None;
+    }
+    let off = (gpa - bar) as u32;
+    let mut drain = None;
+    let irq = with_nvme(|n| {
+        let mut irq = IrqAction::None;
+        if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off) && size == 4 {
+            let qid = ((off - 0x1000) / 8) as usize;
+            let tail = (off - 0x1000) % 8 == 0;
+            let v = val as u16;
+            if tail {
+                if n.sq[qid].active && v < n.sq[qid].size {
+                    n.sq[qid].tail = v;
+                    drain = Some(qid as u16);
+                }
+            } else if n.cq[qid].active && v < n.cq[qid].size {
+                n.cq[qid].head = v;
+                irq = reeval_intx(n);
+            }
+            return irq;
+        }
+        if (0x2000..0x2040).contains(&off) {
+            let i = ((off - 0x2000) / 16) as usize;
+            let b = (off - 0x2000) % 16;
+            if i < 4 {
+                if b == 0 && size >= 4 {
+                    n.msix[i].addr = (n.msix[i].addr & !0xFFFF_FFFF) | (val & 0xFFFF_FFFF);
+                    if size == 8 {
+                        n.msix[i].addr = val;
+                    }
+                } else if b == 4 && size == 4 {
+                    n.msix[i].addr = (n.msix[i].addr & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32);
+                } else if b == 8 && size >= 4 {
+                    n.msix[i].data = val as u32;
+                } else if b == 12 {
+                    let was = n.msix[i].masked;
+                    n.msix[i].masked = val & 1 != 0;
+                    if was && !n.msix[i].masked && n.pba & (1 << i) != 0 {
+                        irq = fire_msix(n, i as u8);
+                    }
+                }
+            }
+            return irq;
+        }
+        match off {
+            0x000C => {
+                n.intms |= val as u32;
+                irq = reeval_intx(n);
+            }
+            0x0010 => {
+                n.intms &= !(val as u32);
+                irq = reeval_intx(n);
+            }
+            0x0014 => {
+                let old = n.cc;
+                n.cc = val as u32;
+                let was = old & 1;
+                let now = n.cc & 1;
+                if was == 0 && now == 1 {
+                    let _ = enable_ctrl(n);
+                } else if was == 1 && now == 0 {
+                    irq = disable_ctrl(n);
+                }
+                if (n.cc >> 14) & 3 != 0 {
+                    n.csts = (n.csts & !0x0C) | 0x08;
+                }
+            }
+            0x0024 => n.aqa = val as u32,
+            0x0028 => {
+                n.asq = if size == 8 {
+                    val & !0xFFF
+                } else {
+                    (n.asq & !0xFFFF_FFFF) | u64::from((val as u32) & !0xFFF)
+                };
+            }
+            0x002C => n.asq = (n.asq & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32),
+            0x0030 => {
+                n.acq = if size == 8 {
+                    val & !0xFFF
+                } else {
+                    (n.acq & !0xFFFF_FFFF) | u64::from((val as u32) & !0xFFF)
+                };
+            }
+            0x0034 => n.acq = (n.acq & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32),
+            _ => {}
+        }
+        irq
+    });
+    apply_irq(irq);
+    drain
+}
+
+fn read_bytes(translate: &impl Fn(u64) -> Option<u64>, gpa: u64, dst: &mut [u8]) -> bool {
+    let mut done = 0usize;
+    while done < dst.len() {
+        let g = gpa.wrapping_add(done as u64);
+        let Some(hpa) = translate(g) else {
+            return false;
+        };
+        let take = (dst.len() - done).min((PAGE - (g & 0xFFF)) as usize);
+        if take == 0 {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(hpa as *const u8, dst[done..].as_mut_ptr(), take);
+        }
+        done += take;
+    }
+    true
+}
+
+fn write_bytes(translate: &impl Fn(u64) -> Option<u64>, gpa: u64, src: &[u8]) -> bool {
+    let mut done = 0usize;
+    while done < src.len() {
+        let g = gpa.wrapping_add(done as u64);
+        let Some(hpa) = translate(g) else {
+            return false;
+        };
+        let take = (src.len() - done).min((PAGE - (g & 0xFFF)) as usize);
+        if take == 0 {
+            return false;
+        }
+        unsafe {
+            core::ptr::copy_nonoverlapping(src[done..].as_ptr(), hpa as *mut u8, take);
+        }
+        done += take;
+    }
+    true
+}
+
+fn read_u64(translate: &impl Fn(u64) -> Option<u64>, gpa: u64) -> Option<u64> {
+    let mut b = [0u8; 8];
+    if read_bytes(translate, gpa, &mut b) {
+        Some(u64::from_le_bytes(b))
+    } else {
+        None
+    }
+}
+
+/// Resolve PRP1/PRP2 into at most 17 segments. `Err` is `(sct, sc)`.
+pub fn resolve_prps(
+    translate: &impl Fn(u64) -> Option<u64>,
+    prp1: u64,
+    prp2: u64,
+    bytes: usize,
+) -> Result<([(u64, usize); 17], usize), (u8, u8)> {
+    let mut segs = [(0u64, 0usize); 17];
+    if bytes == 0 {
+        return Ok((segs, 0));
+    }
+    let first = (PAGE - (prp1 & 0xFFF)) as usize;
+    let n0 = bytes.min(first);
+    segs[0] = (prp1, n0);
+    let mut n = 1usize;
+    let mut left = bytes - n0;
+    if left == 0 {
+        return Ok((segs, n));
+    }
+    if left <= PAGE as usize {
+        if prp2 & 0xFFF != 0 {
+            return Err((0, 0x13));
+        }
+        segs[1] = (prp2, left);
+        return Ok((segs, 2));
+    }
+    if prp2 & 7 != 0 {
+        return Err((0, 0x13));
+    }
+    let mut list = prp2;
+    let mut chains = 0u8;
+    while left > 0 {
+        if n >= 17 {
+            return Err((0, 0x13));
+        }
+        let page_off = list & 0xFFF;
+        if page_off == 0xFF8 && left > PAGE as usize {
+            let Some(next) = read_u64(translate, list) else {
+                return Err((0, 0x04));
+            };
+            if next & 0xFFF != 0 {
+                return Err((0, 0x13));
+            }
+            chains = chains.saturating_add(1);
+            if chains > 4 {
+                return Err((0, 0x13));
+            }
+            list = next;
+            continue;
+        }
+        let Some(entry) = read_u64(translate, list) else {
+            return Err((0, 0x04));
+        };
+        if entry & 0xFFF != 0 {
+            return Err((0, 0x13));
+        }
+        let take = left.min(PAGE as usize);
+        segs[n] = (entry, take);
+        n += 1;
+        left -= take;
+        list = list.wrapping_add(8);
+    }
+    Ok((segs, n))
+}
+
+fn copy_to_prps(
+    translate: &impl Fn(u64) -> Option<u64>,
+    segs: &[(u64, usize)],
+    n: usize,
+    src: &[u8],
+) -> bool {
+    let mut at = 0usize;
+    for i in 0..n {
+        let (gpa, len) = segs[i];
+        if !write_bytes(translate, gpa, &src[at..at + len]) {
+            return false;
+        }
+        at += len;
+    }
+    true
+}
+
+fn copy_from_prps(
+    translate: &impl Fn(u64) -> Option<u64>,
+    segs: &[(u64, usize)],
+    n: usize,
+    dst: &mut [u8],
+) -> bool {
+    let mut at = 0usize;
+    for i in 0..n {
+        let (gpa, len) = segs[i];
+        if !read_bytes(translate, gpa, &mut dst[at..at + len]) {
+            return false;
+        }
+        at += len;
+    }
+    true
+}
+
+fn status_dword(sct: u8, sc: u8, phase: bool, cid: u16) -> u32 {
+    let st = (u32::from(sct) << 8) | u32::from(sc);
+    (st << 17) | (u32::from(phase) << 16) | u32::from(cid)
+}
+
+fn nguid() -> [u8; 16] {
+    let key = crate::raynu_f::nvram::active_disk_owner_key();
+    let slot = slot::current() as u64;
+    let mut g = [0u8; 16];
+    g[..8].copy_from_slice(&key.to_le_bytes());
+    g[8..].copy_from_slice(&(slot + 1).to_le_bytes());
+    if g.iter().all(|&b| b == 0) {
+        g[0] = 1;
+    }
+    g
+}
+
+fn fill_identify_ctrl(buf: &mut [u8]) {
+    buf.fill(0);
+    buf[0..2].copy_from_slice(&GUEST_NVME_VENDOR.to_le_bytes());
+    buf[2..4].copy_from_slice(&GUEST_NVME_VENDOR.to_le_bytes());
+    let mut sn = [b' '; 20];
+    let key = crate::raynu_f::nvram::active_disk_owner_key();
+    let s = slot::current();
+    let txt = [
+        b'R',
+        b'N',
+        b'V',
+        b'M',
+        b'0' + (s as u8),
+        b'-',
+        hex_digit((key >> 4) as u8),
+        hex_digit(key as u8),
+    ];
+    sn[..8].copy_from_slice(&txt);
+    buf[4..24].copy_from_slice(&sn);
+    let mn = b"RayNu-V Virtual NVMe Controller         ";
+    buf[24..64].copy_from_slice(mn);
+    buf[64..72].copy_from_slice(b"1.0     ");
+    buf[77] = 4; // MDTS
+    buf[78..80].copy_from_slice(&1u16.to_le_bytes());
+    buf[80..84].copy_from_slice(&0x0001_0400u32.to_le_bytes());
+    buf[256] = 3; // ACL
+    buf[258] = 3; // AERL
+    buf[260] = 0x02; // FRMW
+    buf[263] = 0; // NPSS
+    buf[512] = 0x66;
+    buf[513] = 0x44;
+    buf[516..520].copy_from_slice(&1u32.to_le_bytes()); // NN
+    buf[520..522].copy_from_slice(&0u16.to_le_bytes()); // ONCS
+    buf[525] = 0x01; // VWC
+    let nqn = match slot::current() {
+        0 => b"nqn.2026-01.io.raynu:nvme:slot0\0".as_slice(),
+        1 => b"nqn.2026-01.io.raynu:nvme:slot1\0".as_slice(),
+        2 => b"nqn.2026-01.io.raynu:nvme:slot2\0".as_slice(),
+        _ => b"nqn.2026-01.io.raynu:nvme:slot3\0".as_slice(),
+    };
+    buf[768..768 + nqn.len()].copy_from_slice(nqn);
+    buf[2048..2050].copy_from_slice(&2500u16.to_le_bytes());
+}
+
+fn hex_digit(v: u8) -> u8 {
+    let n = v & 0xF;
+    if n < 10 {
+        b'0' + n
+    } else {
+        b'A' + (n - 10)
+    }
+}
+
+fn fill_identify_ns(buf: &mut [u8]) {
+    buf.fill(0);
+    let sectors = disk_bytes() / 512;
+    buf[0..8].copy_from_slice(&sectors.to_le_bytes());
+    buf[8..16].copy_from_slice(&sectors.to_le_bytes());
+    buf[16..24].copy_from_slice(&sectors.to_le_bytes());
+    buf[25] = 0;
+    buf[26] = 0;
+    buf[104..120].copy_from_slice(&nguid());
+    buf[128..132].copy_from_slice(&0x0009_0000u32.to_le_bytes());
+}
+
+fn admin_identify(
+    translate: &impl Fn(u64) -> Option<u64>,
+    sqe: Sqe,
+) -> (u32, u8, u8) {
+    let cns = sqe.cdw10 & 0xFF;
+    let mut buf = [0u8; 4096];
+    match cns {
+        0x01 => fill_identify_ctrl(&mut buf),
+        0x00 => {
+            if sqe.nsid != 1 {
+                return (0, 0, 0x0B);
+            }
+            fill_identify_ns(&mut buf);
+        }
+        0x02 => {
+            if sqe.nsid == 0 && disk_bytes() >= 512 {
+                buf[0..4].copy_from_slice(&1u32.to_le_bytes());
+            }
+        }
+        0x03 => {
+            if sqe.nsid != 1 {
+                return (0, 0, 0x0B);
+            }
+            buf[0] = 2;
+            buf[1] = 16;
+            buf[4..20].copy_from_slice(&nguid());
+        }
+        _ => return (0, 0, 0x02),
+    }
+    match resolve_prps(translate, sqe.prp1, sqe.prp2, 4096) {
+        Ok((segs, n)) => {
+            if copy_to_prps(translate, &segs, n, &buf) {
+                (0, 0, 0)
+            } else {
+                (0, 0, 0x04)
+            }
+        }
+        Err((sct, sc)) => (0, sct, sc),
+    }
+}
+
+fn admin_create_cq(sqe: Sqe) -> (u32, u8, u8) {
+    let qid = (sqe.cdw10 & 0xFFFF) as u16;
+    let qsize = ((sqe.cdw10 >> 16) & 0xFFFF) as u16 + 1;
+    let pc = sqe.cdw11 & 1;
+    let ien = sqe.cdw11 & 2 != 0;
+    let iv = ((sqe.cdw11 >> 16) & 0xFFFF) as u8;
+    if qid == 0 || qid > MAX_IO_QUEUES {
+        return (0, 1, 0x01);
+    }
+    if !q_ok(qsize) {
+        return (0, 1, 0x02);
+    }
+    if pc != 1 || sqe.prp1 == 0 || sqe.prp1 & 0xFFF != 0 {
+        return (0, 0, 0x02);
+    }
+    if iv >= 4 {
+        return (0, 1, 0x08);
+    }
+    with_nvme(|n| {
+        if n.cq[qid as usize].active {
+            return (0, 1, 0x01);
+        }
+        n.cq[qid as usize] = Cq {
+            base: sqe.prp1,
+            size: qsize,
+            head: 0,
+            tail: 0,
+            phase: true,
+            iv,
+            ien,
+            active: true,
+        };
+        (0, 0, 0)
+    })
+}
+
+fn admin_create_sq(sqe: Sqe) -> (u32, u8, u8) {
+    let qid = (sqe.cdw10 & 0xFFFF) as u16;
+    let qsize = ((sqe.cdw10 >> 16) & 0xFFFF) as u16 + 1;
+    let pc = sqe.cdw11 & 1;
+    let cqid = ((sqe.cdw11 >> 16) & 0xFFFF) as u16;
+    if qid == 0 || qid > MAX_IO_QUEUES {
+        return (0, 1, 0x01);
+    }
+    if !q_ok(qsize) {
+        return (0, 1, 0x02);
+    }
+    if pc != 1 || sqe.prp1 == 0 || sqe.prp1 & 0xFFF != 0 {
+        return (0, 0, 0x02);
+    }
+    if cqid == 0 || cqid > MAX_IO_QUEUES {
+        return (0, 1, 0x01);
+    }
+    with_nvme(|n| {
+        if n.sq[qid as usize].active || !n.cq[cqid as usize].active {
+            return (0, 1, 0x01);
+        }
+        n.sq[qid as usize] = Sq {
+            base: sqe.prp1,
+            size: qsize,
+            head: 0,
+            tail: 0,
+            cqid,
+            active: true,
+        };
+        (0, 0, 0)
+    })
+}
+
+fn admin_delete_sq(sqe: Sqe) -> (u32, u8, u8) {
+    let qid = (sqe.cdw10 & 0xFFFF) as usize;
+    if qid == 0 || qid > MAX_IO_QUEUES as usize {
+        return (0, 1, 0x01);
+    }
+    with_nvme(|n| {
+        if !n.sq[qid].active {
+            return (0, 1, 0x01);
+        }
+        n.sq[qid].active = false;
+        (0, 0, 0)
+    })
+}
+
+fn admin_delete_cq(sqe: Sqe) -> (u32, u8, u8) {
+    let qid = (sqe.cdw10 & 0xFFFF) as usize;
+    if qid == 0 || qid > MAX_IO_QUEUES as usize {
+        return (0, 1, 0x01);
+    }
+    with_nvme(|n| {
+        if !n.cq[qid].active {
+            return (0, 1, 0x01);
+        }
+        if n.sq.iter().any(|s| s.active && s.cqid as usize == qid) {
+            return (0, 1, 0x0C);
+        }
+        n.cq[qid].active = false;
+        (0, 0, 0)
+    })
+}
+
+fn admin_features(sqe: Sqe, set: bool) -> (u32, u8, u8) {
+    let fid = (sqe.cdw10 & 0xFF) as usize;
+    if fid == 0x07 {
+        return (0x0003_0003, 0, 0);
+    }
+    if ![0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B].contains(&(fid as u8)) {
+        return (0, 0, 0x02);
+    }
+    with_nvme(|n| {
+        if set {
+            n.feat[fid] = sqe.cdw11;
+            if fid == 0x06 {
+                n.feat[fid] = 1;
+            }
+        }
+        (n.feat[fid], 0, 0)
+    })
+}
+
+fn admin_log(
+    translate: &impl Fn(u64) -> Option<u64>,
+    sqe: Sqe,
+) -> (u32, u8, u8) {
+    let lid = sqe.cdw10 & 0xFF;
+    let numd = (((sqe.cdw11 >> 16) & 0xFFFF) << 16) | ((sqe.cdw10 >> 16) & 0xFFFF);
+    let len = ((numd + 1) as usize).saturating_mul(4).min(4096);
+    let lpo = u64::from(sqe.cdw12) | (u64::from(sqe.cdw13) << 32);
+    let mut page = [0u8; 4096];
+    match lid {
+        0x01 => {}
+        0x02 => {
+            page[1] = 0x2C;
+            page[2] = 0x01;
+        }
+        0x03 => {
+            page[0] = 0x01;
+            page[8..16].copy_from_slice(b"1.0     ");
+        }
+        0x05 => {}
+        _ => return (0, 0, 0x02),
+    }
+    let off = lpo as usize;
+    if off >= page.len() {
+        return (0, 0, 0x02);
+    }
+    let take = len.min(page.len() - off);
+    match resolve_prps(translate, sqe.prp1, sqe.prp2, take) {
+        Ok((segs, n)) => {
+            if copy_to_prps(translate, &segs, n, &page[off..off + take]) {
+                (0, 0, 0)
+            } else {
+                (0, 0, 0x04)
+            }
+        }
+        Err((sct, sc)) => (0, sct, sc),
+    }
+}
+
+fn admin_aer(sqe: Sqe, sq_head: u16) -> Option<(u32, u8, u8)> {
+    with_nvme(|n| {
+        if n.aer_n >= 4 {
+            Some((0, 1, 0x05))
+        } else {
+            n.aer[n.aer_n as usize] = Aer {
+                cid: sqe.cid,
+                sq_head,
+            };
+            n.aer_n += 1;
+            None
+        }
+    })
+}
+
+fn io_rw(
+    translate: &impl Fn(u64) -> Option<u64>,
+    sqe: Sqe,
+    write: bool,
+) -> Result<(u32, u8, u8), DrainOutcome> {
+    if sqe.nsid != 1 {
+        return Ok((0, 0, 0x0B));
+    }
+    let slba = u64::from(sqe.cdw10) | (u64::from(sqe.cdw11) << 32);
+    let nlb = u64::from(sqe.cdw12 & 0xFFFF) + 1;
+    let bytes = (nlb as usize).saturating_mul(512);
+    if bytes > MAX_XFER_BYTES {
+        return Ok((0, 0, 0x02));
+    }
+    let total = disk_bytes() / 512;
+    if slba.checked_add(nlb).map(|e| e > total).unwrap_or(true) {
+        return Ok((0, 0, 0x80));
+    }
+    let (segs, n) = match resolve_prps(translate, sqe.prp1, sqe.prp2, bytes) {
+        Ok(v) => v,
+        Err((sct, sc)) => return Ok((0, sct, sc)),
+    };
+    let off = slba.saturating_mul(512);
+    if write {
+        if !copy_from_prps(translate, &segs, n, &mut bounce_mut()[..bytes]) {
+            return Ok((0, 0, 0x04));
+        }
+        let (ok, live) = outside_guest_lock(|| backing_write(off, &bounce_mut()[..bytes]));
+        if !live {
+            return Err(DrainOutcome::Discarded);
+        }
+        if !ok {
+            return Ok((0, 0, 0x04));
+        }
+    } else {
+        let (ok, live) = outside_guest_lock(|| backing_read(off, &mut bounce_mut()[..bytes]));
+        if !live {
+            return Err(DrainOutcome::Discarded);
+        }
+        if !ok {
+            return Ok((0, 0, 0x04));
+        }
+        if !copy_to_prps(translate, &segs, n, &bounce_mut()[..bytes]) {
+            return Ok((0, 0, 0x04));
+        }
+    }
+    Ok((0, 0, 0))
+}
+
+fn fetch_sqe(
+    translate: &impl Fn(u64) -> Option<u64>,
+    qid: usize,
+) -> Option<(Sqe, u16, u16)> {
+    let (base, head, tail, size, cqid) = with_nvme(|n| {
+        let q = n.sq[qid];
+        (q.base, q.head, q.tail, q.size, q.cqid)
+    });
+    if size == 0 || head == tail {
+        return None;
+    }
+    let mut raw = [0u8; 64];
+    if !read_bytes(translate, base + u64::from(head) * SQE, &mut raw) {
+        return None;
+    }
+    let sqe = Sqe {
+        opc: raw[0],
+        cid: u16::from_le_bytes([raw[2], raw[3]]),
+        nsid: u32::from_le_bytes(raw[4..8].try_into().unwrap()),
+        prp1: u64::from_le_bytes(raw[24..32].try_into().unwrap()),
+        prp2: u64::from_le_bytes(raw[32..40].try_into().unwrap()),
+        cdw10: u32::from_le_bytes(raw[40..44].try_into().unwrap()),
+        cdw11: u32::from_le_bytes(raw[44..48].try_into().unwrap()),
+        cdw12: u32::from_le_bytes(raw[48..52].try_into().unwrap()),
+        cdw13: u32::from_le_bytes(raw[52..56].try_into().unwrap()),
+    };
+    let next = if head + 1 == size { 0 } else { head + 1 };
+    with_nvme(|n| n.sq[qid].head = next);
+    Some((sqe, next, cqid))
+}
+
+fn write_cqe(
+    translate: &impl Fn(u64) -> Option<u64>,
+    cqid: u16,
+    sqid: u16,
+    sq_head: u16,
+    dw0: u32,
+    sct: u8,
+    sc: u8,
+    cid: u16,
+) -> Option<IrqAction> {
+    let (base, tail, size, phase, iv, ien, active) = with_nvme(|n| {
+        let c = n.cq[cqid as usize];
+        (c.base, c.tail, c.size, c.phase, c.iv, c.ien, c.active)
+    });
+    if !active || size == 0 {
+        return Some(IrqAction::None);
+    }
+    let mut raw = [0u8; 16];
+    raw[0..4].copy_from_slice(&dw0.to_le_bytes());
+    raw[8..12].copy_from_slice(&((u32::from(sqid) << 16) | u32::from(sq_head)).to_le_bytes());
+    raw[12..16].copy_from_slice(&status_dword(sct, sc, phase, cid).to_le_bytes());
+    if !write_bytes(translate, base + u64::from(tail) * CQE, &raw) {
+        return None;
+    }
+    let next = if tail + 1 == size { 0 } else { tail + 1 };
+    Some(with_nvme(|n| {
+        n.cq[cqid as usize].tail = next;
+        if next == 0 {
+            n.cq[cqid as usize].phase = !phase;
+        }
+        if (n.msix_ctrl & MSIX_EN) != 0 {
+            if ien {
+                fire_msix(n, iv)
+            } else {
+                IrqAction::None
+            }
+        } else {
+            reeval_intx(n)
+        }
+    }))
+}
+
+fn process_one(
+    translate: &impl Fn(u64) -> Option<u64>,
+    qid: usize,
+    sqe: Sqe,
+    sq_head: u16,
+    cqid: u16,
+) -> DrainOutcome {
+    if qid == 0 {
+        if sqe.opc == 0x0C {
+            if admin_aer(sqe, sq_head).is_none() {
+                return DrainOutcome::Done;
+            }
+            let (dw0, sct, sc) = (0, 1, 0x05);
+            return finish(translate, cqid, 0, sq_head, dw0, sct, sc, sqe.cid);
+        }
+        let (dw0, sct, sc) = match sqe.opc {
+            0x06 => admin_identify(translate, sqe),
+            0x05 => admin_create_cq(sqe),
+            0x01 => admin_create_sq(sqe),
+            0x00 => admin_delete_sq(sqe),
+            0x04 => admin_delete_cq(sqe),
+            0x09 => admin_features(sqe, true),
+            0x0A => admin_features(sqe, false),
+            0x02 => admin_log(translate, sqe),
+            0x08 => (1, 0, 0),
+            0x18 => (0, 0, 0),
+            _ => (0, 0, 0x01),
+        };
+        finish(translate, cqid, 0, sq_head, dw0, sct, sc, sqe.cid)
+    } else {
+        let result = match sqe.opc {
+            0x00 => {
+                if sqe.nsid != 1 {
+                    Ok((0, 0, 0x0B))
+                } else {
+                    let (ok, live) = outside_guest_lock(backing_flush);
+                    if !live {
+                        Err(DrainOutcome::Discarded)
+                    } else if ok {
+                        Ok((0, 0, 0))
+                    } else {
+                        Ok((0, 0, 0x04))
+                    }
+                }
+            }
+            0x02 => io_rw(translate, sqe, false),
+            0x01 => io_rw(translate, sqe, true),
+            _ => Ok((0, 0, 0x01)),
+        };
+        match result {
+            Err(o) => o,
+            Ok((dw0, sct, sc)) => finish(translate, cqid, qid as u16, sq_head, dw0, sct, sc, sqe.cid),
+        }
+    }
+}
+
+fn finish(
+    translate: &impl Fn(u64) -> Option<u64>,
+    cqid: u16,
+    sqid: u16,
+    sq_head: u16,
+    dw0: u32,
+    sct: u8,
+    sc: u8,
+    cid: u16,
+) -> DrainOutcome {
+    match write_cqe(translate, cqid, sqid, sq_head, dw0, sct, sc, cid) {
+        Some(irq) => {
+            apply_irq(irq);
+            DrainOutcome::Done
+        }
+        None => DrainOutcome::Done,
+    }
+}
+
+/// Drain SQ `qid`. Completions discarded after a slot/reset change return [`DrainOutcome::Discarded`].
+pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
+    if NVME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        NVME_RECHECK_MASK.fetch_or(1 << qid, Ordering::AcqRel);
+        return DrainOutcome::Done;
+    }
+    let mut outcome = DrainOutcome::Done;
+    let mut q = qid as usize;
+    for _ in 0..8 {
+        while let Some((sqe, head, cqid)) = fetch_sqe(&translate, q) {
+            outcome = process_one(&translate, q, sqe, head, cqid);
+            if outcome == DrainOutcome::Discarded {
+                NVME_IN_FLIGHT.store(false, Ordering::Release);
+                return outcome;
+            }
+        }
+        let pending = NVME_RECHECK_MASK.swap(0, Ordering::AcqRel);
+        if pending == 0 {
+            break;
+        }
+        q = pending.trailing_zeros() as usize;
+    }
+    NVME_IN_FLIGHT.store(false, Ordering::Release);
+    outcome
+}
+
+#[cfg(test)]
+pub fn set_test_disk(disk: &mut [u8]) {
+    TEST_DISK_PTR.store(disk.as_mut_ptr() as u64, Ordering::Release);
+    TEST_DISK_LEN.store(disk.len() as u64, Ordering::Release);
+}
+
+#[cfg(test)]
+pub fn clear_test_disk() {
+    TEST_DISK_PTR.store(0, Ordering::Release);
+    TEST_DISK_LEN.store(0, Ordering::Release);
+}
+
+#[cfg(test)]
+pub fn csts() -> u32 {
+    with_nvme(|n| n.csts)
+}
+
+#[cfg(test)]
+pub fn aer_pending() -> u8 {
+    with_nvme(|n| n.aer_n)
+}
+
+#[cfg(test)]
+pub fn cq_phase(qid: u16) -> bool {
+    with_nvme(|n| n.cq[qid as usize].phase)
+}
+
+#[cfg(test)]
+pub fn in_flight() -> bool {
+    NVME_IN_FLIGHT.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn recheck_mask() -> u16 {
+    NVME_RECHECK_MASK.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+#[path = "guest_nvme_test.rs"]
+mod guest_nvme_test;

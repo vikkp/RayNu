@@ -6,6 +6,9 @@ pub(super) unsafe fn handle_ept(gpa: u64, qual: u64) -> bool {
     if crate::devices::guest_virtio_blk::is_virtio_bar_gpa(gpa) {
         return handle_virtio_bar_ept(gpa, qual);
     }
+    if crate::devices::guest_nvme::covers(gpa) {
+        return handle_nvme_bar_ept(gpa, qual);
+    }
     if crate::devices::guest_irq::is_ioapic_gpa(gpa) {
         return handle_ioapic_ept(gpa, qual);
     }
@@ -325,6 +328,13 @@ pub(super) unsafe fn ept_split_2m_trap_4k(gpa: u64) -> bool {
 /// Trap programmed virtio BAR0 pages so Linux ioremap is not scratch RAM.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn ept_trap_programmed_virtio_bars() {
+    if let Some(bar) = crate::devices::guest_nvme::bar_gpa() {
+        if bar < 0x1_0000_0000 {
+            for p in 0..4u64 {
+                let _ = ept_split_2m_trap_4k(bar + p * 0x1000);
+            }
+        }
+    }
     if !crate::devices::guest_virtio_blk::queues_armed() {
         return;
     }

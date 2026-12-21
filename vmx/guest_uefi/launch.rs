@@ -309,6 +309,7 @@ pub(super) unsafe fn launch_uefi(
     }
     crate::devices::guest_platform::reset();
     crate::devices::guest_hyperv::reset();
+    crate::devices::guest_nvme::reset();
     EPT_PML4.store(pml4, Ordering::Release);
     if let Some(sink_frame) = alloc.allocate_contiguous_aligned(512, 512) {
         let sink_hpa = sink_frame.to_phys();

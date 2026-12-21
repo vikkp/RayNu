@@ -1073,6 +1073,7 @@ pub fn reset_guest_uefi_launch() {
     crate::boot::serial::set_linux_high_half(false);
     crate::devices::guest_platform::reset();
     crate::devices::guest_hyperv::reset();
+    crate::devices::guest_nvme::reset();
     crate::devices::guest_virtio_blk::reset();
     RAYNU_F_LINUX_HANDOFF.store(false, Ordering::Release);
     LINUX_EFER_NX_HOLD.store(false, Ordering::Release);

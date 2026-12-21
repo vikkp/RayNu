@@ -4253,3 +4253,27 @@ fn b13c1_hpet_and_ecam_rmw_alu_before_write_mismatch() {
         );
     }
 }
+
+#[test]
+fn b13c2_nvme_bar_ept_and_pci_traps() {
+    let src = super::GUEST_UEFI_SRC;
+    let at = src.find("fn handle_nvme_bar_ept(").expect("handle_nvme_bar_ept");
+    let rest = &src[at + 22..];
+    let end = rest.find("\n/// ").unwrap_or(rest.len());
+    let body = &src[at..at + 22 + end];
+    let alu = body.find("if op.alu != 0 {").expect("alu");
+    let mismatch = body.find("if op.is_write != is_write").expect("mismatch");
+    assert!(alu < mismatch, "NVMe BAR must handle RMW ALU before write mismatch");
+
+    let trap = src
+        .find("fn ept_trap_programmed_virtio_bars(")
+        .expect("trap");
+    let trap_body = &src[trap..trap + 800.min(src.len() - trap)];
+    let nvme = trap_body.find("guest_nvme::bar_gpa()").expect("nvme trap");
+    let armed = trap_body.find("queues_armed()").expect("queues_armed");
+    assert!(nvme < armed, "NVMe 4-page trap must precede queues_armed");
+
+    let pci = src.find("fn handle_pci(").expect("handle_pci");
+    let pci_body = &src[pci..pci + 4000.min(src.len() - pci)];
+    assert!(pci_body.contains("(bar_off & 0xFC) == 0x10 || (bar_off & 0xFC) == 0x14"));
+}

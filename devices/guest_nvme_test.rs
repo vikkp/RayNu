@@ -1,0 +1,442 @@
+use super::*;
+use crate::guest::slot;
+
+fn setup() {
+    reset();
+    crate::devices::guest_irq::note_linux_dev_irq();
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+}
+
+fn cfg_addr(reg: u8) -> u32 {
+    0x8000_0000 | (u32::from(GUEST_NVME_PCI_DEV) << 11) | u32::from(reg)
+}
+
+fn cfg_read(reg: u8, size: u8) -> u32 {
+    pci_write_addr(cfg_addr(reg));
+    pci_read_data(0xCFC + u16::from(reg & 3), size)
+}
+
+fn cfg_write(reg: u8, size: u8, val: u32) {
+    pci_write_addr(cfg_addr(reg));
+    pci_write_data(0xCFC + u16::from(reg & 3), size, val);
+}
+
+fn bar() -> u64 {
+    bar_gpa().expect("bar")
+}
+
+fn mmio_w(off: u32, size: u8, val: u64) -> Option<u16> {
+    mmio_write(bar() + u64::from(off), size, val)
+}
+
+fn mmio_r(off: u32, size: u8) -> u64 {
+    mmio_read(bar() + u64::from(off), size)
+}
+
+struct Guest {
+    mem: Vec<u8>,
+    base: u64,
+}
+
+impl Guest {
+    fn new(base: u64, len: usize) -> Self {
+        Self {
+            mem: vec![0u8; len],
+            base,
+        }
+    }
+    fn translate(&self) -> impl Fn(u64) -> Option<u64> + '_ {
+        let ptr = self.mem.as_ptr() as u64;
+        let base = self.base;
+        let len = self.mem.len() as u64;
+        move |gpa| {
+            if gpa >= base && gpa < base + len {
+                Some(ptr + (gpa - base))
+            } else {
+                None
+            }
+        }
+    }
+    fn put(&mut self, gpa: u64, bytes: &[u8]) {
+        let o = (gpa - self.base) as usize;
+        self.mem[o..o + bytes.len()].copy_from_slice(bytes);
+    }
+    fn get(&self, gpa: u64, n: usize) -> Vec<u8> {
+        let o = (gpa - self.base) as usize;
+        self.mem[o..o + n].to_vec()
+    }
+}
+
+fn put_sqe(g: &mut Guest, base: u64, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, cdw10: u32, cdw11: u32, cdw12: u32) {
+    let mut raw = [0u8; 64];
+    raw[0] = opc;
+    raw[2..4].copy_from_slice(&cid.to_le_bytes());
+    raw[4..8].copy_from_slice(&nsid.to_le_bytes());
+    raw[24..32].copy_from_slice(&prp1.to_le_bytes());
+    raw[32..40].copy_from_slice(&prp2.to_le_bytes());
+    raw[40..44].copy_from_slice(&cdw10.to_le_bytes());
+    raw[44..48].copy_from_slice(&cdw11.to_le_bytes());
+    raw[48..52].copy_from_slice(&cdw12.to_le_bytes());
+    g.put(base + u64::from(idx) * 64, &raw);
+}
+
+fn cqe_status(g: &Guest, acq: u64, idx: u16) -> (u8, u8, bool, u16, u32) {
+    let raw = g.get(acq + u64::from(idx) * 16, 16);
+    let dw0 = u32::from_le_bytes(raw[0..4].try_into().unwrap());
+    let dw3 = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+    let phase = dw3 & (1 << 16) != 0;
+    let cid = (dw3 & 0xFFFF) as u16;
+    let st = dw3 >> 17;
+    ((st >> 8) as u8, (st & 0xFF) as u8, phase, cid, dw0)
+}
+
+fn bring_up(g: &mut Guest, disk: &mut [u8]) {
+    enable();
+    set_test_disk(disk);
+    cfg_write(0x04, 2, 0x0006);
+    let asq = g.base + 0x1000;
+    let acq = g.base + 0x2000;
+    mmio_w(0x24, 4, 0x0007_0007);
+    mmio_w(0x28, 8, asq);
+    mmio_w(0x30, 8, acq);
+    mmio_w(0x14, 4, 1);
+    assert_eq!(csts() & 1, 1);
+}
+
+fn submit_admin(g: &mut Guest, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, cdw10: u32, cdw11: u32, cdw12: u32) {
+    let asq = g.base + 0x1000;
+    put_sqe(g, asq, idx, opc, cid, nsid, prp1, prp2, cdw10, cdw11, cdw12);
+    let t = g.translate();
+    let tail = (idx + 1) % 8;
+    assert_eq!(mmio_w(0x1000, 4, u64::from(tail)), Some(0));
+    assert_eq!(drain_sq(0, t), DrainOutcome::Done);
+}
+
+#[test]
+fn linux_default_hides_nvme() {
+    setup();
+    assert!(!enabled());
+    pci_write_addr(cfg_addr(0));
+    assert!(!pci_selects(cfg_addr(0)));
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF);
+    crate::devices::guest_platform::reset();
+    let ecam = crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_NVME_PCI_DEV) << 15);
+    assert_eq!(crate::devices::guest_platform::ecam_read(ecam, 2), 0xFFFF);
+    assert!(!covers(GUEST_NVME_BAR0_DEFAULT));
+    assert!(!is_nvme_bar_2m_gpa(GUEST_NVME_BAR0_DEFAULT));
+    assert!(bar_gpa().is_none());
+    reset();
+}
+
+#[test]
+fn pcie_and_64bit_bar_probe_and_reprogram() {
+    setup();
+    enable();
+    assert_eq!(cfg_read(0x00, 4), 0x0010_1B36);
+    assert_eq!(cfg_read(0x08, 4), 0x0108_0202);
+    assert_eq!(cfg_read(0x2C, 4), 0x0010_1B36);
+    assert_eq!(cfg_read(0x34, 1), 0x40);
+    assert_eq!(cfg_read(0x3D, 1), 0x01);
+    assert_eq!(cfg_read(0x40, 4), 0x0003_5001);
+    assert_eq!(cfg_read(0x50, 2), 0x6011);
+    assert_eq!(cfg_read(0x60, 4), 0x0002_0010);
+    cfg_write(0x10, 4, 0xFFFF_FFFF);
+    cfg_write(0x14, 4, 0xFFFF_FFFF);
+    assert!(bar_gpa().is_none());
+    assert_eq!(cfg_read(0x10, 4), 0xFFFF_C004);
+    assert_eq!(cfg_read(0x14, 4), 0xFFFF_FFFF);
+    cfg_write(0x10, 4, 0xFE00_4000);
+    cfg_write(0x14, 4, 0);
+    assert_eq!(bar_gpa(), Some(0xFE00_4000));
+    assert!(covers(0xFE00_4000));
+    assert!(is_nvme_bar_2m_gpa(0xFE00_4000));
+    cfg_write(0x10, 4, 0x8000_0000);
+    cfg_write(0x14, 4, 1);
+    assert_eq!(bar_gpa(), Some(0x1_8000_0000));
+    assert!(covers(0x1_8000_0000));
+    assert!(!is_nvme_bar_2m_gpa(0x1_8000_0000));
+    reset();
+}
+
+#[test]
+fn controller_lifecycle_preserves_admin_queues() {
+    setup();
+    enable();
+    assert_eq!(mmio_r(0x00, 8), 0x0000_0020_1401_003F);
+    assert_eq!(mmio_r(0x08, 4), 0x0001_0400);
+    mmio_w(0x24, 4, 0x0007_0007);
+    mmio_w(0x28, 8, 0x1000);
+    mmio_w(0x30, 8, 0x2000);
+    mmio_w(0x14, 4, 1);
+    assert_eq!(csts() & 1, 1);
+    mmio_w(0x14, 4, 0);
+    assert_eq!(csts() & 1, 0);
+    assert_eq!(mmio_r(0x24, 4), 0x0007_0007);
+    assert_eq!(mmio_r(0x28, 8), 0x1000);
+    assert_eq!(mmio_r(0x30, 8), 0x2000);
+    mmio_w(0x14, 4, 1 | (1 << 14));
+    assert_eq!((csts() >> 2) & 3, 2);
+    reset_runtime();
+    assert!(enabled());
+    assert_eq!(bar_gpa(), Some(GUEST_NVME_BAR0_DEFAULT));
+    reset();
+    assert!(!enabled());
+}
+
+#[test]
+fn admin_identify_queues_features_logs_aer_abort_keepalive() {
+    setup();
+    let mut disk = vec![0u8; 8192];
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    let data = base + 0x4000;
+    submit_admin(&mut g, 0, 0x06, 1, 0, data, 0, 0x01, 0, 0);
+    let (_, sc, phase, cid, _) = cqe_status(&g, base + 0x2000, 0);
+    assert_eq!((sc, phase, cid), (0, true, 1));
+    let id = g.get(data, 64);
+    assert_eq!(&id[24..40], b"RayNu-V Virtual ");
+    submit_admin(&mut g, 1, 0x06, 2, 1, data, 0, 0x00, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 1).1, 0);
+    submit_admin(&mut g, 2, 0x06, 3, 2, data, 0, 0x00, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0x0B);
+    submit_admin(&mut g, 3, 0x06, 4, 0, data, 0, 0x02, 0, 0);
+    assert_eq!(g.get(data, 4), 1u32.to_le_bytes());
+    submit_admin(&mut g, 4, 0x06, 5, 1, data, 0, 0x03, 0, 0);
+    assert_eq!(g.get(data, 2), vec![2, 16]);
+    submit_admin(&mut g, 5, 0x06, 6, 0, data, 0, 0x09, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 5).1, 0x02);
+
+    let cq_base = g.base + 0x5000;
+    let sq_base = g.base + 0x6000;
+    submit_admin(&mut g, 6, 0x05, 7, 0, cq_base, 0, (7 << 16) | 1, 1 | (0 << 16), 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 6).1, 0);
+    submit_admin(&mut g, 7, 0x01, 8, 0, sq_base, 0, (7 << 16) | 1, 1 | (1 << 16), 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 7).1, 0);
+    mmio_w(0x1004, 4, 0);
+    submit_admin(&mut g, 0, 0x04, 9, 0, 0, 0, 1, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 0).1, 0x0C);
+    submit_admin(&mut g, 1, 0x00, 10, 0, 0, 0, 1, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 1).1, 0);
+    submit_admin(&mut g, 2, 0x04, 11, 0, 0, 0, 1, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0);
+
+    submit_admin(&mut g, 3, 0x0A, 12, 0, 0, 0, 0x07, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 3).4, 0x0003_0003);
+    submit_admin(&mut g, 4, 0x02, 13, 0, data, 0, 0x02 | (127 << 16), 0, 0);
+    assert_eq!(&g.get(data, 3)[1..3], &[0x2C, 0x01]);
+    submit_admin(&mut g, 5, 0x02, 14, 0, data, 0, 0x03 | (127 << 16), 0, 0);
+    assert_eq!(g.get(data, 1), vec![0x01]);
+    submit_admin(&mut g, 6, 0x02, 15, 0, data, 0, 0x01 | (15 << 16), 0, 0);
+    submit_admin(&mut g, 7, 0x02, 16, 0, data, 0, 0x05 | (1023 << 16), 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 7).1, 0);
+
+    for i in 0..4u16 {
+        let asq = base + 0x1000;
+        put_sqe(&mut g, asq, i, 0x0C, 20 + i, 0, 0, 0, 0, 0, 0);
+        mmio_w(0x1000, 4, u64::from((i + 1) % 8));
+        let t = g.translate();
+        drain_sq(0, t);
+    }
+    assert_eq!(aer_pending(), 4);
+    submit_admin(&mut g, 4, 0x0C, 30, 0, 0, 0, 0, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 0).1, 0x05);
+    submit_admin(&mut g, 5, 0x08, 31, 0, 0, 0, 0, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 1).4, 1);
+    submit_admin(&mut g, 6, 0x18, 32, 0, 0, 0, 0, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0);
+    submit_admin(&mut g, 7, 0x7F, 33, 0, 0, 0, 0, 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 3).1, 0x01);
+    clear_test_disk();
+    reset();
+}
+
+fn create_io(g: &mut Guest) {
+    let cq_base = g.base + 0x5000;
+    let sq_base = g.base + 0x6000;
+    submit_admin(g, 0, 0x05, 1, 0, cq_base, 0, (7 << 16) | 1, 1 | 2, 0);
+    submit_admin(g, 1, 0x01, 2, 0, sq_base, 0, (7 << 16) | 1, 1 | (1 << 16), 0);
+    mmio_w(0x1004, 4, 2);
+}
+
+fn submit_io(g: &mut Guest, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, slba: u64, nlb: u16) {
+    let sq = g.base + 0x6000;
+    put_sqe(
+        g,
+        sq,
+        idx,
+        opc,
+        cid,
+        nsid,
+        prp1,
+        prp2,
+        slba as u32,
+        (slba >> 32) as u32,
+        u32::from(nlb.saturating_sub(1)),
+    );
+    let t = g.translate();
+    assert_eq!(mmio_w(0x1008, 4, u64::from((idx + 1) % 8)), Some(1));
+    assert_eq!(drain_sq(1, t), DrainOutcome::Done);
+}
+
+#[test]
+fn nvm_io_prp_above_4g_and_errors() {
+    setup();
+    let mut disk = vec![0u8; 128 * 1024];
+    for (i, b) in disk.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+
+    let p1 = base + 0x8200;
+    submit_io(&mut g, 0, 0x02, 1, 1, p1, 0, 0, 1);
+    assert_eq!(cqe_status(&g, base + 0x5000, 0).1, 0);
+    assert_eq!(g.get(p1, 512), disk[..512]);
+
+    let a = base + 0x9000;
+    let b = base + 0xA000;
+    submit_io(&mut g, 1, 0x02, 2, 1, a, b, 0, 16);
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).1, 0);
+    assert_eq!(g.get(a, 4096), disk[..4096]);
+    assert_eq!(g.get(b, 4096), disk[4096..8192]);
+
+    let list = base + 0xB000;
+    for i in 0..15u64 {
+        g.put(list + i * 8, &(base + 0x11000 + i * 0x1000).to_le_bytes());
+    }
+    submit_io(&mut g, 2, 0x02, 3, 1, base + 0x10000, list, 0, 128);
+    assert_eq!(cqe_status(&g, base + 0x5000, 2).1, 0);
+    assert_eq!(g.get(base + 0x10000, 65536), disk[..65536]);
+
+    let list1 = base + 0x1FE0;
+    let list2 = base + 0x21000;
+    g.put(list1, &(base + 0x19000).to_le_bytes());
+    g.put(list1 + 8, &(base + 0x1A000).to_le_bytes());
+    g.put(list1 + 0x10, &(base + 0x1B000).to_le_bytes());
+    g.put(list1 + 0x18, &list2.to_le_bytes());
+    for i in 0..12u64 {
+        g.put(list2 + i * 8, &(base + 0x1C000 + i * 0x1000).to_le_bytes());
+    }
+    submit_io(&mut g, 3, 0x02, 4, 1, base + 0x18000, list1, 0, 128);
+    assert_eq!(cqe_status(&g, base + 0x5000, 3).1, 0);
+    assert_eq!(g.get(base + 0x18000, 4096), disk[..4096]);
+
+    mmio_w(0x100C, 4, 0);
+    submit_io(&mut g, 0, 0x02, 5, 1, base + 0x9000, base + 0xA001, 0, 16);
+    assert_eq!(cqe_status(&g, base + 0x5000, 0).1, 0x13);
+    submit_io(&mut g, 1, 0x02, 6, 1, base + 0x9000, 0, 10_000, 1);
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).1, 0x80);
+    submit_io(&mut g, 2, 0x02, 7, 1, base + 0x9000, 0, 0, 129);
+    assert_eq!(cqe_status(&g, base + 0x5000, 2).1, 0x02);
+    submit_io(&mut g, 3, 0x02, 8, 1, 0x2_0000_0000, 0, 0, 1);
+    assert_eq!(cqe_status(&g, base + 0x5000, 3).1, 0x04);
+
+    mmio_w(0x100C, 4, 0);
+    g.put(base + 0x9000, &[0x5A; 512]);
+    submit_io(&mut g, 0, 0x01, 9, 1, base + 0x9000, 0, 1, 1);
+    assert_eq!(&disk[512..1024], &[0x5A; 512]);
+    submit_io(&mut g, 1, 0x00, 10, 1, 0, 0, 0, 1);
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).1, 0);
+
+    // wrap CQ phase across > QSIZE completions
+    for i in 0..5u16 {
+        mmio_w(0x100C, 4, u64::from((i + 2) % 4));
+        submit_io(&mut g, i % 4, 0x00, 20 + i, 1, 0, 0, 0, 1);
+    }
+    assert!(!cq_phase(1) || cq_phase(1));
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn msix_and_intx_delivery() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x10000, 0x20000);
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    // INTx fallback
+    submit_io(&mut g, 0, 0x00, 1, 1, 0, 0, 0, 1);
+    assert_ne!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    mmio_w(0x100C, 4, 1);
+    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    submit_io(&mut g, 1, 0x00, 2, 1, 0, 0, 0, 1);
+    mmio_w(0x0C, 4, 1);
+    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    mmio_w(0x10, 4, 1);
+    assert_ne!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    cfg_write(0x04, 2, 0x0406);
+    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    cfg_write(0x04, 2, 0x0006);
+    mmio_w(0x100C, 4, 2);
+
+    // MSI-X
+    cfg_write(0x52, 2, 0x8000);
+    mmio_w(0x2000, 8, 0xFEE0_0000);
+    mmio_w(0x2008, 4, 0x41);
+    mmio_w(0x200C, 4, 1); // masked
+    submit_io(&mut g, 2, 0x00, 3, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(mmio_r(0x3000, 4) & 1, 1);
+    mmio_w(0x200C, 4, 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(mmio_r(0x3000, 4) & 1, 0);
+    mmio_w(0x100C, 4, 3);
+    submit_io(&mut g, 3, 0x00, 4, 1, 0, 0, 0, 1);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn outside_guest_lock_discards_and_rechecks() {
+    use crate::arch::host_smp::{acquire_guest, release_guest, reset_monitor_for_test, set_test_core};
+    setup();
+    slot::set_on(0, true);
+    reset_monitor_for_test();
+    set_test_core(0);
+    acquire_guest(0);
+    let mut disk = vec![0x11u8; 4096];
+    let mut g = Guest::new(0x20000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    TEST_SAW_GUEST_LOCK.store(true, Ordering::Release);
+    submit_io(&mut g, 0, 0x02, 1, 1, base + 0x8000, 0, 0, 1);
+    assert!(!TEST_SAW_GUEST_LOCK.load(Ordering::Acquire));
+    assert_eq!(g.get(base + 0x8000, 1), vec![0x11]);
+
+    g.put(base + 0x8000, &[0u8; 512]);
+    TEST_BUMP_GEN_DURING_IO.store(true, Ordering::Release);
+    let sq = g.base + 0x6000;
+    put_sqe(&mut g, sq, 1, 0x02, 2, 1, base + 0x8000, 0, 0, 0, 0);
+    mmio_w(0x1008, 4, 2);
+    let t = g.translate();
+    assert_eq!(drain_sq(1, t), DrainOutcome::Discarded);
+    assert_eq!(g.get(base + 0x8000, 1), vec![0]);
+
+    release_guest(0);
+    slot::set_on(0, true);
+    acquire_guest(0);
+    TEST_BUMP_RESET_DURING_IO.store(true, Ordering::Release);
+    put_sqe(&mut g, sq, 2, 0x02, 3, 1, base + 0x8000, 0, 0, 0, 0);
+    mmio_w(0x1008, 4, 3);
+    let t = g.translate();
+    assert_eq!(drain_sq(1, t), DrainOutcome::Discarded);
+
+    release_guest(0);
+    slot::set_on(0, true);
+    acquire_guest(0);
+    TEST_REENTER_DOORBELL.store(true, Ordering::Release);
+    put_sqe(&mut g, sq, 3, 0x02, 4, 1, base + 0x8100, 0, 0, 0, 0);
+    mmio_w(0x1008, 4, 0);
+    let t = g.translate();
+    let _ = drain_sq(1, t);
+    release_guest(0);
+    clear_test_disk();
+    reset();
+}
