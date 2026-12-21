@@ -210,6 +210,13 @@ fn pci_scope_irq11() -> Option<[u8; 225]> {
     {
         return None;
     }
+    if &patched[0..3] != &[0x10, 0x44, 0x0D]
+        || &patched[7..11] != &[0x5B, 0x82, 0x4C, 0x0C]
+        || &patched[42..45] != &[0x12, 0x32, 0x04]
+        || &patched[93..98] != &[0x08, b'_', b'C', b'R', b'S']
+    {
+        return None;
+    }
     let mut scope = [0u8; 225];
     scope[..93].copy_from_slice(&patched[..93]);
     scope[93..105].copy_from_slice(&[
@@ -218,10 +225,10 @@ fn pci_scope_irq11() -> Option<[u8; 225]> {
     scope[105..].copy_from_slice(&patched[93..]);
     scope[1] = 0x40;
     scope[2] = 0x0E;
-    scope[8] = 0x48;
-    scope[9] = 0x0D;
-    scope[42] = 0x3E;
-    scope[43] = 0x05;
+    scope[9] = 0x48;
+    scope[10] = 0x0D;
+    scope[43] = 0x3E;
+    scope[44] = 0x05;
     Some(scope)
 }
 
@@ -393,6 +400,13 @@ mod acpi_publish_test {
         assert!(dsdt
             .windows(12)
             .any(|w| w == [0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A]));
+        assert!(dsdt.windows(4).any(|w| w == [0x5B, 0x82, 0x48, 0x0D]));
+        assert!(dsdt.windows(3).any(|w| w == [0x12, 0x3E, 0x05]));
+        assert!(dsdt.windows(17).any(|w| w
+            == [
+                0x12, 0x0B, 0x04, 0x0C, 0xFF, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x0A, 0x0A, 0x08, b'_',
+                b'C', b'R', b'S'
+            ]));
         assert!(!dsdt.windows(2).any(|w| w == [0x0A, 0x11]));
         assert_eq!(sum(dsdt), 0);
         assert_eq!(sum(&page[FACP_OFF..FACP_OFF + FACP_LEN]), 0);

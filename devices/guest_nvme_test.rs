@@ -68,7 +68,19 @@ impl Guest {
     }
 }
 
-fn put_sqe(g: &mut Guest, base: u64, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, cdw10: u32, cdw11: u32, cdw12: u32) {
+fn put_sqe(
+    g: &mut Guest,
+    base: u64,
+    idx: u16,
+    opc: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+) {
     let mut raw = [0u8; 64];
     raw[0] = opc;
     raw[2..4].copy_from_slice(&cid.to_le_bytes());
@@ -104,7 +116,18 @@ fn bring_up(g: &mut Guest, disk: &mut [u8]) {
     assert_eq!(csts() & 1, 1);
 }
 
-fn submit_admin(g: &mut Guest, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, cdw10: u32, cdw11: u32, cdw12: u32) {
+fn submit_admin(
+    g: &mut Guest,
+    idx: u16,
+    opc: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    cdw10: u32,
+    cdw11: u32,
+    cdw12: u32,
+) {
     let asq = g.base + 0x1000;
     put_sqe(g, asq, idx, opc, cid, nsid, prp1, prp2, cdw10, cdw11, cdw12);
     let t = g.translate();
@@ -121,7 +144,8 @@ fn linux_default_hides_nvme() {
     assert!(!pci_selects(cfg_addr(0)));
     assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF);
     crate::devices::guest_platform::reset();
-    let ecam = crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_NVME_PCI_DEV) << 15);
+    let ecam =
+        crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_NVME_PCI_DEV) << 15);
     assert_eq!(crate::devices::guest_platform::ecam_read(ecam, 2), 0xFFFF);
     assert!(!covers(GUEST_NVME_BAR0_DEFAULT));
     assert!(!is_nvme_bar_2m_gpa(GUEST_NVME_BAR0_DEFAULT));
@@ -177,6 +201,10 @@ fn controller_lifecycle_preserves_admin_queues() {
     assert_eq!(mmio_r(0x30, 8), 0x2000);
     mmio_w(0x14, 4, 1 | (1 << 14));
     assert_eq!((csts() >> 2) & 3, 2);
+    mmio_w(0x14, 4, 1 << 14);
+    assert_eq!((csts() >> 2) & 3, 0);
+    mmio_w(0x14, 4, 0);
+    assert_eq!(mmio_w(0x1000, 4, 1), None);
     reset_runtime();
     assert!(enabled());
     assert_eq!(bar_gpa(), Some(GUEST_NVME_BAR0_DEFAULT));
@@ -195,8 +223,16 @@ fn admin_identify_queues_features_logs_aer_abort_keepalive() {
     submit_admin(&mut g, 0, 0x06, 1, 0, data, 0, 0x01, 0, 0);
     let (_, sc, phase, cid, _) = cqe_status(&g, base + 0x2000, 0);
     assert_eq!((sc, phase, cid), (0, true, 1));
-    let id = g.get(data, 64);
+    let id = g.get(data, 4096);
     assert_eq!(&id[24..40], b"RayNu-V Virtual ");
+    assert_eq!(u16::from_le_bytes(id[256..258].try_into().unwrap()), 0);
+    assert_eq!(id[258], 3);
+    assert_eq!(id[259], 3);
+    assert_eq!(id[77], 4);
+    assert_eq!(id[512], 0x66);
+    assert_eq!(id[513], 0x44);
+    assert_eq!(id[525], 1);
+    assert!(id[768..].starts_with(b"nqn.2026-01.io.raynu:nvme:slot0"));
     submit_admin(&mut g, 1, 0x06, 2, 1, data, 0, 0x00, 0, 0);
     assert_eq!(cqe_status(&g, base + 0x2000, 1).1, 0);
     submit_admin(&mut g, 2, 0x06, 3, 2, data, 0, 0x00, 0, 0);
@@ -210,9 +246,31 @@ fn admin_identify_queues_features_logs_aer_abort_keepalive() {
 
     let cq_base = g.base + 0x5000;
     let sq_base = g.base + 0x6000;
-    submit_admin(&mut g, 6, 0x05, 7, 0, cq_base, 0, (7 << 16) | 1, 1 | (0 << 16), 0);
+    submit_admin(
+        &mut g,
+        6,
+        0x05,
+        7,
+        0,
+        cq_base,
+        0,
+        (7 << 16) | 1,
+        1 | (0 << 16),
+        0,
+    );
     assert_eq!(cqe_status(&g, base + 0x2000, 6).1, 0);
-    submit_admin(&mut g, 7, 0x01, 8, 0, sq_base, 0, (7 << 16) | 1, 1 | (1 << 16), 0);
+    submit_admin(
+        &mut g,
+        7,
+        0x01,
+        8,
+        0,
+        sq_base,
+        0,
+        (7 << 16) | 1,
+        1 | (1 << 16),
+        0,
+    );
     assert_eq!(cqe_status(&g, base + 0x2000, 7).1, 0);
     mmio_w(0x1004, 4, 0);
     submit_admin(&mut g, 0, 0x04, 9, 0, 0, 0, 1, 0, 0);
@@ -256,11 +314,32 @@ fn create_io(g: &mut Guest) {
     let cq_base = g.base + 0x5000;
     let sq_base = g.base + 0x6000;
     submit_admin(g, 0, 0x05, 1, 0, cq_base, 0, (7 << 16) | 1, 1 | 2, 0);
-    submit_admin(g, 1, 0x01, 2, 0, sq_base, 0, (7 << 16) | 1, 1 | (1 << 16), 0);
+    submit_admin(
+        g,
+        1,
+        0x01,
+        2,
+        0,
+        sq_base,
+        0,
+        (7 << 16) | 1,
+        1 | (1 << 16),
+        0,
+    );
     mmio_w(0x1004, 4, 2);
 }
 
-fn submit_io(g: &mut Guest, idx: u16, opc: u8, cid: u16, nsid: u32, prp1: u64, prp2: u64, slba: u64, nlb: u16) {
+fn submit_io(
+    g: &mut Guest,
+    idx: u16,
+    opc: u8,
+    cid: u16,
+    nsid: u32,
+    prp1: u64,
+    prp2: u64,
+    slba: u64,
+    nlb: u16,
+) {
     let sq = g.base + 0x6000;
     put_sqe(
         g,
@@ -324,6 +403,16 @@ fn nvm_io_prp_above_4g_and_errors() {
     submit_io(&mut g, 3, 0x02, 4, 1, base + 0x18000, list1, 0, 128);
     assert_eq!(cqe_status(&g, base + 0x5000, 3).1, 0);
     assert_eq!(g.get(base + 0x18000, 4096), disk[..4096]);
+    assert_eq!(g.get(base + 0x19000, 4096), disk[4096..8192]);
+    assert_eq!(g.get(base + 0x1A000, 4096), disk[8192..12288]);
+    assert_eq!(g.get(base + 0x1B000, 4096), disk[12288..16384]);
+    for i in 0..12usize {
+        let off = 16384 + i * 4096;
+        assert_eq!(
+            g.get(base + 0x1C000 + (i as u64) * 0x1000, 4096),
+            disk[off..off + 4096]
+        );
+    }
 
     mmio_w(0x100C, 4, 0);
     submit_io(&mut g, 0, 0x02, 5, 1, base + 0x9000, base + 0xA001, 0, 16);
@@ -342,12 +431,24 @@ fn nvm_io_prp_above_4g_and_errors() {
     submit_io(&mut g, 1, 0x00, 10, 1, 0, 0, 0, 1);
     assert_eq!(cqe_status(&g, base + 0x5000, 1).1, 0);
 
-    // wrap CQ phase across > QSIZE completions
-    for i in 0..5u16 {
-        mmio_w(0x100C, 4, u64::from((i + 2) % 4));
-        submit_io(&mut g, i % 4, 0x00, 20 + i, 1, 0, 0, 0, 1);
+    // wrap CQ phase across a full QSIZE of completions
+    mmio_w(0x100C, 4, u64::from(cq_tail(1)));
+    let p0 = cq_phase(1);
+    let start = cq_tail(1);
+    let mut sq_i = sq_tail(1);
+    for i in 0..8u16 {
+        submit_io(&mut g, sq_i, 0x00, 20 + i, 1, 0, 0, 0, 1);
+        mmio_w(0x100C, 4, u64::from(cq_tail(1)));
+        sq_i = (sq_i + 1) % 8;
     }
-    assert!(!cq_phase(1) || cq_phase(1));
+    assert_eq!(cq_phase(1), !p0);
+    let last = if start == 0 { 7 } else { start - 1 };
+    assert_eq!(
+        cqe_status(&g, base + 0x5000, last).2,
+        if start == 0 { p0 } else { !p0 }
+    );
+    submit_io(&mut g, sq_i, 0x00, 40, 1, 0, 0, 0, 1);
+    assert_eq!(cqe_status(&g, base + 0x5000, start).2, !p0);
     clear_test_disk();
     reset();
 }
@@ -361,16 +462,31 @@ fn msix_and_intx_delivery() {
     create_io(&mut g);
     // INTx fallback
     submit_io(&mut g, 0, 0x00, 1, 1, 0, 0, 0, 1);
-    assert_ne!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    assert_ne!(
+        crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2),
+        0
+    );
     mmio_w(0x100C, 4, 1);
-    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2),
+        0
+    );
     submit_io(&mut g, 1, 0x00, 2, 1, 0, 0, 0, 1);
     mmio_w(0x0C, 4, 1);
-    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2),
+        0
+    );
     mmio_w(0x10, 4, 1);
-    assert_ne!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    assert_ne!(
+        crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2),
+        0
+    );
     cfg_write(0x04, 2, 0x0406);
-    assert_eq!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().slave_irr & (1 << 2),
+        0
+    );
     cfg_write(0x04, 2, 0x0006);
     mmio_w(0x100C, 4, 2);
 
@@ -394,7 +510,9 @@ fn msix_and_intx_delivery() {
 
 #[test]
 fn outside_guest_lock_discards_and_rechecks() {
-    use crate::arch::host_smp::{acquire_guest, release_guest, reset_monitor_for_test, set_test_core};
+    use crate::arch::host_smp::{
+        acquire_guest, release_guest, reset_monitor_for_test, set_test_core,
+    };
     setup();
     slot::set_on(0, true);
     reset_monitor_for_test();
@@ -431,12 +549,186 @@ fn outside_guest_lock_discards_and_rechecks() {
     release_guest(0);
     slot::set_on(0, true);
     acquire_guest(0);
+    reset_runtime();
+    enable();
+    set_test_disk(&mut disk);
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    let cq2 = base + 0x7000;
+    let sq2 = base + 0x8000;
+    submit_admin(&mut g, 2, 0x05, 50, 0, cq2, 0, (7 << 16) | 2, 1 | 2, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0);
+    submit_admin(
+        &mut g,
+        3,
+        0x01,
+        51,
+        0,
+        sq2,
+        0,
+        (7 << 16) | 2,
+        1 | (2 << 16),
+        0,
+    );
+    assert_eq!(cqe_status(&g, base + 0x2000, 3).1, 0);
+    put_sqe(&mut g, sq, 0, 0x02, 4, 1, base + 0x8100, 0, 0, 0, 0);
+    put_sqe(&mut g, sq, 1, 0x00, 5, 1, 0, 0, 0, 0, 0);
+    put_sqe(&mut g, sq2, 0, 0x00, 6, 1, 0, 0, 0, 0, 0);
     TEST_REENTER_DOORBELL.store(true, Ordering::Release);
-    put_sqe(&mut g, sq, 3, 0x02, 4, 1, base + 0x8100, 0, 0, 0, 0);
-    mmio_w(0x1008, 4, 0);
+    mmio_w(0x1008, 4, 1);
     let t = g.translate();
-    let _ = drain_sq(1, t);
+    assert_eq!(drain_sq(1, t), DrainOutcome::Done);
+    assert_eq!(cqe_status(&g, base + 0x5000, 0).1, 0);
+    assert_eq!(cqe_status(&g, base + 0x5000, 0).3, 4);
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).1, 0);
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).3, 5);
+    assert_eq!(cqe_status(&g, cq2, 0).1, 0);
+    assert_eq!(cqe_status(&g, cq2, 0).3, 6);
+    assert_eq!(recheck_mask(), 0);
     release_guest(0);
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn pci_byte_writes_keep_the_other_command_byte() {
+    setup();
+    enable();
+    cfg_write(0x04, 2, 0x0006);
+    assert_eq!(cfg_read(0x04, 2) & 0x0006, 0x0006);
+    cfg_write(0x05, 1, 0x04);
+    assert_eq!(cfg_read(0x04, 1), 0x06);
+    assert_eq!(cfg_read(0x04, 2) & 0x0400, 0x0400);
+    cfg_write(0x53, 1, 0x80);
+    assert_eq!(cfg_read(0x52, 2) & 0x8000, 0x8000);
+    cfg_write(0x53, 1, 0xC0);
+    assert_eq!(cfg_read(0x53, 1) & 0xC0, 0xC0);
+    cfg_write(0x52, 1, 0x03);
+    assert_eq!(cfg_read(0x53, 1) & 0xC0, 0xC0);
+    reset();
+}
+
+#[test]
+fn admin_queue_size_and_iv_reject_overflow() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x30000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    let cq_base = base + 0x5000;
+    submit_admin(&mut g, 0, 0x05, 1, 0, cq_base, 0, (0xFFFF << 16) | 1, 1, 0);
+    let (sct, sc, _, _, _) = cqe_status(&g, base + 0x2000, 0);
+    assert_eq!((sct, sc), (1, 0x02));
+    submit_admin(
+        &mut g,
+        1,
+        0x05,
+        2,
+        0,
+        cq_base,
+        0,
+        (7 << 16) | 1,
+        1 | (0x0100 << 16),
+        0,
+    );
+    let (sct, sc, _, _, _) = cqe_status(&g, base + 0x2000, 1);
+    assert_eq!((sct, sc), (1, 0x08));
+    submit_admin(
+        &mut g,
+        2,
+        0x01,
+        3,
+        0,
+        base + 0x6000,
+        0,
+        (0xFFFF << 16) | 1,
+        1 | (1 << 16),
+        0,
+    );
+    let (sct, sc, _, _, _) = cqe_status(&g, base + 0x2000, 2);
+    assert_eq!((sct, sc), (1, 0x02));
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn admin_log_numdu_and_lpo_bounds() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x40000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    let data = base + 0x4000;
+    g.put(data, &[0xA5; 512]);
+    submit_admin(&mut g, 0, 0x02, 1, 0, data, 0, 0x02, 1, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 0).1, 0);
+    assert_eq!(&g.get(data, 3)[1..3], &[0x2C, 0x01]);
+    assert_eq!(g.get(data, 8)[4], 0);
+    let asq = base + 0x1000;
+    put_sqe(
+        &mut g,
+        asq,
+        1,
+        0x02,
+        2,
+        0,
+        data,
+        0,
+        0x02 | (127 << 16),
+        0,
+        4096,
+    );
+    mmio_w(0x1000, 4, 2);
+    let t = g.translate();
+    assert_eq!(drain_sq(0, t), DrainOutcome::Done);
+    assert_eq!(cqe_status(&g, base + 0x2000, 1).1, 0x02);
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn msix_routes_to_the_destination_vcpu_and_flushes_function_mask() {
+    setup();
+    let slot = slot::current();
+    slot::set_vcpus(2);
+    slot::set_vcpu_up(slot, 1, true);
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x50000, 0x20000);
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    cfg_write(0x52, 2, 0x8000);
+    mmio_w(0x2000, 8, 0xFEE0_1000);
+    mmio_w(0x2008, 4, 0x41);
+    mmio_w(0x200C, 4, 0);
+    submit_io(&mut g, 0, 0x00, 1, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41), "vCPU 0");
+    assert!(slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
+    mmio_w(0x100C, 4, 1);
+
+    crate::devices::lapic_virt::reset();
+    cfg_write(0x52, 2, 0xC000);
+    mmio_w(0x2000, 8, 0xFEE0_0000);
+    submit_io(&mut g, 1, 0x00, 2, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 1);
+    cfg_write(0x52, 2, 0x8000);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x100C, 4, 2);
+    mmio_w(0x2008, 8, 0x1_0000_0041);
+    submit_io(&mut g, 2, 0x00, 3, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 1);
+    mmio_w(0x2008, 8, 0x41);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 0);
+
+    slot::set_vcpu_up(slot, 1, false);
+    slot::set_vcpus(1);
     clear_test_disk();
     reset();
 }

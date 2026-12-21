@@ -169,12 +169,29 @@ impl Nvme {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum IrqAction {
-    None,
-    Msix { addr: u64, vec: u8 },
-    IntxRaise,
-    IntxLower,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IrqBatch {
+    pub intx: Option<bool>,
+    pub msix: [(u64, u8); 4],
+    pub msix_n: usize,
+}
+
+impl IrqBatch {
+    fn push_msix(&mut self, addr: u64, vec: u8) {
+        if self.msix_n < 4 {
+            self.msix[self.msix_n] = (addr, vec);
+            self.msix_n += 1;
+        }
+    }
+
+    fn merge(&mut self, other: IrqBatch) {
+        if other.intx.is_some() {
+            self.intx = other.intx;
+        }
+        for i in 0..other.msix_n {
+            self.push_msix(other.msix[i].0, other.msix[i].1);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,13 +236,35 @@ fn with_nvme<R>(f: impl FnOnce(&mut Nvme) -> R) -> R {
     out
 }
 
-fn apply_irq(act: IrqAction) {
-    match act {
-        IrqAction::None => {}
-        IrqAction::Msix { addr, vec } => crate::devices::lapic_virt::latch_irr_msi(addr, vec),
-        IrqAction::IntxRaise => crate::devices::guest_irq::raise_nvme(),
-        IrqAction::IntxLower => crate::devices::guest_irq::lower_nvme(),
+fn apply_irq(batch: IrqBatch) {
+    match batch.intx {
+        Some(true) => crate::devices::guest_irq::raise_nvme(),
+        Some(false) => crate::devices::guest_irq::lower_nvme(),
+        None => {}
     }
+    for i in 0..batch.msix_n {
+        let (addr, vec) = batch.msix[i];
+        crate::devices::lapic_virt::latch_irr_msi(addr, vec);
+    }
+}
+
+/// Byte-accurate RMW of a 16-bit PCI config register. Leaves the other byte alone.
+fn write_u16_cfg(reg: &mut u16, reg_off: u8, off: u8, size: u8, val: u32) -> bool {
+    let mut hit = false;
+    let mut i = 0u8;
+    while i < size {
+        let byte_off = off.saturating_add(i);
+        let byte = ((val >> (8 * u32::from(i))) & 0xFF) as u8;
+        if byte_off == reg_off {
+            *reg = (*reg & 0xFF00) | u16::from(byte);
+            hit = true;
+        } else if byte_off == reg_off.saturating_add(1) {
+            *reg = (*reg & 0x00FF) | (u16::from(byte) << 8);
+            hit = true;
+        }
+        i += 1;
+    }
+    hit
 }
 
 fn disk_bytes() -> u64 {
@@ -243,14 +282,30 @@ fn backing_read(off: u64, buf: &mut [u8]) -> bool {
     #[cfg(test)]
     {
         if TEST_REENTER_DOORBELL.swap(false, Ordering::AcqRel) {
-            NVME_RECHECK_MASK.fetch_or(1 << 1, Ordering::AcqRel);
+            with_nvme(|n| {
+                for q in 1..MAX_Q {
+                    if n.sq[q].active && n.sq[q].size != 0 {
+                        let size = n.sq[q].size;
+                        n.sq[q].tail = if n.sq[q].tail + 1 == size {
+                            0
+                        } else {
+                            n.sq[q].tail + 1
+                        };
+                        NVME_RECHECK_MASK.fetch_or(1 << q, Ordering::AcqRel);
+                    }
+                }
+            });
         }
         let ptr = TEST_DISK_PTR.load(Ordering::Acquire);
         let len = TEST_DISK_LEN.load(Ordering::Acquire);
         if ptr != 0 && off.saturating_add(buf.len() as u64) <= len {
             // SAFETY: test disk stays alive for the test.
             unsafe {
-                core::ptr::copy_nonoverlapping((ptr + off) as *const u8, buf.as_mut_ptr(), buf.len());
+                core::ptr::copy_nonoverlapping(
+                    (ptr + off) as *const u8,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                );
             }
             return true;
         }
@@ -438,12 +493,11 @@ pub fn pci_read_data(port: u16, size: u8) -> u32 {
     })
 }
 
-fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqAction {
-    let mut irq = IrqAction::None;
-    if off <= 0x04 && off.saturating_add(size) > 0x04 {
-        let shift = if off <= 0x04 { (0x04 - off) * 8 } else { 0 };
-        n.pci_cmd = ((val >> shift) as u16) & PCI_CMD_MASK;
-        irq = reeval_intx(n);
+fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    if write_u16_cfg(&mut n.pci_cmd, 0x04, off, size, val) {
+        n.pci_cmd &= PCI_CMD_MASK;
+        batch.merge(reeval_intx(n));
     }
     if size == 4 && off == 0x10 {
         if val == 0xFFFF_FFFF {
@@ -468,38 +522,27 @@ fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqAction {
         let ps = ((val >> ((0x44 - off) * 8)) as u16) & 3;
         n.pmcsr = (n.pmcsr & !3) | ps | 0x0008;
     }
-    if off <= 0x68 && off.saturating_add(size) > 0x68 {
-        n.devctl = (val >> ((0x68 - off) * 8)) as u16;
-    }
-    if off <= 0x70 && off.saturating_add(size) > 0x70 {
-        n.lnkctl = (val >> ((0x70 - off) * 8)) as u16;
-    }
-    if off <= 0x52 && off.saturating_add(size) > 0x52 {
+    let _ = write_u16_cfg(&mut n.devctl, 0x68, off, size, val);
+    let _ = write_u16_cfg(&mut n.lnkctl, 0x70, off, size, val);
+    let mut ctrl = n.msix_ctrl;
+    if write_u16_cfg(&mut ctrl, 0x52, off, size, val) {
         let old = n.msix_ctrl;
-        let mut ctrl = n.msix_ctrl;
-        if off <= 0x52 && off + size > 0x52 {
-            ctrl = (ctrl & 0xFF00) | ((val >> ((0x52 - off) * 8)) as u16);
-        }
-        if off <= 0x53 && off + size > 0x53 {
-            ctrl = (ctrl & 0x00FF) | (((val >> ((0x53 - off) * 8)) as u16) << 8);
-        }
         n.msix_ctrl = ctrl & (MSIX_EN | MSIX_FM | 0x0003);
         if (old & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_EN) == 0 {
             n.pba = 0;
         }
-        irq = if (old & MSIX_FM) != 0 && (n.msix_ctrl & MSIX_FM) == 0 {
-            flush_msix(n)
-        } else {
-            reeval_intx(n)
-        };
+        batch.merge(reeval_intx(n));
+        if (n.msix_ctrl & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
+            flush_msix(n, &mut batch);
+        }
     }
-    irq
+    batch
 }
 
 pub fn pci_write_data(port: u16, size: u8, val: u32) {
     let irq = with_nvme(|n| {
         if !enabled() || !pci_bdf_match(n.pci_addr) {
-            return IrqAction::None;
+            return IrqBatch::default();
         }
         let off = crate::devices::guest_platform::pci_cfg_offset(n.pci_addr, port);
         cfg_write_bytes(n, off, size, val)
@@ -535,59 +578,52 @@ fn any_cq_pending(n: &Nvme) -> bool {
     n.cq.iter().any(|c| c.active && c.ien && c.head != c.tail)
 }
 
-fn reeval_intx(n: &mut Nvme) -> IrqAction {
+fn reeval_intx(n: &mut Nvme) -> IrqBatch {
+    let mut batch = IrqBatch::default();
     if (n.msix_ctrl & MSIX_EN) != 0 {
         if n.intx {
             n.intx = false;
-            return IrqAction::IntxLower;
+            batch.intx = Some(false);
         }
-        return IrqAction::None;
+        return batch;
     }
     let want = (n.pci_cmd & 0x0400) == 0 && (n.intms & 1) == 0 && any_cq_pending(n);
     if want && !n.intx {
         n.intx = true;
-        IrqAction::IntxRaise
+        batch.intx = Some(true);
     } else if !want && n.intx {
         n.intx = false;
-        IrqAction::IntxLower
-    } else {
-        IrqAction::None
+        batch.intx = Some(false);
     }
+    batch
 }
 
-fn fire_msix(n: &mut Nvme, iv: u8) -> IrqAction {
+fn fire_msix(n: &mut Nvme, iv: u8) -> IrqBatch {
+    let mut batch = IrqBatch::default();
     let i = iv as usize;
     if i >= 4 {
-        return IrqAction::None;
+        return batch;
     }
     if (n.msix_ctrl & MSIX_FM) != 0 || n.msix[i].masked {
         n.pba |= 1 << i;
-        return IrqAction::None;
+        return batch;
     }
     n.pba &= !(1 << i);
     let vec = (n.msix[i].data & 0xFF) as u8;
-    if n.msix[i].addr & 0xFFF0_0000 != 0xFEE0_0000 || vec < 16 {
-        return IrqAction::None;
+    if n.msix[i].addr & 0xFFF0_0000 != 0xFEE0_0000 || vec < 32 {
+        return batch;
     }
-    IrqAction::Msix {
-        addr: n.msix[i].addr,
-        vec,
-    }
+    batch.push_msix(n.msix[i].addr, vec);
+    batch
 }
 
-fn flush_msix(n: &mut Nvme) -> IrqAction {
+fn flush_msix(n: &mut Nvme, batch: &mut IrqBatch) {
     let bits = n.pba;
-    let mut last = IrqAction::None;
     for i in 0..4u8 {
-        if bits & (1 << i) != 0 {
-            let a = fire_msix(n, i);
-            if a != IrqAction::None {
-                apply_irq(a);
-                last = a;
-            }
+        if bits & (1 << i) != 0 && !n.msix[i as usize].masked {
+            batch.merge(fire_msix(n, i));
         }
     }
-    last
 }
 
 fn mmio_read_u32(n: &Nvme, off: u32) -> u32 {
@@ -650,7 +686,8 @@ fn enable_ctrl(n: &mut Nvme) -> bool {
     let css = (n.cc >> 4) & 7;
     let asqs = ((n.aqa & 0xFFF) + 1) as u16;
     let acqs = (((n.aqa >> 16) & 0xFFF) + 1) as u16;
-    if mps != 0 || css != 0 || n.asq == 0 || n.acq == 0 || n.asq & 0xFFF != 0 || n.acq & 0xFFF != 0 {
+    if mps != 0 || css != 0 || n.asq == 0 || n.acq == 0 || n.asq & 0xFFF != 0 || n.acq & 0xFFF != 0
+    {
         return false;
     }
     if !q_ok(asqs) || !q_ok(acqs) {
@@ -678,10 +715,10 @@ fn enable_ctrl(n: &mut Nvme) -> bool {
     true
 }
 
-fn disable_ctrl(n: &mut Nvme) -> IrqAction {
+fn disable_ctrl(n: &mut Nvme) -> IrqBatch {
     bump_reset_gen();
     n.csts &= !0x0D;
-    for i in 1..MAX_Q {
+    for i in 0..MAX_Q {
         n.sq[i].active = false;
         n.cq[i].active = false;
     }
@@ -705,7 +742,7 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
     let off = (gpa - bar) as u32;
     let mut drain = None;
     let irq = with_nvme(|n| {
-        let mut irq = IrqAction::None;
+        let mut irq = IrqBatch::default();
         if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off) && size == 4 {
             let qid = ((off - 0x1000) / 8) as usize;
             let tail = (off - 0x1000) % 8 == 0;
@@ -734,10 +771,25 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                     n.msix[i].addr = (n.msix[i].addr & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32);
                 } else if b == 8 && size >= 4 {
                     n.msix[i].data = val as u32;
+                    if size == 8 {
+                        let was = n.msix[i].masked;
+                        n.msix[i].masked = ((val >> 32) & 1) != 0;
+                        if was
+                            && !n.msix[i].masked
+                            && n.pba & (1 << i) != 0
+                            && (n.msix_ctrl & MSIX_EN) != 0
+                        {
+                            irq = fire_msix(n, i as u8);
+                        }
+                    }
                 } else if b == 12 {
                     let was = n.msix[i].masked;
                     n.msix[i].masked = val & 1 != 0;
-                    if was && !n.msix[i].masked && n.pba & (1 << i) != 0 {
+                    if was
+                        && !n.msix[i].masked
+                        && n.pba & (1 << i) != 0
+                        && (n.msix_ctrl & MSIX_EN) != 0
+                    {
                         irq = fire_msix(n, i as u8);
                     }
                 }
@@ -763,7 +815,7 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                 } else if was == 1 && now == 0 {
                     irq = disable_ctrl(n);
                 }
-                if (n.cc >> 14) & 3 != 0 {
+                if (n.cc & 1) != 0 && ((n.cc >> 14) & 3) != 0 {
                     n.csts = (n.csts & !0x0C) | 0x08;
                 }
             }
@@ -980,8 +1032,8 @@ fn fill_identify_ctrl(buf: &mut [u8]) {
     buf[77] = 4; // MDTS
     buf[78..80].copy_from_slice(&1u16.to_le_bytes());
     buf[80..84].copy_from_slice(&0x0001_0400u32.to_le_bytes());
-    buf[256] = 3; // ACL
-    buf[258] = 3; // AERL
+    buf[258] = 3; // ACL
+    buf[259] = 3; // AERL
     buf[260] = 0x02; // FRMW
     buf[263] = 0; // NPSS
     buf[512] = 0x66;
@@ -1020,38 +1072,38 @@ fn fill_identify_ns(buf: &mut [u8]) {
     buf[128..132].copy_from_slice(&0x0009_0000u32.to_le_bytes());
 }
 
-fn admin_identify(
-    translate: &impl Fn(u64) -> Option<u64>,
-    sqe: Sqe,
-) -> (u32, u8, u8) {
+fn admin_identify(translate: &impl Fn(u64) -> Option<u64>, sqe: Sqe) -> (u32, u8, u8) {
     let cns = sqe.cdw10 & 0xFF;
-    let mut buf = [0u8; 4096];
-    match cns {
-        0x01 => fill_identify_ctrl(&mut buf),
-        0x00 => {
-            if sqe.nsid != 1 {
-                return (0, 0, 0x0B);
+    {
+        let buf = &mut bounce_mut()[..4096];
+        buf.fill(0);
+        match cns {
+            0x01 => fill_identify_ctrl(buf),
+            0x00 => {
+                if sqe.nsid != 1 {
+                    return (0, 0, 0x0B);
+                }
+                fill_identify_ns(buf);
             }
-            fill_identify_ns(&mut buf);
-        }
-        0x02 => {
-            if sqe.nsid == 0 && disk_bytes() >= 512 {
-                buf[0..4].copy_from_slice(&1u32.to_le_bytes());
+            0x02 => {
+                if sqe.nsid == 0 && disk_bytes() >= 512 {
+                    buf[0..4].copy_from_slice(&1u32.to_le_bytes());
+                }
             }
-        }
-        0x03 => {
-            if sqe.nsid != 1 {
-                return (0, 0, 0x0B);
+            0x03 => {
+                if sqe.nsid != 1 {
+                    return (0, 0, 0x0B);
+                }
+                buf[0] = 2;
+                buf[1] = 16;
+                buf[4..20].copy_from_slice(&nguid());
             }
-            buf[0] = 2;
-            buf[1] = 16;
-            buf[4..20].copy_from_slice(&nguid());
+            _ => return (0, 0, 0x02),
         }
-        _ => return (0, 0, 0x02),
     }
     match resolve_prps(translate, sqe.prp1, sqe.prp2, 4096) {
         Ok((segs, n)) => {
-            if copy_to_prps(translate, &segs, n, &buf) {
+            if copy_to_prps(translate, &segs, n, &bounce_mut()[..4096]) {
                 (0, 0, 0)
             } else {
                 (0, 0, 0x04)
@@ -1063,22 +1115,24 @@ fn admin_identify(
 
 fn admin_create_cq(sqe: Sqe) -> (u32, u8, u8) {
     let qid = (sqe.cdw10 & 0xFFFF) as u16;
-    let qsize = ((sqe.cdw10 >> 16) & 0xFFFF) as u16 + 1;
+    let qsize_u32 = ((sqe.cdw10 >> 16) & 0xFFFF) + 1;
     let pc = sqe.cdw11 & 1;
     let ien = sqe.cdw11 & 2 != 0;
-    let iv = ((sqe.cdw11 >> 16) & 0xFFFF) as u8;
+    let iv_u32 = (sqe.cdw11 >> 16) & 0xFFFF;
     if qid == 0 || qid > MAX_IO_QUEUES {
         return (0, 1, 0x01);
     }
-    if !q_ok(qsize) {
+    if !(2..=u32::from(QMAX)).contains(&qsize_u32) {
         return (0, 1, 0x02);
     }
+    let qsize = qsize_u32 as u16;
     if pc != 1 || sqe.prp1 == 0 || sqe.prp1 & 0xFFF != 0 {
         return (0, 0, 0x02);
     }
-    if iv >= 4 {
+    if iv_u32 >= 4 {
         return (0, 1, 0x08);
     }
+    let iv = iv_u32 as u8;
     with_nvme(|n| {
         if n.cq[qid as usize].active {
             return (0, 1, 0x01);
@@ -1099,15 +1153,16 @@ fn admin_create_cq(sqe: Sqe) -> (u32, u8, u8) {
 
 fn admin_create_sq(sqe: Sqe) -> (u32, u8, u8) {
     let qid = (sqe.cdw10 & 0xFFFF) as u16;
-    let qsize = ((sqe.cdw10 >> 16) & 0xFFFF) as u16 + 1;
+    let qsize_u32 = ((sqe.cdw10 >> 16) & 0xFFFF) + 1;
     let pc = sqe.cdw11 & 1;
     let cqid = ((sqe.cdw11 >> 16) & 0xFFFF) as u16;
     if qid == 0 || qid > MAX_IO_QUEUES {
         return (0, 1, 0x01);
     }
-    if !q_ok(qsize) {
+    if !(2..=u32::from(QMAX)).contains(&qsize_u32) {
         return (0, 1, 0x02);
     }
+    let qsize = qsize_u32 as u16;
     if pc != 1 || sqe.prp1 == 0 || sqe.prp1 & 0xFFF != 0 {
         return (0, 0, 0x02);
     }
@@ -1180,36 +1235,36 @@ fn admin_features(sqe: Sqe, set: bool) -> (u32, u8, u8) {
     })
 }
 
-fn admin_log(
-    translate: &impl Fn(u64) -> Option<u64>,
-    sqe: Sqe,
-) -> (u32, u8, u8) {
+fn admin_log(translate: &impl Fn(u64) -> Option<u64>, sqe: Sqe) -> (u32, u8, u8) {
     let lid = sqe.cdw10 & 0xFF;
-    let numd = (((sqe.cdw11 >> 16) & 0xFFFF) << 16) | ((sqe.cdw10 >> 16) & 0xFFFF);
-    let len = ((numd + 1) as usize).saturating_mul(4).min(4096);
+    let numd = (u64::from(sqe.cdw11 & 0xFFFF) << 16) | u64::from((sqe.cdw10 >> 16) & 0xFFFF);
+    let len = ((numd + 1).saturating_mul(4)).min(4096) as usize;
     let lpo = u64::from(sqe.cdw12) | (u64::from(sqe.cdw13) << 32);
-    let mut page = [0u8; 4096];
-    match lid {
-        0x01 => {}
-        0x02 => {
-            page[1] = 0x2C;
-            page[2] = 0x01;
-        }
-        0x03 => {
-            page[0] = 0x01;
-            page[8..16].copy_from_slice(b"1.0     ");
-        }
-        0x05 => {}
-        _ => return (0, 0, 0x02),
-    }
-    let off = lpo as usize;
-    if off >= page.len() {
+    if lpo >= 4096 {
         return (0, 0, 0x02);
     }
-    let take = len.min(page.len() - off);
+    {
+        let page = &mut bounce_mut()[..4096];
+        page.fill(0);
+        match lid {
+            0x01 => {}
+            0x02 => {
+                page[1] = 0x2C;
+                page[2] = 0x01;
+            }
+            0x03 => {
+                page[0] = 0x01;
+                page[8..16].copy_from_slice(b"1.0     ");
+            }
+            0x05 => {}
+            _ => return (0, 0, 0x02),
+        }
+    }
+    let off = lpo as usize;
+    let take = len.min(4096 - off);
     match resolve_prps(translate, sqe.prp1, sqe.prp2, take) {
         Ok((segs, n)) => {
-            if copy_to_prps(translate, &segs, n, &page[off..off + take]) {
+            if copy_to_prps(translate, &segs, n, &bounce_mut()[off..off + take]) {
                 (0, 0, 0)
             } else {
                 (0, 0, 0x04)
@@ -1283,10 +1338,7 @@ fn io_rw(
     Ok((0, 0, 0))
 }
 
-fn fetch_sqe(
-    translate: &impl Fn(u64) -> Option<u64>,
-    qid: usize,
-) -> Option<(Sqe, u16, u16)> {
+fn fetch_sqe(translate: &impl Fn(u64) -> Option<u64>, qid: usize) -> Option<(Sqe, u16, u16)> {
     let (base, head, tail, size, cqid) = with_nvme(|n| {
         let q = n.sq[qid];
         (q.base, q.head, q.tail, q.size, q.cqid)
@@ -1323,13 +1375,13 @@ fn write_cqe(
     sct: u8,
     sc: u8,
     cid: u16,
-) -> Option<IrqAction> {
+) -> Option<IrqBatch> {
     let (base, tail, size, phase, iv, ien, active) = with_nvme(|n| {
         let c = n.cq[cqid as usize];
         (c.base, c.tail, c.size, c.phase, c.iv, c.ien, c.active)
     });
     if !active || size == 0 {
-        return Some(IrqAction::None);
+        return Some(IrqBatch::default());
     }
     let mut raw = [0u8; 16];
     raw[0..4].copy_from_slice(&dw0.to_le_bytes());
@@ -1348,7 +1400,7 @@ fn write_cqe(
             if ien {
                 fire_msix(n, iv)
             } else {
-                IrqAction::None
+                IrqBatch::default()
             }
         } else {
             reeval_intx(n)
@@ -1407,7 +1459,9 @@ fn process_one(
         };
         match result {
             Err(o) => o,
-            Ok((dw0, sct, sc)) => finish(translate, cqid, qid as u16, sq_head, dw0, sct, sc, sqe.cid),
+            Ok((dw0, sct, sc)) => {
+                finish(translate, cqid, qid as u16, sq_head, dw0, sct, sc, sqe.cid)
+            }
         }
     }
 }
@@ -1433,27 +1487,38 @@ fn finish(
 
 /// Drain SQ `qid`. Completions discarded after a slot/reset change return [`DrainOutcome::Discarded`].
 pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
+    if (qid as usize) >= MAX_Q {
+        return DrainOutcome::Done;
+    }
     if NVME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         NVME_RECHECK_MASK.fetch_or(1 << qid, Ordering::AcqRel);
         return DrainOutcome::Done;
     }
+    struct ClearFlight;
+    impl Drop for ClearFlight {
+        fn drop(&mut self) {
+            NVME_IN_FLIGHT.store(false, Ordering::Release);
+        }
+    }
+    let _flight = ClearFlight;
     let mut outcome = DrainOutcome::Done;
-    let mut q = qid as usize;
+    let mut work = 1u16 << qid;
     for _ in 0..8 {
-        while let Some((sqe, head, cqid)) = fetch_sqe(&translate, q) {
-            outcome = process_one(&translate, q, sqe, head, cqid);
-            if outcome == DrainOutcome::Discarded {
-                NVME_IN_FLIGHT.store(false, Ordering::Release);
-                return outcome;
+        for q in 0..MAX_Q {
+            if work & (1 << q) != 0 {
+                while let Some((sqe, head, cqid)) = fetch_sqe(&translate, q) {
+                    outcome = process_one(&translate, q, sqe, head, cqid);
+                    if outcome == DrainOutcome::Discarded {
+                        return outcome;
+                    }
+                }
             }
         }
-        let pending = NVME_RECHECK_MASK.swap(0, Ordering::AcqRel);
-        if pending == 0 {
+        work = NVME_RECHECK_MASK.swap(0, Ordering::AcqRel) & ((1u16 << MAX_Q) - 1);
+        if work == 0 {
             break;
         }
-        q = pending.trailing_zeros() as usize;
     }
-    NVME_IN_FLIGHT.store(false, Ordering::Release);
     outcome
 }
 
@@ -1482,6 +1547,21 @@ pub fn aer_pending() -> u8 {
 #[cfg(test)]
 pub fn cq_phase(qid: u16) -> bool {
     with_nvme(|n| n.cq[qid as usize].phase)
+}
+
+#[cfg(test)]
+pub fn cq_tail(qid: u16) -> u16 {
+    with_nvme(|n| n.cq[qid as usize].tail)
+}
+
+#[cfg(test)]
+pub fn sq_tail(qid: u16) -> u16 {
+    with_nvme(|n| n.sq[qid as usize].tail)
+}
+
+#[cfg(test)]
+pub fn pba() -> u8 {
+    with_nvme(|n| n.pba)
 }
 
 #[cfg(test)]
