@@ -744,11 +744,14 @@ fn finish_cd_library_read() -> bool {
         let n = bytes.min(buf.len());
         crate::mgmt::iso_library::read_at(off, &mut buf[..n])
     });
-    if !crate::devices::ide_cdrom::cd_completion_live(gen, reset_gen) {
-        return true;
+    match crate::devices::ide_cdrom::cd_completion_state(gen, reset_gen) {
+        crate::devices::ide_cdrom::CdCompletion::SlotReset => true,
+        crate::devices::ide_cdrom::CdCompletion::CdReset => false,
+        crate::devices::ide_cdrom::CdCompletion::Live => {
+            crate::devices::ide_cdrom::commit_library_read(ok, bytes);
+            false
+        }
     }
-    crate::devices::ide_cdrom::commit_library_read(ok, bytes);
-    false
 }
 
 #[cfg(target_os = "uefi")]

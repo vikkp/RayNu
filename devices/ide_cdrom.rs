@@ -626,9 +626,32 @@ pub fn take_library_read() -> Option<(u64, usize, u64, u64)> {
     ))
 }
 
-pub fn cd_completion_live(slot_gen: u64, reset_gen: u64) -> bool {
-    crate::guest::slot::slot_gen(crate::guest::slot::current()) == slot_gen
-        && CD_RESET_GEN.load(Ordering::Acquire) == reset_gen
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CdCompletion {
+    Live,
+    CdReset,
+    SlotReset,
+}
+
+pub fn cd_completion_state(slot_gen: u64, reset_gen: u64) -> CdCompletion {
+    let s = crate::guest::slot::current();
+    if !crate::devices::guest_virtio_blk::completion_still_live(s, slot_gen) {
+        return CdCompletion::SlotReset;
+    }
+    if CD_RESET_GEN.load(Ordering::Acquire) != reset_gen {
+        return CdCompletion::CdReset;
+    }
+    CdCompletion::Live
+}
+
+#[cfg(test)]
+pub fn cd_reset_gen_for_test() -> u64 {
+    CD_RESET_GEN.load(Ordering::Acquire)
+}
+
+fn note_cd_reset() {
+    CD_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+    CD_PEND.store(false, Ordering::Release);
 }
 
 pub fn cd_bounce_mut() -> &'static mut [u8] {
@@ -1879,6 +1902,7 @@ pub fn pci_write_data(port: u16, _size: u8, val: u32) {
 }
 
 fn apply_atapi_signature(m: &mut CdMedia) {
+    note_cd_reset();
     m.ata_err = 0x01;
     m.ata_count = 0x01;
     m.ata_lba = ATAPI_SIG_LBA;
@@ -2332,6 +2356,7 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                     let prev = m.ata_devctl;
                     m.ata_devctl = v;
                     if (v & ATA_DEVCTL_SRST) != 0 {
+                        note_cd_reset();
                         m.ata_status = ATA_STATUS_BSY;
                         m.xfer = AtaXfer::Idle;
                     } else if (prev & ATA_DEVCTL_SRST) != 0 {

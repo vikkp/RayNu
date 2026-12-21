@@ -722,3 +722,44 @@ fn product_iso_identify_is_pio_only_and_nien_masks_irq() {
     guest_irq::reset();
     guest_platform::reset();
 }
+
+#[test]
+fn ata_srst_and_device_reset_invalidate_in_flight_cd_completion() {
+    use crate::devices::ide_cdrom::{cd_completion_state, cd_reset_gen_for_test, CdCompletion};
+    use crate::guest::slot;
+    reset();
+    assert!(present_placeholder());
+    let s = slot::current();
+    let was_on = slot::is_on(s);
+    slot::set_on(s, true);
+    let slot_gen = slot::slot_gen(s);
+    let reset_gen = cd_reset_gen_for_test();
+    assert_eq!(
+        cd_completion_state(slot_gen, reset_gen),
+        CdCompletion::Live
+    );
+    let _ = ata_io(0x03F6, false, 1, 0x04);
+    assert_eq!(
+        cd_completion_state(slot_gen, reset_gen),
+        CdCompletion::CdReset
+    );
+    let _ = ata_io(0x03F6, false, 1, 0x00);
+    let slot_gen = slot::slot_gen(s);
+    let reset_gen = cd_reset_gen_for_test();
+    assert_eq!(
+        cd_completion_state(slot_gen, reset_gen),
+        CdCompletion::Live
+    );
+    let _ = ata_io(0x01F7, false, 1, 0x08);
+    assert_eq!(
+        cd_completion_state(slot_gen, reset_gen),
+        CdCompletion::CdReset
+    );
+    slot::set_on(s, false);
+    assert_eq!(
+        cd_completion_state(slot_gen, reset_gen),
+        CdCompletion::SlotReset
+    );
+    slot::set_on(s, was_on);
+    reset();
+}

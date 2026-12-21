@@ -377,6 +377,45 @@ pub fn has_capacity_for(spare_off: u64) -> bool {
     })
 }
 
+/// Drop the profile for `spare_off`. No-op when that row is absent.
+pub fn remove(spare_off: u64) {
+    with(|b| {
+        let src = b.rows;
+        let mut rows = src;
+        let count = b.n as usize;
+        let mut w = 0usize;
+        let mut packed = [(0u64, 0u8, 0u8, 0u16); MAX_ROWS];
+        for row in src[..count].iter().copied() {
+            if row.spare_off == spare_off {
+                continue;
+            }
+            rows[w] = row;
+            packed[w] = (row.spare_off, row.vcpus, row.flags, row.ram_mib);
+            w += 1;
+        }
+        if w == count {
+            return;
+        }
+        for slot in rows[w..count].iter_mut() {
+            *slot = Profile {
+                spare_off: 0,
+                vcpus: 0,
+                flags: 0,
+                ram_mib: 0,
+            };
+        }
+        let mut sector = [0u8; 512];
+        if !encode_profiles(&packed[..w], &mut sector) {
+            return;
+        }
+        b.rows = rows;
+        b.n = w as u8;
+        b.dirty = sector;
+        b.dirty_on = true;
+        b.gen = b.gen.wrapping_add(1);
+    });
+}
+
 pub fn save_profile(spare_off: u64, vcpus: u8, windows: bool, ram_mib: u32) -> Result<(), ()> {
     if !(1..=cpu_max()).contains(&vcpus) {
         return Err(());

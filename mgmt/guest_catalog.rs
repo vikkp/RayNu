@@ -1081,13 +1081,16 @@ fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCata
                 return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
             }
             crate::mgmt::megaraid::flush_guest_cpu();
-            if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(e.spare_off) {
-                return cpu_refused(need, online);
-            }
             crate::guest::slot::with_slot(slot, || {
                 let installed = crate::mgmt::megaraid::perc_image_boot_latched()
                     || crate::mgmt::disk_store::attached();
-                store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
+                let res = store_tail(slot, installed, spare, e.spare_off, e.disk_bytes);
+                if matches!(res, GuestCatalogHttp::Ready { status, .. } if status != 200) {
+                    let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                    crate::mgmt::guest_cpu::remove(e.spare_off);
+                    crate::mgmt::megaraid::flush_guest_cpu();
+                }
+                res
             })
         }
         Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
@@ -2743,5 +2746,64 @@ mod guest_catalog_test {
         let flush = route.find("flush_guest_cpu()").unwrap();
         let audit = route.find("AuditEvent::GuestCpuSaved").unwrap();
         assert!(flush < audit, "the save is audited after the spare flush");
+    }
+
+    #[test]
+    fn windows_create_rolls_back_disk_and_profile_when_store_tail_refuses() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        let sector = [0xA5u8; 512];
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"POST /perc/library/0/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 512\r\n\r\n",
+        );
+        raw.extend_from_slice(&sector);
+        let mut out = [0u8; 512];
+        let n = crate::mgmt::iso_library::library_http_response(&raw, &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("200"));
+        raw.clear();
+        raw.extend_from_slice(
+            b"POST /perc/library/512/1024 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 512\r\n\r\n",
+        );
+        raw.extend_from_slice(&sector);
+        let n = crate::mgmt::iso_library::library_http_response(&raw, &mut out).unwrap();
+        assert!(core::str::from_utf8(&out[..n]).unwrap().contains("200"));
+        assert!(crate::mgmt::iso_library::library_complete());
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let spare = crate::mgmt::megaraid::perc_spare_bytes();
+        let first = create_windows(64, 4096, 2, spare);
+        match first {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = core::str::from_utf8(&body[..len]).unwrap_or("");
+                assert_eq!(status, 200, "{text}");
+            }
+            other => panic!("first Windows create: {other:?}"),
+        }
+        let mut disks = [(0u64, 0u64); 4];
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let first_off = disks[0].0;
+        assert!(crate::mgmt::guest_cpu::is_windows(first_off));
+        let second = create_windows(64, 4096, 2, spare);
+        match second {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = core::str::from_utf8(&body[..len]).unwrap_or("");
+                assert_eq!(status, 409, "{text}");
+                assert!(text.contains("chosen"), "{text}");
+            }
+            other => panic!("second Windows create: {other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        assert_eq!(disks[0].0, first_off);
+        assert!(crate::mgmt::guest_cpu::is_windows(first_off));
+        let shown = crate::mgmt::guest_cpu::shown();
+        assert_eq!(shown.iter().filter(|(off, _)| *off != 0).count(), 1);
+        assert_eq!(shown[0].0, first_off);
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
     }
 }

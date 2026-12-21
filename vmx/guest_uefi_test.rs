@@ -4358,6 +4358,8 @@ fn b13c3b_slot_reset_and_windows_bar_trap() {
     let begin = finish_body.find("try_begin_cd_flight()").expect("flight");
     let take = finish_body.find("take_library_read()").expect("take");
     assert!(begin < take, "flight must be acquired before CD_PEND is taken");
+    assert!(finish_body.contains("CdCompletion::SlotReset => true"));
+    assert!(finish_body.contains("CdCompletion::CdReset => false"));
     let profile = src
         .split_once("pub(super) unsafe fn apply_profile_for_start()")
         .expect("apply_profile")
