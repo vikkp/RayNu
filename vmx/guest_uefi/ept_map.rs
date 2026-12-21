@@ -9,6 +9,9 @@ pub(super) unsafe fn handle_ept(gpa: u64, qual: u64) -> bool {
     if crate::devices::guest_nvme::covers(gpa) {
         return handle_nvme_bar_ept(gpa, qual);
     }
+    if crate::devices::guest_e1000e::covers(gpa) {
+        return handle_e1000e_bar_ept(gpa, qual);
+    }
     if crate::devices::guest_irq::is_ioapic_gpa(gpa) {
         return handle_ioapic_ept(gpa, qual);
     }
@@ -333,6 +336,16 @@ pub(super) unsafe fn ept_trap_programmed_virtio_bars() {
             for p in 0..4u64 {
                 let _ = ept_split_2m_trap_4k(bar + p * 0x1000);
             }
+        }
+    }
+    if let Some(b0) = crate::devices::guest_e1000e::bar0_gpa() {
+        for p in 0..32u64 {
+            let _ = ept_split_2m_trap_4k(b0 + p * 0x1000);
+        }
+    }
+    if let Some(b3) = crate::devices::guest_e1000e::bar3_gpa() {
+        for p in 0..4u64 {
+            let _ = ept_split_2m_trap_4k(b3 + p * 0x1000);
         }
     }
     if !crate::devices::guest_virtio_blk::queues_armed() {

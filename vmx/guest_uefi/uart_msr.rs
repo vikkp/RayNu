@@ -730,6 +730,9 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     }
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
+    crate::devices::guest_nvme::reset();
+    crate::devices::guest_hyperv::reset();
+    crate::devices::guest_e1000e::reset();
     b23_drop_slot(slot::current());
     smp_collapse();
     // The guest in the current slot is done. While another guest is on,

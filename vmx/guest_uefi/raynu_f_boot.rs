@@ -991,5 +991,6 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     crate::devices::guest_virtio_net::reset_msix_slot();
     crate::devices::guest_nvme::reset();
     crate::devices::guest_hyperv::reset();
+    crate::devices::guest_e1000e::reset();
     leave_to_e4();
 }

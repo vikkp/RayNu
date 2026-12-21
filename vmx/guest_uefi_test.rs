@@ -3808,6 +3808,11 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
         .unwrap()
         .0
         .contains("crate::devices::guest_hyperv::reset();"));
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_e1000e::reset();"));
     assert!(include_str!("../devices/guest_irq.rs").contains("pub fn pic_snap()"));
     assert!(include_str!("../devices/guest_virtio_net.rs").contains("pub fn irq_state()"));
 }
@@ -4284,6 +4289,43 @@ fn b13c2_nvme_bar_ept_and_pci_traps() {
     assert!(nvme < armed, "NVMe 4-page trap must precede queues_armed");
 
     let pci = src.find("fn handle_pci(").expect("handle_pci");
-    let pci_body = &src[pci..pci + 4000.min(src.len() - pci)];
+    let pci_body = &src[pci..pci + 5000.min(src.len() - pci)];
     assert!(pci_body.contains("(bar_off & 0xFC) == 0x10 || (bar_off & 0xFC) == 0x14"));
+}
+
+#[test]
+fn b13c3a_e1000e_bar_ept_and_pci_traps() {
+    let src = super::GUEST_UEFI_SRC;
+    let at = src.find("fn handle_e1000e_bar_ept(").expect("handle_e1000e_bar_ept");
+    let rest = &src[at + 24..];
+    let end = rest.find("\n/// ").unwrap_or(rest.len());
+    let body = &src[at..at + 24 + end];
+    let alu = body.find("if op.alu != 0 {").expect("alu");
+    let mismatch = body.find("if op.is_write != is_write").expect("mismatch");
+    assert!(alu < mismatch, "e1000e BAR must handle RMW ALU before write mismatch");
+
+    let trap = src
+        .find("fn ept_trap_programmed_virtio_bars(")
+        .expect("trap");
+    let trap_body = &src[trap..trap + 1400.min(src.len() - trap)];
+    let e1000e = trap_body.find("guest_e1000e::bar0_gpa()").expect("e1000e trap");
+    let armed = trap_body.find("queues_armed()").expect("queues_armed");
+    assert!(e1000e < armed, "e1000e BAR trap must precede queues_armed");
+    assert!(trap_body.contains("guest_e1000e::bar3_gpa()"));
+
+    let pci = src.find("fn handle_pci(").expect("handle_pci");
+    let pci_body = &src[pci..pci + 4500.min(src.len() - pci)];
+    assert!(pci_body.contains("(bar_off & 0xFC) == 0x1C"));
+
+    let stop = src.split_once("unsafe fn raynu_f_stop(why: &str)").unwrap().1;
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_e1000e::reset();"));
+    let leave = src
+        .split_once("pub(super) unsafe fn leave_to_e4()")
+        .expect("leave_to_e4")
+        .1;
+    assert!(leave.contains("crate::devices::guest_e1000e::reset();"));
 }

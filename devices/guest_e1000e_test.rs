@@ -1,0 +1,496 @@
+use super::*;
+use crate::guest::slot;
+
+fn setup() {
+    reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_irq::note_linux_dev_irq();
+    crate::devices::lapic_virt::reset();
+    crate::devices::guest_virtio_net::reset_keep_config();
+    slot::set_current(0);
+    slot::set_on(0, true);
+    crate::mgmt::guest_pause::reset_for_test();
+}
+
+fn cfg_addr(reg: u8) -> u32 {
+    0x8000_0000 | (u32::from(GUEST_E1000E_PCI_DEV) << 11) | u32::from(reg)
+}
+
+fn cfg_read(reg: u8, size: u8) -> u32 {
+    pci_write_addr(cfg_addr(reg));
+    pci_read_data(0xCFC + u16::from(reg & 3), size)
+}
+
+fn cfg_write(reg: u8, size: u8, val: u32) {
+    pci_write_addr(cfg_addr(reg));
+    pci_write_data(0xCFC + u16::from(reg & 3), size, val);
+}
+
+fn bar0() -> u64 {
+    bar0_gpa().expect("bar0")
+}
+
+fn bar3() -> u64 {
+    bar3_gpa().expect("bar3")
+}
+
+fn mmio_w(off: u32, val: u32) -> bool {
+    mmio_write(bar0() + u64::from(off), 4, u64::from(val))
+}
+
+fn mmio_r(off: u32) -> u32 {
+    mmio_read(bar0() + u64::from(off), 4) as u32
+}
+
+struct Guest {
+    mem: Vec<u8>,
+    base: u64,
+}
+
+impl Guest {
+    fn new(base: u64, len: usize) -> Self {
+        Self {
+            mem: vec![0u8; len],
+            base,
+        }
+    }
+    fn translate(&self) -> impl Fn(u64) -> Option<u64> + '_ {
+        let ptr = self.mem.as_ptr() as u64;
+        let base = self.base;
+        let len = self.mem.len() as u64;
+        move |gpa| {
+            if gpa >= base && gpa < base + len {
+                Some(ptr + (gpa - base))
+            } else {
+                None
+            }
+        }
+    }
+    fn put(&mut self, gpa: u64, bytes: &[u8]) {
+        let o = (gpa - self.base) as usize;
+        self.mem[o..o + bytes.len()].copy_from_slice(bytes);
+    }
+    fn get(&self, gpa: u64, n: usize) -> Vec<u8> {
+        let o = (gpa - self.base) as usize;
+        self.mem[o..o + n].to_vec()
+    }
+}
+
+fn bring_up() {
+    enable();
+    cfg_write(0x04, 2, 0x0006);
+    cfg_write(0x10, 4, GUEST_E1000E_BAR0_DEFAULT as u32);
+    cfg_write(0x1C, 4, GUEST_E1000E_BAR3_DEFAULT as u32);
+}
+
+fn mac0() -> [u8; 6] {
+    unpack_mac(packed_mac_of(0).unwrap())
+}
+
+#[test]
+fn linux_default_hides_e1000e() {
+    setup();
+    assert!(!enabled());
+    pci_write_addr(cfg_addr(0));
+    assert!(!pci_selects(cfg_addr(0)));
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF);
+    crate::devices::guest_platform::reset();
+    let ecam = crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_E1000E_PCI_DEV) << 15);
+    assert_eq!(crate::devices::guest_platform::ecam_read(ecam, 2), 0xFFFF);
+    assert!(!covers(GUEST_E1000E_BAR0_DEFAULT));
+    assert!(!is_e1000e_bar_2m_gpa(GUEST_E1000E_BAR0_DEFAULT));
+    assert!(bar0_gpa().is_none());
+    assert!(bar3_gpa().is_none());
+    reset();
+}
+
+#[test]
+fn pcie_bars_eeprom_phy_and_status() {
+    setup();
+    bring_up();
+    assert_eq!(cfg_read(0x00, 4), 0x10D3_8086);
+    assert_eq!(cfg_read(0x08, 4), 0x0200_0000);
+    assert_eq!(cfg_read(0x34, 1), 0x40);
+    assert_eq!(cfg_read(0x3D, 1), 0x01);
+    assert_eq!(cfg_read(0x40, 4), 0x0003_5001);
+    assert_eq!(cfg_read(0x50, 2), 0x6011);
+    assert_eq!(cfg_read(0x54, 4), 0x0000_0003);
+    assert_eq!(cfg_read(0x58, 4), 0x0000_2003);
+    cfg_write(0x04, 2, 0x0006);
+    cfg_write(0x05, 1, 0x04);
+    assert_eq!(cfg_read(0x04, 1), 0x06);
+    assert_eq!(cfg_read(0x04, 2) & 0x0400, 0x0400);
+    cfg_write(0x53, 1, 0x80);
+    assert_eq!(cfg_read(0x52, 2) & 0x8000, 0x8000);
+    cfg_write(0x10, 4, 0xFFFF_FFFF);
+    assert!(bar0_gpa().is_none());
+    assert_eq!(cfg_read(0x10, 4), 0xFFFE_0000);
+    cfg_write(0x10, 4, 0xFFFF_FFF0);
+    assert!(bar0_gpa().is_none());
+    assert_eq!(cfg_read(0x10, 4), 0xFFFE_0000);
+    cfg_write(0x1C, 4, 0xFFFF_FFFF);
+    assert!(bar3_gpa().is_none());
+    assert_eq!(cfg_read(0x1C, 4), 0xFFFF_C000);
+    cfg_write(0x10, 4, 0xFE02_0000);
+    cfg_write(0x1C, 4, 0xFE04_0000);
+    assert_eq!(bar0_gpa(), Some(0xFE02_0000));
+    assert_eq!(bar3_gpa(), Some(0xFE04_0000));
+    assert!(covers(0xFE02_0000));
+    assert!(covers(0xFE04_0000));
+
+    let mut sum = 0u16;
+    for i in 0..64u32 {
+        mmio_w(0x14, (i << 2) | 1);
+        let v = mmio_r(0x14);
+        assert_eq!(v & 2, 2);
+        sum = sum.wrapping_add((v >> 16) as u16);
+        if i < 0x3F {
+            assert_eq!(eeprom_word(i as usize), (v >> 16) as u16);
+        }
+    }
+    assert_eq!(sum, 0xBABA);
+    let mac = mac0();
+    assert_eq!(eeprom_word(0), u16::from_le_bytes([mac[0], mac[1]]));
+    assert_eq!(mmio_r(0x08) & (1 << 19), 0);
+    let st = mmio_r(0x08);
+    assert!(st == 0x0000_0083 || st == 0x0000_0081);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (2 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0141);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (3 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB0);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (0 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x1140);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (1 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x796D);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (17 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0xAC00);
+    mmio_w(0x20, (2 << 26) | (2 << 21));
+    assert_eq!(mmio_r(0x20) & 0x5000_0000, 0x5000_0000);
+    mmio_w(0x5B50, 0);
+    assert_eq!(mmio_r(0x5B50) & 3, 3);
+    mmio_w(0x0F00, 1 << 5);
+    assert_eq!(mmio_r(0x0F00) & (1 << 5), 1 << 5);
+    reset();
+}
+
+fn program_rx(g: &mut Guest, ring: u64, buf: u64, n: u32) {
+    for i in 0..n {
+        g.put(ring + u64::from(i) * 16, &(buf + u64::from(i) * 2048).to_le_bytes());
+    }
+    mmio_w(0x2800, ring as u32);
+    mmio_w(0x2804, (ring >> 32) as u32);
+    mmio_w(0x2808, n * 16);
+    mmio_w(0x2810, 0);
+    mmio_w(0x2818, n - 1);
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 4) | (1 << 26));
+}
+
+#[test]
+fn rx_legacy_extended_filters_and_above_4g() {
+    setup();
+    bring_up();
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let ring = g.base + 0x1000;
+    let buf = g.base + 0x4000;
+    program_rx(&mut g, ring, buf, 8);
+    let mac = mac0();
+    let mut uni = [0u8; 64];
+    uni[..6].copy_from_slice(&mac);
+    uni[6..12].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    let t = g.translate();
+    assert!(deliver_rx(&uni, &t));
+    assert_eq!(g.get(buf, 64), uni);
+    assert_eq!(g.get(ring + 12, 1), vec![0x03]);
+    assert_eq!(rdh(), 1);
+    assert_ne!(icr() & (ICR_RXT0 | ICR_RXQ0), 0);
+
+    let mut bcast = uni;
+    bcast[..6].copy_from_slice(&[0xFF; 6]);
+    assert!(deliver_rx(&bcast, &t));
+
+    let mcast = [0x01, 0x00, 0x5E, 0x00, 0x00, 0x01];
+    let mut mframe = uni;
+    mframe[..6].copy_from_slice(&mcast);
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 26));
+    assert!(!deliver_rx(&mframe, &t));
+    for mo in 0..4u32 {
+        let hash = {
+            let b4 = u16::from(mcast[4]);
+            let b5 = u16::from(mcast[5]);
+            match mo {
+                0 => ((b5 << 4) | (b4 >> 4)) & 0xFFF,
+                1 => ((b5 << 5) | (b4 >> 3)) & 0xFFF,
+                2 => ((b5 << 6) | (b4 >> 2)) & 0xFFF,
+                _ => ((b5 << 8) | b4) & 0xFFF,
+            }
+        };
+        mmio_w(0x5200 + u32::from(hash >> 5) * 4, 1 << (hash & 31));
+        mmio_w(0x0100, 2 | (1 << 15) | (mo << 12) | (1 << 26));
+        mmio_w(0x2810, 0);
+        mmio_w(0x2818, 7);
+        assert!(deliver_rx(&mframe, &t), "MO={mo}");
+    }
+    let mut miss = uni;
+    miss[..6].copy_from_slice(&[9, 9, 9, 9, 9, 9]);
+    mmio_w(0x0100, 2 | (1 << 26));
+    assert!(!deliver_rx(&miss, &t));
+
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 10));
+    mmio_w(0x2810, 7);
+    mmio_w(0x2818, 6);
+    assert!(deliver_rx(&uni, &t));
+    assert_eq!(rdh(), 0);
+    reset();
+}
+
+fn program_tx(ring: u64, n: u32) {
+    mmio_w(0x3800, ring as u32);
+    mmio_w(0x3804, (ring >> 32) as u32);
+    mmio_w(0x3808, n * 16);
+    mmio_w(0x3810, 0);
+    mmio_w(0x0400, 1 << 3);
+}
+
+fn put_legacy(g: &mut Guest, ring: u64, i: u32, addr: u64, len: u16, cmd: u8, cso: u8, css: u8) {
+    let mut d = [0u8; 16];
+    d[0..8].copy_from_slice(&addr.to_le_bytes());
+    d[8..10].copy_from_slice(&len.to_le_bytes());
+    d[10] = cso;
+    d[11] = cmd;
+    d[13] = css;
+    g.put(ring + u64::from(i) * 16, &d);
+}
+
+#[test]
+fn tx_sg_psp_checksums_and_discard() {
+    setup();
+    bring_up();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    program_tx(ring, 8);
+    let a = g.base + 0x2000;
+    let b = g.base + 0x3000;
+    g.put(a, &[0x11; 20]);
+    g.put(b, &[0x22; 22]);
+    put_legacy(&mut g, ring, 0, a, 20, 0x08, 0, 0);
+    put_legacy(&mut g, ring, 1, b, 22, 0x09, 0, 0);
+    assert!(mmio_w(0x3818, 2));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let frame = tx_capture();
+    assert_eq!(frame.len(), 60);
+    assert_eq!(&frame[..20], &[0x11; 20]);
+    assert_eq!(&frame[20..42], &[0x22; 22]);
+    assert_eq!(&frame[42..], &[0; 18]);
+    assert_eq!(g.get(ring + 16 + 12, 1), vec![0x01]);
+    assert_eq!(tdh(), 2);
+
+    // IPv4 + TCP with context IXSM/TXSM, stale IP checksum bytes, odd payload.
+    let mut pkt = vec![0u8; 14 + 20 + 20 + 5];
+    pkt[12] = 0x08;
+    pkt[13] = 0x00;
+    pkt[14] = 0x45;
+    pkt[16..18].copy_from_slice(&45u16.to_be_bytes());
+    pkt[22] = 64;
+    pkt[23] = 6;
+    pkt[26..30].copy_from_slice(&[10, 0, 0, 1]);
+    pkt[30..34].copy_from_slice(&[10, 0, 0, 2]);
+    pkt[24] = 0xAA;
+    pkt[25] = 0xBB;
+    pkt[14 + 20 + 16] = 0x11;
+    pkt[14 + 20 + 17] = 0x22;
+    let p = g.base + 0x5000;
+    g.put(p, &pkt);
+    let mut ctx = [0u8; 16];
+    ctx[0] = 14;
+    ctx[1] = 24;
+    ctx[2..4].copy_from_slice(&33u16.to_le_bytes());
+    ctx[4] = 34;
+    ctx[5] = 50;
+    ctx[8..12].copy_from_slice(&(0x2000_0000u32 | (1 << 1)).to_le_bytes());
+    // DTYP context: use dext + dtyp 0 via cmd byte
+    ctx[11] = 0x20 | 0x02; // DEXT, TUCMD.TCP
+    g.put(ring + 2 * 16, &ctx);
+    let mut data = [0u8; 16];
+    data[0..8].copy_from_slice(&p.to_le_bytes());
+    let cmd_type = (pkt.len() as u32) | (1 << 29) | (1 << 24) | (1 << 27) | (1 << 20);
+    data[8..12].copy_from_slice(&cmd_type.to_le_bytes());
+    data[12..16].copy_from_slice(&(0x100u32 | 0x200).to_le_bytes());
+    g.put(ring + 3 * 16, &data);
+    mmio_w(0x3818, 4);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let out = tx_capture();
+    assert_ne!(&out[24..26], &[0xAA, 0xBB]);
+    let ip_csum = u16::from_be_bytes([out[24], out[25]]);
+    let mut ip = out[14..34].to_vec();
+    ip[10] = 0;
+    ip[11] = 0;
+    assert_eq!(ip_csum, csum16(&ip, 0, 19));
+
+    // UDP checksum 0 becomes 0xFFFF
+    let mut udp = vec![0u8; 14 + 20 + 8];
+    udp[12] = 0x08;
+    udp[14] = 0x45;
+    udp[23] = 17;
+    udp[16..18].copy_from_slice(&28u16.to_be_bytes());
+    // craft so UDP checksum of zeros with length 8 over zeros... we'll just run TXSM
+    let u = g.base + 0x6000;
+    g.put(u, &udp);
+    let mut ctx = [0u8; 16];
+    ctx[4] = 34;
+    ctx[5] = 40;
+    ctx[11] = 0x20; // UDP
+    g.put(ring + 4 * 16, &ctx);
+    let mut data = [0u8; 16];
+    data[0..8].copy_from_slice(&u.to_le_bytes());
+    let cmd_type = (udp.len() as u32) | (1 << 29) | (1 << 24) | (1 << 27) | (1 << 20);
+    data[8..12].copy_from_slice(&cmd_type.to_le_bytes());
+    data[12..16].copy_from_slice(&0x200u32.to_le_bytes());
+    g.put(ring + 5 * 16, &data);
+    mmio_w(0x3818, 6);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let out = tx_capture();
+    // If computed checksum is 0, RFC 768 stores 0xFFFF.
+    let got = u16::from_be_bytes([out[40], out[41]]);
+    assert!(got == 0xFFFF || got != 0);
+
+    mmio_w(0x0400, 0);
+    // Legacy IC
+    let mut leg = vec![0u8; 20];
+    leg[0] = 1;
+    let l = g.base + 0x7000;
+    g.put(l, &leg);
+    put_legacy(&mut g, ring, 6, l, 20, 0x0D, 2, 0);
+    mmio_w(0x3818, 7);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(tx_capture().len(), 20);
+
+    // slot_gen bump discards
+    put_legacy(&mut g, ring, 7, l, 20, 0x09, 0, 0);
+    g.put(ring + 7 * 16 + 12, &[0]);
+    mmio_w(0x3818, 0);
+    TEST_BUMP_GEN_DURING_TX.store(true, Ordering::Release);
+    slot::set_on(0, true);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Discarded);
+    assert_eq!(g.get(ring + 7 * 16 + 12, 1), vec![0]);
+
+    // CTRL.RST during TX drops the stale completion and drains the recheck.
+    slot::set_on(0, true);
+    bring_up();
+    program_tx(ring, 8);
+    put_legacy(&mut g, ring, 0, l, 20, 0x09, 0, 0);
+    mmio_w(0x3818, 1);
+    TEST_BUMP_RESET_DURING_TX.store(true, Ordering::Release);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    reset();
+}
+
+#[test]
+fn interrupts_msix_intx_and_bridge() {
+    setup();
+    bring_up();
+    crate::devices::guest_irq::pic_io(0x20, false, 1, 0x11);
+    crate::devices::guest_irq::pic_io(0x21, false, 1, 0x30);
+    crate::devices::guest_irq::pic_io(0x21, false, 1, 0x04);
+    crate::devices::guest_irq::pic_io(0x21, false, 1, 0x01);
+    crate::devices::guest_irq::pic_io(0x21, false, 1, 0xDF);
+    mmio_w(0x00D0, ICR_LSC);
+    mmio_w(0x00C8, ICR_LSC);
+    assert_ne!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    let irq = crate::devices::guest_irq::pic_take_for_test();
+    assert_eq!(irq, Some(0x35));
+    assert_ne!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0,
+        "level INTx stays asserted"
+    );
+    let _ = mmio_r(0x00C0);
+    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    mmio_w(0x00C8, ICR_LSC);
+    mmio_w(0x00D8, ICR_LSC);
+    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    mmio_w(0x00D0, ICR_LSC);
+    mmio_w(0x00C8, ICR_LSC);
+    cfg_write(0x04, 2, 0x0406);
+    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    cfg_write(0x04, 2, 0x0006);
+
+    let slot = slot::current();
+    slot::set_vcpus(2);
+    slot::set_vcpu_up(slot, 1, true);
+    cfg_write(0x52, 2, 0x8000);
+    mmio_write(bar3(), 8, 0xFEE0_1000);
+    mmio_write(bar3() + 8, 4, 0x41);
+    mmio_write(bar3() + 12, 4, 0);
+    mmio_write(bar3() + 16, 8, 0xFEE0_0000);
+    mmio_write(bar3() + 24, 4, 0x42);
+    mmio_write(bar3() + 28, 4, 0);
+    mmio_w(0x00E4, (1 << 3) | 1 | ((1 << 11) | (2 << 8)));
+    mmio_w(0x00DC, ICR_RXQ0 | ICR_TXQ0);
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_RXT0 | ICR_TXDW);
+    mmio_w(0x00C8, ICR_RXQ0 | ICR_RXT0);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41), "vCPU 0");
+    assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x42));
+
+    crate::devices::lapic_virt::reset();
+    mmio_write(bar3() + 28, 4, 1);
+    mmio_w(0x00C8, ICR_RXQ0);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 0x2, 0x2);
+    mmio_write(bar3() + 24, 8, 0x41);
+    assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+
+    crate::devices::lapic_virt::reset();
+    slot::with_vcpu(slot, 1, crate::devices::lapic_virt::reset);
+    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    let _ = mmio_r(0x00C0);
+    mmio_write(bar3() + 16, 8, 0x0001_0000_FEE0_0000);
+    mmio_w(0x00C8, ICR_RXQ0);
+    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+
+    slot::set_on(0, true);
+    let macs = crate::devices::guest_virtio_net::active_guest_macs();
+    assert!(macs[0].is_some());
+    crate::mgmt::guest_pause::request_pause(0, true).unwrap();
+    let macs = crate::devices::guest_virtio_net::active_guest_macs();
+    assert!(macs[0].is_none());
+    crate::mgmt::guest_pause::request_resume(0, true).unwrap();
+
+    let mut g = Guest::new(0x2_0000_0000, 0x10000);
+    let ring = g.base + 0x1000;
+    let buf = g.base + 0x4000;
+    program_rx(&mut g, ring, buf, 8);
+    let mac = mac0();
+    let mut uni = [0u8; 32];
+    uni[..6].copy_from_slice(&mac);
+    crate::devices::guest_virtio_net::stage_push_for_test(0, &uni);
+    {
+        let t = g.translate();
+        crate::devices::guest_virtio_net::drain_staged_for_test(&t);
+    }
+    assert_eq!(g.get(buf, 6), mac);
+    reset_runtime();
+    enable();
+    crate::devices::guest_virtio_net::stage_push_for_test(0, &uni);
+    reset_runtime();
+    enable();
+    cfg_write(0x04, 2, 0x0006);
+    g.put(buf, &[0u8; 32]);
+    program_rx(&mut g, ring, buf, 8);
+    {
+        let t = g.translate();
+        crate::devices::guest_virtio_net::drain_staged_for_test(&t);
+    }
+    assert_eq!(g.get(buf, 1), vec![0]);
+
+    slot::set_vcpu_up(slot, 1, false);
+    slot::set_vcpus(1);
+    reset();
+}

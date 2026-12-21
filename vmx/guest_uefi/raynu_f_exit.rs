@@ -196,6 +196,9 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             if crate::devices::guest_nvme::covers(gpa) && handle_nvme_bar_ept(gpa, qual) {
                 guest_sched::resume(false);
             }
+            if crate::devices::guest_e1000e::covers(gpa) && handle_e1000e_bar_ept(gpa, qual) {
+                guest_sched::resume(false);
+            }
             serial::write_str("boot: RayNu-F EPT violation gpa=0x");
             write_hex(gpa);
             serial::write_str(" qual=0x");
