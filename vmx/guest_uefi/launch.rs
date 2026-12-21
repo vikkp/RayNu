@@ -1364,6 +1364,33 @@ pub(super) unsafe fn store_ap_vmcs_pages(slot_n: usize, mut next: impl FnMut() -
 }
 
 #[cfg(target_os = "uefi")]
+pub(super) fn apply_profile_for_start() {
+    let ram = crate::mgmt::guest_cpu::armed_ram_mib();
+    crate::vmx::guest_uefi::GUEST_RAM_BYTES.store(u64::from(ram) * 1024 * 1024, Ordering::Release);
+    if crate::mgmt::guest_cpu::armed_windows() {
+        crate::devices::guest_hyperv::enable();
+        crate::devices::guest_nvme::enable();
+        crate::devices::guest_e1000e::enable();
+        if crate::mgmt::iso_library::present_as_cd() {
+            let _ = crate::devices::ide_cdrom::present_library();
+        }
+    } else {
+        crate::vmx::guest_uefi::GUEST_RAM_BYTES.store(0x8000_0000, Ordering::Release);
+        crate::devices::guest_hyperv::reset();
+        crate::devices::guest_nvme::reset();
+        crate::devices::guest_e1000e::reset();
+    }
+}
+
+pub fn reset_limit(windows: bool) -> u32 {
+    if windows {
+        8
+    } else {
+        RAYNU_F_RESET_MAX
+    }
+}
+
+#[cfg(target_os = "uefi")]
 pub(super) fn apply_vcpus_for_start() {
     let s = slot::current();
     let want = crate::boot::raynu_f_flag::lab_vcpus().max(crate::mgmt::guest_cpu::armed()) as usize;

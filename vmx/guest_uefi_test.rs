@@ -3525,6 +3525,8 @@ fn raynu_f_linux_cea_idt_pt_walk() {
     assert!(src.contains("write_str_nowait(\"boot: guest-UEFI linux syscall WRMSR"));
     assert!(src.contains("write_str_nowait(\" efer=0x\")"));
     assert_eq!(super::RAYNU_F_RESET_MAX, 1);
+    assert_eq!(super::reset_limit(false), 1);
+    assert_eq!(super::reset_limit(true), 8);
     assert_eq!(super::RAYNU_F_GDT_LIMIT, 0x27);
     assert_eq!(super::RAYNU_F_TR_SELECTOR, 0x18);
     let tss = super::raynu_f_tss64_desc(0x00A1_0040, super::RAYNU_F_TSS_LIMIT);

@@ -59,6 +59,7 @@
 
 use crate::guest::slot::PerGuest;
 use crate::per_guest;
+use crate::per_guest_cell;
 use crate::devices::guest_platform::pci_cfg_offset;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
@@ -256,6 +257,21 @@ fn with_cd<R>(f: impl FnOnce(&mut CdMedia) -> R) -> R {
     out
 }
 
+struct CdBounce([u8; XFER_CAP]);
+static CD_BOUNCE: crate::guest::slot::PerGuestCell<CdBounce> =
+    per_guest_cell!(CdBounce([0; XFER_CAP]));
+static CD_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static CD_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static CD_PEND: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static CD_PEND_OFF: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static CD_PEND_LEN: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static CD_PEND_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static CD_PEND_RESET: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+
+fn windows_library_cd() -> bool {
+    crate::devices::guest_hyperv::enabled() && crate::mgmt::iso_library::present_as_cd()
+}
+
 static VISIBLE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static PCI_ENUM: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static HIDE_SLOT0: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
@@ -373,7 +389,7 @@ pub fn product_iso_hides_duplicate_slot0_ide(addr: u32) -> bool {
 /// libata skips the port without a timer wait. linux ATA floating bus.
 /// Not `ISO-INSTALL-OK`.
 pub fn linux_ata_floating_bus(linux_high_half: bool) -> bool {
-    linux_high_half
+    linux_high_half && !windows_library_cd()
 }
 
 /// PCI config address for the guest IDE function (`00:00.1`).
@@ -572,7 +588,90 @@ pub fn marker_printed() -> bool {
     MARKER.load(Ordering::Acquire)
 }
 
+/// Present the held library ISO on this slot's ATAPI CD. Windows only.
+pub fn present_library() -> bool {
+    let len = crate::mgmt::iso_library::held_bytes();
+    if len < ISO_SECTOR as u64 || len % 512 != 0 {
+        return false;
+    }
+    with_cd(|m| {
+        m.ext_ptr = core::ptr::null();
+        m.ext_len = len as usize;
+        m.len = len as usize;
+        m.iso_id = 1;
+        m.pkt_left = 0;
+        m.xfer = AtaXfer::Idle;
+    });
+    ISO_ID.store(1, Ordering::Release);
+    ISO_LEN.store(len, Ordering::Release);
+    make_visible()
+}
+
+pub fn library_read_pending() -> bool {
+    CD_PEND.load(Ordering::Acquire)
+}
+
+/// Copy the armed library read. Does not touch the spare.
+pub fn take_library_read() -> Option<(u64, usize, u64, u64)> {
+    if !CD_PEND.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    Some((
+        CD_PEND_OFF.load(Ordering::Acquire),
+        CD_PEND_LEN.load(Ordering::Acquire) as usize,
+        CD_PEND_GEN.load(Ordering::Acquire),
+        CD_PEND_RESET.load(Ordering::Acquire),
+    ))
+}
+
+pub fn cd_completion_live(slot_gen: u64, reset_gen: u64) -> bool {
+    crate::guest::slot::slot_gen(crate::guest::slot::current()) == slot_gen
+        && CD_RESET_GEN.load(Ordering::Acquire) == reset_gen
+}
+
+pub fn cd_bounce_mut() -> &'static mut [u8] {
+    // SAFETY: one in-flight library read per slot.
+    unsafe { &mut (*CD_BOUNCE.p()).0 }
+}
+
+pub fn begin_cd_flight() -> bool {
+    !CD_IN_FLIGHT.swap(true, Ordering::AcqRel)
+}
+
+pub fn end_cd_flight() {
+    CD_IN_FLIGHT.store(false, Ordering::Release);
+}
+
+/// Commit bounce bytes after the spare read. Caller holds neither CD lock
+/// across the read; this takes the lock only to publish DRQ.
+pub fn commit_library_read(ok: bool, bytes: usize) {
+    with_cd(|m| {
+        if !ok {
+            packet_error(m, SCSI_SENSE_ILLEGAL, 0x11);
+            return;
+        }
+        let n = bytes.min(XFER_CAP);
+        // SAFETY: bounce is this slot's and the read already finished.
+        let src = unsafe { &(*CD_BOUNCE.p()).0 };
+        m.data[..n].copy_from_slice(&src[..n]);
+        let nsec = (n / ISO_SECTOR) as u32;
+        m.sectors_read = m.sectors_read.saturating_add(nsec);
+        SECTORS.store(m.sectors_read, Ordering::Release);
+        m.last_read_lba = m.pkt_lba;
+        LAST_READ_LBA.store(m.pkt_lba, Ordering::Release);
+        let end_lba = m.pkt_lba.saturating_add(nsec);
+        m.pkt_lba = end_lba;
+        m.pkt_left = m.pkt_left.saturating_sub(nsec);
+        let prev_limit = m.byte_limit;
+        m.byte_limit = 0;
+        begin_packet_data(m, n);
+        m.byte_limit = prev_limit;
+    });
+}
+
 pub fn reset() {
+    CD_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+    CD_PEND.store(false, Ordering::Release);
     with_cd(|m| *m = CdMedia::empty());
     VISIBLE.store(false, Ordering::Release);
     PCI_ENUM.store(false, Ordering::Release);
@@ -1670,7 +1769,8 @@ pub fn pci_read_data(port: u16, size: u8) -> u32 {
             note_hide_slot0();
             return 0xFFFF_FFFF;
         }
-        if linux_hides_piix_ide(crate::boot::serial::linux_high_half(), addr) {
+        if linux_hides_piix_ide(crate::boot::serial::linux_high_half(), addr) && !windows_library_cd()
+        {
             note_hide_piix();
             return 0xFFFF_FFFF;
         }
@@ -1702,7 +1802,8 @@ pub fn pci_write_data(port: u16, _size: u8, val: u32) {
                 crate::boot::serial::linux_earlycon_share(),
                 m.pci_addr,
             )
-            || linux_hides_piix_ide(crate::boot::serial::linux_high_half(), m.pci_addr)
+            || (linux_hides_piix_ide(crate::boot::serial::linux_high_half(), m.pci_addr)
+                && !windows_library_cd())
         {
             return;
         }
@@ -1870,9 +1971,10 @@ fn load_sectors(m: &mut CdMedia, lba: u32, count: u32) -> bool {
         packet_ok(m);
         return true;
     }
-    let start = (lba as usize).saturating_mul(ISO_SECTOR);
-    let total = (count as usize).saturating_mul(ISO_SECTOR);
-    if start.saturating_add(total) > m.len {
+    let start = u64::from(lba).saturating_mul(ISO_SECTOR as u64);
+    let total = u64::from(count).saturating_mul(ISO_SECTOR as u64);
+    let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+    if start.saturating_add(total) > media {
         packet_error(m, SCSI_SENSE_ILLEGAL, 0x21);
         return false;
     }
@@ -1900,23 +2002,32 @@ fn fill_read_drq(m: &mut CdMedia) {
     let max_sec = (max_bytes / ISO_SECTOR).clamp(1, XFER_SEC);
     let nsec = (m.pkt_left as usize).min(max_sec);
     let lba = m.pkt_lba;
-    let start = (lba as usize).saturating_mul(ISO_SECTOR);
+    let start = u64::from(lba).saturating_mul(ISO_SECTOR as u64);
     let bytes = nsec.saturating_mul(ISO_SECTOR);
-    let end = start.saturating_add(bytes);
-    if end > m.len {
+    let end = start.saturating_add(bytes as u64);
+    let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+    if end > media {
         packet_error(m, SCSI_SENSE_ILLEGAL, 0x21);
         return;
     }
     let ext_ptr = m.ext_ptr;
     let ext_len = m.ext_len;
     if crate::mgmt::iso_library::present_as_cd() {
-        if !crate::mgmt::iso_library::read_at(start as u64, &mut m.data[..bytes]) {
-            packet_error(m, SCSI_SENSE_ILLEGAL, 0x11);
-            return;
-        }
+        CD_PEND_OFF.store(start, Ordering::Release);
+        CD_PEND_LEN.store(bytes as u32, Ordering::Release);
+        CD_PEND_GEN.store(
+            crate::guest::slot::slot_gen(crate::guest::slot::current()),
+            Ordering::Release,
+        );
+        CD_PEND_RESET.store(CD_RESET_GEN.load(Ordering::Acquire), Ordering::Release);
+        CD_PEND.store(true, Ordering::Release);
+        m.ata_status = ATA_STATUS_BSY;
+        m.xfer = AtaXfer::Idle;
+        return;
     } else if ext_len > GUEST_CD_ISO_CAP && !ext_ptr.is_null() {
-        copy_product_iso_range(ext_ptr, start, bytes, &mut m.data[..bytes]);
+        copy_product_iso_range(ext_ptr, start as usize, bytes, &mut m.data[..bytes]);
     } else {
+        let start = start as usize;
         m.data[..bytes].copy_from_slice(&m.iso[start..start + bytes]);
     }
     m.sectors_read = m.sectors_read.saturating_add(nsec as u32);
@@ -1992,8 +2103,9 @@ fn finish_packet(m: &mut CdMedia) {
             begin_packet_data(m, n.min(36).max(5));
         }
         SCSI_READ_CAPACITY => {
-            let last = if m.len >= ISO_SECTOR {
-                ((m.len / ISO_SECTOR) - 1) as u32
+            let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+            let last = if media >= ISO_SECTOR as u64 {
+                ((media / ISO_SECTOR as u64) - 1) as u32
             } else {
                 0
             };
@@ -2013,8 +2125,9 @@ fn finish_packet(m: &mut CdMedia) {
             let _ = load_sectors(m, lba, count);
         }
         SCSI_READ_TOC => {
-            let last = if m.len >= ISO_SECTOR {
-                (m.len / ISO_SECTOR) as u32
+            let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+            let last = if media >= ISO_SECTOR as u64 {
+                (media / ISO_SECTOR as u64) as u32
             } else {
                 1
             };

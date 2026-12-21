@@ -357,16 +357,36 @@ pub fn format_http_response(
     Some(need)
 }
 
+fn format_http_html(status: u16, content_type: &str, body: &[u8], out: &mut [u8]) -> Option<usize> {
+    let reason = status_text(status);
+    let header = HeaderBuf::html(status, reason, content_type, body.len());
+    let need = header.len() + body.len();
+    if out.len() < need {
+        return None;
+    }
+    out[..header.len()].copy_from_slice(header.as_bytes());
+    out[header.len()..need].copy_from_slice(body);
+    Some(need)
+}
+
 /// Tiny fixed header builder (no alloc).
 struct HeaderBuf {
-    buf: [u8; 256],
+    buf: [u8; 384],
     len: usize,
 }
 
 impl HeaderBuf {
     fn new(status: u16, reason: &str, content_type: &str, body_len: usize) -> Self {
+        Self::build(status, reason, content_type, body_len, false)
+    }
+
+    fn html(status: u16, reason: &str, content_type: &str, body_len: usize) -> Self {
+        Self::build(status, reason, content_type, body_len, true)
+    }
+
+    fn build(status: u16, reason: &str, content_type: &str, body_len: usize, html: bool) -> Self {
         let mut h = Self {
-            buf: [0u8; 256],
+            buf: [0u8; 384],
             len: 0,
         };
         h.push_str("HTTP/1.1 ");
@@ -377,7 +397,13 @@ impl HeaderBuf {
         h.push_str(content_type);
         h.push_str("\r\nContent-Length: ");
         h.push_usize(body_len);
-        h.push_str("\r\nConnection: keep-alive\r\n\r\n");
+        h.push_str("\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\n");
+        if html {
+            h.push_str(
+                "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:\r\n",
+            );
+        }
+        h.push_str("\r\n");
         h
     }
     fn push_str(&mut self, s: &str) {
@@ -441,10 +467,21 @@ pub fn handle_http_request(
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
     };
+    if parsed.path == "/app.js" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return format_http_response(
+            200,
+            "application/javascript; charset=utf-8",
+            crate::mgmt::webui::app_js_raw_bytes(),
+            out,
+        );
+    }
     if parsed.is_spa {
         let _ = load_webui();
         let body = webui_raw_bytes();
-        return format_http_response(200, "text/html; charset=utf-8", body, out);
+        return format_http_html(200, "text/html; charset=utf-8", body, out);
     }
     // E4: host serial log tail (Bearer). Not a guest console.
     if parsed.path == "/perc/library/status" {
@@ -832,6 +869,8 @@ pub fn handle_http_request(
     // GET /console/fb/{slot}/{y}/{hash}
     // POST /console/kbd
     // POST /console/kbd/{slot}
+    // POST /console/mouse
+    // POST /console/mouse/{slot}
     if let Some(kind) = crate::mgmt::fb_console::classify_console(parsed.path) {
         if !auth_allows(parsed.auth_token) {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -854,6 +893,24 @@ pub fn handle_http_request(
                         b"{\"ok\":false,\"reason\":\"nofb\"}",
                         out,
                     ),
+                };
+            }
+            crate::mgmt::fb_console::ConsolePath::Mouse { slot } => {
+                if !matches!(parsed.method, RestMethod::Post) {
+                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                }
+                return match crate::mgmt::fb_console::take_mouse(slot, http_body(raw).as_bytes()) {
+                    crate::mgmt::fb_console::KbdResult::Bad => {
+                        format_http_response(400, "text/plain; charset=utf-8", b"bad mouse", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Idle => {
+                        format_http_response(409, "text/plain; charset=utf-8", b"idle", out)
+                    }
+                    crate::mgmt::fb_console::KbdResult::Pushed(n) => {
+                        let mut body = [0u8; 32];
+                        let len = crate::mgmt::fb_console::pushed_json(n, &mut body);
+                        format_http_response(200, "application/json", &body[..len], out)
+                    }
                 };
             }
             crate::mgmt::fb_console::ConsolePath::Kbd { slot } => {

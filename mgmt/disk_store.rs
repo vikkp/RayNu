@@ -424,6 +424,95 @@ pub fn largest_gap(table: &DiskTable, ceiling: u64) -> u64 {
     best
 }
 
+/// Existing `DISK_FLAG_LARGE_ISO` extent, if the table holds one.
+pub fn large_iso_extent() -> Option<(u64, u64)> {
+    if !attached() {
+        return None;
+    }
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_LARGE_ISO)
+            .map(|e| (e.spare_off, e.disk_bytes))
+    })
+}
+
+/// Carve or reuse a top-down extent for an ISO larger than the high-end library.
+pub fn ensure_large_iso_extent(iso_bytes: u64) -> Result<u64, &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if iso_bytes == 0 || iso_bytes % 512 != 0 {
+        return Err("align");
+    }
+    let need = iso_bytes
+        .checked_add(ALIGN - 1)
+        .ok_or("align")?
+        & !(ALIGN - 1);
+    let cap = ceiling().ok_or("ceiling")?;
+    with_table(|t| {
+        if let Some(e) = t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_LARGE_ISO)
+        {
+            if e.disk_bytes >= need {
+                return Ok(e.spare_off);
+            }
+            return Err("held");
+        }
+        if t.count as usize >= DATASTORE_DISK_MAX {
+            return Err("full");
+        }
+        let Some(off) = last_fit(t, need, cap) else {
+            return Err("full");
+        };
+        let prev = *t;
+        let n = t.count as usize;
+        t.ents[n] = DiskEnt {
+            spare_off: off,
+            disk_bytes: need,
+            flags: DISK_FLAG_LARGE_ISO,
+        };
+        t.count += 1;
+        t.gen = t.gen.wrapping_add(1);
+        sort_table(t);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(off)
+    })
+}
+
+/// Drop the large-ISO extent. Only the library clear path calls this.
+pub fn delete_large_iso_extent() -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.flags == DISK_FLAG_LARGE_ISO) else {
+            return Err("empty");
+        };
+        let prev = *t;
+        for j in i..n - 1 {
+            t.ents[j] = t.ents[j + 1];
+        }
+        t.ents[n - 1] = DiskEnt {
+            spare_off: 0,
+            disk_bytes: 0,
+            flags: 0,
+        };
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
+}
+
 pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
     if !attached() {
         return Err("unattached");
@@ -1490,6 +1579,28 @@ mod tests {
         let mut back_img = [0u8; 64 * 1024];
         assert!(nvram_read_slot(0, &mut back_img));
         assert_eq!(back_img[0], 0x5a);
+        reset_for_test();
+    }
+
+    #[test]
+    fn large_iso_extent_is_top_down_hidden_and_protected() {
+        let _g = guard();
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let guest = carve(64).unwrap();
+        let off = ensure_large_iso_extent(5 * 512).unwrap();
+        assert_eq!(ensure_large_iso_extent(5 * 512).unwrap(), off);
+        assert_eq!(ensure_large_iso_extent(3 * MIB).unwrap_err(), "held");
+        let (got, bytes) = large_iso_extent().unwrap();
+        assert_eq!(got, off);
+        assert!(bytes >= 5 * 512);
+        let mut listed = [(0u64, 0u64); 16];
+        assert_eq!(copy_disks(&mut listed), 1);
+        assert_eq!(listed[0].0, guest.spare_off);
+        assert_eq!(delete_disk(off).unwrap_err(), "protected_extent");
+        assert_eq!(grow(off, 2).unwrap_err(), "protected_extent");
+        delete_large_iso_extent().unwrap();
+        assert!(large_iso_extent().is_none());
         reset_for_test();
     }
 }

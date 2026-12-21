@@ -28,6 +28,11 @@ pub const WEBUI_ZSTD_GAP_NOTE: &str = "GAP: webui zstd → keep under ADR-003 bu
 static PE_WEBUI: [u8; include_bytes!("../assets/webui.html").len()] =
     *include_bytes!("../assets/webui.html");
 
+#[link_section = ".aswebui"]
+#[used]
+static PE_APP_JS: [u8; include_bytes!("../assets/app.js").len()] =
+    *include_bytes!("../assets/app.js");
+
 static WEBUI_LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Raw PE payload (always linked when `assets/webui.html` is in-tree).
@@ -38,6 +43,16 @@ pub fn webui_raw_bytes() -> &'static [u8] {
 /// Byte length of the embedded SPA.
 pub fn webui_len() -> usize {
     PE_WEBUI.len()
+}
+
+/// Raw `/app.js` payload. Served beside the SPA, not inside the HTML.
+pub fn app_js_raw_bytes() -> &'static [u8] {
+    &PE_APP_JS[..]
+}
+
+/// Byte length of the embedded `/app.js`.
+pub fn app_js_len() -> usize {
+    PE_APP_JS.len()
 }
 
 /// True when the PE section carries a non-empty SPA with the Web UI marker.
@@ -210,6 +225,8 @@ pub fn spa_operator_surface_present() -> bool {
         && !s.contains("=== host UART ===")
         && s.contains("Install media")
         && webui_len().saturating_add(256) <= crate::mgmt::http::HTTP_RESPONSE_CAP
+        && webui_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
+        && app_js_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
 }
 
 /// Host-testable: lazy load + list/start/stop against one guest.

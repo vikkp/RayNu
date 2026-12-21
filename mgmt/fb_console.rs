@@ -538,6 +538,7 @@ pub fn with_frame<R>(slot: usize, y: u16, prev_hash: u64, f: impl FnOnce(&[u8]) 
 pub enum ConsolePath {
     Fb { slot: usize, y: u16, hash: u64 },
     Kbd { slot: usize },
+    Mouse { slot: usize },
     Bad,
 }
 
@@ -554,11 +555,19 @@ pub fn classify_console(path: &str) -> Option<ConsolePath> {
             slot: crate::guest::slot::console_owner(),
         });
     }
+    if path == "/console/mouse" {
+        return Some(ConsolePath::Mouse {
+            slot: crate::guest::slot::console_owner(),
+        });
+    }
     if let Some(rest) = path.strip_prefix("/console/fb/") {
         return Some(parse_fb(rest));
     }
     if let Some(rest) = path.strip_prefix("/console/kbd/") {
         return Some(parse_kbd(rest));
+    }
+    if let Some(rest) = path.strip_prefix("/console/mouse/") {
+        return Some(parse_mouse(rest));
     }
     None
 }
@@ -603,6 +612,16 @@ fn parse_kbd(rest: &str) -> ConsolePath {
     }
     match rest.parse::<usize>() {
         Ok(slot) if slot < MAX_GUESTS => ConsolePath::Kbd { slot },
+        _ => ConsolePath::Bad,
+    }
+}
+
+fn parse_mouse(rest: &str) -> ConsolePath {
+    if rest.is_empty() || rest.contains('/') {
+        return ConsolePath::Bad;
+    }
+    match rest.parse::<usize>() {
+        Ok(slot) if slot < MAX_GUESTS => ConsolePath::Mouse { slot },
         _ => ConsolePath::Bad,
     }
 }
@@ -656,6 +675,101 @@ pub fn take_scancodes(slot: usize, body: &[u8]) -> KbdResult {
         return KbdResult::Idle;
     }
     KbdResult::Pushed(crate::devices::guest_platform::push_kbd_scancodes(slot, &bytes[..n]))
+}
+
+fn parse_i16_tok(tok: &[u8]) -> Option<i16> {
+    let s = core::str::from_utf8(tok).ok()?;
+    s.parse::<i16>().ok()
+}
+
+fn step_axis(v: i16) -> i8 {
+    if v > 127 {
+        127
+    } else if v < -127 {
+        -127
+    } else {
+        v as i8
+    }
+}
+
+/// Up to 8 `dx dy buttons` tuples. `|dx|` or `|dy|` above 127 splits into
+/// bounded steps. At most 16 packets per POST. `n == 0` is still success
+/// when the guest has not enabled reporting.
+pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
+    if slot >= MAX_GUESTS {
+        return KbdResult::Bad;
+    }
+    let text = match core::str::from_utf8(body) {
+        Ok(s) => s,
+        Err(_) => return KbdResult::Bad,
+    };
+    let mut tuples = 0usize;
+    let mut pushed = 0usize;
+    let mut any = false;
+    for part in text.split(|c| c == '\n' || c == ';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        if tuples >= 8 {
+            return KbdResult::Bad;
+        }
+        let mut bits = part.split_whitespace();
+        let Some(dxs) = bits.next() else {
+            return KbdResult::Bad;
+        };
+        let Some(dys) = bits.next() else {
+            return KbdResult::Bad;
+        };
+        let Some(bs) = bits.next() else {
+            return KbdResult::Bad;
+        };
+        if bits.next().is_some() {
+            return KbdResult::Bad;
+        }
+        let Some(mut dx) = parse_i16_tok(dxs.as_bytes()) else {
+            return KbdResult::Bad;
+        };
+        let Some(mut dy) = parse_i16_tok(dys.as_bytes()) else {
+            return KbdResult::Bad;
+        };
+        let Ok(buttons) = bs.parse::<u8>() else {
+            return KbdResult::Bad;
+        };
+        if buttons > 7 {
+            return KbdResult::Bad;
+        }
+        tuples += 1;
+        any = true;
+        if !crate::guest::slot::is_on(slot) {
+            return KbdResult::Idle;
+        }
+        loop {
+            if pushed >= 16 {
+                break;
+            }
+            let sx = step_axis(dx);
+            let sy = step_axis(dy);
+            if crate::devices::guest_platform::push_mouse_packet(slot, sx, sy, buttons) {
+                pushed += 1;
+            }
+            dx -= i16::from(sx);
+            dy -= i16::from(sy);
+            if dx == 0 && dy == 0 {
+                break;
+            }
+            if sx == 0 && sy == 0 {
+                break;
+            }
+        }
+    }
+    if !any {
+        return KbdResult::Bad;
+    }
+    if !crate::guest::slot::is_on(slot) {
+        return KbdResult::Idle;
+    }
+    KbdResult::Pushed(pushed)
 }
 
 pub fn pushed_json(n: usize, out: &mut [u8]) -> usize {
@@ -948,7 +1062,29 @@ mod tests {
         let ok = core::str::from_utf8(&out[..n]).unwrap_or("");
         assert!(ok.contains("200"), "{ok}");
         assert!(ok.contains("\"pushed\":2"), "{ok}");
+        let n = handle_http_request(
+            &mut table, &mut images, &mut iso_plan, &mut iso_install,
+            "POST /console/mouse/1 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 7\r\n\r\n300 0 1",
+            &mut out,
+        ).unwrap_or(0);
+        let mouse = core::str::from_utf8(&out[..n]).unwrap_or("");
+        assert!(mouse.contains("200"), "{mouse}");
+        assert!(mouse.contains("\"pushed\":"), "{mouse}");
+        let n = handle_http_request(
+            &mut table, &mut images, &mut iso_plan, &mut iso_install,
+            "POST /console/mouse/1 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 0\r\n\r\n",
+            &mut out,
+        ).unwrap_or(0);
+        let badm = core::str::from_utf8(&out[..n]).unwrap_or("");
+        assert!(badm.contains("400"), "{badm}");
         slot::set_on(1, false);
+        let n = handle_http_request(
+            &mut table, &mut images, &mut iso_plan, &mut iso_install,
+            "POST /console/mouse/1 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\nContent-Length: 5\r\n\r\n1 1 0",
+            &mut out,
+        ).unwrap_or(0);
+        let idle_m = core::str::from_utf8(&out[..n]).unwrap_or("");
+        assert!(idle_m.contains("409"), "{idle_m}");
         slot::set_console_owner(0);
         set_test_planes(core::ptr::null_mut(), core::ptr::null_mut());
         let n = handle_http_request(

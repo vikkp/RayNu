@@ -28,6 +28,9 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) {
     if crate::devices::ide_cdrom::is_ata_primary_port(port) {
         let before = crate::devices::ide_cdrom::ata_commands();
         *fgpr(0) = crate::devices::ide_cdrom::ata_io(port, is_in, size as u8, *fgpr(0));
+        if finish_cd_library_read() {
+            return;
+        }
         let n = crate::devices::ide_cdrom::ata_commands();
         if n > before && n <= 8 {
             serial::write_str("boot: guest-UEFI ata cmd=0x");
@@ -138,9 +141,28 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
         serial::write_byte(b'\n');
     }
     let mut filled = 0u64;
+    let paged = crate::devices::guest_hyperv::enabled()
+        && (ops::vmread(GUEST_CR0).unwrap_or(0) & (1 << 31)) != 0;
     for _ in 0..count {
         if !is_in {
-            if let Some(v) = load_guest_io(addr, size) {
+            if paged {
+                let mut tmp = [0u8; 4];
+                let n = usize::from(size).min(4);
+                if copy_guest_linear_bytes(addr, &mut tmp[..n]) == n {
+                    let mut v = 0u64;
+                    for i in 0..n {
+                        v |= u64::from(tmp[i]) << (8 * i);
+                    }
+                    let mask = if size == 1 {
+                        0xffu64
+                    } else if size == 2 {
+                        0xffff
+                    } else {
+                        0xffff_ffff
+                    };
+                    *fgpr(0) = (*fgpr(0) & !mask) | (v & mask);
+                }
+            } else if let Some(v) = load_guest_io(addr, size) {
                 let mask = if size == 1 {
                     0xffu64
                 } else if size == 2 {
@@ -162,6 +184,13 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
                         serial::write_byte(b'\n');
                     }
                 }
+            } else if paged {
+                let n = usize::from(size).min(4);
+                let mut tmp = [0u8; 4];
+                for i in 0..n {
+                    tmp[i] = ((*fgpr(0) >> (8 * i)) & 0xff) as u8;
+                }
+                let _ = write_guest_linear_bytes(addr, &tmp[..n]);
             } else if !guest_uefi_io_string_dest_ok(addr) {
                 static HV: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
                 if !HV.swap(true, Ordering::AcqRel) {
@@ -212,6 +241,9 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             serial::write_str(" (not ISO-INSTALL-OK)");
             serial::write_byte(b'\n');
         }
+    }
+    if finish_cd_library_read() {
+        return true;
     }
     skip_insn()
 }
@@ -686,8 +718,37 @@ pub(super) unsafe fn handle_io(qual: u64) -> bool {
         return handle_io_string(qual, port, is_in, size as u8);
     }
     emulate_io_port(port, is_in, size);
+    if finish_cd_library_read() {
+        return true;
+    }
     maybe_print_fwcfg_pei();
     skip_insn()
+}
+
+/// Complete a library CD read outside `CD_LOCK` and `GuestLock`.
+/// `true` means the caller must not advance RIP (slot reset).
+#[cfg(target_os = "uefi")]
+fn finish_cd_library_read() -> bool {
+    if !crate::devices::ide_cdrom::library_read_pending() {
+        return false;
+    }
+    let Some((off, bytes, gen, reset_gen)) = crate::devices::ide_cdrom::take_library_read() else {
+        return false;
+    };
+    if !crate::devices::ide_cdrom::begin_cd_flight() {
+        return false;
+    }
+    let ok = without_guest_lock(|| {
+        let buf = crate::devices::ide_cdrom::cd_bounce_mut();
+        let n = bytes.min(buf.len());
+        crate::mgmt::iso_library::read_at(off, &mut buf[..n])
+    });
+    crate::devices::ide_cdrom::end_cd_flight();
+    if !crate::devices::ide_cdrom::cd_completion_live(gen, reset_gen) {
+        return true;
+    }
+    crate::devices::ide_cdrom::commit_library_read(ok, bytes);
+    false
 }
 
 #[cfg(target_os = "uefi")]

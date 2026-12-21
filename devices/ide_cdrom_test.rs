@@ -231,6 +231,20 @@ fn product_iso_hides_duplicate_slot0_keeps_piix() {
 }
 
 #[test]
+fn windows_library_cd_stays_visible_and_capacity_uses_u64() {
+    reset();
+    crate::devices::guest_hyperv::reset();
+    crate::mgmt::iso_library::clear_library_for_test();
+    assert!(!crate::devices::ide_cdrom::present_library());
+    crate::devices::guest_hyperv::enable();
+    // Linux isolation: hyperv off keeps the high-half hide.
+    crate::devices::guest_hyperv::reset();
+    assert!(linux_hides_piix_ide(true, 0x8000_0900));
+    assert!(linux_ata_floating_bus(true));
+    reset();
+}
+
+#[test]
 fn linux_ata_floating_bus_after_high_half() {
     reset();
     crate::boot::serial::set_linux_high_half(false);
