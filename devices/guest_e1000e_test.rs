@@ -164,10 +164,16 @@ fn pcie_bars_eeprom_phy_and_status() {
     assert_eq!(mmio_r(0x20) & 0xFFFF, 0x796D);
     mmio_w(0x20, (2 << 26) | (1 << 21) | (17 << 16));
     assert_eq!(mmio_r(0x20) & 0xFFFF, 0xAC00);
+    mmio_w(0x20, (1 << 26) | (1 << 21) | 0x8000);
+    mmio_w(0x20, (2 << 26) | (1 << 21));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x1140);
     mmio_w(0x20, (2 << 26) | (2 << 21));
     assert_eq!(mmio_r(0x20) & 0x5000_0000, 0x5000_0000);
+    assert_eq!(mmio_r(0x5B50) & 1, 0);
+    mmio_w(0x5B50, 0x2);
+    assert_eq!(mmio_r(0x5B50) & 2, 2);
     mmio_w(0x5B50, 0);
-    assert_eq!(mmio_r(0x5B50) & 3, 3);
+    assert_eq!(mmio_r(0x5B50) & 1, 0);
     mmio_w(0x0F00, 1 << 5);
     assert_eq!(mmio_r(0x0F00) & (1 << 5), 1 << 5);
     reset();
@@ -208,6 +214,10 @@ fn rx_legacy_extended_filters_and_above_4g() {
     let mut bcast = uni;
     bcast[..6].copy_from_slice(&[0xFF; 6]);
     assert!(deliver_rx(&bcast, &t));
+    mmio_w(0x0100, 2 | (1 << 4) | (1 << 26));
+    mmio_w(0x2810, 0);
+    mmio_w(0x2818, 7);
+    assert!(deliver_rx(&bcast, &t), "MPE accepts broadcast without BAM");
 
     let mcast = [0x01, 0x00, 0x5E, 0x00, 0x00, 0x01];
     let mut mframe = uni;
@@ -543,6 +553,26 @@ fn interrupts_msix_intx_and_bridge() {
     cfg_write(0x04, 2, 0x0006);
     mmio_w(0x0400, 2);
 
+    let orig = mac0();
+    let tmp = [0x02u8, 0x11, 0x22, 0x33, 0x44, 0x55];
+    mmio_w(0x5400, u32::from_le_bytes([tmp[0], tmp[1], tmp[2], tmp[3]]));
+    mmio_w(
+        0x5404,
+        u32::from(tmp[4]) | (u32::from(tmp[5]) << 8) | (1 << 31),
+    );
+    assert_eq!(mac0(), tmp);
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(mac0(), orig);
+    assert_eq!(
+        mmio_r(0x5400),
+        u32::from_le_bytes([orig[0], orig[1], orig[2], orig[3]])
+    );
+    assert_eq!(
+        mmio_r(0x5404) & 0xFFFF,
+        u32::from(orig[4]) | (u32::from(orig[5]) << 8)
+    );
+    cfg_write(0x04, 2, 0x0006);
+
     let slot = slot::current();
     slot::set_vcpus(2);
     slot::set_vcpu_up(slot, 1, true);
@@ -560,9 +590,21 @@ fn interrupts_msix_intx_and_bridge() {
     assert!(!crate::devices::lapic_virt::has_irr_vec(0x41), "vCPU 0");
     assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
     assert_eq!(icr() & ICR_RXQ0, 0);
+    assert_eq!(icr() & ICR_RXT0, 0);
     mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
     assert!(crate::devices::lapic_virt::has_irr_vec(0x42));
     assert_eq!(icr() & ICR_TXQ0, 0);
+    assert_eq!(icr() & ICR_TXDW, 0);
+
+    mmio_w(0x00DC, 0);
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_LSC);
+    mmio_w(0x00C8, ICR_RXQ0 | ICR_TXQ0);
+    crate::devices::lapic_virt::reset();
+    slot::with_vcpu(slot, 1, crate::devices::lapic_virt::reset);
+    mmio_w(0x00D8, ICR_LSC);
+    mmio_w(0x00C0, ICR_TXQ0);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x42));
+    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
 
     crate::devices::lapic_virt::reset();
     mmio_write(bar3() + 28, 4, 1);

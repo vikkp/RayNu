@@ -529,7 +529,7 @@ fn cfg_write_bytes(e: &mut E1000e, off: u8, size: u8, val: u32) -> IrqBatch {
     let mut batch = IrqBatch::default();
     if write_u16_cfg(&mut e.pci_cmd, 0x04, off, size, val) {
         e.pci_cmd &= PCI_CMD_MASK;
-        batch.merge(eval_irq(e));
+        batch.merge(reeval_intx(e));
     }
     if size == 4 && off == 0x10 {
         if (val & GUEST_E1000E_BAR0_MASK) == GUEST_E1000E_BAR0_MASK {
@@ -563,7 +563,7 @@ fn cfg_write_bytes(e: &mut E1000e, off: u8, size: u8, val: u32) -> IrqBatch {
         if (old & MSIX_EN) != 0 && (e.msix_ctrl & MSIX_EN) == 0 {
             e.pba = 0;
         }
-        batch.merge(eval_irq(e));
+        batch.merge(reeval_intx(e));
         if (e.msix_ctrl & MSIX_EN) != 0 && (e.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
             flush_msix(e, &mut batch);
         }
@@ -679,7 +679,7 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
             };
             batch.merge(fire_msix(e, v));
             if e.eiac & ICR_RXQ0 != 0 {
-                e.icr &= !ICR_RXQ0;
+                e.icr &= !(ICR_RXQ0 | ICR_RXT0);
             }
         }
         if pending & (ICR_TXDW | ICR_TXQ0) != 0 {
@@ -690,7 +690,7 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
             };
             batch.merge(fire_msix(e, v));
             if e.eiac & ICR_TXQ0 != 0 {
-                e.icr &= !ICR_TXQ0;
+                e.icr &= !(ICR_TXQ0 | ICR_TXDW);
             }
         }
         if pending & (ICR_LSC | ICR_OTHER) != 0 {
@@ -701,8 +701,20 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
             };
             batch.merge(fire_msix(e, v));
             if e.eiac & ICR_OTHER != 0 {
-                e.icr &= !ICR_OTHER;
+                e.icr &= !(ICR_OTHER | ICR_LSC);
             }
+        }
+        return batch;
+    }
+    reeval_intx(e)
+}
+
+fn reeval_intx(e: &mut E1000e) -> IrqBatch {
+    let mut batch = IrqBatch::default();
+    if (e.msix_ctrl & MSIX_EN) != 0 {
+        if e.intx {
+            e.intx = false;
+            batch.intx = Some(false);
         }
         return batch;
     }
@@ -719,7 +731,7 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
 
 fn soft_reset(e: &mut E1000e) {
     bump_reset_gen();
-    let mac = unpack_mac(MAC_CACHED.load(Ordering::Acquire));
+    let mac = load_mac(slot::current());
     e.ctrl &= !((1 << 26) | (1 << 31));
     e.icr = 0;
     e.ims = 0;
@@ -739,6 +751,7 @@ fn soft_reset(e: &mut E1000e) {
     e.tx_ctx = TxCtx::default();
     e.ral = [0; 16];
     e.rah = [0; 16];
+    e.swsm = 0;
     phy_reset(e);
     sync_mac_locked(e, mac);
 }
@@ -824,7 +837,11 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
             }
         }
         0x5820 => 0,
-        0x5B50 => e.swsm,
+        0x5B50 => {
+            let v = e.swsm;
+            e.swsm |= 1;
+            v
+        }
         0x5B54 => 0,
         _ => 0,
     }
@@ -903,7 +920,7 @@ pub fn mmio_read(gpa: u64, size: u8) -> u64 {
             i += 1;
         }
         let irq = if icr_read {
-            eval_irq(e)
+            reeval_intx(e)
         } else {
             IrqBatch::default()
         };
@@ -924,7 +941,11 @@ fn mdic_write(e: &mut E1000e, val: u32) {
     if op == 1 {
         match reg {
             0 => {
-                e.phy[0] = (val as u16) & !0x8000;
+                if (val as u16) & 0x8000 != 0 {
+                    phy_reset(e);
+                } else {
+                    e.phy[0] = val as u16;
+                }
             }
             4 | 9 => e.phy[reg] = val as u16,
             _ => {}
@@ -1012,11 +1033,13 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
                 MAC_CACHED.store(pack_mac(&mac), Ordering::Release);
             }
         }
-        0x5B50 => e.swsm = val | 0x3,
+        0x5B50 => e.swsm = val & 0x3,
         _ => {}
     }
-    let irq = if matches!(off, 0x0000 | 0x00C0 | 0x00C8 | 0x00D0 | 0x00D8 | 0x00E4) {
+    let irq = if matches!(off, 0x00C8 | 0x00D0) {
         eval_irq(e)
+    } else if matches!(off, 0x0000 | 0x00C0 | 0x00D8 | 0x00E4) {
+        reeval_intx(e)
     } else {
         IrqBatch::default()
     };
@@ -1143,7 +1166,7 @@ fn rx_accept(e: &E1000e, eth: &[u8]) -> bool {
     }
     let dst = &eth[..6];
     if dst == [0xFF; 6] {
-        return e.rctl & (1 << 15) != 0;
+        return e.rctl & ((1 << 15) | (1 << 4)) != 0;
     }
     if dst[0] & 1 != 0 {
         if e.rctl & (1 << 4) != 0 {
@@ -1469,10 +1492,8 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                 if !rst_ok {
                     break;
                 }
-                if ok && rs {
-                    raw[12] |= 1;
-                    let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
-                } else if rs {
+                let _ = ok;
+                if rs {
                     raw[12] |= 1;
                     let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
                 }
