@@ -1009,8 +1009,12 @@ pub fn active_guest_macs() -> [Option<GuestMacs>; MAX_GUESTS] {
         {
             return None;
         }
-        let config = crate::mgmt::guest_nic_start::packed_mac_of(s)
-            .or_else(|| crate::devices::guest_e1000e::packed_mac_of(s))?;
+        let config = if crate::devices::guest_e1000e::enabled_of(s) {
+            crate::devices::guest_e1000e::packed_mac_of(s)
+                .or_else(|| crate::mgmt::guest_nic_start::packed_mac_of(s))
+        } else {
+            crate::mgmt::guest_nic_start::packed_mac_of(s)
+        }?;
         Some(GuestMacs {
             config,
             learned: TX_SRC_MAC.of(s).load(Ordering::Acquire),

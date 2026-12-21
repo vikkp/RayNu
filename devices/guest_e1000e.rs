@@ -57,6 +57,9 @@ pub(super) static TEST_TX_FRAME: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0;
 pub(super) static TEST_BUMP_GEN_DURING_TX: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static TEST_BUMP_RESET_DURING_TX: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_RESET_REARM_TDT: core::sync::atomic::AtomicU32 =
+    core::sync::atomic::AtomicU32::new(0);
 
 #[derive(Clone, Copy)]
 struct MsixEnt {
@@ -65,7 +68,7 @@ struct MsixEnt {
     masked: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct TxCtx {
     ipcss: u8,
     ipcso: u8,
@@ -728,7 +731,14 @@ fn soft_reset(e: &mut E1000e) {
     e.tdt = 0;
     e.tx_len = 0;
     e.mta = [0; 128];
-    e.intx = false;
+    e.eiac = 0;
+    e.iam = 0;
+    e.ivar = 0;
+    e.rxcsum = 0;
+    e.rfctl = 0;
+    e.tx_ctx = TxCtx::default();
+    e.ral = [0; 16];
+    e.rah = [0; 16];
     phy_reset(e);
     sync_mac_locked(e, mac);
 }
@@ -846,33 +856,49 @@ pub fn mmio_read(gpa: u64, size: u8) -> u64 {
         let mut val = 0u64;
         let mut i = 0u8;
         let mut icr_read = false;
+        let mut cache: Option<(u8, u32, u32)> = None;
         while i < size {
             let g = gpa + u64::from(i);
-            let d = if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
+            let mut kind = 2u8;
+            let mut aligned = 0u32;
+            if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
                 if g >= b && g < b + GUEST_E1000E_BAR0_SIZE {
-                    let off = (g - b) as u32;
-                    if off & !3 == 0x00C0 {
-                        icr_read = true;
-                    }
-                    mmio_read_bar0(e, off & !3)
-                } else if let Some(b3) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
-                    if g >= b3 && g < b3 + GUEST_E1000E_BAR3_SIZE {
-                        mmio_read_bar3(e, ((g - b3) as u32) & !3)
-                    } else {
-                        0
-                    }
-                } else {
-                    0
+                    kind = 0;
+                    aligned = ((g - b) as u32) & !3;
                 }
-            } else if let Some(b3) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
-                if g >= b3 && g < b3 + GUEST_E1000E_BAR3_SIZE {
-                    mmio_read_bar3(e, ((g - b3) as u32) & !3)
+            }
+            if kind == 2 {
+                if let Some(b3) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
+                    if g >= b3 && g < b3 + GUEST_E1000E_BAR3_SIZE {
+                        kind = 1;
+                        aligned = ((g - b3) as u32) & !3;
+                    }
+                }
+            }
+            let d = if let Some((ck, co, cd)) = cache {
+                if ck == kind && co == aligned {
+                    cd
                 } else {
-                    0
+                    let cd = match kind {
+                        0 => mmio_read_bar0(e, aligned),
+                        1 => mmio_read_bar3(e, aligned),
+                        _ => 0,
+                    };
+                    cache = Some((kind, aligned, cd));
+                    cd
                 }
             } else {
-                0
+                let cd = match kind {
+                    0 => mmio_read_bar0(e, aligned),
+                    1 => mmio_read_bar3(e, aligned),
+                    _ => 0,
+                };
+                cache = Some((kind, aligned, cd));
+                cd
             };
+            if kind == 0 && aligned == 0x00C0 {
+                icr_read = true;
+            }
             val |= u64::from((d >> (((g as u32) & 3) * 8)) as u8) << (8 * i);
             i += 1;
         }
@@ -984,13 +1010,17 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
                     (e.rah[0] >> 8) as u8,
                 ];
                 MAC_CACHED.store(pack_mac(&mac), Ordering::Release);
-                fill_eeprom(e, mac);
             }
         }
         0x5B50 => e.swsm = val | 0x3,
         _ => {}
     }
-    (eval_irq(e), tdt)
+    let irq = if matches!(off, 0x0000 | 0x00C0 | 0x00C8 | 0x00D0 | 0x00D8 | 0x00E4) {
+        eval_irq(e)
+    } else {
+        IrqBatch::default()
+    };
+    (irq, tdt)
 }
 
 fn mmio_write_bar3(e: &mut E1000e, off: u32, size: u8, val: u64) -> IrqBatch {
@@ -1036,8 +1066,14 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
         }
         if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
             if gpa >= b && gpa + u64::from(size) <= b + GUEST_E1000E_BAR0_SIZE {
-                let (irq, kick) = mmio_write_bar0(e, ((gpa - b) as u32) & !3, val as u32);
+                let off = ((gpa - b) as u32) & !3;
+                let (mut irq, kick) = mmio_write_bar0(e, off, val as u32);
                 tdt = kick;
+                if size == 8 {
+                    let (irq_hi, kick_hi) = mmio_write_bar0(e, off + 4, (val >> 32) as u32);
+                    irq.merge(irq_hi);
+                    tdt |= kick_hi;
+                }
                 return irq;
             }
         }
@@ -1169,7 +1205,7 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
             rx_accept(e, eth),
         )
     });
-    let (rctl, _rfctl, rdba, rdlen, rdh, rdt, accept) = snap;
+    let (rctl, rfctl, rdba, rdlen, rdh, rdt, accept) = snap;
     if rctl & 2 == 0 || rdlen < 16 || rdba == 0 || rdh == rdt || !accept {
         return false;
     }
@@ -1185,22 +1221,27 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     let buf = u64::from_le_bytes(desc[0..8].try_into().unwrap());
     let max = rx_buf_size(rctl);
     let secrc = rctl & (1 << 26) != 0;
-    let mut frame_len = eth.len();
-    let mut tmp = [0u8; 2048];
-    if frame_len > tmp.len() {
+    let body = eth.len().min(max);
+    if buf == 0 || !write_bytes(translate, buf, &eth[..body]) {
         return false;
     }
-    tmp[..eth.len()].copy_from_slice(eth);
-    if !secrc && frame_len + 4 <= max && frame_len + 4 <= tmp.len() {
-        tmp[frame_len..frame_len + 4].fill(0);
-        frame_len += 4;
+    let mut copy = body;
+    if !secrc && eth.len() + 4 <= max && write_bytes(translate, buf + eth.len() as u64, &[0u8; 4]) {
+        copy = eth.len() + 4;
     }
-    let copy = frame_len.min(max);
-    if buf == 0 || !write_bytes(translate, buf, &tmp[..copy]) {
-        return false;
+    let ext = ((rctl >> 10) & 3) == 1 || (rfctl & (1 << 15)) != 0;
+    if ext {
+        desc = [0u8; 16];
+        desc[8..12].copy_from_slice(&0x0000_0003u32.to_le_bytes());
+        desc[12..14].copy_from_slice(&(copy as u16).to_le_bytes());
+        desc[14..16].copy_from_slice(&[0, 0]);
+    } else {
+        desc[8..10].copy_from_slice(&(copy as u16).to_le_bytes());
+        desc[10..12].copy_from_slice(&[0, 0]);
+        desc[12] = 0x03;
+        desc[13] = 0;
+        desc[14..16].copy_from_slice(&[0, 0]);
     }
-    desc[8..10].copy_from_slice(&(copy as u16).to_le_bytes());
-    desc[12] = 0x03; // DD | EOP
     if !write_bytes(translate, desc_gpa, &desc) {
         return false;
     }
@@ -1257,6 +1298,22 @@ fn send_frame(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         }
         if TEST_BUMP_RESET_DURING_TX.swap(false, Ordering::AcqRel) {
             bump_reset_gen();
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x0400,
+                4,
+                2,
+            );
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x3810,
+                4,
+                1,
+            );
+            let _ = mmio_write(
+                bar0_gpa().unwrap_or(GUEST_E1000E_BAR0_DEFAULT) + 0x3818,
+                4,
+                u64::from(TEST_RESET_REARM_TDT.load(Ordering::Acquire)),
+            );
+            E1000E_TX_RECHECK.store(true, Ordering::Release);
         }
         return true;
     }
@@ -1296,7 +1353,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             }
             let snap = with_e1000e(|e| (e.tdba, e.tdlen, e.tdh, e.tdt, e.tctl, e.tx_ctx, e.tx_len));
             let (tdba, tdlen, tdh, tdt, tctl, ctx, mut flen) = snap;
-            if tdlen < 16 || tdba == 0 || tdh == tdt {
+            if (tctl & 2) == 0 || tdlen < 16 || tdba == 0 || tdh == tdt {
                 break;
             }
             let n_desc = tdlen / 16;
@@ -1311,7 +1368,14 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             let cmd = raw[11];
             let dext = cmd & 0x20 != 0 || cmd_type & (1 << 29) != 0;
             let dtyp = ((cmd_type >> 20) & 0xF) as u8;
-            let context = dext && dtyp != 1 && dtyp != 3;
+            let context = dext && dtyp == 0;
+            if dext && dtyp != 0 && dtyp != 1 {
+                with_e1000e(|e| {
+                    e.tdh = (e.tdh + 1) % n_desc;
+                });
+                n += 1;
+                continue;
+            }
             if context {
                 let ctx = TxCtx {
                     ipcss: raw[0],
@@ -1320,7 +1384,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     tucss: raw[4],
                     tucso: raw[5],
                     tucse: u16::from_le_bytes([raw[6], raw[7]]),
-                    is_tcp: raw[11] & (1 << 1) != 0,
+                    is_tcp: raw[11] & 1 != 0,
                 };
                 let rs = cmd & 0x08 != 0 || cmd_type & (1 << 27) != 0;
                 if rs {
@@ -1336,7 +1400,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             }
             let addr = u64::from_le_bytes(raw[0..8].try_into().unwrap());
             let dlen = if dext {
-                (cmd_type & 0xFFFF) as usize
+                (cmd_type & 0xF_FFFF) as usize
             } else {
                 u16::from_le_bytes([raw[8], raw[9]]) as usize
             };
@@ -1387,7 +1451,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                         write_csum(buf, ctx.tucso as usize, c);
                     }
                     if !dext && cmd & 0x04 != 0 {
-                        let css = raw[13] as usize;
+                        let css = raw[14] as usize;
                         let cso = raw[10] as usize;
                         let c = csum16(buf, css, flen.saturating_sub(1));
                         write_csum(buf, cso, c);

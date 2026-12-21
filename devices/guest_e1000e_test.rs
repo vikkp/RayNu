@@ -200,6 +200,7 @@ fn rx_legacy_extended_filters_and_above_4g() {
     let t = g.translate();
     assert!(deliver_rx(&uni, &t));
     assert_eq!(g.get(buf, 64), uni);
+    assert_eq!(g.get(ring + 8, 2), (uni.len() as u16).to_le_bytes());
     assert_eq!(g.get(ring + 12, 1), vec![0x03]);
     assert_eq!(rdh(), 1);
     assert_ne!(icr() & (ICR_RXT0 | ICR_RXQ0), 0);
@@ -235,11 +236,25 @@ fn rx_legacy_extended_filters_and_above_4g() {
     mmio_w(0x0100, 2 | (1 << 26));
     assert!(!deliver_rx(&miss, &t));
 
-    mmio_w(0x0100, 2 | (1 << 15) | (1 << 10));
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 10) | (1 << 26));
     mmio_w(0x2810, 7);
     mmio_w(0x2818, 6);
+    let t = g.translate();
     assert!(deliver_rx(&uni, &t));
+    let wb = g.get(ring + 7 * 16, 16);
+    assert_eq!(u32::from_le_bytes(wb[8..12].try_into().unwrap()), 0x03);
+    assert_eq!(u16::from_le_bytes(wb[12..14].try_into().unwrap()), uni.len() as u16);
     assert_eq!(rdh(), 0);
+
+    mmio_w(0x5008, 1 << 15);
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 26));
+    mmio_w(0x2810, 0);
+    mmio_w(0x2818, 7);
+    let t = g.translate();
+    assert!(deliver_rx(&uni, &t));
+    let wb = g.get(ring, 16);
+    assert_eq!(u32::from_le_bytes(wb[8..12].try_into().unwrap()), 0x03);
+    assert_eq!(u16::from_le_bytes(wb[12..14].try_into().unwrap()), uni.len() as u16);
     reset();
 }
 
@@ -248,7 +263,7 @@ fn program_tx(ring: u64, n: u32) {
     mmio_w(0x3804, (ring >> 32) as u32);
     mmio_w(0x3808, n * 16);
     mmio_w(0x3810, 0);
-    mmio_w(0x0400, 1 << 3);
+    mmio_w(0x0400, 2 | (1 << 3));
 }
 
 fn put_legacy(g: &mut Guest, ring: u64, i: u32, addr: u64, len: u16, cmd: u8, cso: u8, css: u8) {
@@ -257,7 +272,7 @@ fn put_legacy(g: &mut Guest, ring: u64, i: u32, addr: u64, len: u16, cmd: u8, cs
     d[8..10].copy_from_slice(&len.to_le_bytes());
     d[10] = cso;
     d[11] = cmd;
-    d[13] = css;
+    d[14] = css;
     g.put(ring + u64::from(i) * 16, &d);
 }
 
@@ -284,6 +299,7 @@ fn tx_sg_psp_checksums_and_discard() {
     assert_eq!(&frame[42..], &[0; 18]);
     assert_eq!(g.get(ring + 16 + 12, 1), vec![0x01]);
     assert_eq!(tdh(), 2);
+    mmio_w(0x0400, 2);
 
     // IPv4 + TCP with context IXSM/TXSM, stale IP checksum bytes, odd payload.
     let mut pkt = vec![0u8; 14 + 20 + 20 + 5];
@@ -297,8 +313,11 @@ fn tx_sg_psp_checksums_and_discard() {
     pkt[30..34].copy_from_slice(&[10, 0, 0, 2]);
     pkt[24] = 0xAA;
     pkt[25] = 0xBB;
-    pkt[14 + 20 + 16] = 0x11;
-    pkt[14 + 20 + 17] = 0x22;
+    pkt[14 + 20 + 16] = 0;
+    pkt[14 + 20 + 17] = 0;
+    let tcp_seed = pseudo_sum(&pkt, 26, 30, 6, 25);
+    pkt[50] = (tcp_seed >> 8) as u8;
+    pkt[51] = tcp_seed as u8;
     let p = g.base + 0x5000;
     g.put(p, &pkt);
     let mut ctx = [0u8; 16];
@@ -309,7 +328,7 @@ fn tx_sg_psp_checksums_and_discard() {
     ctx[5] = 50;
     ctx[8..12].copy_from_slice(&(0x2000_0000u32 | (1 << 1)).to_le_bytes());
     // DTYP context: use dext + dtyp 0 via cmd byte
-    ctx[11] = 0x20 | 0x02; // DEXT, TUCMD.TCP
+    ctx[11] = 0x20 | 0x01 | 0x02; // DEXT | TUCMD.TCP | TUCMD.IP
     g.put(ring + 2 * 16, &ctx);
     let mut data = [0u8; 16];
     data[0..8].copy_from_slice(&p.to_le_bytes());
@@ -327,20 +346,54 @@ fn tx_sg_psp_checksums_and_discard() {
     ip[10] = 0;
     ip[11] = 0;
     assert_eq!(ip_csum, csum16(&ip, 0, 19));
+    let mut tcp = out[34..].to_vec();
+    tcp[16] = 0;
+    tcp[17] = 0;
+    let mut pseudo = Vec::new();
+    pseudo.extend_from_slice(&out[26..34]);
+    pseudo.extend_from_slice(&[0, 6]);
+    pseudo.extend_from_slice(&(tcp.len() as u16).to_be_bytes());
+    pseudo.extend_from_slice(&tcp);
+    assert_eq!(
+        u16::from_be_bytes([out[50], out[51]]),
+        csum16(&pseudo, 0, pseudo.len() - 1)
+    );
 
-    // UDP checksum 0 becomes 0xFFFF
+    // UDP ones-complement sum 0xFFFF stores 0xFFFF.
     let mut udp = vec![0u8; 14 + 20 + 8];
     udp[12] = 0x08;
     udp[14] = 0x45;
     udp[23] = 17;
     udp[16..18].copy_from_slice(&28u16.to_be_bytes());
-    // craft so UDP checksum of zeros with length 8 over zeros... we'll just run TXSM
+    udp[26..30].copy_from_slice(&[10, 0, 0, 1]);
+    udp[30..34].copy_from_slice(&[10, 0, 0, 2]);
+    udp[34..36].copy_from_slice(&1u16.to_be_bytes());
+    udp[36..38].copy_from_slice(&2u16.to_be_bytes());
+    udp[38..40].copy_from_slice(&8u16.to_be_bytes());
+    let mut port = 0u16;
+    loop {
+        udp[34..36].copy_from_slice(&port.to_be_bytes());
+        udp[40] = 0;
+        udp[41] = 0;
+        let mut sum = Vec::new();
+        sum.extend_from_slice(&udp[26..34]);
+        sum.extend_from_slice(&[0, 17, 0, 8]);
+        sum.extend_from_slice(&udp[34..42]);
+        if fold_sum(&sum) == 0xFFFF {
+            let seed = pseudo_sum(&udp, 26, 30, 17, 8);
+            udp[40] = (seed >> 8) as u8;
+            udp[41] = seed as u8;
+            break;
+        }
+        port = port.wrapping_add(1);
+        assert_ne!(port, 0, "no UDP port makes the checksum sum 0xFFFF");
+    }
     let u = g.base + 0x6000;
     g.put(u, &udp);
     let mut ctx = [0u8; 16];
     ctx[4] = 34;
     ctx[5] = 40;
-    ctx[11] = 0x20; // UDP
+    ctx[11] = 0x20 | 0x02; // DEXT | IP, TCP clear
     g.put(ring + 4 * 16, &ctx);
     let mut data = [0u8; 16];
     data[0..8].copy_from_slice(&u.to_le_bytes());
@@ -352,21 +405,37 @@ fn tx_sg_psp_checksums_and_discard() {
     let t = g.translate();
     assert_eq!(drain_tx(t), DrainOutcome::Done);
     let out = tx_capture();
-    // If computed checksum is 0, RFC 768 stores 0xFFFF.
     let got = u16::from_be_bytes([out[40], out[41]]);
-    assert!(got == 0xFFFF || got != 0);
+    assert_eq!(got, 0xFFFF);
 
-    mmio_w(0x0400, 0);
-    // Legacy IC
-    let mut leg = vec![0u8; 20];
-    leg[0] = 1;
+    mmio_w(0x0400, 2);
+    // Legacy IC with CSS at byte 14.
+    let mut leg = vec![0u8; 40];
+    for (i, b) in leg.iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(3).wrapping_add(1);
+    }
+    leg[24] = 0;
+    leg[25] = 0;
+    let expect = csum16(&leg, 14, 39);
     let l = g.base + 0x7000;
     g.put(l, &leg);
-    put_legacy(&mut g, ring, 6, l, 20, 0x0D, 2, 0);
+    put_legacy(&mut g, ring, 6, l, 40, 0x0D, 24, 14);
     mmio_w(0x3818, 7);
     let t = g.translate();
     assert_eq!(drain_tx(t), DrainOutcome::Done);
-    assert_eq!(tx_capture().len(), 20);
+    let sent = tx_capture();
+    assert_eq!(sent.len(), 40);
+    assert_eq!(u16::from_be_bytes([sent[24], sent[25]]), expect);
+
+    // TCTL.EN clear: TDT does not advance TDH or transmit.
+    mmio_w(0x0400, 0);
+    let before = tdh();
+    put_legacy(&mut g, ring, before, l, 40, 0x09, 0, 0);
+    mmio_w(0x3818, before + 1);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(tdh(), before);
+    mmio_w(0x0400, 2);
 
     // slot_gen bump discards
     put_legacy(&mut g, ring, 7, l, 20, 0x09, 0, 0);
@@ -382,13 +451,50 @@ fn tx_sg_psp_checksums_and_discard() {
     slot::set_on(0, true);
     bring_up();
     program_tx(ring, 8);
-    put_legacy(&mut g, ring, 0, l, 20, 0x09, 0, 0);
+    let stale = g.base + 0x7800;
+    let fresh = g.base + 0x7900;
+    g.put(stale, &[0xA1; 24]);
+    g.put(fresh, &[0xB2; 28]);
+    put_legacy(&mut g, ring, 0, stale, 24, 0x09, 0, 0);
+    put_legacy(&mut g, ring, 1, fresh, 28, 0x09, 0, 0);
+    g.put(ring + 12, &[0]);
     mmio_w(0x3818, 1);
+    TEST_RESET_REARM_TDT.store(2, Ordering::Release);
     TEST_BUMP_RESET_DURING_TX.store(true, Ordering::Release);
     let t = g.translate();
     assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(g.get(ring + 12, 1), vec![0]);
+    assert_eq!(tx_capture(), vec![0xB2; 28]);
+    assert_eq!(tdh(), 2);
     reset();
 }
+
+fn fold_sum(buf: &[u8]) -> u16 {
+    let mut sum = 0u32;
+    let mut i = 0usize;
+    while i + 1 < buf.len() {
+        sum += u32::from(u16::from_be_bytes([buf[i], buf[i + 1]]));
+        i += 2;
+    }
+    if i < buf.len() {
+        sum += u32::from(buf[i]) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    sum as u16
+}
+
+fn pseudo_sum(pkt: &[u8], src: usize, dst: usize, proto: u8, len: u16) -> u16 {
+    let mut p = Vec::new();
+    p.extend_from_slice(&pkt[src..src + 4]);
+    p.extend_from_slice(&pkt[dst..dst + 4]);
+    p.push(0);
+    p.push(proto);
+    p.extend_from_slice(&len.to_be_bytes());
+    fold_sum(&p)
+}
+
 
 #[test]
 fn interrupts_msix_intx_and_bridge() {
@@ -420,24 +526,43 @@ fn interrupts_msix_intx_and_bridge() {
     assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
     cfg_write(0x04, 2, 0x0006);
 
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
+    mmio_w(0x00C8, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
+    let icr_bits = mmio_r(0x00C0);
+    assert_ne!(icr_bits & (1 << 20), 0);
+    assert_ne!(icr_bits & (1 << 22), 0);
+    assert_ne!(icr_bits & (1 << 24), 0);
+    assert_ne!(icr_bits & (1 << 31), 0);
+    assert_eq!(mmio_r(0x00C0), 0);
+
+    mmio_w(0x00D0, ICR_LSC);
+    mmio_w(0x00C8, ICR_LSC);
+    assert_ne!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    cfg_write(0x04, 2, 0x0006);
+    mmio_w(0x0400, 2);
+
     let slot = slot::current();
     slot::set_vcpus(2);
     slot::set_vcpu_up(slot, 1, true);
     cfg_write(0x52, 2, 0x8000);
-    mmio_write(bar3(), 8, 0xFEE0_1000);
-    mmio_write(bar3() + 8, 4, 0x41);
-    mmio_write(bar3() + 12, 4, 0);
-    mmio_write(bar3() + 16, 8, 0xFEE0_0000);
-    mmio_write(bar3() + 24, 4, 0x42);
+    mmio_write(bar3() + 16, 8, 0xFEE0_1000);
+    mmio_write(bar3() + 24, 4, 0x41);
     mmio_write(bar3() + 28, 4, 0);
+    mmio_write(bar3() + 32, 8, 0xFEE0_0000);
+    mmio_write(bar3() + 40, 4, 0x42);
+    mmio_write(bar3() + 44, 4, 0);
     mmio_w(0x00E4, (1 << 3) | 1 | ((1 << 11) | (2 << 8)));
     mmio_w(0x00DC, ICR_RXQ0 | ICR_TXQ0);
     mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_RXT0 | ICR_TXDW);
     mmio_w(0x00C8, ICR_RXQ0 | ICR_RXT0);
     assert!(!crate::devices::lapic_virt::has_irr_vec(0x41), "vCPU 0");
     assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert_eq!(icr() & ICR_RXQ0, 0);
     mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
     assert!(crate::devices::lapic_virt::has_irr_vec(0x42));
+    assert_eq!(icr() & ICR_TXQ0, 0);
 
     crate::devices::lapic_virt::reset();
     mmio_write(bar3() + 28, 4, 1);
