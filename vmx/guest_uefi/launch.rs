@@ -1364,13 +1364,16 @@ pub(super) unsafe fn store_ap_vmcs_pages(slot_n: usize, mut next: impl FnMut() -
 }
 
 #[cfg(target_os = "uefi")]
-pub(super) fn apply_profile_for_start() {
+pub(super) unsafe fn apply_profile_for_start() {
     let ram = crate::mgmt::guest_cpu::armed_ram_mib();
     crate::vmx::guest_uefi::GUEST_RAM_BYTES.store(u64::from(ram) * 1024 * 1024, Ordering::Release);
     if crate::mgmt::guest_cpu::armed_windows() {
         crate::devices::guest_hyperv::enable();
         crate::devices::guest_nvme::enable();
         crate::devices::guest_e1000e::enable();
+        // SAFETY: Windows start owns this slot's EPT. A reused slot may have
+        // sink-mapped the 2 MiB pages around the NVMe / e1000e BARs.
+        ept_trap_programmed_virtio_bars();
         if crate::mgmt::iso_library::present_as_cd() {
             let _ = crate::devices::ide_cdrom::present_library();
         }

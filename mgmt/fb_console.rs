@@ -694,7 +694,8 @@ fn step_axis(v: i16) -> i8 {
 
 /// Up to 8 `dx dy buttons` tuples. `|dx|` or `|dy|` above 127 splits into
 /// bounded steps. At most 16 packets per POST. `n == 0` is still success
-/// when the guest has not enabled reporting.
+/// when the guest has not enabled reporting. The whole body is parsed
+/// before any packet is queued.
 pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
     if slot >= MAX_GUESTS {
         return KbdResult::Bad;
@@ -703,15 +704,14 @@ pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
         Ok(s) => s,
         Err(_) => return KbdResult::Bad,
     };
-    let mut tuples = 0usize;
-    let mut pushed = 0usize;
-    let mut any = false;
+    let mut parsed = [(0i16, 0i16, 0u8); 8];
+    let mut n = 0usize;
     for part in text.split(|c| c == '\n' || c == ';') {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
-        if tuples >= 8 {
+        if n >= 8 {
             return KbdResult::Bad;
         }
         let mut bits = part.split_whitespace();
@@ -727,10 +727,10 @@ pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
         if bits.next().is_some() {
             return KbdResult::Bad;
         }
-        let Some(mut dx) = parse_i16_tok(dxs.as_bytes()) else {
+        let Some(dx) = parse_i16_tok(dxs.as_bytes()) else {
             return KbdResult::Bad;
         };
-        let Some(mut dy) = parse_i16_tok(dys.as_bytes()) else {
+        let Some(dy) = parse_i16_tok(dys.as_bytes()) else {
             return KbdResult::Bad;
         };
         let Ok(buttons) = bs.parse::<u8>() else {
@@ -739,11 +739,17 @@ pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
         if buttons > 7 {
             return KbdResult::Bad;
         }
-        tuples += 1;
-        any = true;
-        if !crate::guest::slot::is_on(slot) {
-            return KbdResult::Idle;
-        }
+        parsed[n] = (dx, dy, buttons);
+        n += 1;
+    }
+    if n == 0 {
+        return KbdResult::Bad;
+    }
+    if !crate::guest::slot::is_on(slot) {
+        return KbdResult::Idle;
+    }
+    let mut pushed = 0usize;
+    for &(mut dx, mut dy, buttons) in parsed[..n].iter() {
         loop {
             if pushed >= 16 {
                 break;
@@ -762,12 +768,6 @@ pub fn take_mouse(slot: usize, body: &[u8]) -> KbdResult {
                 break;
             }
         }
-    }
-    if !any {
-        return KbdResult::Bad;
-    }
-    if !crate::guest::slot::is_on(slot) {
-        return KbdResult::Idle;
     }
     KbdResult::Pushed(pushed)
 }
@@ -1112,5 +1112,36 @@ mod tests {
         }
         assert!(matches!(classify_console("/console/fb/owner/z/0"), Some(ConsolePath::Bad)));
         crate::guest::slot::set_console_owner(prev);
+    }
+
+    #[test]
+    fn mouse_body_with_a_bad_tuple_pushes_nothing() {
+        let _g = guard();
+        use crate::guest::slot;
+        let prev_on = slot::is_on(1);
+        slot::set_on(1, true);
+        slot::with_slot(1, || {
+            crate::devices::guest_platform::reset();
+            crate::devices::guest_irq::note_linux_dev_irq();
+            crate::devices::guest_platform::io(0x64, false, 1, 0xA8);
+            crate::devices::guest_platform::io(0x64, false, 1, 0xD4);
+            crate::devices::guest_platform::io(0x60, false, 1, 0xF4);
+            for _ in 0..8 {
+                let _ = crate::devices::guest_platform::io(0x60, true, 1, 0);
+            }
+        });
+        assert!(matches!(
+            take_mouse(1, b"10 10 0; bogus"),
+            KbdResult::Bad
+        ));
+        slot::with_slot(1, || {
+            assert_eq!(
+                crate::devices::guest_platform::io(0x64, true, 1, 0) as u8 & 0x01,
+                0,
+                "bad mouse body must queue 0 packets"
+            );
+        });
+        slot::set_on(1, prev_on);
+        crate::devices::guest_platform::reset();
     }
 }

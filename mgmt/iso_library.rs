@@ -708,6 +708,9 @@ pub fn restore_iso_meta(meta: &IsoMeta) -> bool {
     if meta.total_bytes == 0 || meta.received_bytes > meta.total_bytes {
         return false;
     }
+    let Some(meta_end) = meta.spare_off.checked_add(meta.total_bytes) else {
+        return false;
+    };
     let spare = spare_for_upload();
     let high = library_floor(spare, meta.total_bytes);
     let at_high_end = high.is_some_and(|floor| meta.spare_off == floor);
@@ -715,8 +718,10 @@ pub fn restore_iso_meta(meta: &IsoMeta) -> bool {
         let Some((off, bytes)) = crate::mgmt::disk_store::large_iso_extent() else {
             return false;
         };
-        let end = meta.spare_off.saturating_add(meta.total_bytes);
-        if meta.spare_off < off || end > off.saturating_add(bytes) {
+        let Some(ext_end) = off.checked_add(bytes) else {
+            return false;
+        };
+        if meta.spare_off < off || meta_end > ext_end {
             return false;
         }
         LARGE_EXTENT.store(true, Ordering::Release);
@@ -1593,6 +1598,24 @@ mod iso_library_test {
         let sn = library_status_json(&mut status);
         let st = core::str::from_utf8(&status[..sn]).unwrap();
         assert!(st.contains("lab_guest.iso"), "{st}");
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn restore_iso_meta_rejects_offset_overflow() {
+        let _iso = super::iso_test_lock();
+        clear_library_for_test();
+        let meta = IsoMeta {
+            flags: 0,
+            spare_off: u64::MAX - 8,
+            total_bytes: 16,
+            received_bytes: 0,
+            sha_h: [0; 8],
+            sha_final: [0; 32],
+            name_len: 0,
+            name: [0; 64],
+        };
+        assert!(!restore_iso_meta(&meta));
         clear_library_for_test();
     }
 }

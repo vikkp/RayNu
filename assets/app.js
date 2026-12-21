@@ -47,7 +47,12 @@
     flush(false);
   }
 
+  function canvasCaptured() {
+    return dragging || document.pointerLockElement === cv || buttons !== 0;
+  }
+
   function releaseCapture() {
+    if (!canvasCaptured()) return;
     if (document.pointerLockElement === cv && document.exitPointerLock) {
       document.exitPointerLock();
     }
@@ -73,11 +78,12 @@
       flush(true);
     });
     window.addEventListener("mouseup", function (e) {
+      var had = canvasCaptured();
       if (e.button === 0) buttons &= ~1;
       if (e.button === 2) buttons &= ~2;
       if (e.button === 1) buttons &= ~4;
       dragging = false;
-      flush(true);
+      if (had) flush(true);
     });
     window.addEventListener("mousemove", function (e) {
       var locked = document.pointerLockElement === cv;

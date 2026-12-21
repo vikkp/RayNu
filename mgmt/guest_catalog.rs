@@ -1061,25 +1061,34 @@ fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCata
     if u64::from(disk_mib) < crate::mgmt::disk_store::DISK_MIN_MIB {
         return ready(409, b"{\"ok\":false,\"reason\":\"baddisk\"}", None);
     }
+    let slot = match slot_for_install() {
+        Ok(s) => s,
+        Err(body) => return ready(200, body, None),
+    };
+    // A new Windows disk has no profile row yet. `u64::MAX` is not a spare
+    // offset, so this is a free-row check before the spare is carved.
+    if !crate::mgmt::guest_cpu::has_capacity_for(u64::MAX) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+    }
     match crate::mgmt::disk_store::carve(u64::from(disk_mib)) {
         Ok(e) => {
+            if !crate::mgmt::guest_cpu::has_capacity_for(e.spare_off) {
+                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+            }
             if crate::mgmt::guest_cpu::save_profile(e.spare_off, cpu, true, ram_mib).is_err() {
+                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
                 return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
             }
             crate::mgmt::megaraid::flush_guest_cpu();
             if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(e.spare_off) {
                 return cpu_refused(need, online);
             }
-            match slot_for_install() {
-                Ok(slot) => crate::guest::slot::with_slot(slot, || {
-                    crate::mgmt::guest_cpu::on_accepted_start(e.spare_off);
-                    crate::mgmt::guest_nic_start::on_accepted_start(e.spare_off);
-                    let installed = crate::mgmt::megaraid::perc_image_boot_latched()
-                        || crate::mgmt::disk_store::attached();
-                    store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
-                }),
-                Err(body) => ready(200, body, None),
-            }
+            crate::guest::slot::with_slot(slot, || {
+                let installed = crate::mgmt::megaraid::perc_image_boot_latched()
+                    || crate::mgmt::disk_store::attached();
+                store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
+            })
         }
         Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
         Err(_) => ready(409, b"{\"ok\":false,\"reason\":\"baddisk\"}", None),
@@ -1216,6 +1225,8 @@ fn store_tail(
             note_launch(slot, restarted);
             let _ = crate::mgmt::iso_library::choose_held_library();
             crate::boot::raynu_f_flag::request_from_spa();
+            crate::mgmt::guest_cpu::on_accepted_start(spare_off);
+            crate::mgmt::guest_nic_start::on_accepted_start(spare_off);
             let mut body = [0u8; 576];
             let n = fill_tail_ok(&mut body, spare_off, disk_bytes);
             ready(200, &body[..n], Some(CHOICE_TAIL))

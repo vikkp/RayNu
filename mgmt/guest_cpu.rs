@@ -369,6 +369,14 @@ pub fn ram_mib(spare_off: u64) -> u32 {
     })
 }
 
+/// True when `spare_off` already has a row, or the bank can take a new one.
+pub fn has_capacity_for(spare_off: u64) -> bool {
+    with(|b| {
+        let n = b.n as usize;
+        b.rows[..n].iter().any(|r| r.spare_off == spare_off) || n < MAX_ROWS
+    })
+}
+
 pub fn save_profile(spare_off: u64, vcpus: u8, windows: bool, ram_mib: u32) -> Result<(), ()> {
     if !(1..=cpu_max()).contains(&vcpus) {
         return Err(());

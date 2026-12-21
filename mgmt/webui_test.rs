@@ -160,6 +160,9 @@ fn bracket_fault(js: &str) -> Option<String> {
 fn app_js_brackets_and_http_headers() {
     let js = include_str!("../assets/app.js");
     assert!(bracket_fault(js).is_none(), "app.js brackets: {:?}", bracket_fault(js));
+    assert!(js.contains("function canvasCaptured()"));
+    assert!(js.contains("if (!canvasCaptured()) return;"));
+    assert!(js.contains("if (had) flush(true);"));
     let mut table = crate::mgmt::VmTable::new();
     let mut images = crate::mgmt::datastore::ImageTable::new();
     let mut iso_plan = crate::mgmt::iso::IsoDeployPlan::empty();

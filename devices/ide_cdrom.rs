@@ -594,6 +594,8 @@ pub fn present_library() -> bool {
     if len < ISO_SECTOR as u64 || len % 512 != 0 {
         return false;
     }
+    CD_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+    CD_PEND.store(false, Ordering::Release);
     with_cd(|m| {
         m.ext_ptr = core::ptr::null();
         m.ext_len = len as usize;
@@ -634,12 +636,22 @@ pub fn cd_bounce_mut() -> &'static mut [u8] {
     unsafe { &mut (*CD_BOUNCE.p()).0 }
 }
 
-pub fn begin_cd_flight() -> bool {
-    !CD_IN_FLIGHT.swap(true, Ordering::AcqRel)
+/// Holds the per-slot library-read bounce until drop. `reset()` never
+/// clears `CD_IN_FLIGHT`; only this guard does.
+pub struct CdFlightGuard;
+
+impl Drop for CdFlightGuard {
+    fn drop(&mut self) {
+        CD_IN_FLIGHT.store(false, Ordering::Release);
+    }
 }
 
-pub fn end_cd_flight() {
-    CD_IN_FLIGHT.store(false, Ordering::Release);
+pub fn try_begin_cd_flight() -> Option<CdFlightGuard> {
+    if CD_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        None
+    } else {
+        Some(CdFlightGuard)
+    }
 }
 
 /// Commit bounce bytes after the spare read. Caller holds neither CD lock
