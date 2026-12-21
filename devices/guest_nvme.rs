@@ -52,6 +52,8 @@ pub(super) static TEST_BUMP_RESET_DURING_IO: AtomicBool = AtomicBool::new(false)
 pub(super) static TEST_SAW_GUEST_LOCK: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 pub(super) static TEST_REENTER_DOORBELL: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_POST_RESET_ADMIN: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct Sq {
@@ -350,15 +352,29 @@ fn backing_flush() -> bool {
     }
 }
 
-/// Drop `GuestLock` around blocking PERC I/O. `false` discards the completion.
-fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IoState {
+    Live,
+    ControllerReset,
+    SlotReset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrainStep {
+    Done,
+    CtrlReset,
+    SlotDiscarded,
+}
+
+/// Drop `GuestLock` around blocking PERC I/O.
+fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, IoState) {
     let core = crate::arch::host_smp::this_core();
     let Some(s) = crate::arch::host_smp::held_slot(core) else {
         #[cfg(test)]
         {
             TEST_SAW_GUEST_LOCK.store(false, Ordering::Release);
         }
-        return (f(), true);
+        return (f(), IoState::Live);
     };
     let v = slot::current_vcpu();
     let gen = slot::slot_gen(s);
@@ -377,14 +393,39 @@ fn outside_guest_lock<R>(f: impl FnOnce() -> R) -> (R, bool) {
         if TEST_BUMP_RESET_DURING_IO.swap(false, Ordering::AcqRel) {
             bump_reset_gen();
         }
+        if TEST_POST_RESET_ADMIN.swap(false, Ordering::AcqRel) {
+            if let Some(bar) = bar_gpa() {
+                let _ = mmio_write(bar + 0x14, 4, 0);
+                let _ = mmio_write(bar + 0x14, 4, 1);
+            }
+            with_nvme(|n| {
+                if n.sq[0].active {
+                    n.sq[0].tail = 1;
+                }
+            });
+            NVME_RECHECK_MASK.fetch_or(1, Ordering::AcqRel);
+        }
     }
     crate::arch::host_smp::acquire_guest(s);
     slot::set_current(s);
     slot::set_current_vcpu(v);
     unsafe { crate::arch::host_smp::take_pending_invept() };
-    let live = crate::devices::guest_virtio_blk::completion_still_live(s, gen)
-        && NVME_RESET_GEN.of(s).load(Ordering::Acquire) == reset_gen;
-    (out, live)
+    let state = if !crate::devices::guest_virtio_blk::completion_still_live(s, gen) {
+        IoState::SlotReset
+    } else if NVME_RESET_GEN.of(s).load(Ordering::Acquire) != reset_gen {
+        IoState::ControllerReset
+    } else {
+        IoState::Live
+    };
+    (out, state)
+}
+
+fn io_state_step(state: IoState) -> Option<DrainStep> {
+    match state {
+        IoState::Live => None,
+        IoState::ControllerReset => Some(DrainStep::CtrlReset),
+        IoState::SlotReset => Some(DrainStep::SlotDiscarded),
+    }
 }
 
 fn bounce_mut() -> &'static mut [u8] {
@@ -407,7 +448,6 @@ pub fn reset_runtime() {
         n.pci_addr = addr;
     });
     NVME_RECHECK_MASK.store(0, Ordering::Release);
-    NVME_IN_FLIGHT.store(false, Ordering::Release);
     crate::devices::guest_irq::lower_nvme();
 }
 
@@ -500,7 +540,7 @@ fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqBatch {
         batch.merge(reeval_intx(n));
     }
     if size == 4 && off == 0x10 {
-        if val == 0xFFFF_FFFF {
+        if (val & GUEST_NVME_BAR0_MASK) == GUEST_NVME_BAR0_MASK {
             n.bar0_probing = true;
         } else {
             n.bar0_probing = false;
@@ -610,7 +650,7 @@ fn fire_msix(n: &mut Nvme, iv: u8) -> IrqBatch {
     }
     n.pba &= !(1 << i);
     let vec = (n.msix[i].data & 0xFF) as u8;
-    if n.msix[i].addr & 0xFFF0_0000 != 0xFEE0_0000 || vec < 32 {
+    if (n.msix[i].addr & !0xF_FFFF) != 0xFEE0_0000 || vec < 32 {
         return batch;
     }
     batch.push_msix(n.msix[i].addr, vec);
@@ -690,7 +730,7 @@ fn enable_ctrl(n: &mut Nvme) -> bool {
     {
         return false;
     }
-    if !q_ok(asqs) || !q_ok(acqs) {
+    if !(2..=4096).contains(&asqs) || !(2..=4096).contains(&acqs) {
         return false;
     }
     n.sq[0] = Sq {
@@ -1293,7 +1333,7 @@ fn io_rw(
     translate: &impl Fn(u64) -> Option<u64>,
     sqe: Sqe,
     write: bool,
-) -> Result<(u32, u8, u8), DrainOutcome> {
+) -> Result<(u32, u8, u8), DrainStep> {
     if sqe.nsid != 1 {
         return Ok((0, 0, 0x0B));
     }
@@ -1316,17 +1356,17 @@ fn io_rw(
         if !copy_from_prps(translate, &segs, n, &mut bounce_mut()[..bytes]) {
             return Ok((0, 0, 0x04));
         }
-        let (ok, live) = outside_guest_lock(|| backing_write(off, &bounce_mut()[..bytes]));
-        if !live {
-            return Err(DrainOutcome::Discarded);
+        let (ok, state) = outside_guest_lock(|| backing_write(off, &bounce_mut()[..bytes]));
+        if let Some(step) = io_state_step(state) {
+            return Err(step);
         }
         if !ok {
             return Ok((0, 0, 0x04));
         }
     } else {
-        let (ok, live) = outside_guest_lock(|| backing_read(off, &mut bounce_mut()[..bytes]));
-        if !live {
-            return Err(DrainOutcome::Discarded);
+        let (ok, state) = outside_guest_lock(|| backing_read(off, &mut bounce_mut()[..bytes]));
+        if let Some(step) = io_state_step(state) {
+            return Err(step);
         }
         if !ok {
             return Ok((0, 0, 0x04));
@@ -1414,11 +1454,11 @@ fn process_one(
     sqe: Sqe,
     sq_head: u16,
     cqid: u16,
-) -> DrainOutcome {
+) -> DrainStep {
     if qid == 0 {
         if sqe.opc == 0x0C {
             if admin_aer(sqe, sq_head).is_none() {
-                return DrainOutcome::Done;
+                return DrainStep::Done;
             }
             let (dw0, sct, sc) = (0, 1, 0x05);
             return finish(translate, cqid, 0, sq_head, dw0, sct, sc, sqe.cid);
@@ -1443,9 +1483,9 @@ fn process_one(
                 if sqe.nsid != 1 {
                     Ok((0, 0, 0x0B))
                 } else {
-                    let (ok, live) = outside_guest_lock(backing_flush);
-                    if !live {
-                        Err(DrainOutcome::Discarded)
+                    let (ok, state) = outside_guest_lock(backing_flush);
+                    if let Some(step) = io_state_step(state) {
+                        Err(step)
                     } else if ok {
                         Ok((0, 0, 0))
                     } else {
@@ -1475,13 +1515,13 @@ fn finish(
     sct: u8,
     sc: u8,
     cid: u16,
-) -> DrainOutcome {
+) -> DrainStep {
     match write_cqe(translate, cqid, sqid, sq_head, dw0, sct, sc, cid) {
         Some(irq) => {
             apply_irq(irq);
-            DrainOutcome::Done
+            DrainStep::Done
         }
-        None => DrainOutcome::Done,
+        None => DrainStep::Done,
     }
 }
 
@@ -1501,17 +1541,24 @@ pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcom
         }
     }
     let _flight = ClearFlight;
-    let mut outcome = DrainOutcome::Done;
     let mut work = 1u16 << qid;
     for _ in 0..8 {
+        let mut ctrl_reset = false;
         for q in 0..MAX_Q {
             if work & (1 << q) != 0 {
                 while let Some((sqe, head, cqid)) = fetch_sqe(&translate, q) {
-                    outcome = process_one(&translate, q, sqe, head, cqid);
-                    if outcome == DrainOutcome::Discarded {
-                        return outcome;
+                    match process_one(&translate, q, sqe, head, cqid) {
+                        DrainStep::SlotDiscarded => return DrainOutcome::Discarded,
+                        DrainStep::CtrlReset => {
+                            ctrl_reset = true;
+                            break;
+                        }
+                        DrainStep::Done => {}
                     }
                 }
+            }
+            if ctrl_reset {
+                break;
             }
         }
         work = NVME_RECHECK_MASK.swap(0, Ordering::AcqRel) & ((1u16 << MAX_Q) - 1);
@@ -1519,7 +1566,7 @@ pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcom
             break;
         }
     }
-    outcome
+    DrainOutcome::Done
 }
 
 #[cfg(test)]

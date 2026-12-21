@@ -989,5 +989,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     let _ = serial::flush_guest_tx();
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
+    crate::devices::guest_nvme::reset();
+    crate::devices::guest_hyperv::reset();
     leave_to_e4();
 }

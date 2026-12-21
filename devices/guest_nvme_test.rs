@@ -173,6 +173,11 @@ fn pcie_and_64bit_bar_probe_and_reprogram() {
     cfg_write(0x10, 4, 0xFE00_4000);
     cfg_write(0x14, 4, 0);
     assert_eq!(bar_gpa(), Some(0xFE00_4000));
+    cfg_write(0x10, 4, 0xFFFF_FFF0);
+    assert!(bar_gpa().is_none());
+    assert_eq!(cfg_read(0x10, 4), 0xFFFF_C004);
+    cfg_write(0x10, 4, 0xFE00_4000);
+    assert_eq!(bar_gpa(), Some(0xFE00_4000));
     assert!(covers(0xFE00_4000));
     assert!(is_nvme_bar_2m_gpa(0xFE00_4000));
     cfg_write(0x10, 4, 0x8000_0000);
@@ -199,6 +204,18 @@ fn controller_lifecycle_preserves_admin_queues() {
     assert_eq!(mmio_r(0x24, 4), 0x0007_0007);
     assert_eq!(mmio_r(0x28, 8), 0x1000);
     assert_eq!(mmio_r(0x30, 8), 0x2000);
+    mmio_w(0x14, 4, 0);
+    mmio_w(0x24, 4, 0x007F_007F);
+    mmio_w(0x14, 4, 1);
+    assert_eq!(csts() & 1, 1);
+    mmio_w(0x14, 4, 0);
+    mmio_w(0x24, 4, 0);
+    mmio_w(0x14, 4, 1);
+    assert_eq!(csts() & 1, 0);
+    mmio_w(0x14, 4, 0);
+    mmio_w(0x24, 4, 0x0007_0007);
+    mmio_w(0x14, 4, 1);
+    assert_eq!(csts() & 1, 1);
     mmio_w(0x14, 4, 1 | (1 << 14));
     assert_eq!((csts() >> 2) & 3, 2);
     mmio_w(0x14, 4, 1 << 14);
@@ -529,6 +546,7 @@ fn outside_guest_lock_discards_and_rechecks() {
     assert_eq!(g.get(base + 0x8000, 1), vec![0x11]);
 
     g.put(base + 0x8000, &[0u8; 512]);
+    g.put(base + 0x5000 + 16, &[0u8; 16]);
     TEST_BUMP_GEN_DURING_IO.store(true, Ordering::Release);
     let sq = g.base + 0x6000;
     put_sqe(&mut g, sq, 1, 0x02, 2, 1, base + 0x8000, 0, 0, 0, 0);
@@ -536,15 +554,27 @@ fn outside_guest_lock_discards_and_rechecks() {
     let t = g.translate();
     assert_eq!(drain_sq(1, t), DrainOutcome::Discarded);
     assert_eq!(g.get(base + 0x8000, 1), vec![0]);
+    assert_eq!(g.get(base + 0x5000 + 16, 16), vec![0u8; 16]);
 
     release_guest(0);
     slot::set_on(0, true);
     acquire_guest(0);
+    let data = base + 0x4000;
+    put_sqe(&mut g, base + 0x1000, 0, 0x06, 77, 0, data, 0, 0x01, 0, 0);
+    g.put(base + 0x2000, &[0u8; 16]);
+    g.put(base + 0x8000, &[0u8; 512]);
+    g.put(base + 0x5000 + 32, &[0u8; 16]);
     TEST_BUMP_RESET_DURING_IO.store(true, Ordering::Release);
+    TEST_POST_RESET_ADMIN.store(true, Ordering::Release);
     put_sqe(&mut g, sq, 2, 0x02, 3, 1, base + 0x8000, 0, 0, 0, 0);
     mmio_w(0x1008, 4, 3);
     let t = g.translate();
-    assert_eq!(drain_sq(1, t), DrainOutcome::Discarded);
+    assert_eq!(drain_sq(1, t), DrainOutcome::Done);
+    assert_eq!(g.get(base + 0x8000, 1), vec![0]);
+    assert_eq!(g.get(base + 0x5000 + 32, 16), vec![0u8; 16]);
+    assert_eq!(cqe_status(&g, base + 0x2000, 0).1, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 0).3, 77);
+    assert_eq!(&g.get(data, 16)[0..2], &GUEST_NVME_VENDOR.to_le_bytes());
 
     release_guest(0);
     slot::set_on(0, true);
@@ -726,6 +756,12 @@ fn msix_routes_to_the_destination_vcpu_and_flushes_function_mask() {
     mmio_w(0x2008, 8, 0x41);
     assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
     assert_eq!(pba() & 1, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x100C, 4, 3);
+    mmio_w(0x2000, 8, 0x0001_0000_FEE0_0000);
+    submit_io(&mut g, 3, 0x00, 4, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
 
     slot::set_vcpu_up(slot, 1, false);
     slot::set_vcpus(1);

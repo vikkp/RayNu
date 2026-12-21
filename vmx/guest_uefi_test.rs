@@ -3798,6 +3798,16 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
     assert!(exit.contains("net_trace_tick(reason & 0xFFFF, rip);"));
     let stop = src.split_once("unsafe fn raynu_f_stop(why: &str)").unwrap().1;
     assert!(stop.split_once("leave_to_e4();").unwrap().0.contains("net_trace_on_stop();"));
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_nvme::reset();"));
+    assert!(stop
+        .split_once("leave_to_e4();")
+        .unwrap()
+        .0
+        .contains("crate::devices::guest_hyperv::reset();"));
     assert!(include_str!("../devices/guest_irq.rs").contains("pub fn pic_snap()"));
     assert!(include_str!("../devices/guest_virtio_net.rs").contains("pub fn irq_state()"));
 }
