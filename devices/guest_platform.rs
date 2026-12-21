@@ -622,8 +622,7 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
 }
 
 fn kbc_write_data(p: &mut Platform, data: u8) {
-    let before = p.kbc_n;
-    let prev_irq = p.kbc_ccb & 0x01;
+    let prev_ccb = p.kbc_ccb;
     match p.kbc_expect {
         KBC_EXPECT_CCB => {
             p.kbc_ccb = data;
@@ -679,9 +678,7 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
             _ => kbc_push(p, 0xFA),
         },
     }
-    if (p.kbc_n > before && p.kbc_ccb & 0x01 != 0)
-        || (prev_irq == 0 && p.kbc_ccb & 0x01 != 0 && p.kbc_n > 0)
-    {
+    if p.kbc_ccb != prev_ccb {
         kbc_irq_sync(p);
     }
 }
@@ -1672,7 +1669,7 @@ pub fn hpet_base_tsc() -> u64 {
 /// Arm [`HPET_BASE_TSC`] once when a live counter is first read.
 pub fn arm_hpet_base(now: u64) {
     if HPET_BASE_TSC.load(Ordering::Acquire) == 0 {
-        HPET_BASE_TSC.store(now.max(1), Ordering::Release);
+        HPET_BASE_TSC.store(now, Ordering::Release);
     }
 }
 
@@ -1683,7 +1680,7 @@ pub fn arm_linux_clock(now: u64) {
         return;
     }
     PM_BASE_TSC.store(now, Ordering::Release);
-    HPET_BASE_TSC.store(now, Ordering::Release);
+    arm_hpet_base(now);
     PIT_START_TSC.store(now, Ordering::Release);
     PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
 }
@@ -2291,9 +2288,6 @@ pub fn push_kbd_scancodes(slot: usize, bytes: &[u8]) -> usize {
                 kbc_push(p, b);
                 n += 1;
             }
-            if n > 0 && p.kbc_ccb & 0x01 != 0 {
-                crate::devices::guest_irq::raise_kbd();
-            }
             n
         })
     })
@@ -2314,13 +2308,22 @@ fn hpet_now() -> u64 {
 
 fn hpet_arm_base_if_needed(now: u64) {
     if HPET_BASE_TSC.load(Ordering::Acquire) == 0 {
-        HPET_BASE_TSC.store(now.max(1), Ordering::Release);
+        HPET_BASE_TSC.store(now, Ordering::Release);
     }
 }
 
 fn hpet_live_raw(now: u64) -> u64 {
     hpet_arm_base_if_needed(now);
     let base = HPET_BASE_TSC.load(Ordering::Acquire);
+    // `arm_linux_clock(0)` is a valid host-test base. A zero base with a
+    // later `now` still counts from 0. `now < base` (pause / skew) must
+    // not wrap. `now == base` is the arm sample and stays 0.
+    if now < base || (base != 0 && now == base) {
+        return 0;
+    }
+    if base == 0 && now == 0 {
+        return 0;
+    }
     hpet_from_tsc(now, base, hpet_tsc_hz())
 }
 
@@ -2443,6 +2446,7 @@ struct PciLatch {
     plat: u32,
     ide: u32,
     blk: u32,
+    net: u32,
 }
 
 fn pci_latch_save() -> PciLatch {
@@ -2450,6 +2454,7 @@ fn pci_latch_save() -> PciLatch {
         plat: pci_read_addr(),
         ide: crate::devices::ide_cdrom::pci_read_addr(),
         blk: crate::devices::guest_virtio_blk::pci_read_addr(),
+        net: crate::devices::guest_virtio_net::pci_read_addr(),
     }
 }
 
@@ -2457,7 +2462,7 @@ fn pci_latch_restore(s: PciLatch) {
     pci_write_addr(s.plat);
     crate::devices::ide_cdrom::pci_write_addr(s.ide);
     crate::devices::guest_virtio_blk::pci_write_addr(s.blk);
-    crate::devices::guest_virtio_net::pci_write_addr(s.ide);
+    crate::devices::guest_virtio_net::pci_write_addr(s.net);
 }
 
 fn pci_cfg_addr(bus: u8, dev: u8, func: u8, reg: u16) -> u32 {
@@ -2575,6 +2580,9 @@ pub fn ecam_write(gpa: u64, size: u8, val: u32) -> bool {
 pub fn inject_ps2_mouse_packet(dx: i8, dy: i8, buttons: u8) -> bool {
     with_plat(|p| {
         if !p.mouse_reporting {
+            return false;
+        }
+        if (p.kbc_n as usize) + 3 > KBC_QCAP {
             return false;
         }
         let mut b0 = 0x08 | (buttons & 7);

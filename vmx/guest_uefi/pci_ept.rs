@@ -994,11 +994,27 @@ pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
     if op.size != 4 && op.size != 8 {
         return skip_insn();
     }
+    if op.test || op.cmp {
+        let cur = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+        let _ = mmio_apply_test_cmp(op, cur);
+        return skip_insn();
+    }
+    if op.alu != 0 && (op.alu_reg_left || !op.is_write) {
+        let cur = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+        let val = mmio_alu_result(op, cur);
+        if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
+            mmio_gpr_out(op, val);
+        }
+        return skip_insn();
+    }
     if op.is_write != is_write {
         return skip_insn();
     }
     if is_write {
-        let val = if op.has_imm {
+        let val = if op.alu != 0 {
+            let cur = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+            mmio_alu_result(op, cur)
+        } else if op.has_imm {
             op.imm
         } else {
             mmio_gpr_in(op)
@@ -1023,11 +1039,27 @@ pub(super) unsafe fn handle_ecam_ept(gpa: u64, qual: u64) -> bool {
     if op.size != 1 && op.size != 2 && op.size != 4 {
         return skip_insn();
     }
+    if op.test || op.cmp {
+        let cur = u64::from(crate::devices::guest_platform::ecam_read(gpa, op.size));
+        let _ = mmio_apply_test_cmp(op, cur);
+        return skip_insn();
+    }
+    if op.alu != 0 && (op.alu_reg_left || !op.is_write) {
+        let cur = u64::from(crate::devices::guest_platform::ecam_read(gpa, op.size));
+        let val = mmio_alu_result(op, cur);
+        if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
+            mmio_gpr_out(op, val);
+        }
+        return skip_insn();
+    }
     if op.is_write != is_write {
         return skip_insn();
     }
     if is_write {
-        let val = if op.has_imm {
+        let val = if op.alu != 0 {
+            let cur = u64::from(crate::devices::guest_platform::ecam_read(gpa, op.size));
+            mmio_alu_result(op, cur) as u32
+        } else if op.has_imm {
             op.imm as u32
         } else {
             mmio_gpr_in(op) as u32

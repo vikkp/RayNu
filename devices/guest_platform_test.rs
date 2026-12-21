@@ -1075,6 +1075,30 @@ fn live_hpet_mmio_is_monotonic_and_hides_legacy_routing() {
 }
 
 #[test]
+fn hpet_base_survives_linux_clock_arm_and_does_not_wrap() {
+    use super::{arm_hpet_base, arm_linux_clock, hpet_base_tsc, hpet_mmio_read_at, hpet_mmio_write_at};
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    arm_hpet_base(10_000);
+    assert_eq!(hpet_base_tsc(), 10_000);
+    arm_linux_clock(50_000);
+    assert_eq!(
+        hpet_base_tsc(),
+        10_000,
+        "arm_linux_clock must keep an already-armed HPET base"
+    );
+    hpet_mmio_write_at(0x10, 4, 1, 10_000);
+    let later = hpet_mmio_read_at(0xF0, 8, 10_000 + 2_100_000);
+    assert!(later > 0);
+    let skewed = hpet_mmio_read_at(0xF0, 8, 10_000 - 1000);
+    assert_eq!(skewed, later, "now < base must not wrap or latch u64::MAX");
+    let again = hpet_mmio_read_at(0xF0, 8, 10_000 + 2_100_000);
+    assert_eq!(again, later);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
 fn ps2_aux_mouse_keeps_keyboard_and_aux_bytes_apart() {
     use crate::guest::slot;
     reset();
@@ -1131,6 +1155,71 @@ fn ps2_aux_mouse_keeps_keyboard_and_aux_bytes_apart() {
 }
 
 #[test]
+fn i8042_ccb_mouse_irq_kbd_behind_aux_and_full_packet() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(1, || {
+        crate::devices::guest_irq::note_linux_dev_irq();
+        crate::devices::guest_irq::lower_kbd();
+        crate::devices::guest_irq::lower_mouse();
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        for _ in 0..16 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        assert!(super::inject_ps2_mouse_packet(1, 1, 0));
+        assert_ne!(crate::devices::guest_irq::pic_snap().slave_irr & (1 << 4), 0);
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x45);
+        assert_eq!(
+            crate::devices::guest_irq::pic_snap().slave_irr & (1 << 4),
+            0,
+            "CCB clear of bit 0x02 lowers IRQ 12"
+        );
+        super::io(0x64, false, 1, 0x60);
+        super::io(0x60, false, 1, 0x47);
+        assert_ne!(
+            crate::devices::guest_irq::pic_snap().slave_irr & (1 << 4),
+            0,
+            "CCB set of bit 0x02 raises IRQ 12"
+        );
+        for _ in 0..3 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xFF);
+        crate::devices::guest_irq::lower_kbd();
+        assert_eq!(super::push_kbd_scancodes(1, &[0x1C]), 1);
+        assert_eq!(
+            crate::devices::guest_irq::pic_master_snap().irr & 0x02,
+            0,
+            "keyboard behind AUX must not raise IRQ 1"
+        );
+        for _ in 0..8 {
+            let _ = super::io(0x60, true, 1, 0);
+        }
+
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0xFA);
+        let fill: [u8; 62] = [0x11; 62];
+        assert_eq!(super::push_kbd_scancodes(1, &fill), 62);
+        assert!(!super::inject_ps2_mouse_packet(2, 2, 0));
+        let mut n = 0usize;
+        while super::io(0x64, true, 1, 0) as u8 & 0x01 != 0 {
+            let _ = super::io(0x60, true, 1, 0);
+            n += 1;
+        }
+        assert_eq!(n, 62, "full queue must not accept a partial mouse packet");
+    });
+    reset();
+}
+
+#[test]
 fn ecam_decode_and_sink_exclusion() {
     use super::{
         ecam_decode, ecam_read, ecam_write, is_ecam_gpa, is_platform_sink_gpa, pci_read_addr,
@@ -1147,11 +1236,17 @@ fn ecam_decode_and_sink_exclusion() {
         (0, 8, 0, 0)
     );
     pci_write_addr(0x8000_1000);
+    crate::devices::guest_virtio_net::pci_write_addr(0x8000_2800);
     let vid = ecam_read(ECAM_BASE_GPA + (8 << 15), 2);
     assert_eq!(vid, u32::from(HOST_BRIDGE_VENDOR));
     let did = ecam_read(ECAM_BASE_GPA + (8 << 15) + 2, 2);
     assert_eq!(did, u32::from(HOST_BRIDGE_DEVICE));
     assert_eq!(pci_read_addr(), 0x8000_1000, "CF8 latch restored");
+    assert_eq!(
+        crate::devices::guest_virtio_net::pci_read_addr(),
+        0x8000_2800,
+        "virtio-net CF8 latch restored"
+    );
     assert_eq!(ecam_read(ECAM_BASE_GPA + (1 << 20), 4), 0xFFFF_FFFF);
     assert_eq!(ecam_read(ECAM_BASE_GPA + (8 << 15) + 0x100, 4), 0);
     assert_eq!(ecam_read(ECAM_BASE_GPA + (31 << 15), 2), 0xFFFF);

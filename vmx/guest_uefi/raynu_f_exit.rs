@@ -130,7 +130,10 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
                 write_hex(rip);
                 serial::write_line(" (F6-prep; not ISO-INSTALL-OK)");
             }
-            let r = guest_uefi_filter_cpuid(leaf, sub);
+            let r = crate::devices::guest_hyperv::apply_cpuid(
+                leaf,
+                guest_uefi_filter_cpuid(leaf, sub),
+            );
             *fgpr(0) = u64::from(r.eax);
             *fgpr(1) = u64::from(r.ebx);
             *fgpr(2) = u64::from(r.ecx);
@@ -143,6 +146,14 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             if ops::vmwrite(GUEST_RIP, rip.wrapping_add(len)).is_err() {
                 raynu_f_stop("cpuid-skip");
             }
+            guest_sched::resume(false);
+        }
+        EXIT_REASON_MSR_READ => {
+            let _ = handle_rdmsr();
+            guest_sched::resume(false);
+        }
+        EXIT_REASON_MSR_WRITE => {
+            let _ = handle_wrmsr();
             guest_sched::resume(false);
         }
         EXIT_REASON_EXCEPTION_NMI => {

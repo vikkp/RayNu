@@ -639,16 +639,26 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
                 Ok(None) => return skip_cpuid_msr(),
                 Ok(Some(gpa)) => {
                     let flash = guest_uefi_flash_off(gpa).is_some();
-                    let ram = !flash
-                        && guest_uefi_gpa_to_hpa(gpa).is_some()
-                        && guest_uefi_gpa_to_hpa(gpa.wrapping_add(15)).is_some();
-                    let wrote = if ram {
-                        // Identity GPA before Windows paging; guest_copy walks
-                        // the same bytes once CR3 is live.
-                        write_guest_linear_bytes(
-                            gpa,
-                            &crate::devices::guest_hyperv::HYPERCALL_STUB,
-                        )
+                    let wrote = if !flash {
+                        match (
+                            guest_uefi_gpa_to_hpa(gpa),
+                            guest_uefi_gpa_to_hpa(gpa.wrapping_add(15)),
+                        ) {
+                            (Some(hpa), Some(_)) => {
+                                // SAFETY: GPA is writable guest RAM, not flash;
+                                // the 16-byte stub stays inside the same page.
+                                // KANI-TARGET: Hyper-V hypercall stub GPA write (outside Proven Core).
+                                unsafe {
+                                    core::ptr::copy_nonoverlapping(
+                                        crate::devices::guest_hyperv::HYPERCALL_STUB.as_ptr(),
+                                        hpa as *mut u8,
+                                        crate::devices::guest_hyperv::HYPERCALL_STUB.len(),
+                                    );
+                                }
+                                true
+                            }
+                            _ => false,
+                        }
                     } else {
                         false
                     };
