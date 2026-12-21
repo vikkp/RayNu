@@ -733,3 +733,12 @@ fn egress_arm_runs_the_tg3_reset_hw_sequence_on_function_1() {
     assert!(start.contains("TG3_APE_HOST_DRVR_STATE_START"));
     assert!(start.contains("ape_lock_req_bit(TG3_APE_LOCK_MEM, ape.pci_fn)"));
 }
+
+#[test]
+fn bcm5720_advertises_burst_window_above_one_segment() {
+    assert_eq!(super::BCM5720_MAX_BURST_SIZE, 12);
+    assert!(super::BCM5720_MAX_BURST_SIZE * 2 + 8 <= RING);
+    let src = include_str!("bcm5720.rs");
+    assert!(src.contains("Some(bcm5720_mmio::BCM5720_MAX_BURST_SIZE)"));
+    assert!(!src.contains("caps.max_burst_size = Some(1)"));
+}

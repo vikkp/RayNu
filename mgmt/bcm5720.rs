@@ -57,7 +57,7 @@ impl Device for Bcm5720Device {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.max_transmission_unit = FRAME_MAX;
-        caps.max_burst_size = Some(1);
+        caps.max_burst_size = Some(bcm5720_mmio::BCM5720_MAX_BURST_SIZE);
         caps.medium = Medium::Ethernet;
         // Hardware RX checksums are not trusted (NO_RX_PHDR_CSUM; SNP may
         // have left offload bits). Still fill TX checksums (NO_TX_PHDR_CSUM).
