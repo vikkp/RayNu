@@ -1268,3 +1268,40 @@ fn ecam_decode_and_sink_exclusion() {
     assert!(!ecam_write(ECAM_BASE_GPA + (1 << 20), 4, 0));
     reset();
 }
+
+#[test]
+fn kbc_uefi_keys_skip_breaks_and_leave_aux_bytes() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(0, || {
+        assert!(!super::has_kbc_uefi_key());
+        assert_eq!(super::push_kbd_scancodes(0, &[0x39]), 1);
+        assert!(super::has_kbc_uefi_key());
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0, 0x0020)));
+        assert!(!super::has_kbc_uefi_key());
+        assert_eq!(super::push_kbd_scancodes(0, &[0x1C]), 1);
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0, 0x000D)));
+        assert_eq!(super::push_kbd_scancodes(0, &[0x01]), 1);
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0x0017, 0)));
+        assert_eq!(super::push_kbd_scancodes(0, &[0x42]), 1);
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0x0012, 0)));
+        assert_eq!(super::push_kbd_scancodes(0, &[0xE0, 0x48]), 2);
+        assert!(super::has_kbc_uefi_key());
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0x0001, 0)));
+        assert_eq!(super::push_kbd_scancodes(0, &[0xB9]), 1);
+        assert!(!super::has_kbc_uefi_key());
+        assert!(super::pop_kbc_uefi_key().is_none());
+        assert_eq!(super::push_kbd_scancodes(0, &[0xE0, 0xC8]), 2);
+        assert!(!super::has_kbc_uefi_key());
+        assert!(super::pop_kbc_uefi_key().is_none());
+        assert_eq!(super::push_kbd_scancodes(0, &[0xE0]), 1);
+        assert!(!super::has_kbc_uefi_key());
+        assert!(super::pop_kbc_uefi_key().is_none());
+        assert!(super::has_kbc_uefi_key() == false);
+        super::inject_ps2_mouse_packet(1, 0, 0);
+        assert!(!super::has_kbc_uefi_key());
+        assert!(super::pop_kbc_uefi_key().is_none());
+        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+    });
+    reset();
+}

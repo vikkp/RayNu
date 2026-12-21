@@ -178,7 +178,11 @@ impl ServiceId {
     }
 
     // EFI_RUNTIME_SERVICES entries we answer (spec order: GetTime 0 … ).
+    pub const GetTime: ServiceId = ServiceId(0x300);
+    pub const SetTime: ServiceId = ServiceId(0x301);
     pub const SetVirtualAddressMap: ServiceId = ServiceId(0x304);
+    pub const GetNextHighMonotonicCount: ServiceId = ServiceId(0x309);
+    pub const ResetSystem: ServiceId = ServiceId(0x30A);
     pub const GetVariable: ServiceId = ServiceId(0x306);
     pub const GetNextVariableName: ServiceId = ServiceId(0x307);
     pub const SetVariable: ServiceId = ServiceId(0x308);
@@ -316,7 +320,11 @@ impl ServiceId {
             ServiceId::GopBlt => "Gop.Blt",
             ServiceId::DiskIoRead => "DiskIo.ReadDisk",
             ServiceId::DiskIoWrite => "DiskIo.WriteDisk",
+            ServiceId::GetTime => "RT.GetTime",
+            ServiceId::SetTime => "RT.SetTime",
             ServiceId::SetVirtualAddressMap => "RT.SetVirtualAddressMap",
+            ServiceId::GetNextHighMonotonicCount => "RT.GetNextHighMonotonicCount",
+            ServiceId::ResetSystem => "RT.ResetSystem",
             ServiceId::GetVariable => "RT.GetVariable",
             ServiceId::GetNextVariableName => "RT.GetNextVariableName",
             ServiceId::SetVariable => "RT.SetVariable",
@@ -407,6 +415,9 @@ pub trait ConsoleSink {
     }
     fn read_input(&mut self) -> Option<u8> {
         None
+    }
+    fn read_key(&mut self) -> Option<(u16, u16)> {
+        self.read_input().map(|b| (0, u16::from(b)))
     }
 }
 
@@ -529,6 +540,8 @@ pub struct FirmwareState {
     pub initrd_lf2_fn: u64,
     /// `SetVirtualAddressMap` has run. A second call is `EFI_UNSUPPORTED`.
     pub virtual_mode: bool,
+    /// High 32 bits returned by `RT.GetNextHighMonotonicCount`.
+    pub high_monotonic_count: u32,
 }
 
 impl FirmwareState {
@@ -582,6 +595,7 @@ impl FirmwareState {
             initrd_lf2_this: 0,
             initrd_lf2_fn: 0,
             virtual_mode: false,
+            high_monotonic_count: 0,
         }
     }
 
@@ -679,6 +693,9 @@ pub struct Dispatched {
     pub cd_linux_serial: bool,
     /// That menu file had no room in its last sector.
     pub cd_linux_skip: bool,
+    /// `RT.ResetSystem` accepted a reset type (`0` Cold, `1` Warm,
+    /// `2` Shutdown, `3` PlatformSpecific).
+    pub reset_system: Option<u32>,
 }
 
 fn read_u64(mem: &dyn GuestMem, addr: u64) -> Option<u64> {
@@ -1873,6 +1890,7 @@ pub fn dispatch(
         grub_cfg_serial_skip: false,
         cd_linux_serial: false,
         cd_linux_skip: false,
+        reset_system: None,
     };
     let a = args;
     out.status = match id {
@@ -1914,8 +1932,13 @@ pub fn dispatch(
             // (This, *EFI_INPUT_KEY{ScanCode u16, UnicodeChar u16})
             if a.a2 == 0 {
                 EFI_INVALID_PARAMETER
-            } else if let Some(b) = sink.read_input() {
-                let key = [0u8, 0, b, 0];
+            } else if let Some((scan, ch)) = sink.read_key() {
+                let key = [
+                    scan as u8,
+                    (scan >> 8) as u8,
+                    ch as u8,
+                    (ch >> 8) as u8,
+                ];
                 if mem.write(a.a2, &key) == 4 {
                     EFI_SUCCESS
                 } else {
@@ -2426,6 +2449,18 @@ pub fn dispatch(
                 EFI_SUCCESS
             }
         }
+        ServiceId::GetTime => rt_get_time(mem, a),
+        ServiceId::SetTime => rt_set_time(mem, a),
+        ServiceId::GetNextHighMonotonicCount => rt_get_next_high_monotonic(st, mem, a),
+        ServiceId::ResetSystem => {
+            let rt = a.a1 as u32;
+            if rt > 3 {
+                EFI_INVALID_PARAMETER
+            } else {
+                out.reset_system = Some(rt);
+                EFI_SUCCESS
+            }
+        }
         ServiceId::SetVirtualAddressMap => set_virtual_address_map(st, mem, a),
         ServiceId::GetVariable => get_variable(st, mem, a),
         ServiceId::GetNextVariableName => get_next_variable_name(st, mem, a),
@@ -2473,6 +2508,73 @@ pub fn dispatch(
     // source of truth for tests.
     let _ = (EVT_TIMER, EVT_NOTIFY_WAIT, EVT_NOTIFY_SIGNAL, TPL_HIGH_LEVEL, EFI_DEVICE_ERROR, EFI_NOT_FOUND);
     out
+}
+
+fn rt_get_time(mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
+    if a.a1 == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let unix = crate::mgmt::host_clock::wall_unix_now().unwrap_or(1_767_225_600);
+    let (year, month, day, hour, minute, second) = crate::mgmt::host_clock::civil_from_unix(unix);
+    let mut time = [0u8; 16];
+    time[0..2].copy_from_slice(&(year as u16).to_le_bytes());
+    time[2] = month as u8;
+    time[3] = day as u8;
+    time[4] = hour as u8;
+    time[5] = minute as u8;
+    time[6] = second as u8;
+    if mem.write(a.a1, &time) != 16 {
+        return EFI_INVALID_PARAMETER;
+    }
+    if a.a2 != 0 {
+        let mut caps = [0u8; 12];
+        caps[0..4].copy_from_slice(&1u32.to_le_bytes());
+        caps[4..8].copy_from_slice(&50_000_000u32.to_le_bytes());
+        if mem.write(a.a2, &caps) != 12 {
+            return EFI_INVALID_PARAMETER;
+        }
+    }
+    EFI_SUCCESS
+}
+
+fn rt_set_time(mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
+    if a.a1 == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let mut raw = [0u8; 16];
+    if mem.read(a.a1, &mut raw) != 16 {
+        return EFI_INVALID_PARAMETER;
+    }
+    let year = u16::from_le_bytes([raw[0], raw[1]]);
+    let month = raw[2];
+    let day = raw[3];
+    let hour = raw[4];
+    let minute = raw[5];
+    let second = raw[6];
+    let nanosecond = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]);
+    let timezone = i16::from_le_bytes([raw[12], raw[13]]);
+    let date_ok = (1900..=9999).contains(&year)
+        && crate::mgmt::host_clock::days_from_civil(year as i32, u32::from(month), u32::from(day))
+            .is_some();
+    let clock_ok = hour <= 23 && minute <= 59 && second <= 59 && nanosecond <= 999_999_999;
+    let zone_ok = timezone == 2047 || (-1440..=1440).contains(&timezone);
+    if date_ok && clock_ok && zone_ok {
+        EFI_SUCCESS
+    } else {
+        EFI_INVALID_PARAMETER
+    }
+}
+
+fn rt_get_next_high_monotonic(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
+    if a.a1 == 0 {
+        return EFI_INVALID_PARAMETER;
+    }
+    st.high_monotonic_count = st.high_monotonic_count.wrapping_add(1);
+    if write_u32(mem, a.a1, st.high_monotonic_count) {
+        EFI_SUCCESS
+    } else {
+        EFI_INVALID_PARAMETER
+    }
 }
 
 fn gop_query_mode(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> u64 {

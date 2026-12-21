@@ -26,12 +26,17 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             }
         }
     }
-    struct Sink;
+    struct Sink {
+        pre_ebs: bool,
+    }
     impl crate::raynu_f::ConsoleSink for Sink {
         fn write_byte(&mut self, b: u8) {
             serial::write_guest_byte_nowait(b);
         }
         fn has_input(&self) -> bool {
+            if self.pre_ebs && crate::devices::guest_platform::has_kbc_uefi_key() {
+                return true;
+            }
             if RAYNU_F_PENDING_RX.load(Ordering::Acquire) != 0x100 {
                 return true;
             }
@@ -46,6 +51,14 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
                 return Some(b as u8);
             }
             crate::devices::guest_uart::take_host_rx()
+        }
+        fn read_key(&mut self) -> Option<(u16, u16)> {
+            if self.pre_ebs {
+                if let Some(key) = crate::devices::guest_platform::pop_kbc_uefi_key() {
+                    return Some(key);
+                }
+            }
+            self.read_input().map(|b| (0, u16::from(b)))
         }
     }
     /// Owned firmware clock: TSC over the pre-EBS calibrated rate.
@@ -82,16 +95,32 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     if id == crate::raynu_f::ServiceId::InitrdLoadFile {
         return redirect_initrd_loadfile(st, &Mem, &args);
     }
+    let pre_ebs = !st.pool.exited();
     let d = crate::raynu_f::dispatch(
         id,
         args,
         &Mem,
-        &mut Sink,
+        &mut Sink { pre_ebs },
         st,
         &clock,
         GUEST_UEFI_LOW_RAM_BYTES,
     );
     *fgpr(0) = d.status;
+    if let Some(rt) = d.reset_system {
+        let core0 = crate::arch::host_smp::this_core() == 0;
+        if rt == 2 {
+            crate::mgmt::perc_boot_choice::note_guest_off();
+            if core0 {
+                raynu_f_stop("rt-shutdown");
+            } else {
+                hand_back_to_core0(false);
+            }
+        } else if core0 {
+            raynu_f_on_guest_reset(crate::devices::guest_platform::ResetSrc::Acpi);
+        } else {
+            hand_back_to_core0(true);
+        }
+    }
     if id == crate::raynu_f::ServiceId::SetVariable && d.status == 0 {
         raynu_f_flush_nvram();
     }

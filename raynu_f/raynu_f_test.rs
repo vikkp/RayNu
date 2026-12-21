@@ -390,7 +390,7 @@ fn raynu_f_tables_and_console_dispatch() {
     );
     assert_eq!(
         dispatch(ServiceId::runtime_service(0), args, &guest, &mut sink3, &mut st, &clk, SLAB).status,
-        EFI_UNSUPPORTED
+        EFI_INVALID_PARAMETER
     );
     assert_eq!(ServiceId::GetVariable, ServiceId::runtime_service(6));
     assert_eq!(
@@ -4161,4 +4161,235 @@ fn gop_is_on_conout_and_blt_crosses_the_framebuffer_split() {
     let d = dispatch(ServiceId::GopBlt, args, &guest, &mut sink, &mut st, &clk, SLAB);
     assert_eq!(d.status, EFI_INVALID_PARAMETER);
     crate::mgmt::fb_console::set_test_planes(core::ptr::null_mut(), core::ptr::null_mut());
+}
+
+#[test]
+fn runtime_clock_reset_and_conin_scancode() {
+    use super::services::FirmwareState;
+    use crate::mgmt::host_clock::{civil_from_unix, wall_unix_now};
+    struct ScanSink;
+    impl ConsoleSink for ScanSink {
+        fn write_byte(&mut self, _b: u8) {}
+        fn read_key(&mut self) -> Option<(u16, u16)> {
+            Some((0x0017, 0))
+        }
+    }
+    let base = 0x10_0000u64;
+    let guest = MockGuest::new(base, vec![0u8; 0x200]);
+    let mut st = FirmwareState::new();
+    let mut sink = ScanSink;
+    let clk = ManualClock {
+        now: Cell::new(0),
+        step: 1,
+    };
+    let time = base;
+    let caps = base + 0x20;
+    let high = base + 0x40;
+    let key = base + 0x50;
+    assert_eq!(
+        dispatch(
+            ServiceId::GetTime,
+            ServiceArgs::regs(0, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    assert_eq!(
+        dispatch(
+            ServiceId::GetTime,
+            ServiceArgs::regs(time, caps, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_SUCCESS
+    );
+    assert_eq!(ServiceId::GetTime.name(), "RT.GetTime");
+    let unix = wall_unix_now().unwrap_or(1_767_225_600);
+    let (y, m, d, h, min, s) = civil_from_unix(unix);
+    let mut raw = [0u8; 16];
+    guest.read(time, &mut raw);
+    assert_eq!(u16::from_le_bytes([raw[0], raw[1]]), y as u16);
+    assert_eq!(raw[2], m as u8);
+    assert_eq!(raw[3], d as u8);
+    assert_eq!(raw[4], h as u8);
+    assert_eq!(raw[5], min as u8);
+    assert_eq!(raw[6], s as u8);
+    assert_eq!(i16::from_le_bytes([raw[12], raw[13]]), 0);
+    let mut capb = [0u8; 12];
+    guest.read(caps, &mut capb);
+    assert_eq!(u32::from_le_bytes(capb[0..4].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(capb[4..8].try_into().unwrap()), 50_000_000);
+    assert_eq!(capb[8], 0);
+
+    let mut good = [0u8; 16];
+    good[0..2].copy_from_slice(&2026u16.to_le_bytes());
+    good[2] = 1;
+    good[3] = 1;
+    good[4] = 12;
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_SUCCESS
+    );
+    good[2] = 13;
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    good[2] = 2;
+    good[3] = 30;
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    good[3] = 1;
+    good[4] = 24;
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    good[4] = 0;
+    good[12..14].copy_from_slice(&2000i16.to_le_bytes());
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    assert_eq!(
+        dispatch(
+            ServiceId::GetNextHighMonotonicCount,
+            ServiceArgs::regs(0, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
+    assert_eq!(
+        dispatch(
+            ServiceId::GetNextHighMonotonicCount,
+            ServiceArgs::regs(high, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_SUCCESS
+    );
+    assert_eq!(
+        dispatch(
+            ServiceId::GetNextHighMonotonicCount,
+            ServiceArgs::regs(high, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_SUCCESS
+    );
+    let mut hi = [0u8; 4];
+    guest.read(high, &mut hi);
+    assert_eq!(u32::from_le_bytes(hi), 2);
+    for rt in 0u64..=3 {
+        let d = dispatch(
+            ServiceId::ResetSystem,
+            ServiceArgs::regs(rt, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB,
+        );
+        assert_eq!(d.status, EFI_SUCCESS);
+        assert_eq!(d.reset_system, Some(rt as u32));
+    }
+    let d = dispatch(
+        ServiceId::ResetSystem,
+        ServiceArgs::regs(4, 0, 0, 0),
+        &guest,
+        &mut sink,
+        &mut st,
+        &clk,
+        SLAB,
+    );
+    assert_eq!(d.status, EFI_INVALID_PARAMETER);
+    assert!(d.reset_system.is_none());
+    let d = dispatch(
+        ServiceId::ConInReadKeyStroke,
+        ServiceArgs::regs(0, key, 0, 0),
+        &guest,
+        &mut sink,
+        &mut st,
+        &clk,
+        SLAB,
+    );
+    assert_eq!(d.status, EFI_SUCCESS);
+    let mut got = [0u8; 4];
+    guest.read(key, &mut got);
+    assert_eq!(u16::from_le_bytes([got[0], got[1]]), 0x0017);
+    assert_eq!(u16::from_le_bytes([got[2], got[3]]), 0);
 }
