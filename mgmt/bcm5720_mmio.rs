@@ -66,6 +66,13 @@ pub const BCM5720_VENDOR: u16 = IRON_CENSUS_VENDOR;
 pub const BCM5720_DEVICE: u16 = IRON_CENSUS_DEVICE;
 
 pub const RING: usize = 32;
+/// Max TCP burst in MTU units advertised to `smoltcp` on BCM5720.
+/// `Some(1)` clamps the advertised receive window to ~2 segments (~2.9 KiB),
+/// capping remote/VPN ISO uploads to ~0.18 MiB/s despite `RING = 32` and a
+/// 96 KiB `TCP_RX` buffer. `12` allows up to ~24 frames in flight while
+/// keeping >= 8 slots of headroom in `RING` and `HOST_RX_Q` for ARP/guest traffic.
+pub const BCM5720_MAX_BURST_SIZE: usize = 12;
+const _: () = assert!(BCM5720_MAX_BURST_SIZE > 1 && BCM5720_MAX_BURST_SIZE * 2 + 8 <= RING);
 /// Linux `tg3` `rx_ret_ring_mask`. Hardware producer/consumer wrap at RING.
 pub const RING_MASK: u16 = (RING as u16) - 1;
 pub const PKT: usize = 2048;
