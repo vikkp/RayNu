@@ -32,6 +32,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     impl crate::raynu_f::ConsoleSink for Sink {
         fn write_byte(&mut self, b: u8) {
             serial::write_guest_byte_nowait(b);
+            crate::mgmt::fb_console::write_conout_byte(crate::guest::slot::current(), b);
         }
         fn has_input(&self) -> bool {
             if self.pre_ebs {
@@ -282,6 +283,30 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
                 | crate::raynu_f::ServiceId::LocateHandleBuffer => Some(args.a2),
                 _ => None,
             };
+            if id == crate::raynu_f::ServiceId::GetVariable {
+                serial::write_str(" var=");
+                let mut units = 0u32;
+                while units < 48 {
+                    let mut b = [0u8; 2];
+                    if args.a1 == 0
+                        || crate::raynu_f::GuestMem::read(&Mem, args.a1 + u64::from(units) * 2, &mut b)
+                            < 2
+                    {
+                        break;
+                    }
+                    let unit = u16::from_le_bytes(b);
+                    if unit == 0 {
+                        break;
+                    }
+                    let ch = if (0x20..0x7F).contains(&unit) {
+                        unit as u8
+                    } else {
+                        b'?'
+                    };
+                    serial::write_byte(ch);
+                    units += 1;
+                }
+            }
             if let Some(p) = guid_ptr {
                 let mut g = [0u8; 16];
                 if p != 0 && crate::raynu_f::GuestMem::read(&Mem, p, &mut g) == 16 {
@@ -304,6 +329,21 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             }
         }
         serial::write_line(" (ADR-016; not ISO-INSTALL-OK)");
+    }
+    if id == crate::raynu_f::ServiceId::LoadImage {
+        static LOAD_IMAGE_LOGS: core::sync::atomic::AtomicU32 =
+            core::sync::atomic::AtomicU32::new(0);
+        if LOAD_IMAGE_LOGS.fetch_add(1, Ordering::AcqRel) < 8 {
+            serial::write_str("boot: RayNu-F LoadImage src=0x");
+            write_hex(args.a4);
+            serial::write_str(" sz=");
+            if let Some(sz) = crate::raynu_f::services::stack_arg(&Mem, args.rsp, 5) {
+                write_dec(sz);
+            }
+            serial::write_str(" status=0x");
+            write_hex(d.status);
+            serial::write_line(" (not ISO-INSTALL-OK)");
+        }
     }
     if id == crate::raynu_f::ServiceId::ConOutOutputString
         && d.status == crate::raynu_f::EFI_SUCCESS

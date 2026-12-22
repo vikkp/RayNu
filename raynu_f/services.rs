@@ -1780,8 +1780,223 @@ fn append_library_serial(st: &mut FirmwareState, mem: &dyn GuestMem) -> bool {
     true
 }
 
-/// Only the `SourceBuffer` form is supported; a `DevicePath`-only load needs
-/// device-path parsing we do not publish (honest `EFI_UNSUPPORTED`).
+/// A Media/FilePath node inside a guest device path, or why there isn't one.
+enum MediaFile {
+    /// No Media/FilePath node. `LoadImage` stays `EFI_UNSUPPORTED`.
+    None,
+    /// A file node was present and could not be decoded.
+    Bad,
+    Ok(usize),
+}
+
+/// Walk `EFI_DEVICE_PATH_PROTOCOL` nodes. Stops at End, a short node, 64
+/// nodes, or 4096 bytes. The first Media/FilePath payload is ASCII.
+fn device_path_media_file(mem: &dyn GuestMem, addr: u64, out: &mut [u8; MAX_PATH_BYTES]) -> MediaFile {
+    let mut off = 0u64;
+    let mut nodes = 0u32;
+    let mut found = MediaFile::None;
+    while nodes < 64 && off < 4096 {
+        let mut hdr = [0u8; 4];
+        if mem.read(addr + off, &mut hdr) < 4 {
+            break;
+        }
+        let ty = hdr[0];
+        let sub = hdr[1];
+        let len = u64::from(u16::from_le_bytes([hdr[2], hdr[3]]));
+        if len < 4 || off + len > 4096 {
+            break;
+        }
+        if ty == super::protocol::DP_TYPE_END {
+            break;
+        }
+        if ty == super::protocol::DP_TYPE_MEDIA && sub == super::protocol::DP_SUBTYPE_FILEPATH {
+            let payload = (len - 4) as usize;
+            let mut raw = [0u8; MAX_PATH_BYTES * 2];
+            let take = payload.min(raw.len());
+            if take > 0 && mem.read(addr + off + 4, &mut raw[..take]) < take {
+                return MediaFile::Bad;
+            }
+            let mut n = 0usize;
+            let mut i = 0usize;
+            while i + 1 < take && n < out.len() {
+                let unit = u16::from_le_bytes([raw[i], raw[i + 1]]);
+                if unit == 0 {
+                    break;
+                }
+                if unit > 0x7F {
+                    return MediaFile::Bad;
+                }
+                out[n] = unit as u8;
+                n += 1;
+                i += 2;
+            }
+            found = if n == 0 { MediaFile::Bad } else { MediaFile::Ok(n) };
+            break;
+        }
+        off += len;
+        nodes += 1;
+    }
+    found
+}
+
+fn publish_ascii_file_path(st: &mut FirmwareState, mem: &dyn GuestMem, path: &[u8]) -> bool {
+    let mut buf = [0u8; 256];
+    let Some(bytes) = super::protocol::encode_filepath_device_path(path, &mut buf) else {
+        return false;
+    };
+    let (status, gpa) = st.pool.allocate_pages(
+        super::memory::ALLOCATE_ANY_PAGES,
+        super::memory::EFI_LOADER_DATA,
+        1,
+        0,
+    );
+    if status != EFI_SUCCESS {
+        return false;
+    }
+    if mem.write(gpa, &buf[..bytes]) != bytes {
+        let _ = st.pool.free_pages_at(gpa, 1);
+        return false;
+    }
+    st.image_file_path = gpa;
+    true
+}
+
+/// `LoadImage` with a null `SourceBuffer`: open `DevicePath`'s Media/FilePath
+/// on the mounted FAT volume, then the ISO9660/UDF root.
+fn load_image_from_device_path(
+    st: &mut FirmwareState,
+    mem: &dyn GuestMem,
+    a: ServiceArgs,
+    p_handle: u64,
+) -> (u64, bool, bool) {
+    if a.a3 == 0 || p_handle == 0 {
+        return (EFI_INVALID_PARAMETER, false, false);
+    }
+    let mut path = [0u8; MAX_PATH_BYTES];
+    let n = match device_path_media_file(mem, a.a3, &mut path) {
+        MediaFile::None => return (EFI_UNSUPPORTED, false, false),
+        MediaFile::Bad => return (EFI_NOT_FOUND, false, false),
+        MediaFile::Ok(n) => n,
+    };
+    let Some(read) = st.read_blocks else {
+        return (EFI_NOT_FOUND, false, false);
+    };
+    let fat = FatVolumeReader {
+        read,
+        base: st.fat_volume_off,
+        media_id: st.fat_media_id,
+        _mem: &(),
+    };
+    let iso = FatVolumeReader {
+        read,
+        base: 0,
+        media_id: super::blockio::MEDIA_ID_CD,
+        _mem: &(),
+    };
+    let (opened, root) = st.fs.open_volume();
+    if opened != EFI_SUCCESS {
+        return (EFI_NOT_FOUND, false, false);
+    }
+    let (status, fh) = st.fs.open_with_iso(
+        root,
+        &path[..n],
+        super::filesystem::EFI_FILE_MODE_READ,
+        &fat,
+        &iso,
+    );
+    if status != EFI_SUCCESS {
+        let _ = st.fs.close(root);
+        return (status, false, false);
+    }
+    let Some(size) = st.fs.size_of(fh) else {
+        let _ = st.fs.close(fh);
+        let _ = st.fs.close(root);
+        return (EFI_NOT_FOUND, false, false);
+    };
+    if size == 0 || size > 16 * 1024 * 1024 {
+        let _ = st.fs.close(fh);
+        let _ = st.fs.close(root);
+        return (EFI_NOT_FOUND, false, false);
+    }
+    let file_pages = (size + 4095) / 4096;
+    let (alloc, file_gpa) = st.pool.allocate_pages(
+        super::memory::ALLOCATE_ANY_PAGES,
+        super::memory::EFI_LOADER_DATA,
+        file_pages,
+        0,
+    );
+    if alloc != EFI_SUCCESS {
+        let _ = st.fs.close(fh);
+        let _ = st.fs.close(root);
+        return (alloc, false, false);
+    }
+    let mut copied = 0u64;
+    let mut tmp = [0u8; 4096];
+    let mut read_ok = true;
+    while copied < size {
+        let chunk = ((size - copied).min(4096)) as usize;
+        let (rs, nread) = st.fs.read_with_iso(fh, &mut tmp[..chunk], &fat, &iso);
+        if rs != EFI_SUCCESS || nread != chunk || mem.write(file_gpa + copied, &tmp[..chunk]) != chunk {
+            read_ok = false;
+            break;
+        }
+        copied += chunk as u64;
+    }
+    let _ = st.fs.close(fh);
+    let _ = st.fs.close(root);
+    if !read_ok {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return (0x8000_0000_0000_0012, false, false);
+    }
+    let mut hdr = [0u8; super::pe::MAX_HEADER_BYTES];
+    let take = (size as usize).min(super::pe::MAX_HEADER_BYTES);
+    if take < 0x40 || mem.read(file_gpa, &mut hdr[..take]) < take {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return (0x8000_0000_0000_0012, false, false);
+    }
+    let Ok(pe) = super::pe::parse_pe32plus(&hdr[..take]) else {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return (0x8000_0000_0000_0012, false, false);
+    };
+    let pages = (u64::from(pe.size_of_image) + 4095) / 4096;
+    let (img_st, base) = st.pool.allocate_pages(
+        super::memory::ALLOCATE_ANY_PAGES,
+        super::memory::EFI_LOADER_CODE,
+        pages,
+        0,
+    );
+    if img_st != EFI_SUCCESS {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return (img_st, false, false);
+    }
+    let loaded = match super::pe::load_pe32plus_guest(mem, file_gpa, size, base, pages * 4096) {
+        Ok(l) => l,
+        Err(_) => {
+            let _ = st.pool.free_pages_at(file_gpa, file_pages);
+            let _ = st.pool.free_pages_at(base, pages);
+            return (0x8000_0000_0000_0012, false, false);
+        }
+    };
+    let _ = st.pool.free_pages_at(file_gpa, file_pages);
+    st.image_base = loaded.load_base;
+    st.image_size = u64::from(loaded.size_of_image);
+    st.image_entry = loaded.entry;
+    st.image_handle = super::protocol::HANDLE_IMAGE;
+    st.image_file_path = 0;
+    if !publish_ascii_file_path(st, mem, &path[..n]) || !publish_loaded_image(st, mem, a.a2) {
+        st.image_file_path = 0;
+        let _ = st.pool.free_pages_at(base, pages);
+        return (EFI_INVALID_PARAMETER, false, false);
+    }
+    if !write_u64(mem, p_handle, st.image_handle) {
+        st.image_file_path = 0;
+        let _ = st.pool.free_pages_at(base, pages);
+        return (EFI_INVALID_PARAMETER, false, false);
+    }
+    (EFI_SUCCESS, true, false)
+}
+
+/// `SourceBuffer` loads the caller's bytes. A null buffer opens `DevicePath`.
 fn load_image(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> (u64, bool, bool) {
     let Some(src_size) = stack_arg(mem, a.rsp, 5) else {
         return (EFI_INVALID_PARAMETER, false, false);
@@ -1791,7 +2006,7 @@ fn load_image(st: &mut FirmwareState, mem: &dyn GuestMem, a: ServiceArgs) -> (u6
     };
     let src = a.a4;
     if src == 0 || src_size == 0 {
-        return (EFI_UNSUPPORTED, false, false);
+        return load_image_from_device_path(st, mem, a, p_handle);
     }
     if p_handle == 0 {
         return (EFI_INVALID_PARAMETER, false, false);

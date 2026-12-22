@@ -430,6 +430,132 @@ pub(super) fn library_iso_sector(lba: u32, buf: &mut [u8]) -> bool {
     crate::mgmt::iso_library::read_bytes(off, &mut buf[..crate::mgmt::el_torito::ISO_SECTOR])
 }
 
+/// Windows Install ISO: stage `bootmgfw.efi` from the ISO9660/UDF root so
+/// the El Torito `cdboot.efi` "press any key" prompt is not the guest.
+/// Linux ISOs have no BCD and stay on the El Torito FAT loader.
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_stage_windows_iso_loader(
+    layout: &crate::raynu_f::FirmwareImageLayout,
+    ram_hpa: u64,
+) -> Option<u64> {
+    if !crate::devices::guest_hyperv::enabled() {
+        return None;
+    }
+    let st = unsafe { &mut *RAYNU_F_STATE.p() };
+    let iso = st.fs.iso?;
+    let reader = LibraryIsoVol { base: 0 };
+    let bcd = crate::raynu_f::iso_fs::resolve(&iso, &reader, b"\\efi\\microsoft\\boot\\bcd")
+        .or_else(|| crate::raynu_f::iso_fs::resolve(&iso, &reader, b"\\boot\\bcd"));
+    if !bcd.is_some_and(|f| !f.dir && f.len > 0) {
+        return None;
+    }
+    let paths: [&[u8]; 2] = [
+        b"\\efi\\microsoft\\boot\\bootmgfw.efi",
+        b"\\efi\\boot\\bootx64.efi",
+    ];
+    let mut picked = None;
+    for path in paths {
+        if let Some(file) = crate::raynu_f::iso_fs::resolve(&iso, &reader, path) {
+            if !file.dir && file.len > 0 && file.len <= 16 * 1024 * 1024 {
+                picked = Some((file, path));
+                break;
+            }
+        }
+    }
+    let (file, path) = picked?;
+    let mem = SlabMem {
+        hpa: ram_hpa,
+        len: GUEST_UEFI_LOW_RAM_BYTES,
+    };
+    let size = file.len;
+    let file_pages = (size + 4095) / 4096;
+    let (s1, file_gpa) = st.pool.allocate_pages(
+        crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
+        crate::raynu_f::memory::EFI_LOADER_DATA,
+        file_pages,
+        0,
+    );
+    if s1 != 0 {
+        return None;
+    }
+    let mut tmp = [0u8; 4096];
+    let mut off = 0u64;
+    while off < size {
+        let chunk = ((size - off).min(4096)) as usize;
+        let Some(n) = crate::raynu_f::iso_fs::read_file(&reader, &file, off, &mut tmp[..chunk]) else {
+            let _ = st.pool.free_pages_at(file_gpa, file_pages);
+            return None;
+        };
+        if n != chunk || crate::raynu_f::GuestMem::write(&mem, file_gpa + off, &tmp[..chunk]) != chunk {
+            let _ = st.pool.free_pages_at(file_gpa, file_pages);
+            return None;
+        }
+        off += chunk as u64;
+    }
+    let mut hdr = [0u8; 4096];
+    let take = (size as usize).min(hdr.len());
+    if crate::raynu_f::GuestMem::read(&mem, file_gpa, &mut hdr[..take]) != take {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return None;
+    }
+    let pe = match crate::raynu_f::parse_pe32plus(&hdr[..take]) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = st.pool.free_pages_at(file_gpa, file_pages);
+            return None;
+        }
+    };
+    let img_pages = (u64::from(pe.size_of_image) + 4095) / 4096;
+    let (s2, img_gpa) = st.pool.allocate_pages(
+        crate::raynu_f::memory::ALLOCATE_ANY_PAGES,
+        crate::raynu_f::memory::EFI_LOADER_CODE,
+        img_pages,
+        0,
+    );
+    if s2 != 0 {
+        let _ = st.pool.free_pages_at(file_gpa, file_pages);
+        return None;
+    }
+    let loaded = match crate::raynu_f::pe::load_pe32plus_guest(
+        &mem,
+        file_gpa,
+        size,
+        img_gpa,
+        img_pages * 4096,
+    ) {
+        Ok(l) => l,
+        Err(_) => {
+            let _ = st.pool.free_pages_at(file_gpa, file_pages);
+            let _ = st.pool.free_pages_at(img_gpa, img_pages);
+            return None;
+        }
+    };
+    let _ = st.pool.free_pages_at(file_gpa, file_pages);
+    st.image_base = loaded.load_base;
+    st.image_size = u64::from(loaded.size_of_image);
+    st.image_entry = loaded.entry;
+    st.image_handle = crate::raynu_f::protocol::HANDLE_IMAGE;
+    st.image_file_path = 0;
+    st.append_kernel_serial = false;
+    st.device_handle = crate::raynu_f::HANDLE_CD;
+    st.note_staged_loader(path);
+    if let Some(gpa) = raynu_f_alloc_file_path(st, &mem, path) {
+        st.image_file_path = gpa;
+    }
+    if !crate::raynu_f::publish_loaded_image(st, &mem, 0) {
+        return None;
+    }
+    serial::write_str("boot: B13-D2 staged Windows ISO loader ");
+    for &b in path {
+        serial::write_byte(b);
+    }
+    serial::write_str(" bytes=");
+    write_dec(size);
+    serial::write_line(" (no-prompt; not ISO-INSTALL-OK)");
+    let _ = layout;
+    Some(loaded.entry)
+}
+
 /// F5 for the Guests-chosen library file. El Torito and `\EFI\BOOT\BOOTX64.EFI`
 /// come from that file. The Cruzer Alpine image stays unread on this path.
 #[cfg(target_os = "uefi")]
@@ -523,6 +649,9 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
     serial::write_str(" efi=");
     write_dec(et.efi as u64);
     serial::write_line(" (library ISO; not ISO-INSTALL-OK)");
+    if let Some(entry) = raynu_f_stage_windows_iso_loader(layout, ram_hpa) {
+        return Some(entry);
+    }
     let entry = match crate::raynu_f::fat::resolve_path(
         &vol,
         &vol_reader,
@@ -841,6 +970,11 @@ pub(super) unsafe fn raynu_f_publish_block_devices(
         crate::raynu_f::HANDLE_DISK,
         crate::raynu_f::protocol::GUID_DISK_IO,
         layout.diskio_disk,
+    );
+    let _ = st.protocols.install(
+        crate::raynu_f::HANDLE_DISK,
+        crate::raynu_f::protocol::GUID_DEVICE_PATH,
+        layout.disk_device_path,
     );
     serial::write_str("boot: RayNu-F BlockIo cd_bytes=");
     write_dec(iso_bytes);

@@ -573,6 +573,11 @@ fn set_iso_name(name: &[u8]) {
     ISO_NAME_LEN.store(n as u8, Ordering::Release);
 }
 
+/// Stored upload name. Empty when the client did not send one.
+pub fn held_name() -> ([u8; 64], usize) {
+    iso_name_bytes()
+}
+
 fn iso_name_bytes() -> ([u8; 64], usize) {
     let n = (ISO_NAME_LEN.load(Ordering::Acquire) as usize).min(64);
     let mut buf = [0u8; 64];

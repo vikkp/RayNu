@@ -1039,6 +1039,9 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         if busy(off) {
             return json_reason(409, "running", body);
         }
+        if let Some((_need, _online)) = crate::mgmt::guest_cpu::start_refusal(off) {
+            return json_reason(409, "cpu", body);
+        }
         let Some(slot) = crate::mgmt::guest_slots::free_slot() else {
             return json_reason(409, "busy", body);
         };
@@ -1055,6 +1058,8 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             ) {
                 return false;
             }
+            crate::mgmt::guest_cpu::on_accepted_start(off);
+            crate::mgmt::guest_nic_start::on_accepted_start(off);
             let _ = crate::mgmt::iso_library::choose_held_library();
             crate::boot::raynu_f_flag::request_from_spa();
             crate::mgmt::perc_boot_choice::note_perc_relaunch();
@@ -1601,6 +1606,90 @@ mod tests {
         assert_eq!(grow(off, 2).unwrap_err(), "protected_extent");
         delete_large_iso_extent().unwrap();
         assert!(large_iso_extent().is_none());
+        reset_for_test();
+    }
+
+    #[test]
+    fn install_arms_the_saved_windows_profile_and_refuses_over_cpu_max() {
+        use crate::mgmt::guest_nic::{NicDraft, NicMode};
+        let _g = guard();
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        let cores = crate::arch::host_smp::cores_online();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::guest_nic::clear_panel_for_test();
+        for slot in 0..crate::guest::slot::MAX_GUESTS {
+            crate::guest::slot::set_on(slot, false);
+        }
+        let sector = [0x11u8; 512];
+        assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector, b"WIN.ISO").is_ok());
+        assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector, b"").is_ok());
+        assert!(crate::mgmt::iso_library::library_complete());
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = carve(64).unwrap();
+        let off = disk.spare_off;
+        crate::arch::host_smp::set_cores_online_for_test(1);
+        assert!(crate::mgmt::guest_cpu::save_profile(off, 2, true, 4096).is_ok());
+        crate::mgmt::guest_nic::panel_save(
+            IRON_LD1_BYTES,
+            NicDraft {
+                spare_off: off,
+                mode: NicMode::Manual,
+                prefix: 24,
+                ipv4: [10, 99, 99, 50],
+                gateway: [10, 99, 99, 1],
+                dns: [10, 99, 99, 1],
+            },
+        )
+        .unwrap();
+        let slot = crate::mgmt::guest_slots::free_slot().unwrap();
+        let http = disk_store_rest(
+            RestMethod::Post,
+            &format!("/perc/disks/{off}/install"),
+            true,
+        );
+        let StoreHttp::Json { status, len, body } = http else {
+            panic!("install");
+        };
+        let text = core::str::from_utf8(&body[..len]).unwrap();
+        assert_eq!(status, 200, "{text}");
+        assert!(text.contains("\"reason\":\"install\""), "{text}");
+        crate::guest::slot::with_slot(slot, || {
+            assert!(crate::mgmt::guest_cpu::armed_windows());
+            assert_eq!(crate::mgmt::guest_cpu::armed(), 2);
+            assert_eq!(crate::mgmt::guest_cpu::armed_ram_mib(), 4096);
+            let nic = crate::mgmt::guest_nic_start::armed_start().unwrap();
+            assert_eq!(nic.spare_off, off);
+            assert_eq!(nic.ipv4, [10, 99, 99, 50]);
+        });
+        assert!(crate::mgmt::guest_cpu::save(off, 4).is_ok());
+        crate::arch::host_smp::set_cores_online_for_test(2);
+        assert_eq!(
+            crate::mgmt::guest_cpu::start_refusal(off),
+            Some((4, 2))
+        );
+        let refused = disk_store_rest(
+            RestMethod::Post,
+            &format!("/perc/disks/{off}/install"),
+            true,
+        );
+        let StoreHttp::Json { status, len, body } = refused else {
+            panic!("cpu");
+        };
+        let text = core::str::from_utf8(&body[..len]).unwrap();
+        assert_eq!(status, 409, "{text}");
+        assert!(text.contains("\"reason\":\"cpu\""), "{text}");
+        crate::guest::slot::with_slot(slot, || {
+            assert_eq!(crate::mgmt::guest_cpu::armed(), 2);
+            assert!(crate::mgmt::guest_cpu::armed_windows());
+        });
+        crate::arch::host_smp::set_cores_online_for_test(cores);
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::guest_nic::clear_panel_for_test();
+        crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
         reset_for_test();
     }
 }

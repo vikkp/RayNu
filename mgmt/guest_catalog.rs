@@ -1693,7 +1693,18 @@ fn write_list_json(
         let (start, stop) = row_power(cd.is_some());
         w.s("{\"id\":");
         w.u(next_id);
-        w.s(",\"name\":\"ubuntu\",\"state\":\"");
+        w.s(",\"name\":\"");
+        let (iso_name, iso_n) = crate::mgmt::iso_library::held_name();
+        let shown = if iso_n == 0 {
+            "ubuntu"
+        } else {
+            core::str::from_utf8(&iso_name[..iso_n]).unwrap_or("ubuntu")
+        };
+        let safe = shown.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+        });
+        w.s(if safe && !shown.is_empty() { shown } else { "ubuntu" });
+        w.s("\",\"state\":\"");
         w.s(if chosen { "loading" } else { "waiting" });
         w.s("\",\"disk_mib\":");
         w.u(library / (1024 * 1024));

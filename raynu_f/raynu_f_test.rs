@@ -3882,6 +3882,12 @@ fn smbios_type11_credential_rides_the_configuration_table() {
     let mut mem = vec![0u8; tb + IMAGE_BYTES];
     let layout = build_firmware_image(base, &mut mem[tb..tb + IMAGE_BYTES]).unwrap();
     assert_eq!(layout.smbios, base + IMAGE_SMBIOS_OFF as u64);
+    assert_eq!(
+        layout.disk_device_path,
+        base + super::tables::IMAGE_DISK_DEVICE_PATH_OFF as u64
+    );
+    assert_eq!(mem[tb + super::tables::IMAGE_DISK_DEVICE_PATH_OFF], 0x01);
+    assert_eq!(mem[tb + super::tables::IMAGE_DISK_DEVICE_PATH_OFF + 1], 0x04);
     assert_eq!(IMAGE_BYTES, 0x5000);
     // Unpublished: the SMBIOS page is zero and the config table is empty.
     assert!(mem[tb + IMAGE_SMBIOS_OFF..tb + IMAGE_SMBIOS_OFF + IMAGE_SMBIOS_BYTES].iter().all(|b| *b == 0));
@@ -4447,4 +4453,162 @@ fn blocking_firmware_waits_call_idle_tick() {
     let before = clock.ticks.get();
     assert_eq!(stall(&clock, 20), EFI_SUCCESS);
     assert!(clock.ticks.get() > before, "Stall calls idle_tick");
+}
+
+static DEVICE_PATH_VOLUME: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+
+fn device_path_volume_read(media_id: u32, off: u64, buf: &mut [u8]) -> bool {
+    if media_id != super::MEDIA_ID_CD {
+        return false;
+    }
+    let g = DEVICE_PATH_VOLUME.lock().unwrap();
+    let at = off as usize;
+    if at + buf.len() > g.len() {
+        return false;
+    }
+    buf.copy_from_slice(&g[at..at + buf.len()]);
+    true
+}
+
+fn put_iso_dirent(dir: &mut [u8], at: usize, name: &[u8], lba: u32, len: u32, is_dir: bool) -> usize {
+    let nlen = name.len();
+    let mut rec = 33 + nlen;
+    if rec % 2 == 1 {
+        rec += 1;
+    }
+    dir[at] = rec as u8;
+    dir[at + 2..at + 6].copy_from_slice(&lba.to_le_bytes());
+    dir[at + 10..at + 14].copy_from_slice(&len.to_le_bytes());
+    dir[at + 25] = if is_dir { 2 } else { 0 };
+    dir[at + 32] = nlen as u8;
+    dir[at + 33..at + 33 + nlen].copy_from_slice(name);
+    rec
+}
+
+#[test]
+fn load_image_from_device_path_reads_fat_and_iso() {
+    use super::protocol::{encode_filepath_device_path, DP_SUBTYPE_END_ENTIRE, DP_TYPE_END};
+    use super::services::{
+        dispatch, FirmwareState, ServiceArgs, ServiceId, EFI_NOT_FOUND, EFI_SUCCESS,
+        EFI_UNSUPPORTED, STACK_ARG5_OFF,
+    };
+    use super::tables::{build_firmware_image, IMAGE_BYTES};
+    use super::testapp::{build_test_app, TESTAPP_FILE_BYTES};
+
+    let mut app = vec![0u8; TESTAPP_FILE_BYTES];
+    build_test_app(&mut app).unwrap();
+    let fat = build_fat12_esp(&app);
+    *DEVICE_PATH_VOLUME.lock().unwrap() = fat;
+
+    let tb = 0x0080_0000usize;
+    let mut mem = vec![0u8; SLAB as usize];
+    let layout = build_firmware_image(tb as u64, &mut mem[tb..tb + IMAGE_BYTES]).unwrap();
+    let guest = MockGuest::new(0, mem);
+    let mut sink = CaptureSink::default();
+    let clk = ManualClock {
+        now: Cell::new(1_000),
+        step: 1_000,
+    };
+    let mut st = FirmwareState::new();
+    st.read_blocks = Some(device_path_volume_read);
+    st.fat_media_id = super::MEDIA_ID_CD;
+    st.fat_volume_off = 0;
+    st.loaded_image_proto = layout.loaded_image;
+    st.system_table = layout.system_table;
+    st.device_handle = super::HANDLE_CD;
+    let mut boot = [0u8; 512];
+    assert!(device_path_volume_read(super::MEDIA_ID_CD, 0, &mut boot));
+    st.fs.volume = Some(super::fat::parse_bpb(&boot).unwrap());
+
+    let scratch = 0x00AF_0000u64;
+    let stack = scratch + 0x4000;
+    let p_handle = scratch;
+    let dp = scratch + 0x100;
+    let path = b"\\EFI\\BOOT\\BOOTX64.EFI";
+    let mut node = [0u8; 128];
+    let n = encode_filepath_device_path(path, &mut node).unwrap();
+    guest.write(dp, &node[..n]);
+    guest.put_u64(stack + STACK_ARG5_OFF, 0);
+    guest.put_u64(stack + STACK_ARG5_OFF + 8, p_handle);
+    let args = ServiceArgs {
+        a1: 0,
+        a2: 0,
+        a3: dp,
+        a4: 0,
+        rsp: stack,
+    };
+    let d = dispatch(ServiceId::LoadImage, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_SUCCESS);
+    assert!(d.image_loaded);
+    assert_eq!(guest.u64_at(p_handle), super::protocol::HANDLE_IMAGE);
+    assert_ne!(st.image_file_path, 0);
+    let mut stored = [0u8; 64];
+    guest.read(st.image_file_path, &mut stored);
+    assert_eq!(stored[0], super::protocol::DP_TYPE_MEDIA);
+    assert_eq!(stored[1], super::protocol::DP_SUBTYPE_FILEPATH);
+
+    let mut missing = [0u8; 128];
+    let n = encode_filepath_device_path(b"\\EFI\\BOOT\\NOPE.EFI", &mut missing).unwrap();
+    guest.write(dp, &missing[..n]);
+    let d = dispatch(ServiceId::LoadImage, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_NOT_FOUND);
+
+    let end = [
+        DP_TYPE_END,
+        DP_SUBTYPE_END_ENTIRE,
+        4,
+        0,
+    ];
+    guest.write(dp, &end);
+    let d = dispatch(ServiceId::LoadImage, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_UNSUPPORTED);
+
+    let mut iso = vec![0u8; 40 * 2048];
+    let pvd = 16 * 2048;
+    iso[pvd] = 1;
+    iso[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+    iso[pvd + 156] = 34;
+    iso[pvd + 158..pvd + 162].copy_from_slice(&20u32.to_le_bytes());
+    iso[pvd + 166..pvd + 170].copy_from_slice(&2048u32.to_le_bytes());
+    let root = 20 * 2048;
+    let mut at = put_iso_dirent(&mut iso[root..root + 2048], 0, &[0], 20, 2048, true);
+    let _ = put_iso_dirent(&mut iso[root..root + 2048], at, b"EFI", 21, 2048, true);
+    let efi = 21 * 2048;
+    at = put_iso_dirent(&mut iso[efi..efi + 2048], 0, &[0], 21, 2048, true);
+    let _ = put_iso_dirent(&mut iso[efi..efi + 2048], at, b"BOOT", 22, 2048, true);
+    let bootdir = 22 * 2048;
+    at = put_iso_dirent(&mut iso[bootdir..bootdir + 2048], 0, &[0], 22, 2048, true);
+    let _ = put_iso_dirent(
+        &mut iso[bootdir..bootdir + 2048],
+        at,
+        b"BOOTX64.EFI;1",
+        30,
+        app.len() as u32,
+        false,
+    );
+    iso[30 * 2048..30 * 2048 + app.len()].copy_from_slice(&app);
+    *DEVICE_PATH_VOLUME.lock().unwrap() = iso;
+    struct Cd;
+    impl super::fat::VolumeRead for Cd {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+            device_path_volume_read(super::MEDIA_ID_CD, off, buf)
+        }
+    }
+    let mut st = FirmwareState::new();
+    st.read_blocks = Some(device_path_volume_read);
+    st.fat_media_id = super::MEDIA_ID_CD;
+    st.loaded_image_proto = layout.loaded_image;
+    st.system_table = layout.system_table;
+    st.device_handle = super::HANDLE_CD;
+    st.fs.iso = super::iso_fs::mount(&Cd);
+    assert!(st.fs.iso.is_some());
+    let n = encode_filepath_device_path(path, &mut node).unwrap();
+    guest.write(dp, &node[..n]);
+    let d = dispatch(ServiceId::LoadImage, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_SUCCESS, "ISO9660 LoadImage");
+    assert!(d.image_loaded);
+    let n = encode_filepath_device_path(b"\\EFI\\BOOT\\MISSING.EFI", &mut missing).unwrap();
+    guest.write(dp, &missing[..n]);
+    let d = dispatch(ServiceId::LoadImage, args, &guest, &mut sink, &mut st, &clk, SLAB);
+    assert_eq!(d.status, EFI_NOT_FOUND);
 }
