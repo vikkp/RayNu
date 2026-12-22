@@ -341,16 +341,23 @@ pub(super) unsafe fn handle_vmcall() -> bool {
         let hc_msr = crate::devices::guest_hyperv::hypercall_msr();
         if (hc_msr & 1) != 0 {
             let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
-            let rip_gpa = guest_linear_to_gpa(rip).unwrap_or(rip);
-            if (rip_gpa & !0xFFF) == (hc_msr & !0xFFF) {
-                let rcx = *fgpr(2);
-                let (code, status) = crate::devices::guest_hyperv::dispatch_hypercall(rcx);
-                *fgpr(0) = status;
-                b13d7_note_win_hvcall(code, rcx, status);
-                let len = ops::vmread(VM_EXIT_INSTRUCTION_LEN).unwrap_or(3);
-                let step = if (1..=15).contains(&len) { len } else { 3 };
-                let _ = ops::vmwrite(GUEST_RIP, rip.wrapping_add(step));
-                return true;
+            let pg = (ops::vmread(GUEST_CR0).unwrap_or(0) & GUEST_UEFI_CR0_PG) != 0;
+            let rip_gpa = if pg {
+                guest_linear_to_gpa(rip)
+            } else {
+                Some(rip)
+            };
+            if let Some(rip_gpa) = rip_gpa {
+                if (rip_gpa & !0xFFF) == (hc_msr & !0xFFF) {
+                    let rcx = *fgpr(2);
+                    let (code, status) = crate::devices::guest_hyperv::dispatch_hypercall(rcx);
+                    *fgpr(0) = status;
+                    b13d7_note_win_hvcall(code, rcx, status);
+                    let len = ops::vmread(VM_EXIT_INSTRUCTION_LEN).unwrap_or(3);
+                    let step = if (1..=15).contains(&len) { len } else { 3 };
+                    let _ = ops::vmwrite(GUEST_RIP, rip.wrapping_add(step));
+                    return true;
+                }
             }
         }
     }

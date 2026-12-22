@@ -1552,15 +1552,26 @@ fn pit2_write_cmd(p: &mut Platform, val: u8) {
     p.pit2_rd_hi = false;
     p.pit2_access = access;
     p.pit2_latch_n = 0;
+    // Mode 0 clears OUT on the command write until the reload finishes.
+    p.pit2_armed = false;
+}
+
+fn pit2_commit_reload(p: &mut Platform) {
+    if (p.port61 & 0x01) != 0 {
+        p.pit2_gate_tsc = crate::arch::cpu::rdtsc();
+        p.pit2_armed = true;
+    }
 }
 
 fn pit2_write_data(p: &mut Platform, val: u8) {
     if p.pit2_access == 1 {
         p.pit2_reload = (p.pit2_reload & 0xFF00) | u16::from(val);
+        pit2_commit_reload(p);
         return;
     }
     if p.pit2_access == 2 {
         p.pit2_reload = (p.pit2_reload & 0x00FF) | (u16::from(val) << 8);
+        pit2_commit_reload(p);
         return;
     }
     if !p.pit2_hi {
@@ -1569,6 +1580,7 @@ fn pit2_write_data(p: &mut Platform, val: u8) {
     } else {
         p.pit2_reload = (p.pit2_reload & 0x00FF) | (u16::from(val) << 8);
         p.pit2_hi = false;
+        pit2_commit_reload(p);
     }
 }
 
@@ -1783,13 +1795,15 @@ pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
         crate::mgmt::guest_pause::shift_tsc_stamp(next, delta),
         Ordering::Release,
     );
-    with_plat(|p| {
-        if p.pit2_armed {
-            p.pit2_gate_tsc = p.pit2_gate_tsc.wrapping_add(delta);
-        }
-        if p.cmos_last_pie_tsc != 0 {
-            p.cmos_last_pie_tsc = p.cmos_last_pie_tsc.wrapping_add(delta);
-        }
+    crate::guest::slot::with_slot(slot, || {
+        with_plat(|p| {
+            if p.pit2_armed {
+                p.pit2_gate_tsc = p.pit2_gate_tsc.wrapping_add(delta);
+            }
+            if p.cmos_last_pie_tsc != 0 {
+                p.cmos_last_pie_tsc = p.cmos_last_pie_tsc.wrapping_add(delta);
+            }
+        });
     });
 }
 

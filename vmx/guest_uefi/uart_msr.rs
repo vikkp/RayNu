@@ -638,6 +638,7 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
         write_hex(v);
         serial::write_byte(b'\n');
     }
+    b13d7_note_win_wrmsr(msr, v);
     if crate::devices::lapic_virt::wrmsr(msr, v).is_some() {
         return skip_cpuid_msr();
     }
@@ -729,7 +730,6 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
         }
         _ => {}
     }
-    b13d7_note_win_wrmsr(msr, v);
     skip_cpuid_msr()
 }
 
