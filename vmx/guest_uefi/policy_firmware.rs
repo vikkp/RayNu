@@ -32,6 +32,13 @@ pub fn guest_uefi_firmware_conin_cr_on_hlt(
     product_iso && pci_ide && ataio == 0 && !already
 }
 
+/// Firmware HLT heuristics apply only before an OS kernel is running.
+/// `linux` is any post-EBS kernel, Linux or Windows. OVMF (`linux == false`)
+/// keeps the existing predicate.
+pub const fn guest_uefi_firmware_hlt_heuristic(linux: bool, firmware: bool) -> bool {
+    !linux && firmware
+}
+
 /// Iron COM2 `0b770cd` `rethx=0xe056ff41b84d8b48` =
 /// `48 8b 4d b8 41 ff 56 e0` = `mov rcx,[rbp-0x48]; call [r14-0x20]`.
 /// DxeCore WaitForEvent invokes CpuSleep that way. CpuSleep returns

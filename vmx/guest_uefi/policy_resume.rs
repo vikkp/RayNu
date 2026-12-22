@@ -373,3 +373,13 @@ pub const GUEST_UEFI_FEATURE_CONTROL_VALUE: u64 = 1;
 
 /// CPUID.1:EDX bit 28 — HTT / multi-thread package.
 pub const CPUID_EDX_HTT: u32 = 1 << 28;
+
+/// Clear the STI / MOV-SS interrupt shadow after `HLT` retires.
+///
+/// Intel SDM Vol. 3C §24.4.2 / §26.6.4: bit 0 is blocking by STI and bit 1
+/// is blocking by MOV SS. Retiring `HLT` ends that one-instruction shadow.
+/// Bit 2 (SMI) and bit 3 (NMI blocking) stay as they were. `IF` in
+/// `GUEST_RFLAGS` still gates IRQ injection, so `cli; hlt` stays masked.
+pub const fn guest_uefi_hlt_clear_interruptibility(int_state: u64) -> u64 {
+    int_state & !0x3
+}

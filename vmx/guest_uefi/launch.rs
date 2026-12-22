@@ -1563,6 +1563,14 @@ fn ap_halt_timed_out(pause: bool, deadline: Option<u64>, start: u64, slice: u64)
         || cpu::rdtsc().wrapping_sub(start) >= slice
 }
 
+/// Peek `WAKE` before the atomic take. An idle AP must not `lock and`
+/// `WAKE[s]` on every spin. Kept beside [`ap_halt_pause`] so the halt
+/// body stays inside the scheduler source window.
+#[cfg(target_os = "uefi")]
+fn ap_halt_wake_ready(s: usize, v: usize) -> bool {
+    slot::wake_vcpu_pending(s, v) && slot::take_wake_vcpu(s, v)
+}
+
 /// A halted vCPU's core waits outside the monitor, then enters it again.
 #[cfg(target_os = "uefi")]
 pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
@@ -1576,7 +1584,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
             || crate::mgmt::guest_pause::frozen(s)
-            || slot::take_wake_vcpu(s, v)
+            || ap_halt_wake_ready(s, v)
             || ap_halt_timed_out(pause, deadline, start, slice)
     });
     slot::set_current(s);
