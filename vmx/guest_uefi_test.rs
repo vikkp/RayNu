@@ -4552,3 +4552,34 @@ fn b13d8_hpet_poll_and_breadcrumbs_stay_windows_only() {
     assert!(include_str!("guest_uefi/service.rs").contains("b13d7_note_win_rt(id, d.status, args.a1)"));
     assert!(boot.contains(" var="));
 }
+
+#[test]
+fn b13d9_rtc_poll_and_breadcrumb_stay_windows_only() {
+    let plat = include_str!("../devices/guest_platform.rs");
+    let poll = plat
+        .split("pub fn poll_rtc_timer()")
+        .nth(1)
+        .expect("poll_rtc_timer");
+    let body = poll.split("fn cmos_io(").next().unwrap_or(poll);
+    let lock = body.find("with_plat").expect("poll holds PLAT_LOCK");
+    let raise = body
+        .find("raise_ioapic_gsi")
+        .expect("poll raises after the lock");
+    assert!(lock < raise, "raise_ioapic_gsi must run after with_plat");
+    assert!(
+        !body[lock..raise].contains("raise_ioapic_gsi"),
+        "never raise RTC GSI 8 while holding PLAT_LOCK"
+    );
+    assert!(include_str!("guest_uefi/smp.rs").contains("poll_rtc_timer()"));
+    assert!(include_str!("guest_uefi/inject.rs").contains("poll_rtc_timer()"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .unwrap();
+    assert!(reset.contains("B13D9_HIT_RTC_IRQ"));
+    assert!(boot.contains("boot: B13-D9 win hit rtc_irq"));
+}

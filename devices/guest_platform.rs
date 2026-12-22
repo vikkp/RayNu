@@ -1105,6 +1105,8 @@ struct Platform {
     pit2_armed: bool,
     cmos_last_sec: u64,
     cmos_last_pie_tsc: u64,
+    /// Latched MC146818 register C (`UF`/`PF`/`IRQF`). Cleared on `0x0C` read.
+    cmos_reg_c: u8,
     port92: u8,
     pic_imr: [u8; 2],
     pm_timer: u32,
@@ -1170,6 +1172,7 @@ impl Platform {
             pit2_armed: false,
             cmos_last_sec: 0,
             cmos_last_pie_tsc: 0,
+            cmos_reg_c: 0,
             port92: 0x02,
             pic_imr: [0xFF, 0xFF],
             pm_timer: 0,
@@ -1626,31 +1629,47 @@ fn cmos_periodic_hz(rate: u8) -> u64 {
     }
 }
 
-fn cmos_status_c(p: &mut Platform) -> u8 {
-    let b = p.cmos[0x0B];
-    let mut flags = 0u8;
+/// Latch MC146818 register C. Returns true on the `IRQF` 0→1 edge.
+fn cmos_update_flags(p: &mut Platform, now: u64) -> bool {
     if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
         // UF latches on a second advance even when UIE is clear.
         if p.cmos_last_sec != 0 && unix != p.cmos_last_sec {
-            flags |= 0x10;
+            p.cmos_reg_c |= 0x10;
         }
         p.cmos_last_sec = unix;
     }
     let hz = cmos_periodic_hz(p.cmos[0x0A] & 0x0F);
     if hz != 0 {
-        let period = pit2_hz() / hz;
-        let now = crate::arch::cpu::rdtsc();
+        let period = (pit2_hz() / hz).max(1);
         // PF latches when the interval elapses even when PIE is clear.
-        if p.cmos_last_pie_tsc == 0 || now.wrapping_sub(p.cmos_last_pie_tsc) >= period.max(1) {
-            flags |= 0x40;
+        if p.cmos_last_pie_tsc == 0 || now.wrapping_sub(p.cmos_last_pie_tsc) >= period {
+            p.cmos_reg_c |= 0x40;
             p.cmos_last_pie_tsc = now;
         }
     }
+    let had_irqf = (p.cmos_reg_c & 0x80) != 0;
     // IRQF only when an enabled interrupt condition is active (PIE/AIE/UIE).
-    if (flags & b & 0x70) != 0 {
-        flags |= 0x80;
+    if (p.cmos_reg_c & p.cmos[0x0B] & 0x70) != 0 {
+        p.cmos_reg_c |= 0x80;
     }
-    flags
+    !had_irqf && (p.cmos_reg_c & 0x80) != 0
+}
+
+/// ISA RTC IRQ. IOAPIC pin 8. Linux never raises or lowers this GSI here.
+pub const RTC_GSI: u8 = 8;
+
+/// Raise RTC GSI 8 on a Windows `IRQF` edge. No-op for Linux.
+pub fn poll_rtc_timer() -> bool {
+    if !crate::devices::guest_hyperv::enabled() || !linux_clock_live() {
+        return false;
+    }
+    let raise = with_plat(|p| cmos_update_flags(p, crate::arch::cpu::rdtsc()));
+    if raise {
+        crate::devices::guest_irq::raise_ioapic_gsi(RTC_GSI);
+        true
+    } else {
+        false
+    }
 }
 
 fn pit_read_data(p: &mut Platform) -> u8 {
@@ -2262,36 +2281,75 @@ fn io_mask(size: u8) -> u64 {
     }
 }
 
+fn cmos_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
+    let mask = io_mask(size);
+    if port == CMOS_INDEX_PORT {
+        return with_plat(|p| {
+            if is_in {
+                (rax & !mask) | (u64::from(p.cmos_idx) & mask)
+            } else {
+                p.cmos_idx = (rax as u8) & 0x7F;
+                LAST_CMOS.store(p.cmos_idx, Ordering::Release);
+                rax
+            }
+        });
+    }
+    if is_in {
+        let (v, lower) = with_plat(|p| {
+            let idx = p.cmos_idx;
+            LAST_CMOS.store(idx, Ordering::Release);
+            note_cmos_mem(idx);
+            if idx == 0x0C && linux_clock_live() {
+                let _ = cmos_update_flags(p, crate::arch::cpu::rdtsc());
+                let v = p.cmos_reg_c;
+                p.cmos_reg_c = 0;
+                (v, crate::devices::guest_hyperv::enabled())
+            } else {
+                (cmos_data_byte(p, idx), false)
+            }
+        });
+        if lower {
+            crate::devices::guest_irq::lower_gsi(RTC_GSI);
+        }
+        return (rax & !mask) | (u64::from(v) & mask);
+    }
+    let lower = with_plat(|p| {
+        let idx = p.cmos_idx;
+        LAST_CMOS.store(idx, Ordering::Release);
+        let val = rax as u8;
+        if idx == 0x0B && linux_clock_live() {
+            p.cmos[0x0B] = val;
+            if crate::devices::guest_hyperv::enabled() {
+                if (val & 0x40) != 0 && p.cmos_last_pie_tsc == 0 {
+                    p.cmos_last_pie_tsc = crate::arch::cpu::rdtsc();
+                }
+                if (p.cmos_reg_c & val & 0x70) == 0 && (p.cmos_reg_c & 0x80) != 0 {
+                    p.cmos_reg_c &= !0x80;
+                    return true;
+                }
+            }
+            false
+        } else {
+            p.cmos[idx as usize] = val;
+            false
+        }
+    });
+    if lower {
+        crate::devices::guest_irq::lower_gsi(RTC_GSI);
+    }
+    rax
+}
+
 /// Platform PIO. Returns the value to merge into RAX.
 pub fn io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
     let mask = io_mask(size);
     if is_pic_port(port) && crate::devices::ide_cdrom::product_iso_window_armed() {
         return crate::devices::guest_irq::pic_io(port, is_in, size, rax);
     }
+    if is_cmos_port(port) {
+        return cmos_io(port, is_in, size, rax);
+    }
     with_plat(|p| {
-        if is_cmos_port(port) {
-            if port == CMOS_INDEX_PORT {
-                if is_in {
-                    return (rax & !mask) | (u64::from(p.cmos_idx) & mask);
-                }
-                p.cmos_idx = (rax as u8) & 0x7F;
-                LAST_CMOS.store(p.cmos_idx, Ordering::Release);
-                return rax;
-            }
-            let idx = p.cmos_idx;
-            LAST_CMOS.store(idx, Ordering::Release);
-            if is_in {
-                note_cmos_mem(idx);
-                let v = if idx == 0x0C && linux_clock_live() {
-                    u64::from(cmos_status_c(p))
-                } else {
-                    u64::from(cmos_data_byte(p, idx))
-                };
-                return (rax & !mask) | (v & mask);
-            }
-            p.cmos[idx as usize] = rax as u8;
-            return rax;
-        }
         if is_fwcfg_port(port) {
             if port == FW_CFG_SELECTOR_PORT {
                 if is_in {

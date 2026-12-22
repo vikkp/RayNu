@@ -476,6 +476,8 @@ pub(super) static B13D8_IOAPIC: PerGuest<[AtomicU32; 6]> =
 pub(super) static B13D8_IOAPIC_VAL: PerGuest<[AtomicU32; 6]> =
     per_guest!([const { AtomicU32::new(0) }; 6]);
 pub(super) static B13D8_IOAPIC_I: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// B13-D9: first Windows post-EBS RTC IRQ 8 raise.
+pub(super) static B13D9_HIT_RTC_IRQ: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 #[cfg(target_os = "uefi")]
 pub(super) static LAST_EFER: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]
