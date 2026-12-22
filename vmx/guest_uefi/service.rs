@@ -259,8 +259,13 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     let key_poll = id == crate::raynu_f::ServiceId::ConInReadKeyStroke
         && d.status == crate::raynu_f::EFI_NOT_READY;
     let failed = d.status != crate::raynu_f::EFI_SUCCESS && !key_poll;
+    // Size probes (`LocateHandle`, `GetMemoryMap`, `GetVariable`) return
+    // EFI_BUFFER_TOO_SMALL on purpose. Keep those off the 32-entry error
+    // budget so a real NOT_FOUND / UNSUPPORTED / INVALID_PARAMETER still logs.
+    let small = d.status == crate::raynu_f::protocol::EFI_BUFFER_TOO_SMALL;
     let show = n < 24
-        || (failed && RAYNU_F_SVC_ERRS.fetch_add(1, Ordering::AcqRel) < 32);
+        || (small && RAYNU_F_SMALL_ERRS.fetch_add(1, Ordering::AcqRel) < 4)
+        || (failed && !small && RAYNU_F_SVC_ERRS.fetch_add(1, Ordering::AcqRel) < 32);
     if show {
         serial::write_str("boot: RayNu-F svc=");
         serial::write_str(id.name());
@@ -335,10 +340,52 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         }
         serial::write_line(" (ADR-016; not ISO-INSTALL-OK)");
     }
+    if (id == crate::raynu_f::ServiceId::BlockIoReadBlocks
+        || id == crate::raynu_f::ServiceId::DiskIoRead)
+        && RAYNU_F_BLK_TRACE.fetch_add(1, Ordering::AcqRel) < 8
+    {
+        serial::write_str("boot: RayNu-F blk svc=");
+        serial::write_str(id.name());
+        serial::write_str(" media=");
+        write_dec(args.a2);
+        serial::write_str(" lba=");
+        write_dec(args.a3);
+        serial::write_str(" bytes=");
+        write_dec(args.a4);
+        serial::write_str(" status=0x");
+        write_hex(d.status);
+        serial::write_line(" (not ISO-INSTALL-OK)");
+    }
+    if id == crate::raynu_f::ServiceId::FileOpen
+        && RAYNU_F_FILE_TRACE.fetch_add(1, Ordering::AcqRel) < 8
+    {
+        serial::write_str("boot: RayNu-F File.Open path=");
+        let mut units = 0u32;
+        while units < 64 {
+            let mut b = [0u8; 2];
+            if args.a3 == 0
+                || crate::raynu_f::GuestMem::read(&Mem, args.a3 + u64::from(units) * 2, &mut b) < 2
+            {
+                break;
+            }
+            let unit = u16::from_le_bytes(b);
+            if unit == 0 {
+                break;
+            }
+            let ch = if (0x20..0x7F).contains(&unit) {
+                unit as u8
+            } else {
+                b'?'
+            };
+            serial::write_byte(ch);
+            units += 1;
+        }
+        serial::write_str(" status=0x");
+        write_hex(d.status);
+        serial::write_line(" (not ISO-INSTALL-OK)");
+    }
     if id == crate::raynu_f::ServiceId::LoadImage {
-        static LOAD_IMAGE_LOGS: core::sync::atomic::AtomicU32 =
-            core::sync::atomic::AtomicU32::new(0);
-        if LOAD_IMAGE_LOGS.fetch_add(1, Ordering::AcqRel) < 8 {
+        if RAYNU_F_LOAD_IMAGE_LOGS.fetch_add(1, Ordering::AcqRel) < 8 {
             serial::write_str("boot: RayNu-F LoadImage src=0x");
             write_hex(args.a4);
             serial::write_str(" sz=");

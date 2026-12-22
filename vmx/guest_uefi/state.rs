@@ -280,6 +280,14 @@ pub(super) static RAYNU_F_FS_LOGGED: PerGuest<AtomicBool> = per_guest!(AtomicBoo
 pub(super) static RAYNU_F_START_IMAGE_LOGGED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 /// Non-success service returns logged so far (bounded).
 pub(super) static RAYNU_F_SVC_ERRS: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// `EFI_BUFFER_TOO_SMALL` logs after the opening sequence (capped at 4).
+pub(super) static RAYNU_F_SMALL_ERRS: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// First `BlockIo.ReadBlocks` / `DiskIo.ReadDisk` calls logged per guest.
+pub(super) static RAYNU_F_BLK_TRACE: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// First `File.Open` calls logged per guest.
+pub(super) static RAYNU_F_FILE_TRACE: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// First `LoadImage` calls logged per guest.
+pub(super) static RAYNU_F_LOAD_IMAGE_LOGS: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 /// CPUID exits taken on the RayNu-F path (first 8 are logged).
 pub(super) static RAYNU_F_CPUID_LOGGED: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 /// F6b: `ExitBootServices` on RayNu-F handed the VMCS to the Linux exit path.

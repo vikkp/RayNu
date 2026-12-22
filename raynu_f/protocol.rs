@@ -115,8 +115,36 @@ pub const DP_SUBTYPE_HD: u8 = 0x01;
 /// Hardware Device Path (type 1) / Vendor (subtype 4), length 20:
 /// header(4) + GUID[16] (UEFI 2.10 Table 10-3).
 pub const DP_TYPE_HARDWARE: u8 = 0x01;
+pub const DP_SUBTYPE_PCI: u8 = 0x01;
 pub const DP_SUBTYPE_VENDOR: u8 = 0x04;
 pub const DP_VENDOR_LEN: usize = 0x14;
+/// ACPI Device Path (type 2) / ACPI (subtype 1), length 12:
+/// header(4) + HID u32 + UID u32 (UEFI 2.10 §10.3.4).
+pub const DP_TYPE_ACPI: u8 = 0x02;
+pub const DP_SUBTYPE_ACPI: u8 = 0x01;
+/// ACPI / `_ADR` (subtype 3), length 8: header(4) + ADR u32.
+pub const DP_SUBTYPE_ACPI_ADR: u8 = 0x03;
+pub const DP_ACPI_LEN: usize = 12;
+pub const DP_ACPI_ADR_LEN: usize = 8;
+/// `EISA_PNP_ID(0x0A03)` — `PNP0A03` PCI Root Bridge.
+pub const DP_ACPI_HID_PCI_ROOT: u32 = 0x0A03_41D0;
+/// Messaging Device Path (type 3).
+pub const DP_TYPE_MESSAGING: u8 = 0x03;
+pub const DP_SUBTYPE_ATAPI: u8 = 0x01;
+pub const DP_SUBTYPE_NVME: u8 = 0x17;
+pub const DP_ATAPI_LEN: usize = 8;
+pub const DP_NVME_LEN: usize = 16;
+/// Hardware / PCI node, length 6: header(4) + Function + Device
+/// (UEFI 2.10 Table 10.3.2.1).
+pub const DP_PCI_LEN: usize = 6;
+/// `ACPI / PCI / ATAPI / End`.
+pub const WIN_CD_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_ATAPI_LEN + DP_END_LEN;
+/// `ACPI / PCI / NVMe / End`.
+pub const WIN_NVME_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_NVME_LEN + DP_END_LEN;
+/// `ACPI / PCI / ACPI_ADR / End`.
+pub const GOP_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_ACPI_ADR_LEN + DP_END_LEN;
+/// GOP display `_ADR` used by the Windows path (`0x80010100`).
+pub const GOP_DISPLAY_ADR: u32 = 0x8001_0100;
 pub const DP_TYPE_END: u8 = 0x7F;
 pub const DP_SUBTYPE_END_ENTIRE: u8 = 0xFF;
 pub const DP_CDROM_LEN: usize = 0x18;
@@ -282,6 +310,108 @@ pub fn encode_filepath_device_path(ascii: &[u8], out: &mut [u8]) -> Option<usize
     out[node_len + 1] = DP_SUBTYPE_END_ENTIRE;
     out[node_len + 2..node_len + 4].copy_from_slice(&(DP_END_LEN as u16).to_le_bytes());
     Some(total)
+}
+
+fn write_acpi_root(out: &mut [u8]) {
+    out[0] = DP_TYPE_ACPI;
+    out[1] = DP_SUBTYPE_ACPI;
+    out[2..4].copy_from_slice(&(DP_ACPI_LEN as u16).to_le_bytes());
+    out[4..8].copy_from_slice(&DP_ACPI_HID_PCI_ROOT.to_le_bytes());
+    out[8..12].copy_from_slice(&0u32.to_le_bytes());
+}
+
+fn write_pci(out: &mut [u8], fun: u8, dev: u8) {
+    out[0] = DP_TYPE_HARDWARE;
+    out[1] = DP_SUBTYPE_PCI;
+    out[2..4].copy_from_slice(&(DP_PCI_LEN as u16).to_le_bytes());
+    // UEFI 2.10 Table 10.3.2.1: Function then Device.
+    out[4] = fun;
+    out[5] = dev;
+}
+
+fn write_end(out: &mut [u8]) {
+    out[0] = DP_TYPE_END;
+    out[1] = DP_SUBTYPE_END_ENTIRE;
+    out[2..4].copy_from_slice(&(DP_END_LEN as u16).to_le_bytes());
+}
+
+/// `ACPI(PNP0A03, 0) / PCI(fun, dev) / ATAPI(pri, slave, lun) / End`.
+/// Zero-fills `out`. Returns `None` when `out` is shorter than 30 bytes.
+pub fn encode_win_cd_device_path(
+    dev: u8,
+    fun: u8,
+    primary_secondary: u8,
+    slave_master: u8,
+    lun: u16,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < WIN_CD_DEVICE_PATH_BYTES {
+        return None;
+    }
+    for b in out.iter_mut() {
+        *b = 0;
+    }
+    write_acpi_root(&mut out[..DP_ACPI_LEN]);
+    let pci = DP_ACPI_LEN;
+    write_pci(&mut out[pci..pci + DP_PCI_LEN], fun, dev);
+    let atapi = pci + DP_PCI_LEN;
+    out[atapi] = DP_TYPE_MESSAGING;
+    out[atapi + 1] = DP_SUBTYPE_ATAPI;
+    out[atapi + 2..atapi + 4].copy_from_slice(&(DP_ATAPI_LEN as u16).to_le_bytes());
+    out[atapi + 4] = primary_secondary;
+    out[atapi + 5] = slave_master;
+    out[atapi + 6..atapi + 8].copy_from_slice(&lun.to_le_bytes());
+    write_end(&mut out[atapi + DP_ATAPI_LEN..]);
+    Some(WIN_CD_DEVICE_PATH_BYTES)
+}
+
+/// `ACPI(PNP0A03, 0) / PCI(fun, dev) / NVMe(nsid, eui64) / End`.
+/// Zero-fills `out`. Returns `None` when `out` is shorter than 38 bytes.
+pub fn encode_win_nvme_device_path(
+    dev: u8,
+    fun: u8,
+    nsid: u32,
+    eui64: u64,
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < WIN_NVME_DEVICE_PATH_BYTES {
+        return None;
+    }
+    for b in out.iter_mut() {
+        *b = 0;
+    }
+    write_acpi_root(&mut out[..DP_ACPI_LEN]);
+    let pci = DP_ACPI_LEN;
+    write_pci(&mut out[pci..pci + DP_PCI_LEN], fun, dev);
+    let nvme = pci + DP_PCI_LEN;
+    out[nvme] = DP_TYPE_MESSAGING;
+    out[nvme + 1] = DP_SUBTYPE_NVME;
+    out[nvme + 2..nvme + 4].copy_from_slice(&(DP_NVME_LEN as u16).to_le_bytes());
+    out[nvme + 4..nvme + 8].copy_from_slice(&nsid.to_le_bytes());
+    out[nvme + 8..nvme + 16].copy_from_slice(&eui64.to_le_bytes());
+    write_end(&mut out[nvme + DP_NVME_LEN..]);
+    Some(WIN_NVME_DEVICE_PATH_BYTES)
+}
+
+/// `ACPI(PNP0A03, 0) / PCI(fun, dev) / ACPI_ADR(adr) / End`.
+/// Zero-fills `out`. Returns `None` when `out` is shorter than 30 bytes.
+pub fn encode_gop_device_path(dev: u8, fun: u8, adr: u32, out: &mut [u8]) -> Option<usize> {
+    if out.len() < GOP_DEVICE_PATH_BYTES {
+        return None;
+    }
+    for b in out.iter_mut() {
+        *b = 0;
+    }
+    write_acpi_root(&mut out[..DP_ACPI_LEN]);
+    let pci = DP_ACPI_LEN;
+    write_pci(&mut out[pci..pci + DP_PCI_LEN], fun, dev);
+    let adr_off = pci + DP_PCI_LEN;
+    out[adr_off] = DP_TYPE_ACPI;
+    out[adr_off + 1] = DP_SUBTYPE_ACPI_ADR;
+    out[adr_off + 2..adr_off + 4].copy_from_slice(&(DP_ACPI_ADR_LEN as u16).to_le_bytes());
+    out[adr_off + 4..adr_off + 8].copy_from_slice(&adr.to_le_bytes());
+    write_end(&mut out[adr_off + DP_ACPI_ADR_LEN..]);
+    Some(GOP_DEVICE_PATH_BYTES)
 }
 
 /// Walk `path` looking for a Media/HardDrive or Media/CDROM node. GRUB

@@ -99,6 +99,11 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         crate::mgmt::fb_console::clear_fb(slot::current());
         let _ = st.protocols.install_gop(layout.gop, layout.con_out);
         let _ = st.protocols.install(
+            crate::raynu_f::tables::HANDLE_CONOUT,
+            crate::raynu_f::protocol::GUID_DEVICE_PATH,
+            layout.gop_device_path,
+        );
+        let _ = st.protocols.install(
             crate::raynu_f::rng::HANDLE_RNG,
             crate::raynu_f::rng::GUID_RNG,
             layout.base + crate::raynu_f::tables::IMAGE_RNG_OFF as u64,
@@ -695,6 +700,10 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     RAYNU_F_EXITS.store(0, Ordering::Release);
     RAYNU_F_CALLS.store(0, Ordering::Release);
     RAYNU_F_SVC_ERRS.store(0, Ordering::Release);
+    RAYNU_F_SMALL_ERRS.store(0, Ordering::Release);
+    RAYNU_F_BLK_TRACE.store(0, Ordering::Release);
+    RAYNU_F_FILE_TRACE.store(0, Ordering::Release);
+    RAYNU_F_LOAD_IMAGE_LOGS.store(0, Ordering::Release);
     RAYNU_F_ENTRY.store(0, Ordering::Release);
     RAYNU_F_CONOUT_LOGGED.store(false, Ordering::Release);
     RAYNU_F_TIMER_LOGGED.store(false, Ordering::Release);

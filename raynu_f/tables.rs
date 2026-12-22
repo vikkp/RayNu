@@ -152,6 +152,8 @@ pub const IMAGE_GUID_DISK_IO_OFF: usize = 0x2300;
 /// Whole-disk `EFI_DEVICE_PATH` for `HANDLE_DISK` during ISO boot.
 /// The free gap before the SMBIOS page. Disk boot publishes its own path.
 pub const IMAGE_DISK_DEVICE_PATH_OFF: usize = 0x2320;
+/// GOP `EFI_DEVICE_PATH` for `HANDLE_CONOUT` (`ACPI / PCI / ACPI_ADR / End`).
+pub const IMAGE_GOP_DEVICE_PATH_OFF: usize = 0x2360;
 pub const CONFIG_TABLE_ENTRY_BYTES: usize = 24;
 pub const CONFIG_TABLE_MAX_ENTRIES: usize = 16;
 /// M8.9.5 / ADR-021 D7: one page for the SMBIOS 3.0 entry point and its
@@ -192,6 +194,10 @@ const _: () = assert!(IMAGE_DISKIO_ESP_OFF + super::diskio::DISK_IO_SIZE <= IMAG
 const _: () = assert!(IMAGE_GUID_DISK_IO_OFF + 16 <= IMAGE_SMBIOS_OFF);
 const _: () = assert!(IMAGE_GUID_DISK_IO_OFF + 16 <= IMAGE_DISK_DEVICE_PATH_OFF);
 const _: () = assert!(IMAGE_DISK_DEVICE_PATH_OFF + IMAGE_DEVICE_PATH_CAP <= IMAGE_SMBIOS_OFF);
+const _: () = assert!(
+    IMAGE_DISK_DEVICE_PATH_OFF + IMAGE_DEVICE_PATH_CAP <= IMAGE_GOP_DEVICE_PATH_OFF
+);
+const _: () = assert!(IMAGE_GOP_DEVICE_PATH_OFF + IMAGE_DEVICE_PATH_CAP <= IMAGE_SMBIOS_OFF);
 
 /// Handles are opaque non-null values the guest hands back to us. We use
 /// small tagged constants rather than real memory so a stray dereference
@@ -231,6 +237,8 @@ pub struct FirmwareImageLayout {
     pub config_table: u64,
     /// GPA of the whole-disk device path used while the ISO is the boot CD.
     pub disk_device_path: u64,
+    /// GPA of the GOP display device path installed on `HANDLE_CONOUT`.
+    pub gop_device_path: u64,
     /// GPA of the SMBIOS 3.0 entry point page (zero bytes until published).
     pub smbios: u64,
     /// GPA of the ACPI page (RSDP at offset 0). Published by [`publish_acpi`].
@@ -366,6 +374,7 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
         diskio_disk: base + IMAGE_DISKIO_DISK_OFF as u64,
         diskio_esp: base + IMAGE_DISKIO_ESP_OFF as u64,
         disk_device_path: base + IMAGE_DISK_DEVICE_PATH_OFF as u64,
+        gop_device_path: base + IMAGE_GOP_DEVICE_PATH_OFF as u64,
         config_table: base + IMAGE_CONFIG_TABLE_OFF as u64,
         smbios: base + IMAGE_SMBIOS_OFF as u64,
         acpi: base + IMAGE_ACPI_OFF as u64,
@@ -616,6 +625,15 @@ pub fn build_firmware_image(base: u64, buf: &mut [u8]) -> Result<FirmwareImageLa
     super::protocol::encode_whole_disk_device_path(&mut whole);
     buf[IMAGE_DISK_DEVICE_PATH_OFF..IMAGE_DISK_DEVICE_PATH_OFF + whole.len()]
         .copy_from_slice(&whole);
+    let mut gop_dp = [0u8; IMAGE_DEVICE_PATH_CAP];
+    let _ = super::protocol::encode_gop_device_path(
+        0,
+        0,
+        super::protocol::GOP_DISPLAY_ADR,
+        &mut gop_dp,
+    );
+    buf[IMAGE_GOP_DEVICE_PATH_OFF..IMAGE_GOP_DEVICE_PATH_OFF + IMAGE_DEVICE_PATH_CAP]
+        .copy_from_slice(&gop_dp);
 
     Ok(layout)
 }

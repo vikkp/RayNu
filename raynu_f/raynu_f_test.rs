@@ -4751,3 +4751,205 @@ fn long_filepath_publishes_and_iso_relative_opens_walk_components() {
     assert_eq!(status, EFI_SUCCESS);
     assert_eq!(fs.size_of(file_h), Some(app.len() as u64));
 }
+
+/// B13-D3: Windows and GOP device paths are UEFI 2.10 byte-exact, Linux
+/// vendor/CD paths stay the GRUB default, and LocateDevicePath / OpenProtocol
+/// resolve the new handles.
+#[test]
+fn raynu_f_b13d3_windows_device_paths() {
+    use super::protocol::{
+        device_path_is_grub_partition_child, encode_filepath_device_path, encode_gop_device_path,
+        encode_win_cd_device_path, encode_win_nvme_device_path, GUID_BLOCK_IO, GUID_DEVICE_PATH,
+        HANDLE_CD, HANDLE_DISK, PROTOCOL_SLOTS, DP_ACPI_ADR_LEN, DP_ACPI_HID_PCI_ROOT, DP_ACPI_LEN,
+        DP_ATAPI_LEN, DP_END_LEN, DP_NVME_LEN, DP_PCI_LEN, DP_SUBTYPE_ACPI, DP_SUBTYPE_ACPI_ADR,
+        DP_SUBTYPE_ATAPI, DP_SUBTYPE_END_ENTIRE, DP_SUBTYPE_FILEPATH, DP_SUBTYPE_HD,
+        DP_SUBTYPE_NVME, DP_SUBTYPE_PCI, DP_TYPE_ACPI, DP_TYPE_END, DP_TYPE_HARDWARE,
+        DP_TYPE_MEDIA, DP_TYPE_MESSAGING, GOP_DEVICE_PATH_BYTES, GOP_DISPLAY_ADR,
+        WIN_CD_DEVICE_PATH_BYTES, WIN_NVME_DEVICE_PATH_BYTES,
+    };
+    use super::services::{dispatch, FirmwareState, ServiceArgs, ServiceId, EFI_SUCCESS};
+    use super::tables::{
+        build_firmware_image, HANDLE_CONOUT, IMAGE_BYTES, IMAGE_DEVICE_PATH_CAP,
+        IMAGE_DISK_DEVICE_PATH_OFF, IMAGE_GOP_DEVICE_PATH_OFF,
+    };
+
+    assert_eq!(PROTOCOL_SLOTS, 32);
+    assert_eq!(WIN_CD_DEVICE_PATH_BYTES, 30);
+    assert_eq!(WIN_NVME_DEVICE_PATH_BYTES, 38);
+    assert_eq!(GOP_DEVICE_PATH_BYTES, 30);
+
+    let mut cd = [0xAAu8; 64];
+    assert_eq!(encode_win_cd_device_path(1, 1, 0, 0, 0, &mut cd), Some(30));
+    assert_eq!(cd[0], DP_TYPE_ACPI);
+    assert_eq!(cd[1], DP_SUBTYPE_ACPI);
+    assert_eq!(u16::from_le_bytes([cd[2], cd[3]]) as usize, DP_ACPI_LEN);
+    assert_eq!(u32::from_le_bytes(cd[4..8].try_into().unwrap()), DP_ACPI_HID_PCI_ROOT);
+    assert_eq!(u32::from_le_bytes(cd[8..12].try_into().unwrap()), 0);
+    assert_eq!(cd[12], DP_TYPE_HARDWARE);
+    assert_eq!(cd[13], DP_SUBTYPE_PCI);
+    assert_eq!(u16::from_le_bytes([cd[14], cd[15]]) as usize, DP_PCI_LEN);
+    assert_eq!(cd[16], 1, "Function is byte 4 of the PCI node");
+    assert_eq!(cd[17], 1, "Device is byte 5 of the PCI node");
+    assert_eq!(cd[18], DP_TYPE_MESSAGING);
+    assert_eq!(cd[19], DP_SUBTYPE_ATAPI);
+    assert_eq!(u16::from_le_bytes([cd[20], cd[21]]) as usize, DP_ATAPI_LEN);
+    assert_eq!(cd[22], 0);
+    assert_eq!(cd[23], 0);
+    assert_eq!(u16::from_le_bytes([cd[24], cd[25]]), 0);
+    assert_eq!(cd[26], DP_TYPE_END);
+    assert_eq!(cd[27], DP_SUBTYPE_END_ENTIRE);
+    assert_eq!(u16::from_le_bytes([cd[28], cd[29]]) as usize, DP_END_LEN);
+    assert!(cd[30..].iter().all(|&b| b == 0));
+    assert!(!device_path_is_grub_partition_child(&cd));
+    let mut short = [0u8; 29];
+    assert_eq!(encode_win_cd_device_path(1, 1, 0, 0, 0, &mut short), None);
+
+    let mut nvme = [0xAAu8; 64];
+    assert_eq!(encode_win_nvme_device_path(6, 0, 1, 0, &mut nvme), Some(38));
+    assert_eq!(nvme[16], 0, "NVMe PCI Function");
+    assert_eq!(nvme[17], 6, "NVMe PCI Device");
+    assert_eq!(nvme[18], DP_TYPE_MESSAGING);
+    assert_eq!(nvme[19], DP_SUBTYPE_NVME);
+    assert_eq!(u16::from_le_bytes([nvme[20], nvme[21]]) as usize, DP_NVME_LEN);
+    assert_eq!(u32::from_le_bytes(nvme[22..26].try_into().unwrap()), 1);
+    assert_eq!(u64::from_le_bytes(nvme[26..34].try_into().unwrap()), 0);
+    assert_eq!(nvme[34], DP_TYPE_END);
+    assert_eq!(nvme[35], DP_SUBTYPE_END_ENTIRE);
+    assert!(nvme[38..].iter().all(|&b| b == 0));
+    assert!(!device_path_is_grub_partition_child(&nvme));
+    let mut short_nvme = [0u8; 37];
+    assert_eq!(encode_win_nvme_device_path(6, 0, 1, 0, &mut short_nvme), None);
+
+    let mut gop = [0xAAu8; 64];
+    assert_eq!(encode_gop_device_path(0, 0, GOP_DISPLAY_ADR, &mut gop), Some(30));
+    assert_eq!(gop[16], 0);
+    assert_eq!(gop[17], 0);
+    assert_eq!(gop[18], DP_TYPE_ACPI);
+    assert_eq!(gop[19], DP_SUBTYPE_ACPI_ADR);
+    assert_eq!(u16::from_le_bytes([gop[20], gop[21]]) as usize, DP_ACPI_ADR_LEN);
+    assert_eq!(u32::from_le_bytes(gop[22..26].try_into().unwrap()), 0x8001_0100);
+    assert_eq!(gop[26], DP_TYPE_END);
+    assert_eq!(gop[27], DP_SUBTYPE_END_ENTIRE);
+    assert!(gop[30..].iter().all(|&b| b == 0));
+    assert!(!device_path_is_grub_partition_child(&gop));
+    let mut short_gop = [0u8; 29];
+    assert_eq!(encode_gop_device_path(0, 0, GOP_DISPLAY_ADR, &mut short_gop), None);
+
+    let mut image = vec![0u8; IMAGE_BYTES];
+    let layout = build_firmware_image(0x80_0000, &mut image).unwrap();
+    assert_eq!(layout.gop_device_path, 0x80_0000 + IMAGE_GOP_DEVICE_PATH_OFF as u64);
+    assert_eq!(
+        &image[IMAGE_GOP_DEVICE_PATH_OFF..IMAGE_GOP_DEVICE_PATH_OFF + 30],
+        &gop[..30]
+    );
+    // Linux default stays Hardware/Vendor whole-disk, not the NVMe path.
+    assert_eq!(image[IMAGE_DISK_DEVICE_PATH_OFF], DP_TYPE_HARDWARE);
+    assert_eq!(image[IMAGE_DISK_DEVICE_PATH_OFF + 1], super::protocol::DP_SUBTYPE_VENDOR);
+    assert!(IMAGE_DEVICE_PATH_CAP >= WIN_NVME_DEVICE_PATH_BYTES);
+
+    let mut mem = vec![0u8; SLAB as usize];
+    let tb = 0x0080_0000usize;
+    let layout = build_firmware_image(tb as u64, &mut mem[tb..tb + IMAGE_BYTES]).unwrap();
+    let guest = MockGuest::new(0, mem);
+    let mut sink = CaptureSink::default();
+    let clk = ManualClock {
+        now: Cell::new(1_000),
+        step: 1_000,
+    };
+    let mut st = FirmwareState::new();
+    assert!(st.protocols.install_gop(layout.gop, layout.con_out));
+    assert_eq!(
+        st.protocols.install(HANDLE_CONOUT, GUID_DEVICE_PATH, layout.gop_device_path),
+        EFI_SUCCESS
+    );
+    let g_dp = 0x00AF_0000u64;
+    let p_iface = g_dp + 0x20;
+    guest.write(g_dp, &GUID_DEVICE_PATH);
+    guest.put_u64(p_iface, 0);
+    let opened = dispatch(
+        ServiceId::OpenProtocol,
+        ServiceArgs::regs(HANDLE_CONOUT, g_dp, p_iface, 0),
+        &guest,
+        &mut sink,
+        &mut st,
+        &clk,
+        SLAB,
+    );
+    assert_eq!(opened.status, EFI_SUCCESS);
+    assert_eq!(guest.u64_at(p_iface), layout.gop_device_path);
+
+    let dp_cd = 0x00AF_1000u64;
+    let dp_disk = dp_cd + 0x80;
+    guest.write(dp_cd, &cd[..30]);
+    guest.write(dp_disk, &nvme[..38]);
+    assert_eq!(st.protocols.install(HANDLE_CD, GUID_DEVICE_PATH, dp_cd), EFI_SUCCESS);
+    assert_eq!(
+        st.protocols.install(HANDLE_CD, GUID_BLOCK_IO, layout.blockio_cd),
+        EFI_SUCCESS
+    );
+    assert_eq!(
+        st.protocols.install(HANDLE_DISK, GUID_DEVICE_PATH, dp_disk),
+        EFI_SUCCESS
+    );
+    assert_eq!(
+        st.protocols.install(HANDLE_DISK, GUID_BLOCK_IO, layout.blockio_disk),
+        EFI_SUCCESS
+    );
+
+    // `<win_cd> without End` + Media/FilePath + End.
+    let mut file = [0u8; 64];
+    let file_len = encode_filepath_device_path(b"\\EFI\\BOOT\\BOOTX64.EFI", &mut file).unwrap();
+    let mut cd_req = [0u8; 128];
+    cd_req[..26].copy_from_slice(&cd[..26]);
+    cd_req[26..26 + file_len].copy_from_slice(&file[..file_len]);
+    assert_eq!(cd_req[26], DP_TYPE_MEDIA);
+    assert_eq!(cd_req[27], DP_SUBTYPE_FILEPATH);
+    let dp_cd_req = dp_cd + 0x100;
+    guest.write(dp_cd_req, &cd_req[..26 + file_len]);
+    let g_blk = g_dp + 0x40;
+    guest.write(g_blk, &GUID_BLOCK_IO);
+    let p_dp = g_dp + 0x60;
+    let p_h = g_dp + 0x68;
+    guest.put_u64(p_dp, dp_cd_req);
+    guest.put_u64(p_h, 0);
+    let loc = dispatch(
+        ServiceId::LocateDevicePath,
+        ServiceArgs::regs(g_blk, p_dp, p_h, 0),
+        &guest,
+        &mut sink,
+        &mut st,
+        &clk,
+        SLAB,
+    );
+    assert_eq!(loc.status, EFI_SUCCESS);
+    assert_eq!(guest.u64_at(p_h), HANDLE_CD);
+    assert_eq!(guest.u64_at(p_dp), dp_cd_req + 26);
+
+    // `<win_nvme> without End` + Media/HardDrive + End.
+    let mut hd = [0u8; 0x2E];
+    hd[0] = DP_TYPE_MEDIA;
+    hd[1] = DP_SUBTYPE_HD;
+    hd[2..4].copy_from_slice(&0x2Au16.to_le_bytes());
+    hd[0x2A] = DP_TYPE_END;
+    hd[0x2B] = DP_SUBTYPE_END_ENTIRE;
+    hd[0x2C..0x2E].copy_from_slice(&4u16.to_le_bytes());
+    let mut nv_req = [0u8; 128];
+    nv_req[..34].copy_from_slice(&nvme[..34]);
+    nv_req[34..34 + 0x2E].copy_from_slice(&hd);
+    let dp_nv_req = dp_disk + 0x100;
+    guest.write(dp_nv_req, &nv_req[..34 + 0x2E]);
+    guest.put_u64(p_dp, dp_nv_req);
+    guest.put_u64(p_h, 0);
+    let loc_disk = dispatch(
+        ServiceId::LocateDevicePath,
+        ServiceArgs::regs(g_blk, p_dp, p_h, 0),
+        &guest,
+        &mut sink,
+        &mut st,
+        &clk,
+        SLAB,
+    );
+    assert_eq!(loc_disk.status, EFI_SUCCESS);
+    assert_eq!(guest.u64_at(p_h), HANDLE_DISK);
+    assert_eq!(guest.u64_at(p_dp), dp_nv_req + 34);
+}
