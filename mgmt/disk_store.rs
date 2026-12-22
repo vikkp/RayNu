@@ -1066,7 +1066,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             true
         });
         return if accepted {
-            json_reason(200, "install", body)
+            json_install(slot, body)
         } else {
             json_reason(409, "install", body)
         };
@@ -1086,6 +1086,18 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         };
     }
     json_reason(404, "unknown", body)
+}
+
+fn json_install(slot: usize, body: &mut [u8; 4096]) -> StoreHttp {
+    let mut n = 0usize;
+    let _ = put(body, &mut n, b"{\"ok\":true,\"reason\":\"install\",\"slot\":");
+    let _ = put_u64(body, &mut n, slot as u64);
+    let _ = put(body, &mut n, b"}");
+    StoreHttp::Json {
+        status: 200,
+        len: n,
+        body: *body,
+    }
 }
 
 fn json_reason(status: u16, reason: &str, body: &mut [u8; 4096]) -> StoreHttp {
@@ -1656,6 +1668,7 @@ mod tests {
         let text = core::str::from_utf8(&body[..len]).unwrap();
         assert_eq!(status, 200, "{text}");
         assert!(text.contains("\"reason\":\"install\""), "{text}");
+        assert!(text.contains(&format!("\"slot\":{slot}")), "{text}");
         crate::guest::slot::with_slot(slot, || {
             assert!(crate::mgmt::guest_cpu::armed_windows());
             assert_eq!(crate::mgmt::guest_cpu::armed(), 2);

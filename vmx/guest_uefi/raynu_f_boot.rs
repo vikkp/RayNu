@@ -531,6 +531,11 @@ unsafe fn raynu_f_stage_windows_iso_loader(
         }
     };
     let _ = st.pool.free_pages_at(file_gpa, file_pages);
+    let prev_base = st.image_base;
+    let prev_size = st.image_size;
+    let prev_entry = st.image_entry;
+    let prev_handle = st.image_handle;
+    let prev_path = st.image_file_path;
     st.image_base = loaded.load_base;
     st.image_size = u64::from(loaded.size_of_image);
     st.image_entry = loaded.entry;
@@ -539,12 +544,23 @@ unsafe fn raynu_f_stage_windows_iso_loader(
     st.append_kernel_serial = false;
     st.device_handle = crate::raynu_f::HANDLE_CD;
     st.note_staged_loader(path);
-    if let Some(gpa) = raynu_f_alloc_file_path(st, &mem, path) {
+    let file_path_gpa = raynu_f_alloc_file_path(st, &mem, path);
+    if let Some(gpa) = file_path_gpa {
         st.image_file_path = gpa;
     }
     if !crate::raynu_f::publish_loaded_image(st, &mem, 0) {
+        if let Some(gpa) = file_path_gpa {
+            let _ = st.pool.free_pages_at(gpa, 1);
+        }
+        let _ = st.pool.free_pages_at(img_gpa, img_pages);
+        st.image_base = prev_base;
+        st.image_size = prev_size;
+        st.image_entry = prev_entry;
+        st.image_handle = prev_handle;
+        st.image_file_path = prev_path;
         return None;
     }
+    st.fs.volume = None;
     serial::write_str("boot: B13-D2 staged Windows ISO loader ");
     for &b in path {
         serial::write_byte(b);

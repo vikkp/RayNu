@@ -34,6 +34,11 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             serial::write_guest_byte_nowait(b);
             crate::mgmt::fb_console::write_conout_byte(crate::guest::slot::current(), b);
         }
+        fn clear(&mut self) {
+            if self.pre_ebs {
+                crate::mgmt::fb_console::clear_fb(crate::guest::slot::current());
+            }
+        }
         fn has_input(&self) -> bool {
             if self.pre_ebs {
                 tick_spa_outside_guest_lock();
