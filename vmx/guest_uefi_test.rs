@@ -4583,3 +4583,119 @@ fn b13d9_rtc_poll_and_breadcrumb_stay_windows_only() {
     assert!(reset.contains("B13D9_HIT_RTC_IRQ"));
     assert!(boot.contains("boot: B13-D9 win hit rtc_irq"));
 }
+
+#[test]
+fn b13d10_leaf4_windows_keeps_real_subleaves_linux_unchanged() {
+    crate::devices::guest_hyperv::reset();
+    crate::guest::slot::set_current(0);
+    crate::guest::slot::set_current_vcpu(0);
+    assert!(!super::guest_uefi_leaf4_linux_count_caps(true, true, 8));
+    assert!(super::guest_uefi_leaf4_linux_count_caps(false, true, 4));
+    assert!(!super::guest_uefi_leaf4_linux_count_caps(false, false, 8));
+    let linux_term = guest_uefi_filter_cpuid(4, GUEST_UEFI_CPUID_LEAF4_LAST_SUB);
+    assert_eq!(linux_term.eax | linux_term.ebx | linux_term.ecx | linux_term.edx, 0);
+    let linux0 = guest_uefi_filter_cpuid_for_linux(4, 0);
+    crate::devices::guest_hyperv::enable();
+    for v in 0..2 {
+        crate::guest::slot::set_current_vcpu(v);
+        for sub in 0..GUEST_UEFI_CPUID_LEAF4_LAST_SUB {
+            let r = guest_uefi_filter_cpuid(4, sub);
+            assert_ne!(
+                r.eax & 0x1F,
+                0,
+                "Windows leaf 4 subleaf {sub} on vCPU {v} must stay live"
+            );
+        }
+        for sub in GUEST_UEFI_CPUID_LEAF4_LAST_SUB..GUEST_UEFI_CPUID_LEAF4_LAST_SUB + 2 {
+            let z = guest_uefi_filter_cpuid(4, sub);
+            assert_eq!(z.eax | z.ebx | z.ecx | z.edx, 0);
+        }
+    }
+    crate::guest::slot::set_current_vcpu(0);
+    let win0 = guest_uefi_filter_cpuid(4, 0);
+    crate::devices::guest_hyperv::reset();
+    let linux0_again = guest_uefi_filter_cpuid_for_linux(4, 0);
+    assert_eq!(linux0.eax, linux0_again.eax);
+    assert_eq!(linux0.eax, win0.eax);
+    let src = include_str!("guest_uefi/policy_cpuid.rs");
+    assert!(src.contains("!crate::devices::guest_hyperv::enabled()"));
+}
+
+#[test]
+fn b13d10_wake_clear_and_halt_take_wake() {
+    use crate::guest::slot;
+    let s = 0;
+    slot::set_current(s);
+    for v in 0..slot::MAX_VCPUS {
+        let _ = slot::take_wake_vcpu(s, v);
+    }
+    slot::wake_vcpu(s, 1);
+    assert!(slot::wake_vcpu_pending(s, 1));
+    assert!(slot::take_wake_vcpu(s, 1));
+    assert!(!slot::wake_vcpu_pending(s, 1));
+    slot::wake_vcpu(s, 1);
+    assert!(
+        slot::take_wake_vcpu(s, 1),
+        "clearing a sticky WAKE bit must let the next IPI post again"
+    );
+    let launch = include_str!("guest_uefi/launch.rs");
+    let halt = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .unwrap()
+        .split("pub unsafe fn yield_guest_until")
+        .next()
+        .unwrap();
+    assert!(halt.contains("slot::take_wake_vcpu(s, v)"));
+    let inj = include_str!("guest_uefi/inject.rs");
+    let body = inj
+        .split("pub(super) unsafe fn try_inject_guest_irq()")
+        .nth(1)
+        .unwrap();
+    assert!(body.contains("slot::current_vcpu() != 0"));
+    assert!(body.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
+    let g = super::GUEST_UEFI_SRC;
+    let halt_at = g.find("fn ap_halt_pause(").expect("halt");
+    assert!(g[halt_at..halt_at + 800].contains("remote_recall_and_park(true)"));
+}
+
+#[test]
+fn b13d10_inject_ring_wraps_and_reset_hygiene() {
+    use core::sync::atomic::Ordering;
+    crate::guest::slot::set_current(0);
+    crate::guest::slot::set_current_vcpu(0);
+    super::state::b13d10_reset();
+    for i in 0..10u8 {
+        super::state::b13d10_note_inject((i % 2) as usize, 0xD0 + i);
+    }
+    let (ring, n) = super::state::b13d10_inject_snap();
+    assert_eq!(n, 10);
+    assert_eq!(ring[0], (0, 0xD2));
+    assert_eq!(ring[7], (1, 0xD9));
+    super::state::b13d10_note_exit(0x1111, 0x2222, 0x202, 0x3333, 12, true);
+    assert_eq!(
+        super::state::VCPU_LAST_RIP.load(Ordering::Acquire),
+        0x1111
+    );
+    assert_eq!(super::state::VCPU_HLTS.load(Ordering::Acquire), 1);
+    super::state::b13d10_reset();
+    let (_cleared, cleared_n) = super::state::b13d10_inject_snap();
+    assert_eq!(cleared_n, 0);
+    assert_eq!(super::state::VCPU_LAST_RIP.load(Ordering::Acquire), 0);
+    assert_eq!(super::state::VCPU_EXITS.load(Ordering::Acquire), 0);
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    assert!(boot.contains("ops::vmread(GUEST_RIP).unwrap_or(0)"));
+    assert!(boot.contains("boot: B13-D10 post-ebs-vcpu v="));
+    assert!(boot.contains("boot: B13-D10 post-ebs-ipi ipi="));
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .unwrap();
+    assert!(reset.contains("b13d10_reset()"));
+    assert!(include_str!("guest_uefi/home.rs").contains("b13d10_note_exit("));
+    assert!(include_str!("guest_uefi/inject.rs").contains("b13d10_note_inject("));
+    assert!(include_str!("guest_uefi/smp.rs").contains("b13d10_reset_vcpu(v)"));
+}

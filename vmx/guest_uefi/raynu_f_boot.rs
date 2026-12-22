@@ -1240,6 +1240,7 @@ pub(super) fn b13d6_reset_breadcrumbs() {
         slot.store(0, Ordering::Release);
     }
     B13D9_HIT_RTC_IRQ.store(false, Ordering::Release);
+    b13d10_reset();
 }
 
 pub(super) fn b13d6_win_post_ebs() -> bool {
@@ -1305,7 +1306,7 @@ unsafe fn raynu_f_post_ebs_stop_summary() {
     serial::write_str_nowait(" reason=0x");
     write_hex_nowait(u64::from(LAST_EXIT_REASON.load(Ordering::Acquire)));
     serial::write_str_nowait(" rip=0x");
-    write_hex_nowait(LAST_GUEST_RIP.load(Ordering::Acquire));
+    write_hex_nowait(ops::vmread(GUEST_RIP).unwrap_or(0));
     serial::write_str_nowait(" gpa=0x");
     write_hex_nowait(LAST_GUEST_PHYS.load(Ordering::Acquire));
     serial::write_str_nowait(" msr=0x");
@@ -1361,7 +1362,7 @@ unsafe fn raynu_f_post_ebs_stop_summary() {
         write_hex_nowait(crate::devices::guest_hyperv::hypercall_msr());
     }
     serial::write_str_nowait(" insn=");
-    let rip = LAST_GUEST_RIP.load(Ordering::Acquire);
+    let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
     let cr0 = ops::vmread(GUEST_CR0).unwrap_or(0);
     let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
     let mut buf = [0u8; 16];
@@ -1386,6 +1387,7 @@ unsafe fn raynu_f_post_ebs_stop_summary() {
     raynu_f_post_ebs_ctx_summary();
     if b13d6_win_post_ebs() {
         raynu_f_post_ebs_d8_summary();
+        raynu_f_post_ebs_d10_summary();
     }
 }
 
@@ -1599,7 +1601,7 @@ unsafe fn raynu_f_post_ebs_ctx_summary() {
     write_hex_nowait(*fgpr(7));
     serial::write_str_nowait(" r9=0x");
     write_hex_nowait(*fgpr(8));
-    let rip = LAST_GUEST_RIP.load(Ordering::Acquire);
+    let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
     serial::write_str_nowait(" code_pre=");
     let mut pre = [0u8; 16];
     let np = raynu_f_read_gva16(rip.wrapping_sub(16), &mut pre);
@@ -1725,6 +1727,73 @@ unsafe fn raynu_f_post_ebs_d8_summary() {
         write_hex_nowait(u64::from(B13D8_IOAPIC_VAL[slot].load(Ordering::Acquire)));
         serial::write_byte_nowait(b'/');
         serial::write_byte_nowait(if (packed >> 8) & 1 != 0 { b'w' } else { b'r' });
+        serial::write_byte_nowait(b',');
+    }
+    serial::write_byte_nowait(b'\n');
+}
+
+/// Per-vCPU Windows post-EBS stop lines. Silent for Linux.
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_post_ebs_d10_summary() {
+    let s = slot::current();
+    for v in 0..slot::vcpus() {
+        let snap = crate::devices::lapic_virt::diag_snap_vcpu(s, v);
+        serial::write_str_nowait("boot: B13-D10 post-ebs-vcpu v=");
+        write_dec_nowait(v as u64);
+        serial::write_str_nowait(" rip=0x");
+        write_hex_nowait(VCPU_LAST_RIP.at(s, v).load(Ordering::Acquire));
+        serial::write_str_nowait(" rsp=0x");
+        write_hex_nowait(VCPU_LAST_RSP.at(s, v).load(Ordering::Acquire));
+        serial::write_str_nowait(" rflags=0x");
+        write_hex_nowait(VCPU_LAST_RFLAGS.at(s, v).load(Ordering::Acquire));
+        serial::write_str_nowait(" cr3=0x");
+        write_hex_nowait(VCPU_LAST_CR3.at(s, v).load(Ordering::Acquire));
+        serial::write_str_nowait(" reason=0x");
+        write_hex_nowait(u64::from(VCPU_LAST_REASON.at(s, v).load(Ordering::Acquire)));
+        serial::write_str_nowait(" exits=");
+        write_dec_nowait(u64::from(VCPU_EXITS.at(s, v).load(Ordering::Acquire)));
+        serial::write_str_nowait(" hlt=");
+        write_dec_nowait(u64::from(VCPU_HLTS.at(s, v).load(Ordering::Acquire)));
+        serial::write_str_nowait(" inj=");
+        write_dec_nowait(u64::from(VCPU_INJECTS.at(s, v).load(Ordering::Acquire)));
+        serial::write_str_nowait(" lapic=");
+        write_hex_nowait(u64::from(snap.svr));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.lvt_timer));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.tpr));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.isr_hi));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.irr_hi));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.ldr));
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(u64::from(snap.dfr));
+        serial::write_byte_nowait(b'\n');
+    }
+    serial::write_str_nowait("boot: B13-D10 post-ebs-ipi ipi=");
+    let (ipi, ipi_n) = crate::devices::lapic_virt::ipi_ring_snap();
+    let ipi_count = if ipi_n <= 8 { ipi_n as usize } else { 8 };
+    for k in 0..ipi_count {
+        let (src, hi, lo, mask) = ipi[k];
+        write_dec_nowait(u64::from(src));
+        serial::write_byte_nowait(b':');
+        write_hex_nowait(u64::from(hi));
+        serial::write_byte_nowait(b':');
+        write_hex_nowait(u64::from(lo));
+        serial::write_str_nowait("->");
+        write_hex_nowait(u64::from(mask));
+        serial::write_byte_nowait(b',');
+    }
+    serial::write_str_nowait(" inj=");
+    let (inj, inj_n) = b13d10_inject_snap();
+    let inj_count = if inj_n <= 8 { inj_n as usize } else { 8 };
+    for k in 0..inj_count {
+        let (vcpu, vec) = inj[k];
+        write_hex_nowait(u64::from(vec));
+        serial::write_byte_nowait(b'@');
+        write_dec_nowait(u64::from(vcpu));
         serial::write_byte_nowait(b',');
     }
     serial::write_byte_nowait(b'\n');

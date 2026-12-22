@@ -95,6 +95,7 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
         PREEMPT_SAME_RIP.store(0, Ordering::Release);
         PREEMPT_UART_PACED.store(false, Ordering::Release);
         LAPIC_WAKE_PACE.store(false, Ordering::Release);
+        b13d10_reset_vcpu(v);
         UART_PACE_EXIT.store(false, Ordering::Release);
         PREEMPT_TICK_TAKEN.store(false, Ordering::Release);
         PREEMPT_SHARED_ARMED.store(false, Ordering::Release);

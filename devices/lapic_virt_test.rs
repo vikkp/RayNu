@@ -523,6 +523,102 @@ fn pause_shift_moves_armed_deadlines_and_leaves_zero() {
 }
 
 #[test]
+fn icr_high_write_reads_back() {
+    let _guard = lock();
+    reset();
+    assert!(mmio_access(APIC_GPA + 0x310, true, 0x0100_0000).is_some());
+    assert_eq!(
+        mmio_access(APIC_GPA + 0x310, false, 0).unwrap().unwrap(),
+        0x0100_0000
+    );
+    reset();
+    assert_eq!(mmio_access(APIC_GPA + 0x310, false, 0).unwrap().unwrap(), 0);
+}
+
+#[test]
+fn diag_snap_vcpu_reports_tpr_isr_irr_ldr_dfr_per_vcpu() {
+    let _guard = lock();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_current_vcpu(0);
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    reset();
+    crate::guest::slot::with_vcpu(slot, 1, reset);
+    reset_ipi_ring();
+
+    assert!(mmio_access(APIC_GPA + 0x80, true, 0xC0).is_some());
+    assert!(mmio_access(APIC_GPA + 0xD0, true, 0x0100_0000).is_some());
+    assert!(mmio_access(APIC_GPA + 0xE0, true, 0xFFFF_FFFF).is_some());
+    crate::guest::slot::with_vcpu(slot, 1, || {
+        assert!(mmio_access(APIC_GPA + 0x80, true, 0x20).is_some());
+        assert!(mmio_access(APIC_GPA + 0xD0, true, 0x0200_0000).is_some());
+        assert!(mmio_access(APIC_GPA + 0xE0, true, 0x0FFF_FFFF).is_some());
+    });
+
+    // Fixed IPI 0 → 1 leaves IRR 0x30 on vCPU 1 only.
+    assert!(mmio_access(APIC_GPA + 0x310, true, 1 << 24).is_some());
+    assert!(mmio_access(APIC_GPA + 0x300, true, (1 << 14) | 0x30).is_some());
+    let taken = crate::guest::slot::with_vcpu(slot, 1, take_deliverable_vector);
+    assert_eq!(taken, Some(0x30));
+
+    let d0 = diag_snap_vcpu(slot, 0);
+    let d1 = diag_snap_vcpu(slot, 1);
+    assert_eq!(d0.tpr, 0xC0);
+    assert_eq!(d1.tpr, 0x20);
+    assert_eq!(d0.ldr, 0x0100_0000);
+    assert_eq!(d1.ldr, 0x0200_0000);
+    assert_eq!(d0.dfr, 0xFFFF_FFFF);
+    assert_eq!(d1.dfr, 0x0FFF_FFFF);
+    assert_eq!(d0.isr_hi, 0);
+    assert_eq!(d1.isr_hi, 0x30);
+    assert_eq!(d0.irr_hi, 0);
+    assert_eq!(d1.irr_hi, 0);
+
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    crate::guest::slot::set_current_vcpu(0);
+    reset();
+}
+
+#[test]
+fn windows_ipi_ring_wraps_and_resets_linux_stays_quiet() {
+    let _guard = lock();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_current_vcpu(0);
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    reset();
+    crate::guest::slot::with_vcpu(slot, 1, reset);
+    crate::devices::guest_hyperv::reset();
+    reset_ipi_ring();
+
+    assert!(mmio_access(APIC_GPA + 0x310, true, 1 << 24).is_some());
+    assert!(mmio_access(APIC_GPA + 0x300, true, (1 << 14) | 0x40).is_some());
+    let (_linux, linux_n) = ipi_ring_snap();
+    assert_eq!(linux_n, 0, "Linux must not record IPIs");
+
+    crate::devices::guest_hyperv::enable();
+    reset_ipi_ring();
+    for vec in 0x50u32..0x5A {
+        assert!(mmio_access(APIC_GPA + 0x310, true, 1 << 24).is_some());
+        assert!(mmio_access(APIC_GPA + 0x300, true, (1 << 14) | vec).is_some());
+    }
+    let (ring, n) = ipi_ring_snap();
+    assert_eq!(n, 10);
+    assert_eq!(ring[0].2 & 0xFF, 0x52, "oldest kept IPI after wrap");
+    assert_eq!(ring[7].2 & 0xFF, 0x59, "newest IPI");
+    assert_eq!(ring[7].3 & 0b10, 0b10, "dest_mask includes vCPU 1");
+    reset_ipi_ring();
+    let (_cleared, cleared_n) = ipi_ring_snap();
+    assert_eq!(cleared_n, 0);
+
+    crate::devices::guest_hyperv::reset();
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    reset();
+}
+
+#[test]
 fn remote_lapic_writes_go_through_one_seam() {
     let src = include_str!("lapic_virt.rs");
     assert_eq!(src.matches("irr_or(s, v, vector)").count(), 1);
