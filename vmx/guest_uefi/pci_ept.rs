@@ -590,6 +590,20 @@ pub(super) fn ioapic_linux_write(off: u16, val: u32, linux: bool) {
     if linux {
         crate::devices::guest_irq::note_linux_ioapic_write(off);
     }
+    if (off & 0xff) == 0x10 {
+        let sel = crate::devices::guest_irq::ioapic_read(0) as u8;
+        b13d8_note_win_ioapic(sel, val, true);
+    }
+}
+
+#[cfg(target_os = "uefi")]
+fn ioapic_read_d8(off: u16) -> u32 {
+    let val = crate::devices::guest_irq::ioapic_read(off);
+    if (off & 0xff) == 0x10 {
+        let sel = crate::devices::guest_irq::ioapic_read(0) as u8;
+        b13d8_note_win_ioapic(sel, val, false);
+    }
+    val
 }
 
 /// Trap-and-emulate IOAPIC MMIO (product ISO only).
@@ -623,7 +637,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
             if is_write {
                 ioapic_linux_write(off, cr_gpr(0) as u32, linux);
             } else {
-                set_cr_gpr(0, u64::from(crate::devices::guest_irq::ioapic_read(off)));
+                set_cr_gpr(0, u64::from(ioapic_read_d8(off)));
             }
             return skip_insn();
         }
@@ -636,7 +650,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
         if op.is_write {
             ioapic_linux_write(off, mmio_xmm_in(op.reg) as u32, linux);
         } else {
-            let mem = u128::from(crate::devices::guest_irq::ioapic_read(off));
+            let mem = u128::from(ioapic_read_d8(off));
             mmio_xmm_out(
                 op.reg,
                 crate::devices::guest_virtio_blk::mmio_sse_from_mem(mem, op.size.min(4)),
@@ -648,7 +662,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
         let Some(done) = mmio_string_step(
             op,
             is_write,
-            || u64::from(crate::devices::guest_irq::ioapic_read(off)),
+            || u64::from(ioapic_read_d8(off)),
             |val| ioapic_linux_write(off, val as u32, linux),
             gpa,
         ) else {
@@ -661,7 +675,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
     }
     if crate::devices::guest_virtio_blk::mmio_alu_is_push(op.alu) {
         let size = mmio_stack_op_size(op);
-        let val = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let val = u64::from(ioapic_read_d8(off));
         if !mmio_stack_push(val, size) {
             return skip_insn();
         }
@@ -677,7 +691,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
     if crate::devices::guest_virtio_blk::mmio_alu_is_call(op.alu)
         || crate::devices::guest_virtio_blk::mmio_alu_is_jmp(op.alu)
     {
-        let target = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let target = u64::from(ioapic_read_d8(off));
         if !mmio_near_xfer(
             op,
             target,
@@ -689,33 +703,33 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
     }
     if op.xchg {
         let oldr = mmio_gpr_in(op);
-        let oldm = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let oldm = u64::from(ioapic_read_d8(off));
         ioapic_linux_write(off, oldr as u32, linux);
         mmio_gpr_out(op, oldm);
         return skip_insn();
     }
     if op.atomic != 0 {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         if let Some(val) = mmio_apply_atomic(op, cur) {
             ioapic_linux_write(off, val as u32, linux);
         }
         return skip_insn();
     }
     if op.cc != 0 {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         if let Some(val) = mmio_apply_cc(op, cur) {
             ioapic_linux_write(off, val as u32, linux);
         }
         return skip_insn();
     }
     if op.test || op.cmp {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         if mmio_apply_test_cmp(op, cur) {
             return skip_insn();
         }
     }
     if op.bt != 0 {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         let val = mmio_apply_bt(op, cur);
         if op.is_write {
             ioapic_linux_write(off, val as u32, linux);
@@ -723,14 +737,14 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
         return skip_insn();
     }
     if crate::devices::guest_virtio_blk::mmio_alu_is_div_pair(op.alu) {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         if mmio_div_pair_commit(op, cur) {
             return skip_insn();
         }
         return inject_mmio_div_de();
     }
     if op.alu != 0 && (op.alu_reg_left || !op.is_write) {
-        let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let cur = u64::from(ioapic_read_d8(off));
         let val = mmio_alu_result(op, cur);
         if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
             mmio_gpr_out(op, val);
@@ -742,7 +756,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
     }
     if is_write {
         let val = if op.alu != 0 {
-            let cur = u64::from(crate::devices::guest_irq::ioapic_read(off));
+            let cur = u64::from(ioapic_read_d8(off));
             mmio_alu_result(op, cur)
         } else if op.has_imm {
             op.imm
@@ -751,7 +765,7 @@ pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
         };
         ioapic_linux_write(off, val as u32, linux);
     } else {
-        let val = u64::from(crate::devices::guest_irq::ioapic_read(off));
+        let val = u64::from(ioapic_read_d8(off));
         mmio_gpr_out(op, val);
     }
     skip_insn()
@@ -1011,6 +1025,7 @@ pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
     }
     if op.test || op.cmp {
         let cur = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+        b13d8_note_win_hpet(off, cur, false);
         let _ = mmio_apply_test_cmp(op, cur);
         return skip_insn();
     }
@@ -1018,11 +1033,13 @@ pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
         let cur = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
         let val = mmio_alu_result(op, cur);
         if op.alu_reg_left || !op.is_write {
+            b13d8_note_win_hpet(off, cur, false);
             if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
                 mmio_gpr_out(op, val);
             }
         } else {
             crate::devices::guest_platform::hpet_mmio_write(off, op.size, val);
+            b13d8_note_win_hpet(off, val, true);
         }
         return skip_insn();
     }
@@ -1036,8 +1053,10 @@ pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
             mmio_gpr_in(op)
         };
         crate::devices::guest_platform::hpet_mmio_write(off, op.size, val);
+        b13d8_note_win_hpet(off, val, true);
     } else {
         let val = crate::devices::guest_platform::hpet_mmio_read(off, op.size);
+        b13d8_note_win_hpet(off, val, false);
         mmio_gpr_out(op, val);
     }
     skip_insn()

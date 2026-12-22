@@ -54,7 +54,20 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool 
         || crate::devices::guest_platform::is_acpi_pm_timer_io(port, size as u8)
         || crate::devices::guest_platform::is_piix_pm_io(port)
     {
-        *fgpr(0) = crate::devices::guest_platform::io(port, is_in, size as u8, *fgpr(0));
+        let rax_before = *fgpr(0);
+        *fgpr(0) = crate::devices::guest_platform::io(port, is_in, size as u8, rax_before);
+        if port == 0x71 {
+            let val = if is_in {
+                *fgpr(0) as u8
+            } else {
+                rax_before as u8
+            };
+            b13d8_note_win_cmos(
+                crate::devices::guest_platform::last_cmos_index(),
+                val,
+                is_in,
+            );
+        }
         if crate::devices::guest_platform::is_kbc_port(port) && !is_in {
             let n = KBC_WR_N.fetch_add(1, Ordering::AcqRel);
             if n < 8 {

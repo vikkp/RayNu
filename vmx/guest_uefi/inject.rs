@@ -40,6 +40,8 @@ pub(super) unsafe fn try_inject_guest_irq() {
         INJECT_SKIP[INJECT_SKIP_UNARMED].fetch_add(1, Ordering::AcqRel);
         return;
     }
+    let _ = crate::devices::lapic_virt::poll_timer_expiry();
+    crate::devices::guest_platform::poll_hpet_timers();
     // Paced. Unpaced poll_host_rx() on this resume is per-exit COM2 inb
     // (iron b5e290be chassis off). RayNu-F already uses the paced wrapper.
     crate::devices::guest_uart::poll_host_rx_paced();
