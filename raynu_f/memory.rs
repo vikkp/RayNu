@@ -56,12 +56,14 @@ const BITMAP_WORDS: usize = POOL_PAGES / 64;
 /// Per-page bitmap for the first 256 MiB of report-RAM. `a71fbb3d` had
 /// ~2 GiB EPT-mapped and only this bitmap in the memory map, so the Ubuntu
 /// initrd unpack failed with `write error`. Bytes past this stay allocatable
-/// as a handful of spans ([`TAIL_SPANS`]) so `AllocateAddress` still matches
-/// every conventional descriptor. The bitmap stays here: a per-page map of
-/// 2 GiB would push `FirmwareState` over 128 KiB.
+/// as span tables ([`TAIL_SPANS`], [`ABOVE4G_SPANS`]) so `AllocateAddress`
+/// still matches every conventional descriptor. The bitmap stays here: a
+/// per-page map of 2 GiB would push `FirmwareState` over 128 KiB.
 pub const HIGH_MAX_PAGES: usize = 65536;
 /// Allocations in the report-RAM tail (past [`HIGH_MAX_PAGES`]).
-const TAIL_SPANS: usize = 8;
+const TAIL_SPANS: usize = 256;
+/// Allocations in RAM published at [`ABOVE4G_BASE_GPA`].
+const ABOVE4G_SPANS: usize = 256;
 const HIGH_BITMAP_WORDS: usize = HIGH_MAX_PAGES / 64;
 
 /// `EFI_MEMORY_TYPE`.
@@ -111,9 +113,9 @@ pub fn attributes_for(typ: u32) -> u64 {
         EFI_MEMORY_WB
     }
 }
-/// Upper bound on descriptors we will emit (coalesced runs). A loader that
-/// fragments the high region can produce many; 256 × 40 B is a 10 KiB map.
-pub const MAX_DESCRIPTORS: usize = 256;
+/// Upper bound on descriptors we will emit (coalesced runs). A fragmented
+/// Windows map must still carry ECAM, the framebuffer, and above-4 GiB RAM.
+pub const MAX_DESCRIPTORS: usize = 512;
 
 /// Guest RAM above the 32-bit PCI hole. ADR-026 §12.2.
 pub const ABOVE4G_BASE_GPA: u64 = 0x1_0000_0000;
@@ -168,6 +170,240 @@ const NO_SPAN: TailSpan = TailSpan {
     used: false,
 };
 
+/// Used spans inside one page-indexed region. Page indices stay within the
+/// region, so `u32` is enough for a multi-gigabyte window.
+#[derive(Clone)]
+struct SpanTable<const N: usize> {
+    spans: [TailSpan; N],
+}
+
+impl<const N: usize> SpanTable<N> {
+    const fn new() -> Self {
+        SpanTable {
+            spans: [NO_SPAN; N],
+        }
+    }
+
+    fn clear(&mut self) {
+        self.spans = [NO_SPAN; N];
+    }
+
+    fn busy(&self, start: u64, pages: u64) -> bool {
+        let end = start.saturating_add(pages);
+        self.spans.iter().any(|s| {
+            s.used && start < u64::from(s.start) + u64::from(s.pages) && end > u64::from(s.start)
+        })
+    }
+
+    fn free_slot(&self) -> Option<usize> {
+        self.spans.iter().position(|s| !s.used)
+    }
+
+    /// Insert `[start, start+pages)` and merge with adjacent spans of `typ`.
+    fn allocate_at(&mut self, start: u64, pages: u64, typ: u32) -> bool {
+        if pages == 0 || start > u64::from(u32::MAX) || pages > u64::from(u32::MAX) {
+            return false;
+        }
+        let Some(end) = start.checked_add(pages) else {
+            return false;
+        };
+        if self.busy(start, pages) {
+            return false;
+        }
+        let mut left = None;
+        let mut right = None;
+        for (i, span) in self.spans.iter().enumerate() {
+            if !span.used || u32::from(span.typ) != typ {
+                continue;
+            }
+            let ss = u64::from(span.start);
+            let se = ss + u64::from(span.pages);
+            if se == start {
+                left = Some(i);
+            }
+            if ss == end {
+                right = Some(i);
+            }
+        }
+        match (left, right) {
+            (Some(l), Some(r)) => {
+                let merged = u64::from(self.spans[l].pages)
+                    + pages
+                    + u64::from(self.spans[r].pages);
+                if merged > u64::from(u32::MAX) {
+                    return false;
+                }
+                self.spans[l].pages = merged as u32;
+                self.spans[r] = NO_SPAN;
+                true
+            }
+            (Some(l), None) => {
+                let merged = u64::from(self.spans[l].pages) + pages;
+                if merged > u64::from(u32::MAX) {
+                    return false;
+                }
+                self.spans[l].pages = merged as u32;
+                true
+            }
+            (None, Some(r)) => {
+                let merged = u64::from(self.spans[r].pages) + pages;
+                if merged > u64::from(u32::MAX) {
+                    return false;
+                }
+                self.spans[r].start = start as u32;
+                self.spans[r].pages = merged as u32;
+                true
+            }
+            (None, None) => {
+                let Some(slot) = self.free_slot() else {
+                    return false;
+                };
+                self.spans[slot] = TailSpan {
+                    start: start as u32,
+                    pages: pages as u32,
+                    typ: typ as u8,
+                    used: true,
+                };
+                true
+            }
+        }
+    }
+
+    fn sorted_used(&self) -> ([usize; N], usize) {
+        let mut order = [0usize; N];
+        let mut n = 0usize;
+        for (i, span) in self.spans.iter().enumerate() {
+            if span.used {
+                order[n] = i;
+                n += 1;
+            }
+        }
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && self.spans[order[j]].start < self.spans[order[j - 1]].start {
+                order.swap(j, j - 1);
+                j -= 1;
+            }
+        }
+        (order, n)
+    }
+
+    fn fit_below(
+        &mut self,
+        base: u64,
+        total_pages: u64,
+        pages: u64,
+        max_addr: u64,
+        typ: u32,
+    ) -> Option<u64> {
+        if total_pages == 0 || pages == 0 || pages > total_pages {
+            return None;
+        }
+        let (order, n) = self.sorted_used();
+        let mut cursor = 0u64;
+        for k in 0..n {
+            let start = u64::from(self.spans[order[k]].start);
+            if start > cursor && start - cursor >= pages {
+                let addr = base + cursor * 4096;
+                let last = addr + pages * 4096 - 1;
+                if last <= max_addr && self.allocate_at(cursor, pages, typ) {
+                    return Some(addr);
+                }
+            }
+            let span = self.spans[order[k]];
+            cursor = u64::from(span.start) + u64::from(span.pages);
+        }
+        if total_pages - cursor >= pages {
+            let addr = base + cursor * 4096;
+            let last = addr + pages * 4096 - 1;
+            if last <= max_addr && self.allocate_at(cursor, pages, typ) {
+                return Some(addr);
+            }
+        }
+        None
+    }
+
+    /// Free `[start, start+pages)`. An interior hole needs one free span slot.
+    fn free_at(&mut self, start: u64, pages: u64) -> u64 {
+        if pages == 0 {
+            return EFI_NOT_FOUND;
+        }
+        let Some(end) = start.checked_add(pages) else {
+            return EFI_NOT_FOUND;
+        };
+        for i in 0..N {
+            if !self.spans[i].used {
+                continue;
+            }
+            let ss = u64::from(self.spans[i].start);
+            let se = ss + u64::from(self.spans[i].pages);
+            if start < ss || end > se {
+                continue;
+            }
+            if start == ss && end == se {
+                self.spans[i] = NO_SPAN;
+                return EFI_SUCCESS;
+            }
+            if start == ss {
+                self.spans[i].start = end as u32;
+                self.spans[i].pages = (se - end) as u32;
+                return EFI_SUCCESS;
+            }
+            if end == se {
+                self.spans[i].pages = (start - ss) as u32;
+                return EFI_SUCCESS;
+            }
+            let Some(slot) = self.free_slot() else {
+                return EFI_OUT_OF_RESOURCES;
+            };
+            let typ = self.spans[i].typ;
+            self.spans[i].pages = (start - ss) as u32;
+            self.spans[slot] = TailSpan {
+                start: end as u32,
+                pages: (se - end) as u32,
+                typ,
+                used: true,
+            };
+            return EFI_SUCCESS;
+        }
+        EFI_NOT_FOUND
+    }
+
+    fn used_pages(&self) -> u64 {
+        self.spans
+            .iter()
+            .filter(|s| s.used)
+            .map(|s| u64::from(s.pages))
+            .sum()
+    }
+
+    fn emit_runs(&self, base: u64, total_pages: u64, push: &mut dyn FnMut(u32, u64, u64)) {
+        let (order, n) = self.sorted_used();
+        let mut cursor = 0u64;
+        for k in 0..n {
+            let span = self.spans[order[k]];
+            let start = u64::from(span.start);
+            if start > cursor {
+                push(
+                    EFI_CONVENTIONAL_MEMORY,
+                    base + cursor * 4096,
+                    base + start * 4096,
+                );
+            }
+            let end = start + u64::from(span.pages);
+            push(u32::from(span.typ), base + start * 4096, base + end * 4096);
+            cursor = end;
+        }
+        if cursor < total_pages {
+            push(
+                EFI_CONVENTIONAL_MEMORY,
+                base + cursor * 4096,
+                base + total_pages * 4096,
+            );
+        }
+    }
+}
+
 /// Host-side page allocator over the below-1M trampoline window, the low
 /// slab pool, and the optional high report-RAM region.
 #[derive(Clone)]
@@ -183,7 +419,7 @@ pub struct PagePool {
     high_typ: [u8; HIGH_MAX_PAGES],
     /// Pages of premapped report-RAM past the per-page bitmap.
     tail_pages: u64,
-    tail_spans: [TailSpan; TAIL_SPANS],
+    tail_spans: SpanTable<TAIL_SPANS>,
     /// Incremented on every `GetMemoryMap`; `ExitBootServices` must match.
     map_key: u64,
     /// Set once `ExitBootServices` succeeded.
@@ -192,6 +428,8 @@ pub struct PagePool {
     pub allocs: u32,
     /// Bytes of conventional RAM published at [`ABOVE4G_BASE_GPA`] for this pool.
     above4g_bytes: u64,
+    above4g_pages: u64,
+    above4g_spans: SpanTable<ABOVE4G_SPANS>,
 }
 
 impl PagePool {
@@ -206,17 +444,21 @@ impl PagePool {
             high_used: [0; HIGH_BITMAP_WORDS],
             high_typ: [0; HIGH_MAX_PAGES],
             tail_pages: 0,
-            tail_spans: [NO_SPAN; TAIL_SPANS],
+            tail_spans: SpanTable::new(),
             map_key: 0,
             exited: false,
             allocs: 0,
             above4g_bytes: 0,
+            above4g_pages: 0,
+            above4g_spans: SpanTable::new(),
         }
     }
 
     /// Publish this slot's above-4 GiB conventional span. Zero hides it.
     pub fn set_above4g_bytes(&mut self, bytes: u64) {
         self.above4g_bytes = bytes;
+        self.above4g_pages = bytes / 4096;
+        self.above4g_spans.clear();
     }
 
     pub fn above4g_bytes(&self) -> u64 {
@@ -246,7 +488,7 @@ impl PagePool {
         self.high_base = base;
         self.high_pages = bitmap;
         self.tail_pages = (pages - bitmap) as u64;
-        self.tail_spans = [NO_SPAN; TAIL_SPANS];
+        self.tail_spans.clear();
         pages
     }
 
@@ -254,7 +496,7 @@ impl PagePool {
         self.high_base = 0;
         self.high_pages = 0;
         self.tail_pages = 0;
-        self.tail_spans = [NO_SPAN; TAIL_SPANS];
+        self.tail_spans.clear();
     }
 
     /// Pages of report-RAM past the per-page bitmap. Zero when the mapped
@@ -343,12 +585,8 @@ impl PagePool {
 
     /// Free pages across every managed region (below-1M + slab pool + high).
     pub fn free_pages(&self) -> usize {
-        let tail_used: usize = self
-            .tail_spans
-            .iter()
-            .filter(|s| s.used)
-            .map(|s| s.pages as usize)
-            .sum();
+        let tail_used = self.tail_spans.used_pages() as usize;
+        let above_used = self.above4g_spans.used_pages() as usize;
         BELOW1M_PAGES - self.used_in(Region::Below1m)
             + POOL_PAGES
             - self.used_in(Region::Low)
@@ -356,6 +594,8 @@ impl PagePool {
             - self.used_in(Region::High)
             + self.tail_pages as usize
             - tail_used
+            + self.above4g_pages as usize
+            - above_used
     }
 
     /// Free pages in the low slab pool only.
@@ -443,11 +683,13 @@ impl PagePool {
         memory: u64,
     ) -> (u64, u64) {
         let tail_us = self.tail_pages.min(usize::MAX as u64) as usize;
+        let above_us = self.above4g_pages.min(usize::MAX as u64) as usize;
         let max_run = POOL_PAGES
             .max(self.high_pages)
             .max(BELOW1M_PAGES)
             .max(tail_us)
-            .max(self.high_pages.saturating_add(tail_us));
+            .max(self.high_pages.saturating_add(tail_us))
+            .max(above_us);
         if pages == 0 || pages as usize > max_run {
             return (EFI_INVALID_PARAMETER, memory);
         }
@@ -493,6 +735,8 @@ impl PagePool {
                     }
                 } else if self.tail_index(memory, pages).is_some() {
                     return self.allocate_tail_at(memory, pages, mem_type);
+                } else if self.above4g_index(memory, pages).is_some() {
+                    return self.allocate_above4g_at(memory, pages, mem_type);
                 } else {
                     return (EFI_NOT_FOUND, memory);
                 }
@@ -505,11 +749,21 @@ impl PagePool {
                     self.allocs = self.allocs.saturating_add(1);
                     return (EFI_SUCCESS, addr);
                 }
+                if let Some(addr) = self.above4g_first_fit(pages, mem_type) {
+                    self.allocs = self.allocs.saturating_add(1);
+                    return (EFI_SUCCESS, addr);
+                }
             }
             if alloc_type == ALLOCATE_MAX_ADDRESS {
                 if let Some(addr) = self.tail_fit_below(pages, memory, mem_type) {
                     self.allocs = self.allocs.saturating_add(1);
                     return (EFI_SUCCESS, addr);
+                }
+                if memory >= ABOVE4G_BASE_GPA {
+                    if let Some(addr) = self.above4g_fit_below(pages, memory, mem_type) {
+                        self.allocs = self.allocs.saturating_add(1);
+                        return (EFI_SUCCESS, addr);
+                    }
                 }
             }
             return if alloc_type == ALLOCATE_MAX_ADDRESS {
@@ -526,7 +780,11 @@ impl PagePool {
     /// `FreePages`.
     pub fn free_pages_at(&mut self, memory: u64, pages: u64) -> u64 {
         let Some((r, p)) = self.page_of(memory) else {
-            return self.free_tail_at(memory, pages);
+            let tail = self.free_tail_at(memory, pages);
+            if tail != EFI_NOT_FOUND {
+                return tail;
+            }
+            return self.free_above4g_at(memory, pages);
         };
         let n_early = pages as usize;
         if r == Region::High && n_early > 0 && p + n_early > self.high_pages {
@@ -559,27 +817,11 @@ impl PagePool {
     }
 
     fn tail_busy(&self, start: u64, pages: u64) -> bool {
-        let end = start + pages;
-        self.tail_spans.iter().any(|s| {
-            s.used && start < s.start as u64 + u64::from(s.pages) && end > u64::from(s.start)
-        })
+        self.tail_spans.busy(start, pages)
     }
 
     fn tail_insert(&mut self, start: u64, pages: u64, typ: u32) -> bool {
-        if start > u64::from(u32::MAX) || pages > u64::from(u32::MAX) || pages == 0 {
-            return false;
-        }
-        if let Some(slot) = self.tail_spans.iter_mut().find(|s| !s.used) {
-            *slot = TailSpan {
-                start: start as u32,
-                pages: pages as u32,
-                typ: typ as u8,
-                used: true,
-            };
-            true
-        } else {
-            false
-        }
+        self.tail_spans.allocate_at(start, pages, typ)
     }
 
     fn allocate_tail_at(&mut self, addr: u64, pages: u64, typ: u32) -> (u64, u64) {
@@ -591,6 +833,48 @@ impl PagePool {
         }
         self.allocs = self.allocs.saturating_add(1);
         (EFI_SUCCESS, addr)
+    }
+
+    fn above4g_index(&self, addr: u64, pages: u64) -> Option<u64> {
+        if self.above4g_pages == 0 || pages == 0 || addr & 0xfff != 0 {
+            return None;
+        }
+        if addr < ABOVE4G_BASE_GPA {
+            return None;
+        }
+        let start = (addr - ABOVE4G_BASE_GPA) / 4096;
+        if start.saturating_add(pages) > self.above4g_pages {
+            return None;
+        }
+        Some(start)
+    }
+
+    fn allocate_above4g_at(&mut self, addr: u64, pages: u64, typ: u32) -> (u64, u64) {
+        let Some(start) = self.above4g_index(addr, pages) else {
+            return (EFI_NOT_FOUND, addr);
+        };
+        if self.above4g_spans.busy(start, pages) || !self.above4g_spans.allocate_at(start, pages, typ)
+        {
+            return (EFI_NOT_FOUND, addr);
+        }
+        self.allocs = self.allocs.saturating_add(1);
+        (EFI_SUCCESS, addr)
+    }
+
+    fn above4g_first_fit(&mut self, pages: u64, typ: u32) -> Option<u64> {
+        self.above4g_fit_below(pages, u64::MAX, typ)
+    }
+
+    fn above4g_fit_below(&mut self, pages: u64, max_addr: u64, typ: u32) -> Option<u64> {
+        self.above4g_spans
+            .fit_below(ABOVE4G_BASE_GPA, self.above4g_pages, pages, max_addr, typ)
+    }
+
+    fn free_above4g_at(&mut self, memory: u64, pages: u64) -> u64 {
+        let Some(start) = self.above4g_index(memory, pages) else {
+            return EFI_NOT_FOUND;
+        };
+        self.above4g_spans.free_at(start, pages)
     }
 
     fn allocate_across_tail(&mut self, page: usize, pages: usize, typ: u32, addr: u64) -> (u64, u64) {
@@ -623,86 +907,16 @@ impl PagePool {
 
     /// First free tail run of `pages` whose last byte is `<= max_addr`.
     fn tail_fit_below(&mut self, pages: u64, max_addr: u64, typ: u32) -> Option<u64> {
-        if self.tail_pages == 0 || pages == 0 || pages > self.tail_pages {
-            return None;
-        }
-        let mut order = [0usize; TAIL_SPANS];
-        let mut n = 0usize;
-        for (i, span) in self.tail_spans.iter().enumerate() {
-            if span.used {
-                order[n] = i;
-                n += 1;
-            }
-        }
-        for i in 1..n {
-            let mut j = i;
-            while j > 0
-                && self.tail_spans[order[j]].start < self.tail_spans[order[j - 1]].start
-            {
-                order.swap(j, j - 1);
-                j -= 1;
-            }
-        }
         let base = self.tail_base();
-        let mut cursor = 0u64;
-        let try_gap = |this: &mut Self, cursor: u64| -> Option<u64> {
-            let addr = base + cursor * 4096;
-            let last = addr + pages * 4096 - 1;
-            if last > max_addr {
-                return None;
-            }
-            if this.tail_insert(cursor, pages, typ) {
-                Some(addr)
-            } else {
-                None
-            }
-        };
-        for k in 0..n {
-            let start = u64::from(self.tail_spans[order[k]].start);
-            if start > cursor && start - cursor >= pages {
-                if let Some(addr) = try_gap(self, cursor) {
-                    return Some(addr);
-                }
-            }
-            let span = self.tail_spans[order[k]];
-            cursor = u64::from(span.start) + u64::from(span.pages);
-        }
-        if self.tail_pages - cursor >= pages {
-            return try_gap(self, cursor);
-        }
-        None
+        self.tail_spans
+            .fit_below(base, self.tail_pages, pages, max_addr, typ)
     }
 
     fn free_tail_at(&mut self, memory: u64, pages: u64) -> u64 {
         let Some(start) = self.tail_index(memory, pages) else {
             return EFI_NOT_FOUND;
         };
-        let end = start + pages;
-        for span in &mut self.tail_spans {
-            if !span.used {
-                continue;
-            }
-            let ss = u64::from(span.start);
-            let se = ss + u64::from(span.pages);
-            if start < ss || end > se {
-                continue;
-            }
-            if start == ss && end == se {
-                span.used = false;
-                return EFI_SUCCESS;
-            }
-            if start == ss {
-                span.start = end as u32;
-                span.pages = (se - end) as u32;
-                return EFI_SUCCESS;
-            }
-            if end == se {
-                span.pages = (start - ss) as u32;
-                return EFI_SUCCESS;
-            }
-            return EFI_NOT_FOUND;
-        }
-        EFI_NOT_FOUND
+        self.tail_spans.free_at(start, pages)
     }
 
     fn free_across_tail(&mut self, page: usize, pages: usize) -> u64 {
@@ -725,46 +939,8 @@ impl PagePool {
     }
 
     fn emit_tail(&self, push: &mut dyn FnMut(u32, u64, u64)) {
-        let mut order = [0usize; TAIL_SPANS];
-        let mut n = 0usize;
-        for (i, span) in self.tail_spans.iter().enumerate() {
-            if span.used {
-                order[n] = i;
-                n += 1;
-            }
-        }
-        for i in 1..n {
-            let mut j = i;
-            while j > 0
-                && self.tail_spans[order[j]].start < self.tail_spans[order[j - 1]].start
-            {
-                order.swap(j, j - 1);
-                j -= 1;
-            }
-        }
-        let base = self.tail_base();
-        let mut cursor = 0u64;
-        for k in 0..n {
-            let span = self.tail_spans[order[k]];
-            let start = u64::from(span.start);
-            if start > cursor {
-                push(
-                    EFI_CONVENTIONAL_MEMORY,
-                    base + cursor * 4096,
-                    base + start * 4096,
-                );
-            }
-            let end = start + u64::from(span.pages);
-            push(u32::from(span.typ), base + start * 4096, base + end * 4096);
-            cursor = end;
-        }
-        if cursor < self.tail_pages {
-            push(
-                EFI_CONVENTIONAL_MEMORY,
-                base + cursor * 4096,
-                base + self.tail_pages * 4096,
-            );
-        }
+        self.tail_spans
+            .emit_runs(self.tail_base(), self.tail_pages, push);
     }
 
     /// Pages needed for an `AllocatePool(size)` including the header.
@@ -857,7 +1033,7 @@ impl PagePool {
             F2_APP_LOAD_BASE + TESTAPP_SIZE_OF_IMAGE as u64,
             F2_STACK_TOP - 0x1_0000,
         );
-        push(EFI_RESERVED_MEMORY_TYPE, F2_STACK_TOP - 0x1_0000, F2_STACK_TOP + 0x1000);
+        push(EFI_BOOT_SERVICES_DATA, F2_STACK_TOP - 0x1_0000, F2_STACK_TOP + 0x1000);
         push(EFI_BOOT_SERVICES_DATA, F2_STACK_TOP + 0x1000, POOL_BASE);
         self.region_runs(Region::Low, &mut push);
         push(EFI_RESERVED_MEMORY_TYPE, POOL_END, slab_bytes);
@@ -884,13 +1060,9 @@ impl PagePool {
         );
         // Above-4 GiB RAM, when this slot is larger than the low window.
         // A 2 GiB Ubuntu/Alpine guest leaves this at zero.
-        let above = self.above4g_bytes;
-        if above != 0 {
-            push(
-                EFI_CONVENTIONAL_MEMORY,
-                ABOVE4G_BASE_GPA,
-                ABOVE4G_BASE_GPA.saturating_add(above),
-            );
+        if self.above4g_pages != 0 {
+            self.above4g_spans
+                .emit_runs(ABOVE4G_BASE_GPA, self.above4g_pages, &mut push);
         }
         n
     }

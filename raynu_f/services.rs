@@ -3019,31 +3019,42 @@ fn set_virtual_address_map(st: &mut FirmwareState, mem: &dyn GuestMem, a: Servic
         return EFI_INVALID_PARAMETER;
     }
     let count = (map_size / desc_size) as usize;
-    if count == 0 || count > VIRT_MAP_MAX {
+    if count == 0 || count > 4096 {
         return EFI_INVALID_PARAMETER;
     }
     let mut descs = [VirtDesc { typ: 0, phys: 0, virt: 0, pages: 0 }; VIRT_MAP_MAX];
+    let mut kept = 0usize;
     for i in 0..count {
         let at = map + (i as u64) * desc_size;
-        let mut raw = [0u8; 32];
-        if mem.read(at, &mut raw) < 32 {
+        let mut raw = [0u8; 40];
+        if mem.read(at, &mut raw) < 40 {
             return EFI_INVALID_PARAMETER;
         }
-        descs[i] = VirtDesc {
-            typ: u32::from_le_bytes(raw[0..4].try_into().unwrap_or([0; 4])),
-            phys: u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8])),
-            virt: u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8])),
-            pages: u64::from_le_bytes(raw[24..32].try_into().unwrap_or([0; 8])),
-        };
-        if (descs[i].typ == super::memory::EFI_RUNTIME_SERVICES_CODE
-            || descs[i].typ == super::memory::EFI_RUNTIME_SERVICES_DATA)
-            && descs[i].pages > 0
-            && descs[i].virt == 0
-        {
+        let typ = u32::from_le_bytes(raw[0..4].try_into().unwrap_or([0; 4]));
+        let phys = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
+        let virt = u64::from_le_bytes(raw[16..24].try_into().unwrap_or([0; 8]));
+        let pages = u64::from_le_bytes(raw[24..32].try_into().unwrap_or([0; 8]));
+        let attr = u64::from_le_bytes(raw[32..40].try_into().unwrap_or([0; 8]));
+        let runtime_typ = typ == super::memory::EFI_RUNTIME_SERVICES_CODE
+            || typ == super::memory::EFI_RUNTIME_SERVICES_DATA;
+        if runtime_typ && pages > 0 && virt == 0 {
             return EFI_NO_MAPPING;
         }
+        if (attr & super::memory::EFI_MEMORY_RUNTIME) == 0 && !runtime_typ {
+            continue;
+        }
+        if kept >= VIRT_MAP_MAX {
+            return EFI_OUT_OF_RESOURCES;
+        }
+        descs[kept] = VirtDesc {
+            typ,
+            phys,
+            virt,
+            pages,
+        };
+        kept += 1;
     }
-    let descs = &descs[..count];
+    let descs = &descs[..kept];
     if st.system_table != 0 {
         let rt_slot = st.system_table + super::tables::SYSTEM_TABLE_RUNTIME_SERVICES_OFF as u64;
         let Some(rt) = read_u64(mem, rt_slot) else {
