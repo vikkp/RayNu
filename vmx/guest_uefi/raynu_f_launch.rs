@@ -47,6 +47,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         leave_to_e4();
     }
     crate::mgmt::guest_stop::clear();
+    crate::devices::lapic_virt::reset();
     // Stop's `b23_drop_slot` clears the bound bit and the HPA rows. Start
     // reuses this VMCS, so the rows have to be recorded again.
     let spans_dropped = crate::vmx::vmcs::live_bound_phys(slot::current(), 0).is_none();

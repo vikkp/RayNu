@@ -538,6 +538,7 @@ pub(super) unsafe fn handle_rdmsr() -> bool {
     }
     *fgpr(0) = v as u32 as u64;
     *fgpr(3) = (v >> 32) as u32 as u64;
+    b13d7_note_win_rdmsr(msr, v);
     skip_cpuid_msr()
 }
 
@@ -728,6 +729,7 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
         }
         _ => {}
     }
+    b13d7_note_win_wrmsr(msr, v);
     skip_cpuid_msr()
 }
 

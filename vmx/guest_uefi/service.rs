@@ -121,6 +121,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         GUEST_UEFI_LOW_RAM_BYTES,
     );
     *fgpr(0) = d.status;
+    b13d7_note_win_rt(id, d.status);
     if let Some(rt) = d.reset_system {
         if rt == 2 {
             crate::mgmt::perc_boot_choice::note_guest_off();

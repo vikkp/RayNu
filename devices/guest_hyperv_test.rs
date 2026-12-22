@@ -96,6 +96,14 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
 }
 
 #[test]
+fn hypercall_stub_is_vmcall_and_dispatch_handles_spin_wait() {
+    assert_eq!(&HYPERCALL_STUB[..4], &[0x0F, 0x01, 0xC1, 0xC3]);
+    assert_eq!(dispatch_hypercall(0x0008), (0x0008, 0));
+    assert_eq!(dispatch_hypercall(0x0008_0001), (0x0001, 2));
+    assert_eq!(dispatch_hypercall(0xFFFF), (0xFFFF, 2));
+}
+
+#[test]
 fn time_ref_is_monotonic_when_hpet_base_is_zero() {
     reset();
     enable();

@@ -1202,9 +1202,28 @@ pub(super) fn b13d6_reset_breadcrumbs() {
     B13D6_HIT_NVME.store(false, Ordering::Release);
     B13D6_HIT_E1000E.store(false, Ordering::Release);
     B13D6_HIT_AP.store(false, Ordering::Release);
+    LAST_POST_EBS_RT_ID.store(0, Ordering::Release);
+    LAST_POST_EBS_RT_STATUS.store(0, Ordering::Release);
+    B13D7_RT_N.store(0, Ordering::Release);
+    B13D7_PIO_N.store(0, Ordering::Release);
+    B13D7_RDMSR_N.store(0, Ordering::Release);
+    B13D7_WRMSR_N.store(0, Ordering::Release);
+    B13D7_HVCALL_N.store(0, Ordering::Release);
+    for slot in B13D7_PIO.iter() {
+        slot.store(0xFFFF_FFFF, Ordering::Release);
+    }
+    for slot in B13D7_RDMSR.iter() {
+        slot.store(0xFFFF_FFFF, Ordering::Release);
+    }
+    for slot in B13D7_WRMSR.iter() {
+        slot.store(0xFFFF_FFFF, Ordering::Release);
+    }
+    for slot in B13D7_HVCALL.iter() {
+        slot.store(0xFFFF_FFFF, Ordering::Release);
+    }
 }
 
-fn b13d6_win_post_ebs() -> bool {
+pub(super) fn b13d6_win_post_ebs() -> bool {
     crate::devices::guest_hyperv::enabled() && RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
 }
 
@@ -1330,6 +1349,201 @@ unsafe fn raynu_f_post_ebs_stop_summary() {
     }
     for b in buf.iter().take(n) {
         write_hex_nowait(u64::from(*b));
+        serial::write_byte_nowait(b' ');
+    }
+    serial::write_byte_nowait(b'\n');
+    raynu_f_post_ebs_ctx_summary();
+}
+
+fn b13d7_unique(slots: &PerGuest<[AtomicU32; 12]>, n: &PerGuest<AtomicU32>, key: u32) -> bool {
+    let have = n.load(Ordering::Acquire);
+    if have >= 12 {
+        return false;
+    }
+    for i in 0..have as usize {
+        if slots[i].load(Ordering::Acquire) == key {
+            return false;
+        }
+    }
+    slots[have as usize].store(key, Ordering::Release);
+    n.store(have + 1, Ordering::Release);
+    true
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d7_note_win_rt(id: crate::raynu_f::ServiceId, status: u64) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    LAST_POST_EBS_RT_ID.store(id.0, Ordering::Release);
+    LAST_POST_EBS_RT_STATUS.store(status, Ordering::Release);
+    let n = B13D7_RT_N.load(Ordering::Acquire);
+    if n >= 16 {
+        return;
+    }
+    B13D7_RT_N.store(n + 1, Ordering::Release);
+    serial::write_str_nowait("boot: B13-D7 win rt svc=");
+    serial::write_str_nowait(id.name());
+    serial::write_str_nowait(" id=0x");
+    write_hex_nowait(u64::from(id.0));
+    serial::write_str_nowait(" status=0x");
+    write_hex_nowait(status);
+    serial::write_byte_nowait(b'\n');
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d7_note_win_pio(port: u16, is_in: bool, size: u64) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    let key = u32::from(port) | (u32::from(is_in) << 16) | ((size as u32 & 0xF) << 17);
+    if !b13d7_unique(&B13D7_PIO, &B13D7_PIO_N, key) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D7 win pio port=0x");
+    write_hex_nowait(u64::from(port));
+    serial::write_str_nowait(" in=");
+    write_dec_nowait(u64::from(is_in));
+    serial::write_str_nowait(" sz=");
+    write_dec_nowait(size);
+    serial::write_byte_nowait(b'\n');
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d7_note_win_rdmsr(msr: u32, val: u64) {
+    if !b13d6_win_post_ebs() || msr == 0x10 {
+        return;
+    }
+    if !b13d7_unique(&B13D7_RDMSR, &B13D7_RDMSR_N, msr) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D7 win rdmsr msr=0x");
+    write_hex_nowait(u64::from(msr));
+    serial::write_str_nowait(" val=0x");
+    write_hex_nowait(val);
+    serial::write_byte_nowait(b'\n');
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d7_note_win_wrmsr(msr: u32, val: u64) {
+    if !b13d6_win_post_ebs() || (0x4000_0000..=0x4000_00FF).contains(&msr) {
+        return;
+    }
+    if !b13d7_unique(&B13D7_WRMSR, &B13D7_WRMSR_N, msr) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D7 win wrmsr msr=0x");
+    write_hex_nowait(u64::from(msr));
+    serial::write_str_nowait(" val=0x");
+    write_hex_nowait(val);
+    serial::write_byte_nowait(b'\n');
+}
+
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d7_note_win_hvcall(code: u16, rcx: u64, status: u64) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    let n = B13D7_HVCALL_N.load(Ordering::Acquire);
+    if n >= 8 {
+        return;
+    }
+    for i in 0..n as usize {
+        if B13D7_HVCALL[i].load(Ordering::Acquire) == u32::from(code) {
+            return;
+        }
+    }
+    B13D7_HVCALL[n as usize].store(u32::from(code), Ordering::Release);
+    B13D7_HVCALL_N.store(n + 1, Ordering::Release);
+    serial::write_str_nowait("boot: B13-D7 win hvcall code=0x");
+    write_hex_nowait(u64::from(code));
+    serial::write_str_nowait(" rcx=0x");
+    write_hex_nowait(rcx);
+    serial::write_str_nowait(" status=0x");
+    write_hex_nowait(status);
+    serial::write_byte_nowait(b'\n');
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_read_gva16(addr: u64, buf: &mut [u8; 16]) -> usize {
+    let cr0 = ops::vmread(GUEST_CR0).unwrap_or(0);
+    let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+    let mut n = 0usize;
+    if cr0 & GUEST_UEFI_CR0_PG != 0 {
+        n = read_gva_pages(
+            addr,
+            buf,
+            cr3,
+            |gpa| read_guest_pte(gpa),
+            |gpa, out| copy_guest_gpa_bytes(gpa, out),
+        );
+    }
+    if n == 0 {
+        n = copy_guest_identity_bytes(addr, buf);
+    }
+    n
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_post_ebs_ctx_summary() {
+    serial::write_str_nowait("boot: B13-D7 post-ebs-ctx last_rt=0x");
+    write_hex_nowait(u64::from(LAST_POST_EBS_RT_ID.load(Ordering::Acquire)));
+    serial::write_str_nowait("/0x");
+    write_hex_nowait(LAST_POST_EBS_RT_STATUS.load(Ordering::Acquire));
+    serial::write_str_nowait(" rax=0x");
+    write_hex_nowait(*fgpr(0));
+    serial::write_str_nowait(" rcx=0x");
+    write_hex_nowait(*fgpr(2));
+    serial::write_str_nowait(" rdx=0x");
+    write_hex_nowait(*fgpr(3));
+    serial::write_str_nowait(" rbx=0x");
+    write_hex_nowait(*fgpr(1));
+    serial::write_str_nowait(" rsp=0x");
+    let rsp = ops::vmread(GUEST_RSP).unwrap_or(0);
+    write_hex_nowait(rsp);
+    serial::write_str_nowait(" rdi=0x");
+    write_hex_nowait(*fgpr(5));
+    serial::write_str_nowait(" r8=0x");
+    write_hex_nowait(*fgpr(7));
+    serial::write_str_nowait(" r9=0x");
+    write_hex_nowait(*fgpr(8));
+    let rip = LAST_GUEST_RIP.load(Ordering::Acquire);
+    serial::write_str_nowait(" code_pre=");
+    let mut pre = [0u8; 16];
+    let np = raynu_f_read_gva16(rip.wrapping_sub(16), &mut pre);
+    for b in pre.iter().take(np) {
+        write_hex_nowait(u64::from(*b));
+        serial::write_byte_nowait(b' ');
+    }
+    serial::write_str_nowait("code_post=");
+    let mut post = [0u8; 16];
+    let nq = raynu_f_read_gva16(rip.wrapping_add(16), &mut post);
+    for b in post.iter().take(nq) {
+        write_hex_nowait(u64::from(*b));
+        serial::write_byte_nowait(b' ');
+    }
+    serial::write_str_nowait("stk=");
+    let mut stk = [0u8; 48];
+    let cr0 = ops::vmread(GUEST_CR0).unwrap_or(0);
+    let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+    let mut ns = 0usize;
+    if cr0 & GUEST_UEFI_CR0_PG != 0 {
+        ns = read_gva_pages(
+            rsp,
+            &mut stk,
+            cr3,
+            |gpa| read_guest_pte(gpa),
+            |gpa, out| copy_guest_gpa_bytes(gpa, out),
+        );
+    }
+    if ns == 0 {
+        ns = copy_guest_identity_bytes(rsp, &mut stk);
+    }
+    let words = (ns / 8).min(6);
+    for i in 0..words {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(&stk[i * 8..i * 8 + 8]);
+        write_hex_nowait(u64::from_le_bytes(w));
         serial::write_byte_nowait(b' ');
     }
     serial::write_byte_nowait(b'\n');

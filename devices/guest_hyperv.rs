@@ -26,10 +26,21 @@ pub const HV_MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
 pub const HV_MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
 pub const HV_MSR_APIC_FREQUENCY: u32 = 0x4000_0023;
 
-/// `mov eax, 2; ret` — `HV_STATUS_INVALID_HYPERCALL_CODE`, padded to 16 B.
+/// `vmcall; ret`, padded to 16 B. The VM-exit handler returns the status.
 pub const HYPERCALL_STUB: [u8; 16] = [
-    0xB8, 0x02, 0x00, 0x00, 0x00, 0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0x0F, 0x01, 0xC1, 0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
+
+/// Hyper-V hypercall. `HvCallNotifyLongSpinWait` succeeds; every other code
+/// is `HV_STATUS_INVALID_HYPERCALL_CODE`.
+pub fn dispatch_hypercall(rcx: u64) -> (u16, u64) {
+    let code = (rcx & 0xFFFF) as u16;
+    if code == 0x0008 {
+        (code, 0)
+    } else {
+        (code, 2)
+    }
+}
 
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Acquire)
