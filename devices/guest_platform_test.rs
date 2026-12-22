@@ -1314,3 +1314,32 @@ fn kbc_uefi_keys_skip_breaks_and_leave_aux_bytes() {
     });
     reset();
 }
+
+#[test]
+fn kbc_uefi_key_poll_drains_breaks_past_the_queue_cap() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(0, || {
+        for _ in 0..40 {
+            assert_eq!(super::push_kbd_scancodes(0, &[0x2A, 0xAA]), 2);
+            assert!(!super::has_kbc_uefi_key());
+        }
+        assert_eq!(super::push_kbd_scancodes(0, &[0x39]), 1);
+        assert!(super::has_kbc_uefi_key());
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0, 0x0020)));
+    });
+    reset();
+}
+
+#[test]
+fn kbc_uefi_numpad_enter_is_return() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(0, || {
+        assert_eq!(super::push_kbd_scancodes(0, &[0xE0, 0x1C]), 2);
+        assert!(super::has_kbc_uefi_key());
+        assert_eq!(super::pop_kbc_uefi_key(), Some((0, 0x000D)));
+        assert!(!super::has_kbc_uefi_key());
+    });
+    reset();
+}

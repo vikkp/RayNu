@@ -67,6 +67,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     /// Owned firmware clock: TSC over the pre-EBS calibrated rate.
     struct Tsc {
         hz: u64,
+        pre_ebs: bool,
     }
     impl crate::raynu_f::TimeSource for Tsc {
         fn now_100ns(&self) -> u64 {
@@ -74,6 +75,11 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             let t = cpu::rdtsc();
             (t / self.hz).saturating_mul(10_000_000)
                 + ((t % self.hz).saturating_mul(10_000_000)) / self.hz
+        }
+        fn idle_tick(&self) {
+            if self.pre_ebs {
+                tick_spa_outside_guest_lock();
+            }
         }
     }
     let mut hz = crate::boot::raynu_f_flag::tsc_hz();
@@ -83,7 +89,6 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             serial::write_line("boot: RayNu-F WARN clock uncalibrated; assuming 1 GHz TSC");
         }
     }
-    let clock = Tsc { hz };
     let id = crate::raynu_f::ServiceId(*fgpr(0) as u32);
     let args = crate::raynu_f::ServiceArgs {
         a1: *fgpr(2),
@@ -99,6 +104,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         return redirect_initrd_loadfile(st, &Mem, &args);
     }
     let pre_ebs = !st.pool.exited();
+    let clock = Tsc { hz, pre_ebs };
     let d = crate::raynu_f::dispatch(
         id,
         args,
@@ -110,18 +116,11 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
     );
     *fgpr(0) = d.status;
     if let Some(rt) = d.reset_system {
-        let core0 = crate::arch::host_smp::this_core() == 0;
         if rt == 2 {
             crate::mgmt::perc_boot_choice::note_guest_off();
-            if core0 {
-                raynu_f_stop("rt-shutdown");
-            } else {
-                hand_back_to_core0(false);
-            }
-        } else if core0 {
-            raynu_f_on_guest_reset(crate::devices::guest_platform::ResetSrc::Acpi);
+            raynu_f_stop("rt-shutdown");
         } else {
-            hand_back_to_core0(true);
+            raynu_f_on_guest_reset(crate::devices::guest_platform::ResetSrc::Acpi);
         }
     }
     if id == crate::raynu_f::ServiceId::SetVariable && d.status == 0 {

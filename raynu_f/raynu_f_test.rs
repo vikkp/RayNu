@@ -4411,3 +4411,40 @@ fn runtime_clock_reset_and_conin_scancode() {
     assert_eq!(u16::from_le_bytes([got[0], got[1]]), 0x0017);
     assert_eq!(u16::from_le_bytes([got[2], got[3]]), 0);
 }
+
+#[test]
+fn blocking_firmware_waits_call_idle_tick() {
+    use super::events::{stall, Events, EVT_TIMER, TIMER_RELATIVE, WAIT_KEY_SLOT};
+    struct TickClock {
+        now: Cell<u64>,
+        step: u64,
+        ticks: Cell<u32>,
+    }
+    impl TimeSource for TickClock {
+        fn now_100ns(&self) -> u64 {
+            let v = self.now.get();
+            self.now.set(v.saturating_add(self.step));
+            v
+        }
+        fn idle_tick(&self) {
+            self.ticks.set(self.ticks.get() + 1);
+        }
+    }
+    let clock = TickClock {
+        now: Cell::new(0),
+        step: 1,
+        ticks: Cell::new(0),
+    };
+    let mut events = Events::new();
+    let (st, handle) = events.create(EVT_TIMER, 0, 0, 0);
+    assert_eq!(st, EFI_SUCCESS);
+    assert_ne!(handle, Events::handle_for(WAIT_KEY_SLOT));
+    let now = clock.now_100ns();
+    assert_eq!(events.set_timer(handle, TIMER_RELATIVE, 50, now), EFI_SUCCESS);
+    let (status, _, _) = events.wait(&[handle], &clock, &|| false);
+    assert_eq!(status, EFI_SUCCESS);
+    assert!(clock.ticks.get() > 0, "timer-only WaitForEvent calls idle_tick");
+    let before = clock.ticks.get();
+    assert_eq!(stall(&clock, 20), EFI_SUCCESS);
+    assert!(clock.ticks.get() > before, "Stall calls idle_tick");
+}

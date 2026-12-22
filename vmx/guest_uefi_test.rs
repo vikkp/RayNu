@@ -4390,3 +4390,35 @@ fn b13d1_pre_ebs_has_input_ticks_spa_outside_the_guest_lock() {
     let kbc = pre.find("has_kbc_uefi_key()").expect("kbc");
     assert!(tick < kbc, "SPA tick must run before the keyboard poll");
 }
+
+#[test]
+fn b13d1_reset_system_goes_through_stop_and_relaunch() {
+    let src = super::GUEST_UEFI_SRC;
+    let block = src
+        .split_once("if let Some(rt) = d.reset_system")
+        .expect("reset_system")
+        .1
+        .split_once("if id ==")
+        .expect("after reset")
+        .0;
+    assert!(block.contains("raynu_f_stop(\"rt-shutdown\")"));
+    assert!(block.contains("raynu_f_on_guest_reset("));
+    assert!(!block.contains("hand_back_to_core0"));
+}
+
+#[test]
+fn b13d1_tsc_idle_tick_services_the_spa_before_ebs() {
+    let src = super::GUEST_UEFI_SRC;
+    let idle = src
+        .split_once("impl crate::raynu_f::TimeSource for Tsc")
+        .expect("Tsc")
+        .1
+        .split_once("fn idle_tick(&self)")
+        .expect("idle_tick")
+        .1
+        .split_once("let mut hz")
+        .expect("hz")
+        .0;
+    let pre = idle.split_once("if self.pre_ebs").expect("pre_ebs").1;
+    assert!(pre.contains("tick_spa_outside_guest_lock()"));
+}

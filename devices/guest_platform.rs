@@ -2285,6 +2285,9 @@ pub fn ps2_set1_to_uefi_key(scancode: u8, extended: bool) -> Option<(u16, u16)> 
         return None;
     }
     if extended {
+        if scancode == 0x1C {
+            return Some((0, 0x000D));
+        }
         let scan = match scancode {
             0x48 => 0x0001,
             0x50 => 0x0002,
@@ -2330,81 +2333,53 @@ pub fn ps2_set1_to_uefi_key(scancode: u8, extended: bool) -> Option<(u16, u16)> 
     Some((0, uni))
 }
 
-fn kbc_uefi_at(p: &Platform, i: usize) -> Option<Option<(u16, u16)>> {
-    if i >= p.kbc_n as usize || p.kbc_q_aux[i] {
-        return None;
-    }
-    let b = p.kbc_q[i];
-    if b == 0xE0 {
-        let next = i + 1;
-        if next >= p.kbc_n as usize {
-            return None;
+/// Discard break codes and unmapped makes until a UEFI key, an AUX byte,
+/// or a lone trailing `0xE0`. The matched key stays queued. Returns
+/// `(scan, unicode, extended)`.
+fn kbc_drain_to_uefi_key(p: &mut Platform) -> Option<(u16, u16, bool)> {
+    while p.kbc_n > 0 && !p.kbc_q_aux[0] {
+        if p.kbc_q[0] == 0xE0 {
+            if p.kbc_n < 2 || p.kbc_q_aux[1] {
+                return None;
+            }
+            let code = p.kbc_q[1];
+            if code < 0x80 {
+                if let Some((scan, ch)) = ps2_set1_to_uefi_key(code, true) {
+                    return Some((scan, ch, true));
+                }
+            }
+            let _ = kbc_pop(p);
+            let _ = kbc_pop(p);
+            continue;
         }
-        if p.kbc_q_aux[next] {
-            return None;
+        let b = p.kbc_q[0];
+        if b < 0x80 {
+            if let Some((scan, ch)) = ps2_set1_to_uefi_key(b, false) {
+                return Some((scan, ch, false));
+            }
         }
-        let code = p.kbc_q[next];
-        if code >= 0x80 {
-            return Some(None);
-        }
-        return Some(ps2_set1_to_uefi_key(code, true));
+        let _ = kbc_pop(p);
     }
-    if b >= 0x80 {
-        return Some(None);
-    }
-    Some(ps2_set1_to_uefi_key(b, false))
+    None
 }
 
 /// True when a non-AUX make code that maps to a UEFI key is queued.
-/// Break codes and unmapped modifiers do not count. Stops at an AUX byte
+/// Break codes and unmapped modifiers are discarded. Stops at an AUX byte
 /// or a lone trailing `0xE0`.
 pub fn has_kbc_uefi_key() -> bool {
-    with_plat(|p| {
-        let mut i = 0usize;
-        while i < p.kbc_n as usize {
-            match kbc_uefi_at(p, i) {
-                None => return false,
-                Some(Some(_)) => return true,
-                Some(None) => {
-                    i += if p.kbc_q[i] == 0xE0 { 2 } else { 1 };
-                }
-            }
-        }
-        false
-    })
+    with_plat(|p| kbc_drain_to_uefi_key(p).is_some())
 }
 
 /// Pop the first mapped UEFI key. Break codes and unmapped makes are
 /// discarded. A lone trailing `0xE0` stays queued. An AUX byte stops the scan.
 pub fn pop_kbc_uefi_key() -> Option<(u16, u16)> {
     with_plat(|p| {
-        loop {
-            if p.kbc_n == 0 || p.kbc_q_aux[0] {
-                return None;
-            }
-            let b = p.kbc_q[0];
-            if b == 0xE0 {
-                if p.kbc_n < 2 || p.kbc_q_aux[1] {
-                    return None;
-                }
-                let _ = kbc_pop(p);
-                let code = kbc_pop(p);
-                if code >= 0x80 {
-                    continue;
-                }
-                if let Some(key) = ps2_set1_to_uefi_key(code, true) {
-                    return Some(key);
-                }
-                continue;
-            }
+        let (scan, ch, ext) = kbc_drain_to_uefi_key(p)?;
+        let _ = kbc_pop(p);
+        if ext {
             let _ = kbc_pop(p);
-            if b >= 0x80 {
-                continue;
-            }
-            if let Some(key) = ps2_set1_to_uefi_key(b, false) {
-                return Some(key);
-            }
         }
+        Some((scan, ch))
     })
 }
 
