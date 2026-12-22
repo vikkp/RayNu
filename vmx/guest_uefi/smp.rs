@@ -360,6 +360,7 @@ pub(super) fn tick_hpet_on_exit(basic: u32, gpa: u64, qual: u64) {
             || guest_uefi_linux_idle_polls_lapic(linux_up, true))
     {
         let _ = crate::devices::lapic_virt::poll_timer_expiry();
+        crate::devices::guest_platform::poll_hpet_timers();
         if linux_up {
             let _ = crate::devices::lapic_virt::relatch_if_idle(cpu::rdtsc());
         }

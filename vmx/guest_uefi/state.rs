@@ -462,6 +462,20 @@ pub(super) static B13D7_WRMSR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new
 pub(super) static B13D7_HVCALL: PerGuest<[AtomicU32; 8]> =
     per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 8]);
 pub(super) static B13D7_HVCALL_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// B13-D8: last six Windows post-EBS CMOS / HPET / IOAPIC accesses.
+pub(super) static B13D8_CMOS: PerGuest<[AtomicU32; 6]> =
+    per_guest!([const { AtomicU32::new(0) }; 6]);
+pub(super) static B13D8_CMOS_I: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D8_HPET_OFF: PerGuest<[AtomicU32; 6]> =
+    per_guest!([const { AtomicU32::new(0) }; 6]);
+pub(super) static B13D8_HPET_VAL: PerGuest<[AtomicU64; 6]> =
+    per_guest!([const { AtomicU64::new(0) }; 6]);
+pub(super) static B13D8_HPET_I: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D8_IOAPIC: PerGuest<[AtomicU32; 6]> =
+    per_guest!([const { AtomicU32::new(0) }; 6]);
+pub(super) static B13D8_IOAPIC_VAL: PerGuest<[AtomicU32; 6]> =
+    per_guest!([const { AtomicU32::new(0) }; 6]);
+pub(super) static B13D8_IOAPIC_I: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 #[cfg(target_os = "uefi")]
 pub(super) static LAST_EFER: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]

@@ -4506,3 +4506,49 @@ fn b13d7_hypercall_page_is_checked_before_b23_vmcall() {
     assert!(hv < b23);
     assert!(launch.contains("crate::devices::lapic_virt::reset();"));
 }
+
+#[test]
+fn b13d8_hpet_poll_and_breadcrumbs_stay_windows_only() {
+    let plat = include_str!("../devices/guest_platform.rs");
+    let poll = plat
+        .split("pub fn poll_hpet_timers()")
+        .nth(1)
+        .expect("poll_hpet_timers");
+    let body = poll.split("/// Live HPET MMIO read").next().unwrap();
+    let lock = body.find("with_plat").expect("poll holds PLAT_LOCK");
+    let raise = body
+        .find("raise_ioapic_gsi")
+        .expect("poll raises after the lock");
+    assert!(lock < raise, "raise_ioapic_gsi must run after with_plat");
+    assert!(
+        !body[lock..raise].contains("raise_ioapic_gsi"),
+        "never raise an IOAPIC GSI while holding PLAT_LOCK"
+    );
+    assert!(include_str!("guest_uefi/smp.rs").contains("poll_hpet_timers()"));
+    assert!(include_str!("guest_uefi/inject.rs").contains("poll_hpet_timers()"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .unwrap();
+    assert!(reset.contains("B13D8_CMOS_I"));
+    assert!(reset.contains("B13D8_HPET_I"));
+    assert!(reset.contains("B13D8_IOAPIC_I"));
+    assert!(boot.contains("boot: B13-D8 post-ebs-stk1"));
+    assert!(boot.contains("boot: B13-D8 post-ebs-stk2"));
+    assert!(boot.contains("boot: B13-D8 post-ebs-dev cmos="));
+    assert!(boot.contains("if !b13d6_win_post_ebs()"));
+    let cmos = boot
+        .split("fn b13d8_note_win_cmos")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d8_note_win_hpet")
+        .next()
+        .unwrap();
+    assert!(cmos.contains("b13d6_win_post_ebs()"));
+    assert!(include_str!("guest_uefi/service.rs").contains("b13d7_note_win_rt(id, d.status, args.a1)"));
+    assert!(boot.contains(" var="));
+}

@@ -1136,6 +1136,10 @@ struct Platform {
     hpet_last_main: u64,
     hpet_timer_conf: [u64; 3],
     hpet_timer_comp: [u64; 3],
+    /// Windows HPET `GEN_INT_STS`. Linux keeps this 0 (`LEG_RT_CAP` path).
+    hpet_int_sts: u64,
+    hpet_timer_period: [u64; 3],
+    hpet_timer_armed: [bool; 3],
 }
 
 impl Platform {
@@ -1190,6 +1194,9 @@ impl Platform {
             hpet_last_main: 0,
             hpet_timer_conf: [0; 3],
             hpet_timer_comp: [0; 3],
+            hpet_int_sts: 0,
+            hpet_timer_period: [0; 3],
+            hpet_timer_armed: [false; 3],
         }
     }
 }
@@ -1594,6 +1601,9 @@ fn pit2_read_data(p: &mut Platform) -> u8 {
         return (p.pit2_latch >> 8) as u8;
     }
     let count = pit2_count_now(p);
+    if p.pit2_access == 2 {
+        return (count >> 8) as u8;
+    }
     if p.pit2_access == 3 {
         if !p.pit2_rd_hi {
             p.pit2_rd_hi = true;
@@ -1605,26 +1615,39 @@ fn pit2_read_data(p: &mut Platform) -> u8 {
     count as u8
 }
 
+/// MC146818 periodic rate. Rates 1 and 2 are 256 Hz and 128 Hz; 3..=15
+/// follow `32768 >> (rate - 1)`. Rate 0 disables the periodic flag.
+fn cmos_periodic_hz(rate: u8) -> u64 {
+    match rate {
+        1 => 256,
+        2 => 128,
+        3..=15 => 32768u64 >> (rate - 1),
+        _ => 0,
+    }
+}
+
 fn cmos_status_c(p: &mut Platform) -> u8 {
     let b = p.cmos[0x0B];
     let mut flags = 0u8;
     if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
-        if p.cmos_last_sec != 0 && unix != p.cmos_last_sec && (b & 0x10) != 0 {
+        // UF latches on a second advance even when UIE is clear.
+        if p.cmos_last_sec != 0 && unix != p.cmos_last_sec {
             flags |= 0x10;
         }
         p.cmos_last_sec = unix;
     }
-    let rate = p.cmos[0x0A] & 0x0F;
-    if (b & 0x40) != 0 && rate != 0 {
-        let hz = 32768u64 >> (rate - 1);
-        let period = pit2_hz() / hz.max(1);
+    let hz = cmos_periodic_hz(p.cmos[0x0A] & 0x0F);
+    if hz != 0 {
+        let period = pit2_hz() / hz;
         let now = crate::arch::cpu::rdtsc();
+        // PF latches when the interval elapses even when PIE is clear.
         if p.cmos_last_pie_tsc == 0 || now.wrapping_sub(p.cmos_last_pie_tsc) >= period.max(1) {
             flags |= 0x40;
             p.cmos_last_pie_tsc = now;
         }
     }
-    if flags != 0 {
+    // IRQF only when an enabled interrupt condition is active (PIE/AIE/UIE).
+    if (flags & b & 0x70) != 0 {
         flags |= 0x80;
     }
     flags
@@ -2630,16 +2653,42 @@ fn hpet_gcap() -> u64 {
     u64::from(HPET_LIVE_CAP_REV) | (u64::from(HPET_CLK_PERIOD_FS) << 32)
 }
 
+/// Windows HPET routes timers onto unused IOAPIC GSIs 20..=23.
+const HPET_WIN_ROUTE_CAP: u64 = 0x00F0_0000;
+/// Writable Tn_CONF bits: INT_TYPE, INT_ENB, TYPE, VAL_SET, INT_ROUTE.
+const HPET_TN_WRITABLE: u64 = (1 << 1) | (1 << 2) | (1 << 3) | (1 << 6) | (0x1F << 9);
+
+fn hpet_win_irqs() -> bool {
+    crate::devices::guest_hyperv::enabled()
+}
+
+fn hpet_timer_route(p: &Platform, n: usize) -> u8 {
+    ((p.hpet_timer_conf[n] >> 9) & 0x1F) as u8
+}
+
 fn hpet_timer_conf_read(p: &Platform, n: usize) -> u64 {
-    // Tn_INT_ROUTE_CAP stays 0. TN_SIZE_CAP (bit 5) advertises a 64-bit comparator.
-    (p.hpet_timer_conf[n] & 0x0000_0000_FFFF_FFFF) | (1 << 5)
+    if !hpet_win_irqs() {
+        // Tn_INT_ROUTE_CAP stays 0. TN_SIZE_CAP (bit 5) advertises a 64-bit comparator.
+        return (p.hpet_timer_conf[n] & 0x0000_0000_FFFF_FFFF) | (1 << 5);
+    }
+    let mut v = (p.hpet_timer_conf[n] & HPET_TN_WRITABLE) | (1 << 5);
+    if n == 0 {
+        v |= 1 << 4; // TN_PER_INT_CAP
+    }
+    v | (HPET_WIN_ROUTE_CAP << 32)
 }
 
 fn hpet_read64(p: &mut Platform, off: u16, now: u64) -> u64 {
     match off {
         0x00 => hpet_gcap(),
         0x10 => p.hpet_cfg & 1,
-        0x20 => 0,
+        0x20 => {
+            if hpet_win_irqs() {
+                p.hpet_int_sts
+            } else {
+                0
+            }
+        }
         0xF0 => hpet_main_locked(p, now),
         0x100 | 0x120 | 0x140 => {
             let n = ((off - 0x100) / 0x20) as usize;
@@ -2653,7 +2702,10 @@ fn hpet_read64(p: &mut Platform, off: u16, now: u64) -> u64 {
     }
 }
 
-fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) {
+/// Write one HPET qword. Returns GSIs whose level IRQ must drop after
+/// [`PLAT_LOCK`] is released (`0xFF` = none).
+fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) -> [u8; 3] {
+    let mut lower = [0xFFu8; 3];
     match off {
         0x10 => {
             let next = val & 1;
@@ -2667,7 +2719,32 @@ fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) {
             }
             p.hpet_cfg = next;
         }
-        0x20 => {}
+        0x20 => {
+            if hpet_win_irqs() {
+                let before = p.hpet_int_sts;
+                p.hpet_int_sts &= !val;
+                let mut i = 0usize;
+                for n in 0..3 {
+                    if (before & val & (1u64 << n)) == 0 {
+                        continue;
+                    }
+                    let route = hpet_timer_route(p, n);
+                    if !(20..=23).contains(&route) {
+                        continue;
+                    }
+                    let mut still = false;
+                    for m in 0..3 {
+                        if (p.hpet_int_sts & (1u64 << m)) != 0 && hpet_timer_route(p, m) == route {
+                            still = true;
+                        }
+                    }
+                    if !still && i < 3 {
+                        lower[i] = route;
+                        i += 1;
+                    }
+                }
+            }
+        }
         0xF0 => {
             if p.hpet_cfg & 1 == 0 {
                 p.hpet_stopped_val = val;
@@ -2680,13 +2757,99 @@ fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) {
         }
         0x100 | 0x120 | 0x140 => {
             let n = ((off - 0x100) / 0x20) as usize;
-            p.hpet_timer_conf[n] = val & 0x0000_0000_FFFF_FFFF;
+            if hpet_win_irqs() {
+                // TYPE_CNF + VAL_SET_CNF on timer 0 lets the next comparator
+                // write load the periodic interval (Intel HPET §2.3.9.2.2).
+                let mut wr = val & HPET_TN_WRITABLE;
+                if n != 0 {
+                    wr &= !((1 << 3) | (1 << 6));
+                }
+                p.hpet_timer_conf[n] = wr;
+            } else {
+                p.hpet_timer_conf[n] = val & 0x0000_0000_FFFF_FFFF;
+            }
         }
         0x108 | 0x128 | 0x148 => {
             let n = ((off - 0x108) / 0x20) as usize;
-            p.hpet_timer_comp[n] = val;
+            if hpet_win_irqs() && n == 0 && (p.hpet_timer_conf[0] & (1 << 3)) != 0 {
+                // Intel HPET §2.3.9.2.2: VAL_SET write sets comparator and
+                // period; the next write updates period only.
+                if (p.hpet_timer_conf[0] & (1 << 6)) != 0 {
+                    p.hpet_timer_comp[0] = val;
+                    p.hpet_timer_period[0] = val;
+                    p.hpet_timer_conf[0] &= !(1 << 6);
+                } else {
+                    p.hpet_timer_period[0] = val;
+                }
+            } else {
+                p.hpet_timer_comp[n] = val;
+            }
+            if hpet_win_irqs() {
+                p.hpet_timer_armed[n] = true;
+            }
         }
         _ => {}
+    }
+    lower
+}
+
+fn hpet_lower_gsis(gsis: [u8; 3]) {
+    for gsi in gsis {
+        if gsi != 0xFF {
+            crate::devices::guest_irq::lower_gsi(gsi);
+        }
+    }
+}
+
+/// Fire elapsed Windows HPET comparators. No-op for Linux.
+/// Collects GSI raises under [`PLAT_LOCK`], then raises after the lock drops.
+pub fn poll_hpet_timers() {
+    if !hpet_win_irqs() {
+        return;
+    }
+    let mut raise = [0xFFu8; 3];
+    let mut nraise = 0usize;
+    with_plat(|p| {
+        if p.hpet_cfg & 1 == 0 {
+            return;
+        }
+        let now = hpet_now();
+        let main = hpet_main_locked(p, now);
+        for n in 0..3 {
+            if !p.hpet_timer_armed[n] {
+                continue;
+            }
+            let conf = p.hpet_timer_conf[n];
+            if (conf & (1 << 2)) == 0 {
+                continue;
+            }
+            let route = hpet_timer_route(p, n);
+            if !(20..=23).contains(&route) {
+                continue;
+            }
+            if main.wrapping_sub(p.hpet_timer_comp[n]) >= (1u64 << 63) {
+                continue;
+            }
+            if nraise < 3 {
+                raise[nraise] = route;
+                nraise += 1;
+            }
+            if (conf & (1 << 1)) != 0 {
+                p.hpet_int_sts |= 1u64 << n;
+            }
+            if n == 0 && (conf & (1 << 3)) != 0 && p.hpet_timer_period[0] != 0 {
+                let period = p.hpet_timer_period[0];
+                let comp = p.hpet_timer_comp[0];
+                let late = main.wrapping_sub(comp);
+                let k = late / period + 1;
+                p.hpet_timer_comp[0] = comp.wrapping_add(k.wrapping_mul(period));
+            } else {
+                p.hpet_timer_armed[n] = false;
+            }
+        }
+    });
+    for i in 0..nraise {
+        crate::devices::guest_irq::raise_ioapic_gsi(raise[i]);
     }
 }
 
@@ -2715,11 +2878,20 @@ pub fn hpet_mmio_write(off: u16, size: u8, val: u64) {
 }
 
 pub fn hpet_mmio_write_at(off: u16, size: u8, val: u64, now: u64) {
-    with_plat(|p| {
+    let lower = with_plat(|p| {
         let aligned = off & !7;
         if size >= 8 {
-            hpet_write64(p, aligned, val, now);
-            return;
+            return hpet_write64(p, aligned, val, now);
+        }
+        // GEN_INT_STS is W1C. A 32-bit write must not RMW-merge the other
+        // half, or a write to 0x24 would clear live low status bits.
+        if aligned == 0x20 {
+            let w1c = if off & 4 != 0 {
+                (val & 0xFFFF_FFFF) << 32
+            } else {
+                val & 0xFFFF_FFFF
+            };
+            return hpet_write64(p, aligned, w1c, now);
         }
         let cur = hpet_read64(p, aligned, now);
         let next = if off & 4 != 0 {
@@ -2727,8 +2899,9 @@ pub fn hpet_mmio_write_at(off: u16, size: u8, val: u64, now: u64) {
         } else {
             (cur & !0xFFFF_FFFF) | (val & 0xFFFF_FFFF)
         };
-        hpet_write64(p, aligned, next, now);
+        hpet_write64(p, aligned, next, now)
     });
+    hpet_lower_gsis(lower);
 }
 
 struct PciLatch {

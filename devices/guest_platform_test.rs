@@ -1118,6 +1118,7 @@ fn live_hpet_mmio_is_monotonic_and_hides_legacy_routing() {
         arm_linux_clock, hpet_mmio_read_at, hpet_mmio_write_at, shift_clocks_for_pause,
         HPET_LIVE_CAP_REV,
     };
+    crate::devices::guest_hyperv::reset();
     reset();
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
     let cap = hpet_mmio_read_at(0x00, 8, 1_000);
@@ -1160,6 +1161,223 @@ fn live_hpet_mmio_is_monotonic_and_hides_legacy_routing() {
     shift_clocks_for_pause(0, 1_000_000);
     let after = hpet_mmio_read_at(0xF0, 8, 1_000 + 10_000_000);
     assert!(after <= before || after >= before);
+    reset();
+    crate::devices::guest_hyperv::reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn linux_hpet_route_cap_stays_zero_without_hyperv() {
+    crate::devices::guest_hyperv::reset();
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(2_100_000_000);
+    assert!(!crate::devices::guest_hyperv::enabled());
+    let t0 = super::hpet_mmio_read_at(0x100, 8, 1_000);
+    assert_eq!(t0 >> 32, 0, "Linux Tn_INT_ROUTE_CAP stays 0");
+    assert_eq!(t0 & (1 << 4), 0, "Linux timer 0 hides TN_PER_INT_CAP");
+    assert_eq!(super::hpet_mmio_read_at(0x20, 8, 1_000), 0);
+    super::poll_hpet_timers();
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+fn arm_windows_hpet_gsi20() {
+    crate::devices::ide_cdrom::reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_hyperv::reset();
+    reset();
+    let extra = crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES + crate::devices::ide_cdrom::ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    crate::devices::ide_cdrom::write_placeholder_iso(
+        &mut iso[..crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES],
+    );
+    assert!(crate::devices::ide_cdrom::present(&iso, 9));
+    crate::devices::guest_hyperv::enable();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    crate::devices::guest_irq::ioapic_write(0, 0x10 + 20 * 2);
+    crate::devices::guest_irq::ioapic_write(0x10, 0x51);
+    super::hpet_mmio_write(0x10, 4, 1);
+}
+
+fn disarm_windows_hpet() {
+    crate::devices::ide_cdrom::reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_hyperv::reset();
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn windows_hpet_advertises_route_cap_and_periodic_timer0() {
+    arm_windows_hpet_gsi20();
+    let t0 = super::hpet_mmio_read(0x100, 8);
+    let t1 = super::hpet_mmio_read(0x120, 8);
+    assert_eq!(t0 >> 32, 0x00F0_0000, "Windows Tn_INT_ROUTE_CAP GSIs 20..=23");
+    assert_ne!(t0 & (1 << 5), 0, "TN_SIZE_CAP");
+    assert_ne!(t0 & (1 << 4), 0, "timer 0 TN_PER_INT_CAP");
+    assert_eq!(t1 & (1 << 4), 0, "timer 1 is one-shot only");
+    assert_eq!(t1 >> 32, 0x00F0_0000);
+    disarm_windows_hpet();
+}
+
+#[test]
+fn windows_hpet_oneshot_raises_gsi20_once_elapsed() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    // Edge, interrupt enable, GSI 20.
+    super::hpet_mmio_write(0x100, 8, (1 << 2) | route20);
+    let main = super::hpet_mmio_read(0xF0, 8);
+    super::hpet_mmio_write(0x108, 8, main.wrapping_add(50_000_000));
+    super::poll_hpet_timers();
+    assert_eq!(
+        crate::devices::guest_irq::take_ioapic_vector(),
+        None,
+        "comparator still in the future"
+    );
+    super::hpet_mmio_write(0x108, 8, 0);
+    super::poll_hpet_timers();
+    assert_eq!(
+        crate::devices::guest_irq::take_ioapic_vector(),
+        Some(0x51),
+        "one-shot comparator fires GSI 20"
+    );
+    super::poll_hpet_timers();
+    assert_eq!(
+        crate::devices::guest_irq::take_ioapic_vector(),
+        None,
+        "one-shot stays disarmed"
+    );
+    // Level fire latches GEN_INT_STS; W1C clears it.
+    super::hpet_mmio_write(0x100, 8, (1 << 1) | (1 << 2) | route20);
+    super::hpet_mmio_write(0x108, 8, 0);
+    super::poll_hpet_timers();
+    assert_eq!(super::hpet_mmio_read(0x20, 8) & 1, 1, "level fire sets Tn_INT_STS");
+    super::hpet_mmio_write(0x20, 8, 1);
+    assert_eq!(super::hpet_mmio_read(0x20, 8), 0, "GEN_INT_STS is W1C");
+    disarm_windows_hpet();
+}
+
+#[test]
+fn windows_hpet_periodic_advances_comparator() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    // Periodic, VAL_SET, interrupt enable, GSI 20.
+    super::hpet_mmio_write(0x100, 8, (1 << 2) | (1 << 3) | (1 << 6) | route20);
+    let period = 10_000u64;
+    super::hpet_mmio_write(0x108, 8, period);
+    let conf = super::hpet_mmio_read(0x100, 8);
+    assert_eq!(conf & (1 << 6), 0, "VAL_SET_CNF clears after the period write");
+    let start = crate::arch::cpu::rdtsc();
+    while crate::arch::cpu::rdtsc().wrapping_sub(start) < 2_100_000 {
+        core::hint::spin_loop();
+    }
+    super::poll_hpet_timers();
+    let main = super::hpet_mmio_read(0xF0, 8);
+    let comp = super::hpet_mmio_read(0x108, 8);
+    assert!(comp > main, "periodic comparator advances past main, comp={comp} main={main}");
+    assert_eq!((comp - period) % period, 0, "advance is a multiple of the period");
+    disarm_windows_hpet();
+}
+
+#[test]
+fn windows_hpet_two_write_periodic_keeps_first_comparator() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    super::hpet_mmio_write(0x100, 8, (1 << 2) | (1 << 3) | (1 << 6) | route20);
+    let period = 1_000_000u64;
+    let main = super::hpet_mmio_read(0xF0, 8);
+    let first = main.wrapping_add(period);
+    super::hpet_mmio_write(0x108, 8, first);
+    assert_eq!(
+        super::hpet_mmio_read(0x108, 8),
+        first,
+        "VAL_SET write sets the comparator"
+    );
+    super::hpet_mmio_write(0x108, 8, period);
+    assert_eq!(
+        super::hpet_mmio_read(0x108, 8),
+        first,
+        "second periodic write updates period only"
+    );
+    let conf = super::hpet_mmio_read(0x100, 8);
+    assert_eq!(conf & (1 << 6), 0, "VAL_SET_CNF clears after the first write");
+    let start = crate::arch::cpu::rdtsc();
+    while super::hpet_mmio_read(0xF0, 8).wrapping_sub(first) >= (1u64 << 63)
+        && crate::arch::cpu::rdtsc().wrapping_sub(start) < 2_100_000 * 50
+    {
+        core::hint::spin_loop();
+    }
+    super::poll_hpet_timers();
+    let now_main = super::hpet_mmio_read(0xF0, 8);
+    let comp = super::hpet_mmio_read(0x108, 8);
+    assert!(
+        now_main.wrapping_sub(first) < (1u64 << 63),
+        "first comparator deadline elapsed"
+    );
+    assert!(comp > now_main, "periodic comparator advances past main, comp={comp} main={now_main}");
+    assert_eq!(
+        (comp - first) % period,
+        0,
+        "advance is a multiple of the second-write period"
+    );
+    disarm_windows_hpet();
+}
+
+#[test]
+fn windows_hpet_w1c_high_dword_leaves_low_status() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    super::hpet_mmio_write(0x100, 8, (1 << 1) | (1 << 2) | route20);
+    super::hpet_mmio_write(0x108, 8, 0);
+    super::poll_hpet_timers();
+    assert_eq!(super::hpet_mmio_read(0x20, 8) & 1, 1, "level fire sets Tn_INT_STS");
+    super::hpet_mmio_write(0x24, 4, 0);
+    assert_eq!(
+        super::hpet_mmio_read(0x20, 8) & 1,
+        1,
+        "32-bit write to 0x24 leaves bit 0 of GEN_INT_STS intact"
+    );
+    disarm_windows_hpet();
+}
+
+#[test]
+fn cmos_status_c_latches_pf_without_pie_and_sets_irqf_with_pie() {
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x02); // PIE=0
+    io(0x70, false, 1, 0x0C);
+    let no_pie = io(0x71, true, 1, 0) as u8;
+    assert_ne!(no_pie & 0x40, 0, "PF latches even when PIE=0");
+    assert_eq!(no_pie & 0x80, 0, "IRQF stays clear when PIE=0");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x42); // PIE=1
+    io(0x70, false, 1, 0x0C);
+    let pie = io(0x71, true, 1, 0) as u8;
+    assert_ne!(pie & 0x40, 0, "PF latches when PIE=1");
+    assert_ne!(pie & 0x80, 0, "IRQF=1 when PIE=1");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn pit2_hi_byte_access_returns_high_count() {
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    // Channel 2, hi-byte only, mode 0.
+    io(0x43, false, 1, 0xA0);
+    io(0x42, false, 1, 0x12);
+    let hi = io(0x42, true, 1, 0) as u8;
+    assert_eq!(hi, 0x12, "access=2 returns the high byte");
     reset();
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }

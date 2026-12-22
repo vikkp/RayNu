@@ -121,7 +121,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         GUEST_UEFI_LOW_RAM_BYTES,
     );
     *fgpr(0) = d.status;
-    b13d7_note_win_rt(id, d.status);
+    b13d7_note_win_rt(id, d.status, args.a1);
     if let Some(rt) = d.reset_system {
         if rt == 2 {
             crate::mgmt::perc_boot_choice::note_guest_off();
@@ -482,7 +482,7 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
 
 /// Post-EBS and paging: walk guest CR3 first. Otherwise the identity path.
 #[cfg(target_os = "uefi")]
-unsafe fn raynu_f_service_read(addr: u64, buf: &mut [u8]) -> usize {
+pub(super) unsafe fn raynu_f_service_read(addr: u64, buf: &mut [u8]) -> usize {
     if raynu_f_walk_runtime() {
         let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
         return read_gva_pages(
