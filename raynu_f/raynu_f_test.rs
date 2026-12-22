@@ -4953,3 +4953,194 @@ fn raynu_f_b13d3_windows_device_paths() {
     assert_eq!(guest.u64_at(p_h), HANDLE_DISK);
     assert_eq!(guest.u64_at(p_dp), dp_nv_req + 34);
 }
+
+/// B13-D5: 256-span tail and above-4 GiB allocators, boot-services stack,
+/// and runtime-filtered SetVirtualAddressMap.
+#[test]
+fn b13d5_windows_memory_map_and_virtual_map() {
+    use super::launch_plan::F2_STACK_TOP;
+    use super::memory::{
+        ABOVE4G_BASE_GPA, EFI_BOOT_SERVICES_DATA, EFI_CONVENTIONAL_MEMORY, EFI_LOADER_CODE,
+        EFI_LOADER_DATA, EFI_RUNTIME_SERVICES_CODE, EFI_SUCCESS, FB_MMIO_BASE, HIGH_MAX_PAGES,
+        MAX_DESCRIPTORS, MemRun, PagePool, ALLOCATE_ADDRESS, ALLOCATE_ANY_PAGES,
+        ALLOCATE_MAX_ADDRESS,
+    };
+
+    const HIGH_BASE: u64 = 0x0200_0000;
+    let big = ((0x8000_0000u64 - HIGH_BASE) / 4096) as usize;
+    let mut pool = PagePool::new();
+    assert_eq!(pool.set_high_region(HIGH_BASE, big), big);
+    let tail = HIGH_BASE + HIGH_MAX_PAGES as u64 * 4096;
+    let mut addrs = [0u64; 64];
+    for (i, slot) in addrs.iter_mut().enumerate() {
+        let at = tail + (i as u64) * 2 * 4096;
+        let (status, got) = pool.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_DATA, 1, at);
+        assert_eq!((status, got), (EFI_SUCCESS, at));
+        *slot = at;
+    }
+    let (status, _) = pool.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_DATA, 1, addrs[0] + 4096);
+    assert_eq!(status, EFI_SUCCESS);
+    assert_eq!(pool.free_pages_at(addrs[0] + 4096, 1), EFI_SUCCESS);
+    let (status, got) = pool.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_CODE, 1, addrs[0] + 4096);
+    assert_eq!((status, got), (EFI_SUCCESS, addrs[0] + 4096));
+
+    let mut above = PagePool::new();
+    above.set_above4g_bytes(16 * 4096);
+    let free_before = above.free_pages();
+    let at = ABOVE4G_BASE_GPA + 4 * 4096;
+    let (status, got) = above.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_DATA, 4, at);
+    assert_eq!((status, got), (EFI_SUCCESS, at));
+    assert_eq!(above.free_pages(), free_before - 4);
+    assert_eq!(above.free_pages_at(at + 4096, 1), EFI_SUCCESS);
+    let (status, got) = above.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_CODE, 1, at + 4096);
+    assert_eq!((status, got), (EFI_SUCCESS, at + 4096));
+    assert_eq!(above.free_pages_at(at, 1), EFI_SUCCESS);
+    assert_eq!(above.free_pages_at(at + 4096, 1), EFI_SUCCESS);
+    assert_eq!(above.free_pages_at(at + 2 * 4096, 2), EFI_SUCCESS);
+    assert_eq!(above.free_pages(), free_before);
+
+    let mut fallback = PagePool::new();
+    let huge = (super::memory::POOL_PAGES as u64) + 1;
+    fallback.set_above4g_bytes(huge * 4096);
+    let (status, got) = fallback.allocate_pages(ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, huge, 0);
+    assert_eq!(status, EFI_SUCCESS);
+    assert_eq!(got, ABOVE4G_BASE_GPA);
+    assert_eq!(fallback.free_pages_at(got, huge), EFI_SUCCESS);
+
+    let mut capped = PagePool::new();
+    capped.set_above4g_bytes(huge * 4096);
+    let (status, _) = capped.allocate_pages(
+        ALLOCATE_MAX_ADDRESS,
+        EFI_LOADER_DATA,
+        huge,
+        ABOVE4G_BASE_GPA - 1,
+    );
+    assert_ne!(status, EFI_SUCCESS);
+    let (status, got) = capped.allocate_pages(
+        ALLOCATE_MAX_ADDRESS,
+        EFI_LOADER_DATA,
+        huge,
+        ABOVE4G_BASE_GPA + huge * 4096 - 1,
+    );
+    assert_eq!((status, got), (EFI_SUCCESS, ABOVE4G_BASE_GPA));
+
+    let mut mapped = PagePool::new();
+    mapped.set_above4g_bytes(8 * 4096);
+    let (status, _) = mapped.allocate_pages(ALLOCATE_ADDRESS, EFI_LOADER_DATA, 2, ABOVE4G_BASE_GPA);
+    assert_eq!(status, EFI_SUCCESS);
+    let mut runs = [MemRun { typ: 0, start: 0, pages: 0 }; MAX_DESCRIPTORS];
+    let n = mapped.memory_map(0x0200_0000, &mut runs);
+    let fb = runs[..n].iter().position(|r| r.start == FB_MMIO_BASE).unwrap();
+    let mut saw_typed = false;
+    let mut saw_conv = false;
+    let mut prev = FB_MMIO_BASE;
+    for r in &runs[fb + 1..n] {
+        assert!(r.start > prev);
+        prev = r.start;
+        if r.start >= ABOVE4G_BASE_GPA && r.typ == EFI_LOADER_DATA {
+            saw_typed = true;
+        }
+        if r.start >= ABOVE4G_BASE_GPA && r.typ == EFI_CONVENTIONAL_MEMORY {
+            saw_conv = true;
+        }
+    }
+    assert!(saw_typed && saw_conv);
+
+    let stack = PagePool::new();
+    let n = stack.memory_map(0x0200_0000, &mut runs);
+    let stack_run = runs[..n]
+        .iter()
+        .find(|r| {
+            r.start <= F2_STACK_TOP - 0x1_0000
+                && r.start + r.pages * 4096 >= F2_STACK_TOP + 0x1000
+        })
+        .expect("firmware stack");
+    assert_eq!(stack_run.typ, EFI_BOOT_SERVICES_DATA);
+
+    let base = 0x1000u64;
+    let guest = MockGuest::new(base, vec![0u8; 0x8000]);
+    let systab = base + 0x100;
+    let rt = base + 0x200;
+    let tramp = base + 0x800;
+    let map = base + 0x1000;
+    let virt_base = 0xFFFF_8000_0000_0000 + base;
+    guest.put_u64(systab + super::tables::SYSTEM_TABLE_RUNTIME_SERVICES_OFF as u64, rt);
+    guest.put_u64(rt + super::tables::EFI_TABLE_HEADER_SIZE as u64, tramp);
+    for i in 0..200u64 {
+        let mut desc = [0u8; 40];
+        let typ = if i == 10 {
+            EFI_RUNTIME_SERVICES_CODE
+        } else if i == 20 {
+            super::memory::EFI_RUNTIME_SERVICES_DATA
+        } else {
+            EFI_LOADER_DATA
+        };
+        desc[0..4].copy_from_slice(&typ.to_le_bytes());
+        let phys = base + i * 0x1000;
+        desc[8..16].copy_from_slice(&phys.to_le_bytes());
+        let virt = if typ == EFI_LOADER_DATA {
+            0
+        } else {
+            virt_base + i * 0x1000
+        };
+        desc[16..24].copy_from_slice(&virt.to_le_bytes());
+        desc[24..32].copy_from_slice(&1u64.to_le_bytes());
+        assert_eq!(guest.write(map + i * 40, &desc), 40);
+    }
+    let mut rt_desc = [0u8; 40];
+    rt_desc[0..4].copy_from_slice(&EFI_RUNTIME_SERVICES_CODE.to_le_bytes());
+    rt_desc[8..16].copy_from_slice(&base.to_le_bytes());
+    rt_desc[16..24].copy_from_slice(&virt_base.to_le_bytes());
+    rt_desc[24..32].copy_from_slice(&2u64.to_le_bytes());
+    assert_eq!(guest.write(map + 10 * 40, &rt_desc), 40);
+    let mut st = FirmwareState::new();
+    st.system_table = systab;
+    let key = st.pool.next_map_key();
+    assert_eq!(st.pool.exit_boot_services(key), EFI_SUCCESS);
+    let mut sink = CaptureSink::default();
+    let clk = ManualClock { now: Cell::new(0), step: 1 };
+    let args = ServiceArgs {
+        a1: 200 * 40,
+        a2: 40,
+        a3: 1,
+        a4: map,
+        rsp: 0,
+    };
+    assert_eq!(
+        dispatch(
+            ServiceId::SetVirtualAddressMap,
+            args,
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            0x9000
+        )
+        .status,
+        EFI_SUCCESS
+    );
+    assert_eq!(
+        guest.u64_at(rt + super::tables::EFI_TABLE_HEADER_SIZE as u64),
+        virt_base + (tramp - base)
+    );
+
+    let mut bare = FirmwareState::new();
+    let key = bare.pool.next_map_key();
+    assert_eq!(bare.pool.exit_boot_services(key), EFI_SUCCESS);
+    let mut zero = rt_desc;
+    zero[16..24].copy_from_slice(&0u64.to_le_bytes());
+    assert_eq!(guest.write(map + 10 * 40, &zero), 40);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetVirtualAddressMap,
+            args,
+            &guest,
+            &mut sink,
+            &mut bare,
+            &clk,
+            0x9000
+        )
+        .status,
+        0x8000_0000_0000_0011
+    );
+}

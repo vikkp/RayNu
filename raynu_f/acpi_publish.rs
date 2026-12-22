@@ -22,16 +22,17 @@ pub const ACPI_PAGE: usize = 0x1000;
 pub const RSDP_OFF: usize = 0x000;
 pub const RSDT_OFF: usize = 0x040;
 pub const FACP_OFF: usize = 0x0C0;
-pub const DSDT_OFF: usize = 0x160;
-pub const FACS_OFF: usize = 0x300;
+pub const DSDT_OFF: usize = 0x1C0;
+pub const FACS_OFF: usize = 0x380;
 /// After the FACS. Header, one local APIC, one I/O APIC, IRQ 0 → GSI 2.
-pub const MADT_OFF: usize = 0x340;
+pub const MADT_OFF: usize = 0x3C0;
 /// After the MADT. Four 8-byte entries: FACP, APIC, HPET, MCFG.
-pub const XSDT_OFF: usize = 0x440;
-pub const HPET_OFF: usize = 0x4C0;
-pub const MCFG_OFF: usize = 0x500;
+pub const XSDT_OFF: usize = 0x4C0;
+pub const HPET_OFF: usize = 0x540;
+pub const MCFG_OFF: usize = 0x580;
 
-pub const FACP_LEN: usize = 129;
+/// ACPI 3.0 Table 5-9 FADT, including the `X_*` GAS fields.
+pub const FACP_LEN: usize = 244;
 pub const FACS_LEN: usize = 64;
 pub const MADT_LEN: usize = 74;
 pub const DSDT_LEN: usize = 389;
@@ -57,7 +58,8 @@ const _: () = assert!(MADT_OFF + madt_len(crate::guest::slot::MAX_VCPUS) <= XSDT
 const _: () = assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
 const _: () = assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
 const _: () = assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
-const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x2E5);
+const _: () = assert!(FACS_OFF % 64 == 0);
+const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x345);
 
 /// `EFI_ACPI_TABLE_GUID` (`eb9d2d30-2d88-11d3-9a16-0090273fc14d`).
 pub const ACPI10_GUID: [u8; 16] = [
@@ -267,7 +269,22 @@ fn write_facp(buf: &mut [u8], facs: u64, dsdt: u64) {
     buf[119] = 1;
     put_u64(buf, 120, 0xCF9);
     buf[128] = 0x06;
+    // ACPI 3.0 X_ fields. Bytes 129..132 stay zero (RESET_VALUE pad).
+    put_u64(buf, 132, facs);
+    put_u64(buf, 140, dsdt);
+    write_gas(buf, 148, 1, 32, 0, 2, 0xB000);
+    write_gas(buf, 172, 1, 16, 0, 2, 0xB004);
+    write_gas(buf, 208, 1, 32, 0, 3, 0xB008);
     fix_checksum(buf, 9);
+}
+
+/// ACPI Generic Address Structure: space, width, offset, access, address.
+fn write_gas(buf: &mut [u8], off: usize, space: u8, width: u8, bit_off: u8, access: u8, addr: u64) {
+    buf[off] = space;
+    buf[off + 1] = width;
+    buf[off + 2] = bit_off;
+    buf[off + 3] = access;
+    put_u64(buf, off + 4, addr);
 }
 
 fn write_rsdt(buf: &mut [u8], facp: u64, madt: u64, hpet: u64, mcfg: u64) {
@@ -416,7 +433,39 @@ mod acpi_publish_test {
             ]));
         assert!(!dsdt.windows(2).any(|w| w == [0x0A, 0x11]));
         assert_eq!(sum(dsdt), 0);
+        assert_eq!(FACP_LEN, 244);
+        assert_eq!(
+            u32::from_le_bytes(page[FACP_OFF + 4..FACP_OFF + 8].try_into().unwrap()),
+            244
+        );
+        assert_eq!(FACS_OFF % 64, 0);
         assert_eq!(sum(&page[FACP_OFF..FACP_OFF + FACP_LEN]), 0);
+        assert_eq!(
+            u64::from_le_bytes(page[FACP_OFF + 132..FACP_OFF + 140].try_into().unwrap()),
+            gpa + FACS_OFF as u64
+        );
+        assert_eq!(
+            u64::from_le_bytes(page[FACP_OFF + 140..FACP_OFF + 148].try_into().unwrap()),
+            gpa + DSDT_OFF as u64
+        );
+        assert_eq!(&page[FACP_OFF + 148..FACP_OFF + 152], &[1, 32, 0, 2]);
+        assert_eq!(
+            u64::from_le_bytes(page[FACP_OFF + 152..FACP_OFF + 160].try_into().unwrap()),
+            0xB000
+        );
+        assert_eq!(&page[FACP_OFF + 172..FACP_OFF + 176], &[1, 16, 0, 2]);
+        assert_eq!(
+            u64::from_le_bytes(page[FACP_OFF + 176..FACP_OFF + 184].try_into().unwrap()),
+            0xB004
+        );
+        assert_eq!(&page[FACP_OFF + 208..FACP_OFF + 212], &[1, 32, 0, 3]);
+        assert_eq!(
+            u64::from_le_bytes(page[FACP_OFF + 212..FACP_OFF + 220].try_into().unwrap()),
+            0xB008
+        );
+        assert!(page[FACP_OFF + 160..FACP_OFF + 172].iter().all(|&b| b == 0));
+        assert!(page[FACP_OFF + 184..FACP_OFF + 208].iter().all(|&b| b == 0));
+        assert!(page[FACP_OFF + 220..FACP_OFF + 244].iter().all(|&b| b == 0));
         assert_eq!(
             u32::from_le_bytes(page[RSDT_OFF + 4..RSDT_OFF + 8].try_into().unwrap()),
             RSDT_LEN as u32
@@ -516,7 +565,12 @@ mod acpi_publish_test {
         assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
         assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
         assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
-        assert_eq!(XSDT_OFF, 0x440);
+        assert_eq!(XSDT_OFF, 0x4C0);
+        assert_eq!(DSDT_OFF, 0x1C0);
+        assert_eq!(FACS_OFF, 0x380);
+        assert_eq!(MADT_OFF, 0x3C0);
+        assert_eq!(HPET_OFF, 0x540);
+        assert_eq!(MCFG_OFF, 0x580);
     }
 
     #[test]
