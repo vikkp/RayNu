@@ -1,12 +1,12 @@
     use super::{
     has_deliverable, ioapic_read, ioapic_write, is_hpet_split_2m_gpa, is_ioapic_gpa, kick_if_new, lower_ata,
-    pic_has_deliverable, pic_io, prefer_pit_once, prefer_pit_until_driver_ok,     raise_ata, raise_gsi, note_linux_dev_irq,
+    pic_has_deliverable, pic_io, prefer_pit_once, prefer_pit_until_driver_ok,     raise_ata, raise_gsi, raise_mouse, note_linux_dev_irq,
     raise_pit, raise_virtio, lower_virtio, reset, take_inject_vector, take_ioapic_ata_vector, take_ioapic_vector, take_pic_vector,
     pic_ocw2_eoi_bit, pic_ocw2_is_eoi,
     arm_firmware_virtual_wire, arm_firmware_ata_gsi14, firmware_virtual_wire_armed, ioapic_ata_ready, pic_ata_ready,
     firmware_ata_vec, firmware_is_pit_vec,
     ATA_GSI, IOAPIC_GPA,
-    IOAPIC_VERSION, PIT_IOAPIC_GSI, PIT_IRQ, VIRTIO_GSI, VIRTIO_ISO_GSI, VIRTIO_PIC_IRQ,
+    IOAPIC_VERSION, MOUSE_GSI, PIT_IOAPIC_GSI, PIT_IRQ, VIRTIO_GSI, VIRTIO_ISO_GSI, VIRTIO_PIC_IRQ,
     ioapic_gsi2_armed, linux_ioapic_gsi2_programmed, note_linux_ioapic_write, prefer_pit_hold,
 };
 use crate::devices::guest_platform::{self, is_platform_sink_gpa};
@@ -1648,4 +1648,43 @@ fn ioapic_destination_selects_the_vcpu() {
     ioapic_write(0x10, 1 << 24);
     raise_ata();
     assert_eq!(take_ioapic_ata_vector(), Some(0x43));
+}
+
+#[test]
+fn product_iso_mouse_gsi_beats_pit() {
+    arm_product_iso();
+    ioapic_write(0, 0x10 + 2 * u32::from(PIT_IOAPIC_GSI));
+    ioapic_write(0x10, 0x31);
+    ioapic_write(0, 0x10 + 2 * u32::from(MOUSE_GSI));
+    ioapic_write(0x10, 0x74);
+    raise_pit();
+    raise_mouse();
+    assert_eq!(
+        take_ioapic_vector(),
+        Some(0x74),
+        "PS/2 mouse IRQ 12 beats PIT GSI 2"
+    );
+    reset();
+    reset_cd();
+    guest_platform::reset();
+}
+
+#[test]
+fn ioapic_poke_target_wakes_vcpu0_of_another_slot() {
+    use crate::guest::slot;
+    arm_product_iso();
+    slot::set_current(1);
+    slot::set_current_vcpu(0);
+    ioapic_write(0, 0x10 + 2 * u32::from(MOUSE_GSI));
+    ioapic_write(0x10, 0x74);
+    let target = super::with_irq(|c| super::ioapic_poke_target(c, MOUSE_GSI));
+    assert_eq!(
+        target,
+        Some(0),
+        "vCPU 0 of another slot is still a poke target"
+    );
+    slot::set_current(0);
+    reset();
+    reset_cd();
+    guest_platform::reset();
 }

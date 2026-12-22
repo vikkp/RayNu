@@ -1740,6 +1740,37 @@ fn kbc_uefi_key_poll_drains_breaks_past_the_queue_cap() {
 }
 
 #[test]
+fn i8042_kbd_disable_updates_ccb_and_d2_loops_back() {
+    use crate::guest::slot;
+    reset();
+    slot::with_slot(0, || {
+        super::io(0x64, false, 1, 0xAD);
+        super::io(0x64, false, 1, 0x20);
+        assert_eq!(
+            super::io(0x60, true, 1, 0) as u8 & super::KBC_CCB_KBD_DISABLE,
+            super::KBC_CCB_KBD_DISABLE,
+            "0xAD sets command-byte bit 4"
+        );
+        super::io(0x64, false, 1, 0xAE);
+        super::io(0x64, false, 1, 0x20);
+        assert_eq!(
+            super::io(0x60, true, 1, 0) as u8 & super::KBC_CCB_KBD_DISABLE,
+            0,
+            "0xAE clears command-byte bit 4"
+        );
+        super::io(0x64, false, 1, 0xD2);
+        super::io(0x60, false, 1, 0x5A);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x20, 0);
+        assert_eq!(super::io(0x60, true, 1, 0) as u8, 0x5A, "0xD2 keyboard loopback");
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        assert!(super::take_mouse_reporting_enable());
+        assert!(!super::take_mouse_reporting_enable());
+    });
+    reset();
+}
+
+#[test]
 fn kbc_uefi_numpad_enter_is_return() {
     use crate::guest::slot;
     reset();

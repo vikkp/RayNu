@@ -492,8 +492,12 @@ const KBC_EXPECT_AUX: u8 = 5;
 const KBC_EXPECT_SCANCODE: u8 = 6;
 /// Next data byte is the `0xD3` AUX loopback payload.
 const KBC_EXPECT_AUX_LOOP: u8 = 7;
+/// Next data byte is the `0xD2` keyboard loopback payload.
+const KBC_EXPECT_KBD_LOOP: u8 = 8;
 /// Command-byte default: translate + enable + system flag (QEMU 8042).
 const KBC_CCB_DEFAULT: u8 = 0x47;
+/// Command-byte bit 4: keyboard clock disabled (`0xAD` / `0xAE`).
+const KBC_CCB_KBD_DISABLE: u8 = 0x10;
 /// Command-byte bit 5: AUX / mouse clock disabled.
 const KBC_CCB_AUX_DISABLE: u8 = 0x20;
 
@@ -589,6 +593,9 @@ fn kbc_mouse_cmd(p: &mut Platform, cmd: u8) {
             p.mouse_expect_arg = true;
         }
         0xF4 => {
+            if !p.mouse_reporting {
+                p.mouse_f4_log = true;
+            }
             p.mouse_reporting = true;
             kbc_push_tagged(p, 0xFA, true);
         }
@@ -612,11 +619,13 @@ fn kbc_write_cmd(p: &mut Platform, cmd: u8) {
         0x20 => kbc_push(p, p.kbc_ccb),
         0x60 => p.kbc_expect = KBC_EXPECT_CCB,
         0xD1 => p.kbc_expect = KBC_EXPECT_OUT,
+        0xD2 => p.kbc_expect = KBC_EXPECT_KBD_LOOP,
         0xD3 => p.kbc_expect = KBC_EXPECT_AUX_LOOP,
         0xD4 => p.kbc_expect = KBC_EXPECT_AUX,
         0xA7 => p.kbc_ccb |= KBC_CCB_AUX_DISABLE,
         0xA8 => p.kbc_ccb &= !KBC_CCB_AUX_DISABLE,
-        0xAD | 0xAE => {}
+        0xAD => p.kbc_ccb |= KBC_CCB_KBD_DISABLE,
+        0xAE => p.kbc_ccb &= !KBC_CCB_KBD_DISABLE,
         _ => {}
     }
 }
@@ -638,6 +647,10 @@ fn kbc_write_data(p: &mut Platform, data: u8) {
         KBC_EXPECT_AUX_LOOP => {
             p.kbc_expect = KBC_EXPECT_NONE;
             kbc_push_tagged(p, data, true);
+        }
+        KBC_EXPECT_KBD_LOOP => {
+            p.kbc_expect = KBC_EXPECT_NONE;
+            kbc_push(p, data);
         }
         KBC_EXPECT_SCANCODE => {
             p.kbc_expect = KBC_EXPECT_NONE;
@@ -1132,6 +1145,8 @@ struct Platform {
     /// Next AUX data byte is a mouse argument (`0xE8` / `0xF3`), not a command.
     mouse_expect_arg: bool,
     mouse_reporting: bool,
+    /// First `0xF4` enable is waiting for the one-shot COM2 note.
+    mouse_f4_log: bool,
     hpet_cfg: u64,
     hpet_offset: u64,
     hpet_stopped_val: u64,
@@ -1191,6 +1206,7 @@ impl Platform {
             kbc_ccb: KBC_CCB_DEFAULT,
             mouse_expect_arg: false,
             mouse_reporting: false,
+            mouse_f4_log: false,
             hpet_cfg: 0,
             hpet_offset: 0,
             hpet_stopped_val: 0,
@@ -3118,6 +3134,15 @@ pub fn push_mouse_packet(slot: usize, dx: i8, dy: i8, buttons: u8) -> bool {
         return false;
     }
     crate::guest::slot::with_slot(slot, || inject_ps2_mouse_packet(dx, dy, buttons))
+}
+
+/// True once after the first mouse `0xF4` enable. The caller prints the note.
+pub fn take_mouse_reporting_enable() -> bool {
+    with_plat(|p| {
+        let hit = p.mouse_f4_log;
+        p.mouse_f4_log = false;
+        hit
+    })
 }
 
 /// Queue a 3-byte PS/2 mouse packet when reporting is enabled.

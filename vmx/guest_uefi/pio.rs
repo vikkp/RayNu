@@ -77,6 +77,12 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool 
                 write_hex2(*fgpr(0) as u8);
                 serial::write_byte(b'\n');
             }
+            if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
+                && crate::devices::guest_hyperv::enabled()
+                && crate::devices::guest_platform::take_mouse_reporting_enable()
+            {
+                serial::write_line("boot: B13-D12 win hit mouse");
+            }
         }
         maybe_print_dxe();
         return false;

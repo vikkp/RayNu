@@ -802,6 +802,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     FWCFG_OVERLAY_N.store(0, Ordering::Release);
     IO_STRING_N.store(0, Ordering::Release);
     KBC_WR_N.store(0, Ordering::Release);
+    SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release);
     XSETBV_N.store(0, Ordering::Release);
     UD_XSAVE_RETRY.store(0, Ordering::Release);
     UD2_SKIPS.store(0, Ordering::Release);
