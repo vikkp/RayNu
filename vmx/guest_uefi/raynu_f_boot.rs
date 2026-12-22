@@ -560,6 +560,29 @@ unsafe fn raynu_f_stage_windows_iso_loader(
         st.image_file_path = prev_path;
         return None;
     }
+    // PIIX3 IDE CD-ROM is PCI 00:01.1, primary master, LUN 0.
+    let mut win_cd = [0u8; crate::raynu_f::tables::IMAGE_DEVICE_PATH_CAP];
+    let wrote_cd = crate::raynu_f::protocol::encode_win_cd_device_path(1, 1, 0, 0, 0, &mut win_cd)
+        .is_some()
+        && crate::raynu_f::GuestMem::write(&mem, layout.device_path, &win_cd) == win_cd.len();
+    if !wrote_cd {
+        if let Some(gpa) = file_path_gpa {
+            let _ = st.pool.free_pages_at(gpa, 1);
+        }
+        let _ = st.pool.free_pages_at(img_gpa, img_pages);
+        st.image_base = prev_base;
+        st.image_size = prev_size;
+        st.image_entry = prev_entry;
+        st.image_handle = prev_handle;
+        st.image_file_path = prev_path;
+        return None;
+    }
+    st.device_path = layout.device_path;
+    let _ = st.protocols.install(
+        crate::raynu_f::HANDLE_CD,
+        crate::raynu_f::protocol::GUID_DEVICE_PATH,
+        layout.device_path,
+    );
     st.fs.volume = None;
     serial::write_str("boot: B13-D2 staged Windows ISO loader ");
     for &b in path {
@@ -568,7 +591,6 @@ unsafe fn raynu_f_stage_windows_iso_loader(
     serial::write_str(" bytes=");
     write_dec(size);
     serial::write_line(" (no-prompt; not ISO-INSTALL-OK)");
-    let _ = layout;
     Some(loaded.entry)
 }
 
@@ -992,6 +1014,25 @@ pub(super) unsafe fn raynu_f_publish_block_devices(
         crate::raynu_f::protocol::GUID_DEVICE_PATH,
         layout.disk_device_path,
     );
+    // Windows sees the NVMe namespace path. Linux keeps the vendor whole-disk
+    // path written by `build_firmware_image` so GRUB `efidisk` still names hd0.
+    if crate::devices::guest_hyperv::enabled() {
+        let mut dp = [0u8; crate::raynu_f::tables::IMAGE_DEVICE_PATH_CAP];
+        if crate::raynu_f::protocol::encode_win_nvme_device_path(
+            crate::devices::guest_nvme::GUEST_NVME_PCI_DEV,
+            0,
+            1,
+            0,
+            &mut dp,
+        )
+        .is_some()
+        {
+            let off = crate::raynu_f::tables::IMAGE_DISK_DEVICE_PATH_OFF;
+            if off + dp.len() <= img.len() {
+                img[off..off + dp.len()].copy_from_slice(&dp);
+            }
+        }
+    }
     serial::write_str("boot: RayNu-F BlockIo cd_bytes=");
     write_dec(iso_bytes);
     serial::write_str(" cd_last_lba=");
