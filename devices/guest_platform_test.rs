@@ -1282,6 +1282,67 @@ fn windows_hpet_periodic_advances_comparator() {
 }
 
 #[test]
+fn windows_hpet_two_write_periodic_keeps_first_comparator() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    super::hpet_mmio_write(0x100, 8, (1 << 2) | (1 << 3) | (1 << 6) | route20);
+    let period = 1_000_000u64;
+    let main = super::hpet_mmio_read(0xF0, 8);
+    let first = main.wrapping_add(period);
+    super::hpet_mmio_write(0x108, 8, first);
+    assert_eq!(
+        super::hpet_mmio_read(0x108, 8),
+        first,
+        "VAL_SET write sets the comparator"
+    );
+    super::hpet_mmio_write(0x108, 8, period);
+    assert_eq!(
+        super::hpet_mmio_read(0x108, 8),
+        first,
+        "second periodic write updates period only"
+    );
+    let conf = super::hpet_mmio_read(0x100, 8);
+    assert_eq!(conf & (1 << 6), 0, "VAL_SET_CNF clears after the first write");
+    let start = crate::arch::cpu::rdtsc();
+    while super::hpet_mmio_read(0xF0, 8).wrapping_sub(first) >= (1u64 << 63)
+        && crate::arch::cpu::rdtsc().wrapping_sub(start) < 2_100_000 * 50
+    {
+        core::hint::spin_loop();
+    }
+    super::poll_hpet_timers();
+    let now_main = super::hpet_mmio_read(0xF0, 8);
+    let comp = super::hpet_mmio_read(0x108, 8);
+    assert!(
+        now_main.wrapping_sub(first) < (1u64 << 63),
+        "first comparator deadline elapsed"
+    );
+    assert!(comp > now_main, "periodic comparator advances past main, comp={comp} main={now_main}");
+    assert_eq!(
+        (comp - first) % period,
+        0,
+        "advance is a multiple of the second-write period"
+    );
+    disarm_windows_hpet();
+}
+
+#[test]
+fn windows_hpet_w1c_high_dword_leaves_low_status() {
+    arm_windows_hpet_gsi20();
+    let route20 = 20u64 << 9;
+    super::hpet_mmio_write(0x100, 8, (1 << 1) | (1 << 2) | route20);
+    super::hpet_mmio_write(0x108, 8, 0);
+    super::poll_hpet_timers();
+    assert_eq!(super::hpet_mmio_read(0x20, 8) & 1, 1, "level fire sets Tn_INT_STS");
+    super::hpet_mmio_write(0x24, 4, 0);
+    assert_eq!(
+        super::hpet_mmio_read(0x20, 8) & 1,
+        1,
+        "32-bit write to 0x24 leaves bit 0 of GEN_INT_STS intact"
+    );
+    disarm_windows_hpet();
+}
+
+#[test]
 fn cmos_status_c_latches_pf_without_pie_and_sets_irqf_with_pie() {
     reset();
     let hz = 2_100_000_000u64;

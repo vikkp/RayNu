@@ -590,7 +590,7 @@ pub(super) fn ioapic_linux_write(off: u16, val: u32, linux: bool) {
     if linux {
         crate::devices::guest_irq::note_linux_ioapic_write(off);
     }
-    if (off & 0xff) == 0x10 {
+    if (off & 0xff) == 0x10 && b13d6_win_post_ebs() {
         let sel = crate::devices::guest_irq::ioapic_read(0) as u8;
         b13d8_note_win_ioapic(sel, val, true);
     }
@@ -599,7 +599,7 @@ pub(super) fn ioapic_linux_write(off: u16, val: u32, linux: bool) {
 #[cfg(target_os = "uefi")]
 fn ioapic_read_d8(off: u16) -> u32 {
     let val = crate::devices::guest_irq::ioapic_read(off);
-    if (off & 0xff) == 0x10 {
+    if (off & 0xff) == 0x10 && b13d6_win_post_ebs() {
         let sel = crate::devices::guest_irq::ioapic_read(0) as u8;
         b13d8_note_win_ioapic(sel, val, false);
     }

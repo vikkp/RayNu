@@ -2760,19 +2760,31 @@ fn hpet_write64(p: &mut Platform, off: u16, val: u64, now: u64) -> [u8; 3] {
             if hpet_win_irqs() {
                 // TYPE_CNF + VAL_SET_CNF on timer 0 lets the next comparator
                 // write load the periodic interval (Intel HPET §2.3.9.2.2).
-                p.hpet_timer_conf[n] = val & HPET_TN_WRITABLE;
+                let mut wr = val & HPET_TN_WRITABLE;
+                if n != 0 {
+                    wr &= !((1 << 3) | (1 << 6));
+                }
+                p.hpet_timer_conf[n] = wr;
             } else {
                 p.hpet_timer_conf[n] = val & 0x0000_0000_FFFF_FFFF;
             }
         }
         0x108 | 0x128 | 0x148 => {
             let n = ((off - 0x108) / 0x20) as usize;
-            p.hpet_timer_comp[n] = val;
-            if hpet_win_irqs() {
-                if n == 0 && (p.hpet_timer_conf[0] & (1 << 6)) != 0 {
+            if hpet_win_irqs() && n == 0 && (p.hpet_timer_conf[0] & (1 << 3)) != 0 {
+                // Intel HPET §2.3.9.2.2: VAL_SET write sets comparator and
+                // period; the next write updates period only.
+                if (p.hpet_timer_conf[0] & (1 << 6)) != 0 {
+                    p.hpet_timer_comp[0] = val;
                     p.hpet_timer_period[0] = val;
                     p.hpet_timer_conf[0] &= !(1 << 6);
+                } else {
+                    p.hpet_timer_period[0] = val;
                 }
+            } else {
+                p.hpet_timer_comp[n] = val;
+            }
+            if hpet_win_irqs() {
                 p.hpet_timer_armed[n] = true;
             }
         }
@@ -2870,6 +2882,16 @@ pub fn hpet_mmio_write_at(off: u16, size: u8, val: u64, now: u64) {
         let aligned = off & !7;
         if size >= 8 {
             return hpet_write64(p, aligned, val, now);
+        }
+        // GEN_INT_STS is W1C. A 32-bit write must not RMW-merge the other
+        // half, or a write to 0x24 would clear live low status bits.
+        if aligned == 0x20 {
+            let w1c = if off & 4 != 0 {
+                (val & 0xFFFF_FFFF) << 32
+            } else {
+                val & 0xFFFF_FFFF
+            };
+            return hpet_write64(p, aligned, w1c, now);
         }
         let cur = hpet_read64(p, aligned, now);
         let next = if off & 4 != 0 {
