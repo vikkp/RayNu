@@ -426,6 +426,96 @@ fn sink_gpa_covers_stage40_fault() {
 }
 
 #[test]
+fn pit2_live_gate_counts_down_and_raises_tmr2_out() {
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    assert!(super::linux_clock_live());
+    // Channel 2, lo/hi, mode 0. Reload 0x0100 counts.
+    io(0x43, false, 1, 0xB0);
+    io(0x42, false, 1, 0x00);
+    io(0x42, false, 1, 0x01);
+    io(0x61, false, 1, 0x01);
+    let early = io(0x61, true, 1, 0) as u8;
+    assert_eq!(early & 0x20, 0, "TMR2_OUT stays clear before the reload elapses");
+    let wait = super::pit_period_tsc(0x0100, hz);
+    let start = crate::arch::cpu::rdtsc();
+    while crate::arch::cpu::rdtsc().wrapping_sub(start) < wait.saturating_add(hz / 1000) {
+        core::hint::spin_loop();
+    }
+    let late = io(0x61, true, 1, 0) as u8;
+    assert_ne!(late & 0x20, 0, "TMR2_OUT sets once the reload elapses");
+    // Latch and read the live count. It must be below the reload after the wait.
+    io(0x43, false, 1, 0x80);
+    let lo = io(0x42, true, 1, 0) as u8;
+    let hi = io(0x42, true, 1, 0) as u8;
+    let count = u16::from(lo) | (u16::from(hi) << 8);
+    assert!(count < 0x0100, "latched channel-2 count counts down, got {count:#x}");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn pit2_reload_while_gate_already_high_restarts_countdown() {
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    assert!(super::linux_clock_live());
+    io(0x61, false, 1, 0x01);
+    let reload = |counts: u16| {
+        io(0x43, false, 1, 0xB0);
+        io(0x42, false, 1, u64::from(counts as u8));
+        io(0x42, false, 1, u64::from(counts >> 8));
+    };
+    let wait_elapsed = |counts: u16| {
+        let wait = super::pit_period_tsc(counts, hz);
+        let start = crate::arch::cpu::rdtsc();
+        while crate::arch::cpu::rdtsc().wrapping_sub(start) < wait.saturating_add(hz / 1000) {
+            core::hint::spin_loop();
+        }
+    };
+    reload(0x0100);
+    let early = io(0x61, true, 1, 0) as u8;
+    assert_eq!(early & 0x20, 0, "gate already high: bit 5 stays clear early");
+    wait_elapsed(0x0100);
+    let late = io(0x61, true, 1, 0) as u8;
+    assert_ne!(late & 0x20, 0, "gate already high: bit 5 sets once elapsed");
+    // Second reload while the gate stays 1 starts a fresh countdown.
+    reload(0x0100);
+    let early2 = io(0x61, true, 1, 0) as u8;
+    assert_eq!(early2 & 0x20, 0, "second reload clears bit 5 until it elapses");
+    wait_elapsed(0x0100);
+    let late2 = io(0x61, true, 1, 0) as u8;
+    assert_ne!(late2 & 0x20, 0, "second reload sets bit 5 once elapsed");
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn cmos_status_c_sets_irqf_and_clears_on_read() {
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x40); // PIE
+    io(0x70, false, 1, 0x0C);
+    let first = io(0x71, true, 1, 0) as u8;
+    assert_ne!(first & 0x40, 0, "PIE sets PF");
+    assert_ne!(first & 0x80, 0, "IRQF set when an enabled flag is set");
+    let second = io(0x71, true, 1, 0) as u8;
+    assert_eq!(second & 0xC0, 0, "register C clears on read");
+    // Existing live bytes stay the stored/live path.
+    io(0x70, false, 1, 0x0A);
+    let a = io(0x71, true, 1, 0) as u8;
+    assert_eq!(a & 0x80, 0);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
 fn port61_tmr2_out_toggles_so_ovmf_delay_exits() {
     reset();
     // Iron after BdsDxe Start CD: `in al,0x61; test al,0x20; jz` at 0x7e149fb9.

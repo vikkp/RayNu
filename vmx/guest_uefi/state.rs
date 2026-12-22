@@ -447,6 +447,21 @@ pub(super) static B13D6_HIT_IOAPIC: PerGuest<AtomicBool> = per_guest!(AtomicBool
 pub(super) static B13D6_HIT_NVME: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 pub(super) static B13D6_HIT_E1000E: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 pub(super) static B13D6_HIT_AP: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+pub(super) static LAST_POST_EBS_RT_ID: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static LAST_POST_EBS_RT_STATUS: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+pub(super) static B13D7_RT_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D7_PIO: PerGuest<[AtomicU32; 12]> =
+    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 12]);
+pub(super) static B13D7_PIO_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D7_RDMSR: PerGuest<[AtomicU32; 12]> =
+    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 12]);
+pub(super) static B13D7_RDMSR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D7_WRMSR: PerGuest<[AtomicU32; 12]> =
+    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 12]);
+pub(super) static B13D7_WRMSR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D7_HVCALL: PerGuest<[AtomicU32; 8]> =
+    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 8]);
+pub(super) static B13D7_HVCALL_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 #[cfg(target_os = "uefi")]
 pub(super) static LAST_EFER: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]

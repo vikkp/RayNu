@@ -5,6 +5,7 @@ use super::*;
 /// advance RIP or write the I/O result back into the guest.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool {
+    b13d7_note_win_pio(port, is_in, size);
     if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
         && crate::devices::ide_cdrom::product_iso_window_armed()
     {

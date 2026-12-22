@@ -1095,6 +1095,16 @@ struct Platform {
     /// Remaining latched bytes to return (2 = lo next, 1 = hi next).
     pit_latch_n: u8,
     port61: u8,
+    pit2_reload: u16,
+    pit2_access: u8,
+    pit2_hi: bool,
+    pit2_rd_hi: bool,
+    pit2_latch: u16,
+    pit2_latch_n: u8,
+    pit2_gate_tsc: u64,
+    pit2_armed: bool,
+    cmos_last_sec: u64,
+    cmos_last_pie_tsc: u64,
     port92: u8,
     pic_imr: [u8; 2],
     pm_timer: u32,
@@ -1146,6 +1156,16 @@ impl Platform {
             pit_latch: 0,
             pit_latch_n: 0,
             port61: 0x10,
+            pit2_reload: 0,
+            pit2_access: 0,
+            pit2_hi: false,
+            pit2_rd_hi: false,
+            pit2_latch: 0,
+            pit2_latch_n: 0,
+            pit2_gate_tsc: 0,
+            pit2_armed: false,
+            cmos_last_sec: 0,
+            cmos_last_pie_tsc: 0,
             port92: 0x02,
             pic_imr: [0xFF, 0xFF],
             pm_timer: 0,
@@ -1430,7 +1450,12 @@ fn pit_tick_locked(p: &mut Platform) {
 }
 
 fn pit_write_cmd(p: &mut Platform, val: u8) {
-    if (val >> 6) & 3 != 0 {
+    let ch = (val >> 6) & 3;
+    if ch == 2 && linux_clock_live() {
+        pit2_write_cmd(p, val);
+        return;
+    }
+    if ch != 0 {
         return;
     }
     let access = (val >> 4) & 3;
@@ -1487,6 +1512,122 @@ fn pit_count_now(p: &Platform) -> u16 {
         return pit_counter_from_tsc(now.wrapping_sub(start), p.pit_reload, hz);
     }
     p.pit
+}
+
+fn pit2_hz() -> u64 {
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
+    if hz == 0 {
+        crate::devices::lapic_virt::TSC_HZ_FALLBACK
+    } else {
+        hz
+    }
+}
+
+fn pit2_count_now(p: &Platform) -> u16 {
+    if !p.pit2_armed {
+        return p.pit2_reload;
+    }
+    let now = crate::arch::cpu::rdtsc();
+    pit_counter_from_tsc(now.wrapping_sub(p.pit2_gate_tsc), p.pit2_reload, pit2_hz())
+}
+
+fn pit2_out_high(p: &Platform) -> bool {
+    if !p.pit2_armed {
+        return false;
+    }
+    let now = crate::arch::cpu::rdtsc();
+    let elapsed = now.wrapping_sub(p.pit2_gate_tsc);
+    let ticks = (elapsed as u128) * u128::from(PIT_HZ) / u128::from(pit2_hz());
+    ticks >= u128::from(pit_counts(p.pit2_reload))
+}
+
+fn pit2_write_cmd(p: &mut Platform, val: u8) {
+    let access = (val >> 4) & 3;
+    if access == 0 {
+        p.pit2_latch = pit2_count_now(p);
+        p.pit2_latch_n = 2;
+        return;
+    }
+    p.pit2_hi = false;
+    p.pit2_rd_hi = false;
+    p.pit2_access = access;
+    p.pit2_latch_n = 0;
+    // Mode 0 clears OUT on the command write until the reload finishes.
+    p.pit2_armed = false;
+}
+
+fn pit2_commit_reload(p: &mut Platform) {
+    if (p.port61 & 0x01) != 0 {
+        p.pit2_gate_tsc = crate::arch::cpu::rdtsc();
+        p.pit2_armed = true;
+    }
+}
+
+fn pit2_write_data(p: &mut Platform, val: u8) {
+    if p.pit2_access == 1 {
+        p.pit2_reload = (p.pit2_reload & 0xFF00) | u16::from(val);
+        pit2_commit_reload(p);
+        return;
+    }
+    if p.pit2_access == 2 {
+        p.pit2_reload = (p.pit2_reload & 0x00FF) | (u16::from(val) << 8);
+        pit2_commit_reload(p);
+        return;
+    }
+    if !p.pit2_hi {
+        p.pit2_reload = (p.pit2_reload & 0xFF00) | u16::from(val);
+        p.pit2_hi = true;
+    } else {
+        p.pit2_reload = (p.pit2_reload & 0x00FF) | (u16::from(val) << 8);
+        p.pit2_hi = false;
+        pit2_commit_reload(p);
+    }
+}
+
+fn pit2_read_data(p: &mut Platform) -> u8 {
+    if p.pit2_latch_n == 2 {
+        p.pit2_latch_n = 1;
+        return p.pit2_latch as u8;
+    }
+    if p.pit2_latch_n == 1 {
+        p.pit2_latch_n = 0;
+        return (p.pit2_latch >> 8) as u8;
+    }
+    let count = pit2_count_now(p);
+    if p.pit2_access == 3 {
+        if !p.pit2_rd_hi {
+            p.pit2_rd_hi = true;
+            return count as u8;
+        }
+        p.pit2_rd_hi = false;
+        return (count >> 8) as u8;
+    }
+    count as u8
+}
+
+fn cmos_status_c(p: &mut Platform) -> u8 {
+    let b = p.cmos[0x0B];
+    let mut flags = 0u8;
+    if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
+        if p.cmos_last_sec != 0 && unix != p.cmos_last_sec && (b & 0x10) != 0 {
+            flags |= 0x10;
+        }
+        p.cmos_last_sec = unix;
+    }
+    let rate = p.cmos[0x0A] & 0x0F;
+    if (b & 0x40) != 0 && rate != 0 {
+        let hz = 32768u64 >> (rate - 1);
+        let period = pit2_hz() / hz.max(1);
+        let now = crate::arch::cpu::rdtsc();
+        if p.cmos_last_pie_tsc == 0 || now.wrapping_sub(p.cmos_last_pie_tsc) >= period.max(1) {
+            flags |= 0x40;
+            p.cmos_last_pie_tsc = now;
+        }
+    }
+    if flags != 0 {
+        flags |= 0x80;
+    }
+    flags
 }
 
 fn pit_read_data(p: &mut Platform) -> u8 {
@@ -1654,6 +1795,16 @@ pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
         crate::mgmt::guest_pause::shift_tsc_stamp(next, delta),
         Ordering::Release,
     );
+    crate::guest::slot::with_slot(slot, || {
+        with_plat(|p| {
+            if p.pit2_armed {
+                p.pit2_gate_tsc = p.pit2_gate_tsc.wrapping_add(delta);
+            }
+            if p.cmos_last_pie_tsc != 0 {
+                p.cmos_last_pie_tsc = p.cmos_last_pie_tsc.wrapping_add(delta);
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -2108,7 +2259,11 @@ pub fn io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
             LAST_CMOS.store(idx, Ordering::Release);
             if is_in {
                 note_cmos_mem(idx);
-                let v = u64::from(cmos_data_byte(p, idx));
+                let v = if idx == 0x0C && linux_clock_live() {
+                    u64::from(cmos_status_c(p))
+                } else {
+                    u64::from(cmos_data_byte(p, idx))
+                };
                 return (rax & !mask) | (v & mask);
             }
             p.cmos[idx as usize] = rax as u8;
@@ -2229,23 +2384,46 @@ pub fn io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                     // Bit 4 = DRAM refresh (Linux io_delay). Bit 5 = TMR2_OUT
                     // (OVMF MicroSecondDelay `in al,0x61; test al,0x20; jz`).
                     // Iron COM2 after BdsDxe Start CD: rip=0x7e149fb9 spin.
-                    p.port61 ^= 0x30;
-                    u64::from(p.port61)
+                    if linux_clock_live() {
+                        p.port61 ^= 0x10;
+                        let mut v = p.port61 & !0x20;
+                        if pit2_out_high(p) {
+                            v |= 0x20;
+                        }
+                        p.port61 = (p.port61 & !0x20) | (v & 0x20);
+                        u64::from(v)
+                    } else {
+                        p.port61 ^= 0x30;
+                        u64::from(p.port61)
+                    }
                 }
                 0x80 => 0,
                 0x92 => u64::from(p.port92),
                 0x40 => u64::from(pit_read_data(p)),
+                0x42 if linux_clock_live() => u64::from(pit2_read_data(p)),
                 0x41..=0x43 => 0,
                 _ => mask,
             };
             (rax & !mask) | (val & mask)
         } else {
             if port == 0x61 {
+                let prev_gate = p.port61 & 0x01;
                 p.port61 = (rax as u8 & !0x30) | (p.port61 & 0x30);
+                if linux_clock_live() {
+                    let gate = p.port61 & 0x01;
+                    if gate != 0 && prev_gate == 0 {
+                        p.pit2_gate_tsc = crate::arch::cpu::rdtsc();
+                        p.pit2_armed = true;
+                    } else if gate == 0 {
+                        p.pit2_armed = false;
+                    }
+                }
             } else if port == 0x92 {
                 p.port92 = (rax as u8) | 0x02;
             } else if port == 0x40 {
                 pit_write_data(p, rax as u8);
+            } else if port == 0x42 && linux_clock_live() {
+                pit2_write_data(p, rax as u8);
             } else if port == 0x43 {
                 pit_write_cmd(p, rax as u8);
             }
