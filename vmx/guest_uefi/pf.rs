@@ -392,11 +392,17 @@ pub(super) unsafe fn handle_pf(rip: u64, linear: u64, cr2: u64) -> bool {
                 serial::write_str(" cr3=0x");
                 write_hex(used);
             }
-            let _ = crate::vmx::guest_pt::identity_sync_live_mtrr_uc_hole(
-                ram_hpa,
-                GUEST_UEFI_LOW_RAM_BYTES,
-                used,
-            );
+            if ovmf_should_split_low_ram_1g(
+                RAYNU_F_MODE.load(Ordering::Acquire),
+                RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+                crate::devices::guest_hyperv::enabled(),
+            ) {
+                let _ = crate::vmx::guest_pt::identity_sync_live_mtrr_uc_hole(
+                    ram_hpa,
+                    GUEST_UEFI_LOW_RAM_BYTES,
+                    used,
+                );
+            }
             let _ = guest_uefi_split_gpa0_1m_mtrr(used, ram_hpa);
             serial::write_str(" pde0=0x");
             write_hex(crate::vmx::guest_pt::identity_walk_pde(

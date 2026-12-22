@@ -612,6 +612,13 @@ pub(super) unsafe fn poke_guest_u64(linear: u64, val: u64) -> bool {
 /// Iron `4ae87de`: paint landed `pde8000=0x800000ff` then ASSERT `pde0=0xe3`.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn guest_uefi_paint_live_uc_hole_now() {
+    if !ovmf_should_split_low_ram_1g(
+        RAYNU_F_MODE.load(Ordering::Acquire),
+        RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+        crate::devices::guest_hyperv::enabled(),
+    ) {
+        return;
+    }
     let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
     if cr3 == 0 {
         return;

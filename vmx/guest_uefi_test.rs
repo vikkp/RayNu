@@ -4463,3 +4463,27 @@ fn b13d4_windows_efer_nx_cr3_walk_and_ovmf_split_guard() {
     assert!(!ovmf_should_split_low_ram_1g(false, false, true));
     assert!(!ovmf_should_split_low_ram_1g(true, true, true));
 }
+
+/// Pass-2: every OVMF page-table mutator returns before touching guest RAM
+/// when RayNu-F or Hyper-V owns the tables, and CR3 walks strip PCID bits.
+#[test]
+fn b13d4_ovmf_mutators_guard_and_cr3_mask() {
+    fn entry_guards(src: &str, sig: &str) -> bool {
+        let Some(rest) = src.split_once(sig).map(|(_, r)| r) else {
+            return false;
+        };
+        let body = rest.split_once("\n}").map(|(b, _)| b).unwrap_or(rest);
+        let head: String = body.chars().take(280).collect();
+        head.contains("ovmf_should_split_low_ram_1g")
+    }
+    let split = include_str!("guest_uefi/except.rs");
+    let paint = include_str!("guest_uefi/cr_mmio.rs");
+    let arm = include_str!("guest_uefi/state.rs");
+    let flush = include_str!("guest_uefi/ept_map.rs");
+    assert!(entry_guards(split, "fn guest_uefi_split_low_ram_1g("));
+    assert!(entry_guards(paint, "fn guest_uefi_paint_live_uc_hole_now("));
+    assert!(entry_guards(arm, "fn guest_uefi_maybe_arm_pat_uc_hole("));
+    assert!(entry_guards(flush, "fn guest_uefi_patch_cpu_flush_all_mapped("));
+    assert!(split.contains("ops::vmread(GUEST_CR3).unwrap_or(0) & 0x000f_ffff_ffff_f000"));
+    assert!(!split.contains("ops::vmread(GUEST_CR3).unwrap_or(0) & !0xfff"));
+}

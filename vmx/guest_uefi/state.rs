@@ -846,6 +846,13 @@ pub fn guest_uefi_mtrr_uc_hole_live() -> bool {
 }
 
 pub(super) fn guest_uefi_maybe_arm_pat_uc_hole() {
+    if !ovmf_should_split_low_ram_1g(
+        RAYNU_F_MODE.load(Ordering::Acquire),
+        RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+        crate::devices::guest_hyperv::enabled(),
+    ) {
+        return;
+    }
     if !guest_uefi_mtrr_uc_hole_live() {
         return;
     }

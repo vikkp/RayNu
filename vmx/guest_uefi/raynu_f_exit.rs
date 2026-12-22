@@ -206,9 +206,31 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             serial::write_byte(b'/');
             write_hex(ops::vmread(GUEST_IDTR_LIMIT).unwrap_or(0));
             serial::write_str(" insn=");
-            // dump_low_ram_insn uses copy_guest_linear_bytes: identity first,
-            // then a CR3 walk, so a high-half RIP still dumps.
-            dump_low_ram_insn(rip);
+            // Identity dump reads the GPA equal to RIP. Once CR3 is not the
+            // F2 identity PML4, walk that CR3 first so a low-half fault RIP
+            // dumps the mapped bytes. Fall back if the walk copies nothing.
+            let pg = ops::vmread(GUEST_CR0).unwrap_or(0) & GUEST_UEFI_CR0_PG != 0;
+            let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+            let mut walked = false;
+            if raynu_f_should_walk_cr3(false, false, pg, cr3) {
+                let mut buf = [0u8; 16];
+                let n = read_gva_pages(
+                    rip,
+                    &mut buf,
+                    cr3,
+                    |gpa| read_guest_pte(gpa),
+                    |gpa, out| copy_guest_gpa_bytes(gpa, out),
+                );
+                if n != 0 {
+                    for i in 0..n {
+                        write_hex2(buf[i]);
+                    }
+                    walked = true;
+                }
+            }
+            if !walked {
+                dump_low_ram_insn(rip);
+            }
             serial::write_byte(b'\n');
             raynu_f_stop("exception");
         }

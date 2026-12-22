@@ -617,6 +617,13 @@ pub(super) unsafe fn guest_uefi_patch_cpu_flush_mapped(hpa: u64) {
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn guest_uefi_patch_cpu_flush_all_mapped() {
+    if !ovmf_should_split_low_ram_1g(
+        RAYNU_F_MODE.load(Ordering::Acquire),
+        RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+        crate::devices::guest_hyperv::enabled(),
+    ) {
+        return;
+    }
     // cpu_flush leftover per walk; high GPA first (heap / iron 0x7EE68FA0).
     let mut patched = CPU_FLUSH_PATCHED.load(Ordering::Acquire) != 0;
     let mut budget = if patched {

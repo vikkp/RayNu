@@ -11,7 +11,7 @@ pub(super) unsafe fn read_guest_pte(gpa: u64) -> Option<u64> {
 /// 4-level walk of the live guest CR3 (Linux high-half RIP → GPA).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn guest_linear_to_gpa(linear: u64) -> Option<u64> {
-    let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0) & !0xfff;
+    let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0) & 0x000f_ffff_ffff_f000;
     if cr3 == 0 {
         return None;
     }
@@ -335,6 +335,13 @@ pub(super) unsafe fn guest_uefi_split_gpa0_1m_mtrr(walk: u64, ram_hpa: u64) -> b
 /// Split PDPT[0] 1GiB back to RAM-only 2MiB (iron `19b0c11` RIP `0x27e22d5`).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn guest_uefi_split_low_ram_1g(walk: u64, ram_hpa: u64) {
+    if !ovmf_should_split_low_ram_1g(
+        RAYNU_F_MODE.load(Ordering::Acquire),
+        RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+        crate::devices::guest_hyperv::enabled(),
+    ) {
+        return;
+    }
     if ram_hpa == 0 {
         return;
     }
