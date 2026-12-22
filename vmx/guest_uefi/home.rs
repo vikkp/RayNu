@@ -21,7 +21,7 @@ pub(super) fn without_guest_lock<R>(f: impl FnOnce() -> R) -> R {
 
 /// Core 0 ticks the standing SPA with no `GuestLock` held.
 #[cfg(target_os = "uefi")]
-fn tick_spa_outside_guest_lock() {
+pub(super) fn tick_spa_outside_guest_lock() {
     if !crate::arch::host_smp::on_core0() {
         return;
     }

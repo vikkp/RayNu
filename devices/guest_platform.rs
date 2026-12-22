@@ -2278,6 +2278,111 @@ impl ResetSrc {
     }
 }
 
+/// Map one PS/2 Set-1 make code to a UEFI `(ScanCode, UnicodeChar)`.
+/// Break codes and unmapped modifiers return `None`.
+pub fn ps2_set1_to_uefi_key(scancode: u8, extended: bool) -> Option<(u16, u16)> {
+    if scancode >= 0x80 {
+        return None;
+    }
+    if extended {
+        if scancode == 0x1C {
+            return Some((0, 0x000D));
+        }
+        let scan = match scancode {
+            0x48 => 0x0001,
+            0x50 => 0x0002,
+            0x4D => 0x0003,
+            0x4B => 0x0004,
+            0x47 => 0x0005,
+            0x4F => 0x0006,
+            0x52 => 0x0007,
+            0x53 => 0x0008,
+            0x49 => 0x0009,
+            0x51 => 0x000A,
+            _ => return None,
+        };
+        return Some((scan, 0));
+    }
+    let uni = match scancode {
+        0x01 => return Some((0x0017, 0)),
+        0x0E => 0x0008,
+        0x0F => 0x0009,
+        0x1C => 0x000D,
+        0x39 => 0x0020,
+        0x02..=0x0A => u16::from(b'1' + (scancode - 0x02)),
+        0x0B => u16::from(b'0'),
+        0x0C => u16::from(b'-'),
+        0x0D => u16::from(b'='),
+        0x1A => u16::from(b'['),
+        0x1B => u16::from(b']'),
+        0x27 => u16::from(b';'),
+        0x28 => u16::from(b'\''),
+        0x29 => u16::from(b'`'),
+        0x2B => u16::from(b'\\'),
+        0x33 => u16::from(b','),
+        0x34 => u16::from(b'.'),
+        0x35 => u16::from(b'/'),
+        0x10..=0x19 => u16::from(b"qwertyuiop"[(scancode - 0x10) as usize]),
+        0x1E..=0x26 => u16::from(b"asdfghjkl"[(scancode - 0x1E) as usize]),
+        0x2C..=0x32 => u16::from(b"zxcvbnm"[(scancode - 0x2C) as usize]),
+        0x3B..=0x44 => return Some((u16::from(0x000B + (scancode - 0x3B)), 0)),
+        0x57 => return Some((0x0015, 0)),
+        0x58 => return Some((0x0016, 0)),
+        _ => return None,
+    };
+    Some((0, uni))
+}
+
+/// Discard break codes and unmapped makes until a UEFI key, an AUX byte,
+/// or a lone trailing `0xE0`. The matched key stays queued. Returns
+/// `(scan, unicode, extended)`.
+fn kbc_drain_to_uefi_key(p: &mut Platform) -> Option<(u16, u16, bool)> {
+    while p.kbc_n > 0 && !p.kbc_q_aux[0] {
+        if p.kbc_q[0] == 0xE0 {
+            if p.kbc_n < 2 || p.kbc_q_aux[1] {
+                return None;
+            }
+            let code = p.kbc_q[1];
+            if code < 0x80 {
+                if let Some((scan, ch)) = ps2_set1_to_uefi_key(code, true) {
+                    return Some((scan, ch, true));
+                }
+            }
+            let _ = kbc_pop(p);
+            let _ = kbc_pop(p);
+            continue;
+        }
+        let b = p.kbc_q[0];
+        if b < 0x80 {
+            if let Some((scan, ch)) = ps2_set1_to_uefi_key(b, false) {
+                return Some((scan, ch, false));
+            }
+        }
+        let _ = kbc_pop(p);
+    }
+    None
+}
+
+/// True when a non-AUX make code that maps to a UEFI key is queued.
+/// Break codes and unmapped modifiers are discarded. Stops at an AUX byte
+/// or a lone trailing `0xE0`.
+pub fn has_kbc_uefi_key() -> bool {
+    with_plat(|p| kbc_drain_to_uefi_key(p).is_some())
+}
+
+/// Pop the first mapped UEFI key. Break codes and unmapped makes are
+/// discarded. A lone trailing `0xE0` stays queued. An AUX byte stops the scan.
+pub fn pop_kbc_uefi_key() -> Option<(u16, u16)> {
+    with_plat(|p| {
+        let (scan, ch, ext) = kbc_drain_to_uefi_key(p)?;
+        let _ = kbc_pop(p);
+        if ext {
+            let _ = kbc_pop(p);
+        }
+        Some((scan, ch))
+    })
+}
+
 /// Queue PS/2 Set-1 scancodes for `slot` and raise IRQ 1 when the controller
 /// has keyboard interrupts enabled. Returns how many bytes fit.
 pub fn push_kbd_scancodes(slot: usize, bytes: &[u8]) -> usize {

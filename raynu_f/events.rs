@@ -18,6 +18,8 @@
 /// Host-side firmware clock, 100 ns units.
 pub trait TimeSource {
     fn now_100ns(&self) -> u64;
+    /// Optional host-side housekeeping during blocking firmware waits.
+    fn idle_tick(&self) {}
 }
 
 /// Event slots available.
@@ -368,6 +370,7 @@ impl Events {
             if now.saturating_sub(start) > WAIT_CAP_100NS {
                 return (EFI_TIMEOUT, 0, WaitOutcome::Stuck);
             }
+            clock.idle_tick();
             core::hint::spin_loop();
         }
     }
@@ -378,6 +381,7 @@ pub fn stall(clock: &dyn TimeSource, microseconds: u64) -> u64 {
     let want = microseconds.saturating_mul(10).min(WAIT_CAP_100NS);
     let start = clock.now_100ns();
     while clock.now_100ns().saturating_sub(start) < want {
+        clock.idle_tick();
         core::hint::spin_loop();
     }
     EFI_SUCCESS
