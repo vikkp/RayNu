@@ -38,7 +38,14 @@ const REG_EOI: u32 = 0xB0;
 const REG_SVR: u32 = 0xF0;
 const REG_ISR_BASE: u32 = 0x100;
 const REG_IRR_BASE: u32 = 0x200;
+const REG_ESR: u32 = 0x280;
+const REG_LVT_CMCI: u32 = 0x2F0;
 const REG_LVT_TIMER: u32 = 0x320;
+const REG_LVT_THERMAL: u32 = 0x330;
+const REG_LVT_PERF: u32 = 0x340;
+const REG_LVT_LINT0: u32 = 0x350;
+const REG_LVT_LINT1: u32 = 0x360;
+const REG_LVT_ERROR: u32 = 0x370;
 const REG_INIT_COUNT: u32 = 0x380;
 const REG_CUR_COUNT: u32 = 0x390;
 const REG_DIVIDE: u32 = 0x3E0;
@@ -136,6 +143,13 @@ static APIC_ID: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_TPR: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_SVR: PerVcpuCell<u32> = per_vcpu_cell!(0xFF | SVR_ENABLED);
 static APIC_LVT_TIMER: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED | 0xEF));
+static APIC_ESR: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
+static APIC_LVT_CMCI: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
+static APIC_LVT_THERMAL: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
+static APIC_LVT_PERF: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
+static APIC_LVT_LINT0: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
+static APIC_LVT_LINT1: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
+static APIC_LVT_ERROR: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED));
 static APIC_DIVIDE: PerVcpuCell<u32> = per_vcpu_cell!(0b0011); // ÷16 (Linux calibrate default)
 static APIC_INIT_COUNT: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
 /// In-service and request registers (8×32 = 256 vectors).
@@ -737,7 +751,14 @@ fn read_reg(reg: u32) -> u32 {
             REG_PPR => processor_priority(),
             REG_EOI => 0,
             REG_SVR => (*APIC_SVR.p()),
+            REG_ESR => 0,
+            REG_LVT_CMCI => APIC_LVT_CMCI.load(Ordering::Acquire),
             REG_LVT_TIMER => APIC_LVT_TIMER.load(Ordering::Acquire),
+            REG_LVT_THERMAL => APIC_LVT_THERMAL.load(Ordering::Acquire),
+            REG_LVT_PERF => APIC_LVT_PERF.load(Ordering::Acquire),
+            REG_LVT_LINT0 => APIC_LVT_LINT0.load(Ordering::Acquire),
+            REG_LVT_LINT1 => APIC_LVT_LINT1.load(Ordering::Acquire),
+            REG_LVT_ERROR => APIC_LVT_ERROR.load(Ordering::Acquire),
             REG_INIT_COUNT => APIC_INIT_COUNT.load(Ordering::Acquire),
             REG_CUR_COUNT => current_count_raw(),
             REG_DIVIDE => (*APIC_DIVIDE.p()),
@@ -797,10 +818,17 @@ fn write_reg(reg: u32, val: u32) {
                 (*APIC_SVR.p()) = val;
                 arm_guest_delivery_if_needed();
             }
+            REG_ESR => APIC_ESR.store(0, Ordering::Release),
+            REG_LVT_CMCI => APIC_LVT_CMCI.store(val, Ordering::Release),
             REG_LVT_TIMER => {
                 APIC_LVT_TIMER.store(val, Ordering::Release);
                 arm_guest_delivery_if_needed();
             }
+            REG_LVT_THERMAL => APIC_LVT_THERMAL.store(val, Ordering::Release),
+            REG_LVT_PERF => APIC_LVT_PERF.store(val, Ordering::Release),
+            REG_LVT_LINT0 => APIC_LVT_LINT0.store(val, Ordering::Release),
+            REG_LVT_LINT1 => APIC_LVT_LINT1.store(val, Ordering::Release),
+            REG_LVT_ERROR => APIC_LVT_ERROR.store(val, Ordering::Release),
             REG_DIVIDE => (*APIC_DIVIDE.p()) = val & 0b1011,
             REG_INIT_COUNT => start_countdown(val),
             REG_ICR_HIGH => (*APIC_ICR_HIGH.p()) = val,
@@ -1152,6 +1180,30 @@ pub fn mmio_access(gpa: u64, is_write: bool, write_val: u32) -> Option<Option<u3
     }
 }
 
+/// Post-EBS stop snapshot: SVR, LVT timer, TPR, init count, current count,
+/// and the highest IRR vector (0 when IRR is empty).
+pub fn diag_snap() -> (u32, u32, u32, u32, u32, u32) {
+    // SAFETY: VMEXIT / stop path; this vCPU's APIC words.
+    unsafe {
+        let mut irr = 0u32;
+        for i in (0..8).rev() {
+            let w = APIC_IRR[i].load(Ordering::Acquire);
+            if w != 0 {
+                irr = (i as u32) * 32 + (31 - w.leading_zeros());
+                break;
+            }
+        }
+        (
+            *APIC_SVR.p(),
+            APIC_LVT_TIMER.load(Ordering::Acquire),
+            *APIC_TPR.p(),
+            APIC_INIT_COUNT.load(Ordering::Acquire),
+            current_count_raw(),
+            irr,
+        )
+    }
+}
+
 /// F7: restore power-on LAPIC statics for a RayNu-F relaunch. Does not
 /// touch EPT or the xAPIC MMIO GPA. Not `ISO-INSTALL-OK`.
 pub fn reset() {
@@ -1164,6 +1216,13 @@ pub fn reset() {
         (*APIC_TPR.p()) = 0;
         (*APIC_SVR.p()) = 0xFF | SVR_ENABLED;
         APIC_LVT_TIMER.store(LVT_MASKED | 0xEF, Ordering::Release);
+        APIC_ESR.store(0, Ordering::Release);
+        APIC_LVT_CMCI.store(LVT_MASKED, Ordering::Release);
+        APIC_LVT_THERMAL.store(LVT_MASKED, Ordering::Release);
+        APIC_LVT_PERF.store(LVT_MASKED, Ordering::Release);
+        APIC_LVT_LINT0.store(LVT_MASKED, Ordering::Release);
+        APIC_LVT_LINT1.store(LVT_MASKED, Ordering::Release);
+        APIC_LVT_ERROR.store(LVT_MASKED, Ordering::Release);
         (*APIC_DIVIDE.p()) = 0b0011;
         APIC_INIT_COUNT.store(0, Ordering::Release);
         (*APIC_ISR.p()) = [0; 8];

@@ -46,6 +46,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
         serial::write_line("boot: RayNu-F launch skipped: no VMCS/slab (F2b)");
         leave_to_e4();
     }
+    crate::mgmt::guest_stop::clear();
     // Stop's `b23_drop_slot` clears the bound bit and the HPA rows. Start
     // reuses this VMCS, so the rows have to be recorded again.
     let spans_dropped = crate::vmx::vmcs::live_bound_phys(slot::current(), 0).is_none();
@@ -367,6 +368,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     RAYNU_F_ENTRY.store(entry, Ordering::Release);
     RAYNU_F_LINUX_HANDOFF.store(false, Ordering::Release);
     LINUX_EFER_NX_HOLD.store(false, Ordering::Release);
+    b13d6_reset_breadcrumbs();
     RAYNU_F_MODE.store(true, Ordering::Release);
     // Before shim/GRUB/the kernel. Guest CR4.OSXSAVE and XCR0 must already
     // match the CPUID bit or XGETBV #UDs.
@@ -874,6 +876,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     crate::devices::guest_nvme::reset_runtime();
     crate::devices::guest_e1000e::reset_runtime();
     crate::devices::lapic_virt::reset();
+    b13d6_reset_breadcrumbs();
     crate::devices::guest_virtio_blk::reset_keep_disk();
     let _ = slot::bump_slot_gen(slot::current());
     crate::devices::guest_virtio_net::reset_keep_config();

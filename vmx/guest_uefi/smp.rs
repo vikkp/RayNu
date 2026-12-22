@@ -115,6 +115,7 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
     serial::write_str_nowait(" start page=0x");
     write_hex_nowait(u64::from(page));
     serial::write_line_nowait(" (INIT then SIPI; ADR-023; not ISO-INSTALL-OK)");
+    b13d6_note_win_hit(&B13D6_HIT_AP, "ap");
 }
 
 #[cfg(target_os = "uefi")]

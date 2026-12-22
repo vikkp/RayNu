@@ -1174,6 +1174,9 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     write_dec(u64::from(held));
     serial::write_line(" (not ISO-INSTALL-OK)");
     net_trace_on_stop();
+    if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire) {
+        raynu_f_post_ebs_stop_summary();
+    }
     // The trace goes through the guest UART ring and no VM exit drains it
     // once the guest is off — iron `99f003c1` printed `post-tx stop ms=1`
     // and lost the rest of the line.
@@ -1184,4 +1187,150 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     crate::devices::guest_hyperv::reset();
     crate::devices::guest_e1000e::reset();
     leave_to_e4();
+}
+
+/// Clear B13-D6 one-shot breadcrumbs so Stop then Start logs again.
+pub(super) fn b13d6_reset_breadcrumbs() {
+    B13D6_HV_WRMSR_N.store(0, Ordering::Release);
+    for slot in B13D6_HV_WRMSR.iter() {
+        slot.store(0xFFFF_FFFF, Ordering::Release);
+    }
+    B13D6_HIT_ECAM.store(false, Ordering::Release);
+    B13D6_HIT_HPET.store(false, Ordering::Release);
+    B13D6_HIT_XAPIC.store(false, Ordering::Release);
+    B13D6_HIT_IOAPIC.store(false, Ordering::Release);
+    B13D6_HIT_NVME.store(false, Ordering::Release);
+    B13D6_HIT_E1000E.store(false, Ordering::Release);
+    B13D6_HIT_AP.store(false, Ordering::Release);
+}
+
+fn b13d6_win_post_ebs() -> bool {
+    crate::devices::guest_hyperv::enabled() && RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
+}
+
+/// First four unique Hyper-V WRMSRs after Windows EBS. Silent for Linux.
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d6_note_win_hv_wrmsr(msr: u32, val: u64) {
+    if !b13d6_win_post_ebs() || !(0x4000_0000..=0x4000_00FF).contains(&msr) {
+        return;
+    }
+    let n = B13D6_HV_WRMSR_N.load(Ordering::Acquire);
+    if n >= 4 {
+        return;
+    }
+    for i in 0..n as usize {
+        if B13D6_HV_WRMSR[i].load(Ordering::Acquire) == msr {
+            return;
+        }
+    }
+    B13D6_HV_WRMSR[n as usize].store(msr, Ordering::Release);
+    B13D6_HV_WRMSR_N.store(n + 1, Ordering::Release);
+    serial::write_str_nowait("boot: B13-D6 win hv wrmsr msr=0x");
+    write_hex_nowait(u64::from(msr));
+    serial::write_str_nowait(" val=0x");
+    write_hex_nowait(val);
+    serial::write_byte_nowait(b'\n');
+}
+
+/// First Windows post-EBS hit of one MMIO window or AP start.
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d6_note_win_hit(flag: &PerGuest<AtomicBool>, what: &str) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    if flag.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D6 win hit ");
+    serial::write_str_nowait(what);
+    serial::write_byte_nowait(b'\n');
+}
+
+/// Compact post-EBS stop line. Printed before device reset so Hyper-V MSRs
+/// are still live. Not `ISO-INSTALL-OK`.
+#[cfg(target_os = "uefi")]
+unsafe fn raynu_f_post_ebs_stop_summary() {
+    serial::write_str_nowait("boot: B13-D6 post-ebs post_exits=");
+    write_dec_nowait(u64::from(EXIT_COUNT.load(Ordering::Acquire)));
+    serial::write_str_nowait(" reason=0x");
+    write_hex_nowait(u64::from(LAST_EXIT_REASON.load(Ordering::Acquire)));
+    serial::write_str_nowait(" rip=0x");
+    write_hex_nowait(LAST_GUEST_RIP.load(Ordering::Acquire));
+    serial::write_str_nowait(" gpa=0x");
+    write_hex_nowait(LAST_GUEST_PHYS.load(Ordering::Acquire));
+    serial::write_str_nowait(" msr=0x");
+    write_hex_nowait(u64::from(LAST_GUEST_MSR.load(Ordering::Acquire)));
+    serial::write_str_nowait(" port=0x");
+    write_hex_nowait(u64::from(LAST_IO_PORT.load(Ordering::Acquire)));
+    let kind = |i: usize| LINUX_EXIT_KIND[i].load(Ordering::Acquire);
+    serial::write_str_nowait(" pre=");
+    write_dec_nowait(u64::from(kind(0).saturating_add(kind(1))));
+    serial::write_str_nowait(" io=");
+    write_dec_nowait(u64::from(kind(2)));
+    serial::write_str_nowait(" ept=");
+    write_dec_nowait(u64::from(kind(3)));
+    serial::write_str_nowait(" ext=");
+    write_dec_nowait(u64::from(kind(4)));
+    serial::write_str_nowait(" win=");
+    write_dec_nowait(u64::from(kind(5)));
+    serial::write_str_nowait(" hlt=");
+    write_dec_nowait(u64::from(kind(6)));
+    serial::write_str_nowait(" oth=");
+    write_dec_nowait(u64::from(kind(7)));
+    serial::write_str_nowait(" inj=");
+    write_dec_nowait(u64::from(INJECT_N.load(Ordering::Acquire)));
+    serial::write_str_nowait(" cr0=0x");
+    write_hex_nowait(ops::vmread(GUEST_CR0).unwrap_or(0));
+    serial::write_str_nowait(" cr3=0x");
+    write_hex_nowait(ops::vmread(GUEST_CR3).unwrap_or(0));
+    serial::write_str_nowait(" cr4=0x");
+    write_hex_nowait(ops::vmread(GUEST_CR4).unwrap_or(0));
+    serial::write_str_nowait(" efer=0x");
+    write_hex_nowait(ops::vmread(GUEST_IA32_EFER).unwrap_or(0));
+    serial::write_str_nowait(" rflags=0x");
+    write_hex_nowait(ops::vmread(GUEST_RFLAGS).unwrap_or(0));
+    serial::write_str_nowait(" idtr=0x");
+    write_hex_nowait(ops::vmread(GUEST_IDTR_BASE).unwrap_or(0));
+    let (svr, lvt, tpr, init, cur, irr) = crate::devices::lapic_virt::diag_snap();
+    serial::write_str_nowait(" lapic=");
+    write_hex_nowait(u64::from(svr));
+    serial::write_byte_nowait(b'/');
+    write_hex_nowait(u64::from(lvt));
+    serial::write_byte_nowait(b'/');
+    write_hex_nowait(u64::from(tpr));
+    serial::write_byte_nowait(b'/');
+    write_hex_nowait(u64::from(init));
+    serial::write_byte_nowait(b'/');
+    write_hex_nowait(u64::from(cur));
+    serial::write_byte_nowait(b'/');
+    write_hex_nowait(u64::from(irr));
+    if crate::devices::guest_hyperv::enabled() {
+        serial::write_str_nowait(" hv=");
+        write_hex_nowait(crate::devices::guest_hyperv::guest_os_id());
+        serial::write_byte_nowait(b'/');
+        write_hex_nowait(crate::devices::guest_hyperv::hypercall_msr());
+    }
+    serial::write_str_nowait(" insn=");
+    let rip = LAST_GUEST_RIP.load(Ordering::Acquire);
+    let cr0 = ops::vmread(GUEST_CR0).unwrap_or(0);
+    let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+    let mut buf = [0u8; 16];
+    let mut n = 0usize;
+    if cr0 & GUEST_UEFI_CR0_PG != 0 {
+        n = read_gva_pages(
+            rip,
+            &mut buf,
+            cr3,
+            |gpa| read_guest_pte(gpa),
+            |gpa, out| copy_guest_gpa_bytes(gpa, out),
+        );
+    }
+    if n == 0 {
+        n = copy_guest_identity_bytes(rip, &mut buf);
+    }
+    for b in buf.iter().take(n) {
+        write_hex_nowait(u64::from(*b));
+        serial::write_byte_nowait(b' ');
+    }
+    serial::write_byte_nowait(b'\n');
 }

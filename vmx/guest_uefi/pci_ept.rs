@@ -595,6 +595,7 @@ pub(super) fn ioapic_linux_write(off: u16, val: u32, linux: bool) {
 /// Trap-and-emulate IOAPIC MMIO (product ISO only).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_ioapic_ept(gpa: u64, qual: u64) -> bool {
+    b13d6_note_win_hit(&B13D6_HIT_IOAPIC, "ioapic");
     let is_write = (qual & 2) != 0;
     let off = (gpa.wrapping_sub(crate::devices::guest_irq::IOAPIC_GPA)) as u16;
     let linux = guest_uefi_linux_guest_active(
@@ -762,6 +763,7 @@ pub(super) unsafe fn handle_xapic_ept(gpa: u64, qual: u64) -> bool {
     if crate::devices::lapic_virt::mmio_access(gpa, false, 0).is_none() {
         return false;
     }
+    b13d6_note_win_hit(&B13D6_HIT_XAPIC, "xapic");
     let is_write = (qual & 2) != 0;
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);
@@ -996,6 +998,7 @@ pub(super) unsafe fn handle_xapic_ept(gpa: u64, qual: u64) -> bool {
 /// Trap-and-emulate live HPET MMIO (`0xFED0_0000`, 4 KiB).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
+    b13d6_note_win_hit(&B13D6_HIT_HPET, "hpet");
     let is_write = (qual & 2) != 0;
     let off = (gpa.wrapping_sub(crate::devices::guest_platform::HPET_GPA)) as u16;
     let mut buf = [0u8; 16];
@@ -1043,6 +1046,7 @@ pub(super) unsafe fn handle_hpet_ept(gpa: u64, qual: u64) -> bool {
 /// Trap-and-emulate PCIe ECAM (`0xB000_0000`, 16 MiB).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_ecam_ept(gpa: u64, qual: u64) -> bool {
+    b13d6_note_win_hit(&B13D6_HIT_ECAM, "ecam");
     let is_write = (qual & 2) != 0;
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);
@@ -1091,6 +1095,7 @@ pub(super) unsafe fn handle_ecam_ept(gpa: u64, qual: u64) -> bool {
 /// Trap-and-emulate NVMe BAR0 (`16 KiB`).
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
+    b13d6_note_win_hit(&B13D6_HIT_NVME, "nvme");
     let is_write = (qual & 2) != 0;
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);
@@ -1147,6 +1152,7 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
 /// Trap-and-emulate e1000e BAR0 / BAR3.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn handle_e1000e_bar_ept(gpa: u64, qual: u64) -> bool {
+    b13d6_note_win_hit(&B13D6_HIT_E1000E, "e1000e");
     let is_write = (qual & 2) != 0;
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);

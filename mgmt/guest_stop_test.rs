@@ -1,6 +1,6 @@
 //! Host tests for the last-stop record (ADR-021 B20).
 
-use super::{kind_from_exit, kind_from_raynu_f, last, note_exit, note_operator_if_empty, note_raynu_f, reset_for_test, StopKind};
+use super::{clear, kind_from_exit, kind_from_raynu_f, last, note_exit, note_operator_if_empty, note_raynu_f, reset_for_test, StopKind};
 
 #[test]
 fn exit_kind_follows_tf_then_entry_then_cap() {
@@ -43,4 +43,13 @@ fn operator_idle_does_not_clobber_a_recorded_stop() {
     note_operator_if_empty();
     assert_eq!(last().unwrap().kind, StopKind::OperatorStop);
     reset_for_test();
+}
+
+#[test]
+fn clear_drops_the_recorded_stop() {
+    reset_for_test();
+    note_exit(0x1c, 0xffff_fe94, 1, 1, false, false, 0);
+    assert!(last().is_some());
+    clear();
+    assert!(last().is_none());
 }

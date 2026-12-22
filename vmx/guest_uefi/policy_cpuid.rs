@@ -371,6 +371,12 @@ pub fn guest_uefi_gpa0_split_now(width: u32, host_hypervisor: bool) -> bool {
     guest_uefi_gpa0_fixed_mtrr_split(width) && !host_hypervisor
 }
 
+/// Linux hypervisor-scan GPR/stack bump. Windows (`hyperv_enabled`) keeps
+/// the guest registers and `[RSP]` untouched across `0x4000_0000..0x4000_FF00`.
+pub fn guest_uefi_should_bump_hypervisor_scan(hyperv_enabled: bool) -> bool {
+    !hyperv_enabled
+}
+
 /// Host CPUID.1 ECX.hypervisor — set under nested KVM, clear on iron.
 pub fn guest_uefi_host_hypervisor_present() -> bool {
     guest_uefi_cpuid_has_hypervisor(msr_firewall::filter_cpuid(1, 0).ecx)

@@ -164,9 +164,14 @@ pub fn last() -> Option<StopRecord> {
     with_slot(|s| *s)
 }
 
+/// Drop the recorded stop so a live RayNu-F guest is not shown as stopped.
+pub fn clear() {
+    with_slot(|s| *s = None);
+}
+
 /// Host tests start from no record.
 pub fn reset_for_test() {
-    with_slot(|s| *s = None);
+    clear();
 }
 
 #[cfg(test)]
