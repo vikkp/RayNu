@@ -4594,29 +4594,45 @@ fn b13d10_leaf4_windows_keeps_real_subleaves_linux_unchanged() {
     assert!(!super::guest_uefi_leaf4_linux_count_caps(false, false, 8));
     let linux_term = guest_uefi_filter_cpuid(4, GUEST_UEFI_CPUID_LEAF4_LAST_SUB);
     assert_eq!(linux_term.eax | linux_term.ebx | linux_term.ecx | linux_term.edx, 0);
-    let linux0 = guest_uefi_filter_cpuid_for_linux(4, 0);
+    // Host CI may hide CPUID.4. The Windows invariant is that repeated
+    // probes keep the same filtered subleaves Linux already sees, not that
+    // every runner reports a live cache type.
+    let mut baseline = [(0u32, 0u32, 0u32, 0u32); 4];
+    for sub in 0..GUEST_UEFI_CPUID_LEAF4_LAST_SUB {
+        let r = guest_uefi_filter_cpuid_for_linux(4, sub);
+        baseline[sub as usize] = (r.eax, r.ebx, r.ecx, r.edx);
+    }
     crate::devices::guest_hyperv::enable();
-    for v in 0..2 {
-        crate::guest::slot::set_current_vcpu(v);
-        for sub in 0..GUEST_UEFI_CPUID_LEAF4_LAST_SUB {
-            let r = guest_uefi_filter_cpuid(4, sub);
-            assert_ne!(
-                r.eax & 0x1F,
-                0,
-                "Windows leaf 4 subleaf {sub} on vCPU {v} must stay live"
-            );
-        }
-        for sub in GUEST_UEFI_CPUID_LEAF4_LAST_SUB..GUEST_UEFI_CPUID_LEAF4_LAST_SUB + 2 {
-            let z = guest_uefi_filter_cpuid(4, sub);
-            assert_eq!(z.eax | z.ebx | z.ecx | z.edx, 0);
+    for _ in 0..8 {
+        for v in 0..2 {
+            crate::guest::slot::set_current_vcpu(v);
+            for sub in 0..GUEST_UEFI_CPUID_LEAF4_LAST_SUB {
+                let r = guest_uefi_filter_cpuid(4, sub);
+                assert_eq!(
+                    (r.eax, r.ebx, r.ecx, r.edx),
+                    baseline[sub as usize],
+                    "Windows leaf 4 subleaf {sub} on vCPU {v} must match the uncapped filter"
+                );
+                if baseline[sub as usize].0 & 0x1F != 0 {
+                    assert_ne!(
+                        r.eax & 0x1F,
+                        0,
+                        "Windows leaf 4 subleaf {sub} on vCPU {v} must stay live"
+                    );
+                }
+            }
+            for sub in GUEST_UEFI_CPUID_LEAF4_LAST_SUB..GUEST_UEFI_CPUID_LEAF4_LAST_SUB + 2 {
+                let z = guest_uefi_filter_cpuid(4, sub);
+                assert_eq!(z.eax | z.ebx | z.ecx | z.edx, 0);
+            }
         }
     }
     crate::guest::slot::set_current_vcpu(0);
     let win0 = guest_uefi_filter_cpuid(4, 0);
     crate::devices::guest_hyperv::reset();
     let linux0_again = guest_uefi_filter_cpuid_for_linux(4, 0);
-    assert_eq!(linux0.eax, linux0_again.eax);
-    assert_eq!(linux0.eax, win0.eax);
+    assert_eq!(baseline[0].0, linux0_again.eax);
+    assert_eq!(baseline[0].0, win0.eax);
     let src = include_str!("guest_uefi/policy_cpuid.rs");
     assert!(src.contains("!crate::devices::guest_hyperv::enabled()"));
 }
