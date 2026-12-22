@@ -2558,7 +2558,8 @@ fn rt_set_time(mem: &dyn GuestMem, a: ServiceArgs) -> u64 {
             .is_some();
     let clock_ok = hour <= 23 && minute <= 59 && second <= 59 && nanosecond <= 999_999_999;
     let zone_ok = timezone == 2047 || (-1440..=1440).contains(&timezone);
-    if date_ok && clock_ok && zone_ok {
+    let daylight_ok = raw[14] & !0x03 == 0;
+    if date_ok && clock_ok && zone_ok && daylight_ok {
         EFI_SUCCESS
     } else {
         EFI_INVALID_PARAMETER
@@ -2569,8 +2570,9 @@ fn rt_get_next_high_monotonic(st: &mut FirmwareState, mem: &dyn GuestMem, a: Ser
     if a.a1 == 0 {
         return EFI_INVALID_PARAMETER;
     }
-    st.high_monotonic_count = st.high_monotonic_count.wrapping_add(1);
-    if write_u32(mem, a.a1, st.high_monotonic_count) {
+    let next = st.high_monotonic_count.wrapping_add(1);
+    if write_u32(mem, a.a1, next) {
+        st.high_monotonic_count = next;
         EFI_SUCCESS
     } else {
         EFI_INVALID_PARAMETER

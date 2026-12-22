@@ -4312,6 +4312,24 @@ fn runtime_clock_reset_and_conin_scancode() {
         .status,
         EFI_INVALID_PARAMETER
     );
+    good[2] = 1;
+    good[3] = 1;
+    good[12..14].copy_from_slice(&0i16.to_le_bytes());
+    good[14] = 0x04;
+    guest.write(time, &good);
+    assert_eq!(
+        dispatch(
+            ServiceId::SetTime,
+            ServiceArgs::regs(time, 0, 0, 0),
+            &guest,
+            &mut sink,
+            &mut st,
+            &clk,
+            SLAB
+        )
+        .status,
+        EFI_INVALID_PARAMETER
+    );
     assert_eq!(
         dispatch(
             ServiceId::GetNextHighMonotonicCount,

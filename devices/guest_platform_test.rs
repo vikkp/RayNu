@@ -1297,11 +1297,20 @@ fn kbc_uefi_keys_skip_breaks_and_leave_aux_bytes() {
         assert_eq!(super::push_kbd_scancodes(0, &[0xE0]), 1);
         assert!(!super::has_kbc_uefi_key());
         assert!(super::pop_kbc_uefi_key().is_none());
-        assert!(super::has_kbc_uefi_key() == false);
-        super::inject_ps2_mouse_packet(1, 0, 0);
+        reset();
+        super::io(0x64, false, 1, 0xD4);
+        super::io(0x60, false, 1, 0xF4);
+        for _ in 0..8 {
+            if super::io(0x64, true, 1, 0) as u8 & 0x01 == 0 {
+                break;
+            }
+            let _ = super::io(0x60, true, 1, 0);
+        }
+        assert!(super::inject_ps2_mouse_packet(1, 0, 0));
+        assert_eq!(super::push_kbd_scancodes(0, &[0x39]), 1);
         assert!(!super::has_kbc_uefi_key());
         assert!(super::pop_kbc_uefi_key().is_none());
-        assert_ne!(super::io(0x64, true, 1, 0) as u8 & 0x01, 0);
+        assert_eq!(super::io(0x64, true, 1, 0) as u8 & 0x21, 0x21);
     });
     reset();
 }

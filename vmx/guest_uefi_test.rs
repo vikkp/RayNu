@@ -4371,3 +4371,22 @@ fn b13c3b_slot_reset_and_windows_bar_trap() {
         .expect("bar trap");
     assert!(enable < trap, "Windows start must trap BARs after enable");
 }
+
+#[test]
+fn b13d1_pre_ebs_has_input_ticks_spa_outside_the_guest_lock() {
+    let src = super::GUEST_UEFI_SRC;
+    let has = src
+        .split_once("fn has_input(&self) -> bool")
+        .expect("has_input")
+        .1;
+    let body = has.split_once("fn read_input").expect("read_input").0;
+    let pre = body
+        .split_once("if self.pre_ebs")
+        .expect("pre_ebs")
+        .1;
+    let tick = pre
+        .find("tick_spa_outside_guest_lock()")
+        .expect("spa tick");
+    let kbc = pre.find("has_kbc_uefi_key()").expect("kbc");
+    assert!(tick < kbc, "SPA tick must run before the keyboard poll");
+}

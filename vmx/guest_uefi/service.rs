@@ -34,8 +34,11 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
             serial::write_guest_byte_nowait(b);
         }
         fn has_input(&self) -> bool {
-            if self.pre_ebs && crate::devices::guest_platform::has_kbc_uefi_key() {
-                return true;
+            if self.pre_ebs {
+                tick_spa_outside_guest_lock();
+                if crate::devices::guest_platform::has_kbc_uefi_key() {
+                    return true;
+                }
             }
             if RAYNU_F_PENDING_RX.load(Ordering::Acquire) != 0x100 {
                 return true;
