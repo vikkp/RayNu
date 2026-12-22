@@ -160,6 +160,25 @@ pub fn guest_uefi_efer_with_lma_allow_nx(efer: u64, paging: bool, allow_nx: bool
     }
 }
 
+/// Walk guest CR3 for a RayNu-F service call once paging is on and the
+/// guest has left the F2 identity PML4, or after EBS / virtual mode.
+pub fn raynu_f_should_walk_cr3(ebs_done: bool, virtual_mode: bool, pg: bool, cr3: u64) -> bool {
+    let root = cr3 & 0x000f_ffff_ffff_f000;
+    pg && (ebs_done
+        || virtual_mode
+        || (root != 0 && root != crate::raynu_f::launch_plan::F2_IDENTITY_PML4))
+}
+
+/// OVMF's 1 GiB PDPT[0] splitter and live UC-hole paint. RayNu-F and
+/// Windows own their page tables; do not rewrite them.
+pub fn ovmf_should_split_low_ram_1g(
+    raynu_f_mode: bool,
+    raynu_f_handoff: bool,
+    hyperv_enabled: bool,
+) -> bool {
+    !raynu_f_mode && !raynu_f_handoff && !hyperv_enabled
+}
+
 /// Keep EFER.LMA consistent with LME && CR0.PG (SDM 9.8.5).
 /// Strip NXE so CpuDxe paging refresh does not advertise `EFI_MEMORY_XP`.
 pub fn guest_uefi_efer_with_lma(efer: u64, paging: bool) -> u64 {

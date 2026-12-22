@@ -3501,10 +3501,10 @@ fn raynu_f_linux_cea_idt_pt_walk() {
     assert!(!guest_uefi_pte_user(leaf));
     assert!(guest_uefi_pte_nx(leaf));
     assert_eq!(guest_uefi_pte_gpa(leaf), 0x708f000);
-    assert!(guest_uefi_efer_nx_should_hold(true, false, false));
-    assert!(guest_uefi_efer_nx_should_hold(false, true, false));
-    assert!(guest_uefi_efer_nx_should_hold(false, false, true));
-    assert!(!guest_uefi_efer_nx_should_hold(false, false, false));
+    assert!(guest_uefi_efer_nx_should_hold(true, false, false, false));
+    assert!(guest_uefi_efer_nx_should_hold(false, true, false, false));
+    assert!(guest_uefi_efer_nx_should_hold(false, false, true, false));
+    assert!(!guest_uefi_efer_nx_should_hold(false, false, false, false));
     assert_eq!(
         guest_uefi_efer_with_lma_allow_nx(
             GUEST_UEFI_EFER_LME | GUEST_UEFI_EFER_NXE,
@@ -4421,4 +4421,45 @@ fn b13d1_tsc_idle_tick_services_the_spa_before_ebs() {
         .0;
     let pre = idle.split_once("if self.pre_ebs").expect("pre_ebs").1;
     assert!(pre.contains("tick_spa_outside_guest_lock()"));
+}
+
+/// B13-D4: Windows keeps EFER.NXE pre-EBS, RayNu-F walks a non-identity CR3,
+/// and OVMF's 1 GiB splitter stays off RayNu-F / Hyper-V guests.
+#[test]
+fn b13d4_windows_efer_nx_cr3_walk_and_ovmf_split_guard() {
+    use super::{
+        guest_uefi_efer_nx_should_hold, guest_uefi_efer_with_lma_allow_nx,
+        ovmf_should_split_low_ram_1g, raynu_f_should_walk_cr3, GUEST_UEFI_EFER_LMA,
+        GUEST_UEFI_EFER_LME, GUEST_UEFI_EFER_NXE,
+    };
+    let win = GUEST_UEFI_EFER_LMA | GUEST_UEFI_EFER_LME | GUEST_UEFI_EFER_NXE;
+    assert_eq!(win, 0xD00);
+    let allow_win = guest_uefi_efer_nx_should_hold(false, false, false, true);
+    assert!(allow_win);
+    assert_eq!(
+        guest_uefi_efer_with_lma_allow_nx(win, true, allow_win),
+        0xD00
+    );
+    let allow_ovmf = guest_uefi_efer_nx_should_hold(false, false, false, false);
+    assert!(!allow_ovmf);
+    assert_eq!(
+        guest_uefi_efer_with_lma_allow_nx(win, true, allow_ovmf),
+        0x500
+    );
+
+    let identity = crate::raynu_f::launch_plan::F2_IDENTITY_PML4;
+    assert!(!raynu_f_should_walk_cr3(false, false, true, identity));
+    assert!(!raynu_f_should_walk_cr3(false, false, true, identity | 0x5));
+    assert!(raynu_f_should_walk_cr3(false, false, true, 0x20_0000));
+    assert!(raynu_f_should_walk_cr3(false, false, true, 0x1_0000_0000));
+    assert!(!raynu_f_should_walk_cr3(false, false, false, 0x20_0000));
+    assert!(raynu_f_should_walk_cr3(true, false, true, identity));
+    assert!(raynu_f_should_walk_cr3(false, true, true, identity));
+    assert!(!raynu_f_should_walk_cr3(false, false, true, 0));
+
+    assert!(ovmf_should_split_low_ram_1g(false, false, false));
+    assert!(!ovmf_should_split_low_ram_1g(true, false, false));
+    assert!(!ovmf_should_split_low_ram_1g(false, true, false));
+    assert!(!ovmf_should_split_low_ram_1g(false, false, true));
+    assert!(!ovmf_should_split_low_ram_1g(true, true, true));
 }

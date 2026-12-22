@@ -516,7 +516,8 @@ fn raynu_f_walk_runtime() -> bool {
     let ebs_done = st.pool.exited();
     // SAFETY: VMX root, guest halted on the RayNu-F service exit.
     let pg = unsafe { ops::vmread(GUEST_CR0) }.unwrap_or(0) & GUEST_UEFI_CR0_PG != 0;
-    (ebs_done || st.virtual_mode) && pg
+    let cr3 = unsafe { ops::vmread(GUEST_CR3) }.unwrap_or(0);
+    raynu_f_should_walk_cr3(ebs_done, st.virtual_mode, pg, cr3)
 }
 
 /// Serialize NV variables under GuestLock, drop it, write the pool under

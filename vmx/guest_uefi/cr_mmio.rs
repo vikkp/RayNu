@@ -26,10 +26,16 @@ pub(super) unsafe fn handle_cr(qual: u64) -> bool {
             // Iron 19b0c11: firmware MOV CR3 to a 1GiB PDPT[0] covering
             // [32MiB, 1GiB). Split back to RAM-only 2MiB before RIP leaves.
             let ram_hpa = RAM_HPA.load(Ordering::Acquire);
-            if ram_hpa != 0 && val != 0 && slot::current_vcpu() == 0 {
-                guest_uefi_split_low_ram_1g(val, ram_hpa);
+            if ovmf_should_split_low_ram_1g(
+                RAYNU_F_MODE.load(Ordering::Acquire),
+                RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+                crate::devices::guest_hyperv::enabled(),
+            ) {
+                if ram_hpa != 0 && val != 0 && slot::current_vcpu() == 0 {
+                    guest_uefi_split_low_ram_1g(val, ram_hpa);
+                }
+                guest_uefi_paint_live_uc_hole_now();
             }
-            guest_uefi_paint_live_uc_hole_now();
         }
         (4, 0) => {
             let val = apply_guest_cr4_write(cr_gpr(gpr));
