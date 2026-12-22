@@ -4800,10 +4800,21 @@ fn b13d12_syscall_wrmsr_log_caps_at_sixteen() {
     assert!(!guest_uefi_should_log_syscall_wrmsr(16));
     let launch = include_str!("guest_uefi/raynu_f_launch.rs");
     assert!(launch.contains("SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release)"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let stop_start = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .expect("breadcrumbs")
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .expect("breadcrumbs end");
+    assert!(stop_start.contains("SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release)"));
+    assert!(stop_start.contains("B13D12_HIT_KBC.store(false, Ordering::Release)"));
     let uart = include_str!("guest_uefi/uart_msr.rs");
     assert!(uart.contains("guest_uefi_should_log_syscall_wrmsr(seen)"));
     assert!(uart.contains("write_str_nowait(\"boot: guest-UEFI linux syscall WRMSR index=0x\")"));
     let pio = include_str!("guest_uefi/pio.rs");
-    assert!(pio.contains("boot: B13-D12 win hit mouse"));
+    assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit mouse\")"));
+    assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit kbc\")"));
     assert!(pio.contains("boot: guest-UEFI kbc wr port=0x"));
 }

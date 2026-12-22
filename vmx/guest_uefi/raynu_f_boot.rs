@@ -1241,6 +1241,9 @@ pub(super) fn b13d6_reset_breadcrumbs() {
     }
     B13D9_HIT_RTC_IRQ.store(false, Ordering::Release);
     b13d10_reset();
+    B13D12_HIT_KBC.store(false, Ordering::Release);
+    #[cfg(target_os = "uefi")]
+    SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release);
 }
 
 pub(super) fn b13d6_win_post_ebs() -> bool {

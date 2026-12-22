@@ -79,9 +79,16 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool 
             }
             if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
                 && crate::devices::guest_hyperv::enabled()
-                && crate::devices::guest_platform::take_mouse_reporting_enable()
             {
-                serial::write_line("boot: B13-D12 win hit mouse");
+                if B13D12_HIT_KBC
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    serial::write_line_nowait("boot: B13-D12 win hit kbc");
+                }
+                if crate::devices::guest_platform::take_mouse_reporting_enable() {
+                    serial::write_line_nowait("boot: B13-D12 win hit mouse");
+                }
             }
         }
         maybe_print_dxe();
