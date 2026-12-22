@@ -104,8 +104,9 @@ pub fn guest_uefi_efer_nx_should_hold(
     high_half_rip: bool,
     linux_sticky: bool,
     prev_hold: bool,
+    hyperv_enabled: bool,
 ) -> bool {
-    high_half_rip || linux_sticky || prev_hold
+    high_half_rip || linux_sticky || prev_hold || hyperv_enabled
 }
 
 /// EPT leaf memory type WB. Scratch/sink stay UC (`ept_leaf_large(..., 0)`).

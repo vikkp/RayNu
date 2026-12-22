@@ -156,10 +156,37 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             let _ = handle_wrmsr();
             guest_sched::resume(false);
         }
+        EXIT_REASON_CR_ACCESS => {
+            if !handle_cr(qual) {
+                raynu_f_stop("cr-access");
+            }
+            guest_sched::resume(false);
+        }
+        EXIT_REASON_XSETBV => {
+            if !handle_xsetbv() {
+                raynu_f_stop("xsetbv");
+            }
+            guest_sched::resume(false);
+        }
+        13 | 16 | 40 | 54 => {
+            if !skip_cpuid_msr() {
+                raynu_f_stop("insn-skip");
+            }
+            guest_sched::resume(false);
+        }
+        14 => {
+            if !skip_invlpg() {
+                raynu_f_stop("invlpg");
+            }
+            guest_sched::resume(false);
+        }
         EXIT_REASON_EXCEPTION_NMI => {
             let err = ops::vmread(VM_EXIT_INTR_ERROR_CODE).unwrap_or(0);
+            let vec = (intr & 0xff) as u32;
+            // #PF linear address is EXIT_QUALIFICATION. Host CR2 stays 0.
+            let cr2 = if vec == 14 { qual } else { cpu::read_cr2() };
             serial::write_str("boot: RayNu-F guest exception vec=0x");
-            write_hex_u32((intr & 0xff) as u32);
+            write_hex_u32(vec);
             serial::write_str(" intr=0x");
             write_hex(intr);
             serial::write_str(" err=0x");
@@ -167,11 +194,43 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             serial::write_str(" rip=0x");
             write_hex(rip);
             serial::write_str(" cr2=0x");
-            write_hex(cpu::read_cr2());
+            write_hex(cr2);
             serial::write_str(" rsp=0x");
             write_hex(ops::vmread(GUEST_RSP).unwrap_or(0));
+            serial::write_str(" cr3=0x");
+            write_hex(ops::vmread(GUEST_CR3).unwrap_or(0));
+            serial::write_str(" efer=0x");
+            write_hex(ops::vmread(GUEST_IA32_EFER).unwrap_or(0));
+            serial::write_str(" idtr=0x");
+            write_hex(ops::vmread(GUEST_IDTR_BASE).unwrap_or(0));
+            serial::write_byte(b'/');
+            write_hex(ops::vmread(GUEST_IDTR_LIMIT).unwrap_or(0));
             serial::write_str(" insn=");
-            dump_low_ram_insn(rip);
+            // Identity dump reads the GPA equal to RIP. Once CR3 is not the
+            // F2 identity PML4, walk that CR3 first so a low-half fault RIP
+            // dumps the mapped bytes. Fall back if the walk copies nothing.
+            let pg = ops::vmread(GUEST_CR0).unwrap_or(0) & GUEST_UEFI_CR0_PG != 0;
+            let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
+            let mut walked = false;
+            if raynu_f_should_walk_cr3(false, false, pg, cr3) {
+                let mut buf = [0u8; 16];
+                let n = read_gva_pages(
+                    rip,
+                    &mut buf,
+                    cr3,
+                    |gpa| read_guest_pte(gpa),
+                    |gpa, out| copy_guest_gpa_bytes(gpa, out),
+                );
+                if n != 0 {
+                    for i in 0..n {
+                        write_hex2(buf[i]);
+                    }
+                    walked = true;
+                }
+            }
+            if !walked {
+                dump_low_ram_insn(rip);
+            }
             serial::write_byte(b'\n');
             raynu_f_stop("exception");
         }

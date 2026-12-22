@@ -457,8 +457,8 @@ pub(super) unsafe fn publish_linux_xsave() {
     serial::write_line(" (x86-64-v3 usable; not ISO-INSTALL-OK)");
 }
 
-/// High-half Linux, RayNu-F EBS handoff, `#PF` deliver, or a prior hold
-/// may keep EFER.NXE. Firmware (all false) still strips NXE.
+/// High-half Linux, RayNu-F EBS handoff, `#PF` deliver, a prior hold, or
+/// Windows (`guest_hyperv`) may keep EFER.NXE. Legacy OVMF still strips NXE.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn guest_uefi_linux_allow_efer_nx() -> bool {
     let rip = ops::vmread(GUEST_RIP).unwrap_or(0);
@@ -466,7 +466,12 @@ pub(super) unsafe fn guest_uefi_linux_allow_efer_nx() -> bool {
     let linux_sticky = PF_LINUX_DELIVER.load(Ordering::Acquire) != 0
         || RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire);
     let prev_hold = LINUX_EFER_NX_HOLD.load(Ordering::Acquire);
-    let allow = guest_uefi_efer_nx_should_hold(high_half_rip, linux_sticky, prev_hold);
+    let allow = guest_uefi_efer_nx_should_hold(
+        high_half_rip,
+        linux_sticky,
+        prev_hold,
+        crate::devices::guest_hyperv::enabled(),
+    );
     if allow {
         LINUX_EFER_NX_HOLD.store(true, Ordering::Release);
     }

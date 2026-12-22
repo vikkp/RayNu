@@ -1053,7 +1053,11 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                 // guest UART line-rate pace ticks skip the walk.
                 let ram_hpa = RAM_HPA.load(Ordering::Acquire);
                 let cr3 = ops::vmread(GUEST_CR3).unwrap_or(0);
-                if !UART_PACE_EXIT.load(Ordering::Acquire)
+                if ovmf_should_split_low_ram_1g(
+                    RAYNU_F_MODE.load(Ordering::Acquire),
+                    RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire),
+                    crate::devices::guest_hyperv::enabled(),
+                ) && !UART_PACE_EXIT.load(Ordering::Acquire)
                     && ram_hpa != 0
                     && cr3 != 0
                     && !guest_uefi_rip_is_hole_execute(rip)
