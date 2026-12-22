@@ -183,6 +183,18 @@ static TIMER_OWED: PerVcpuCell<bool> = per_vcpu_cell!(false);
 static TIMER_RUNNING: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
 /// Last ICR high (destination). A following ICR low sends the IPI.
 static APIC_ICR_HIGH: PerVcpuCell<u32> = per_vcpu_cell!(0);
+/// B13-D10: last eight Windows IPIs. Silent; printed only on stop.
+const IPI_RING: usize = 8;
+static IPI_N: crate::guest::slot::PerGuest<AtomicU32> =
+    crate::per_guest!(AtomicU32::new(0));
+static IPI_SRC: crate::guest::slot::PerGuest<[AtomicU32; IPI_RING]> =
+    crate::per_guest!([const { AtomicU32::new(0) }; IPI_RING]);
+static IPI_HIGH: crate::guest::slot::PerGuest<[AtomicU32; IPI_RING]> =
+    crate::per_guest!([const { AtomicU32::new(0) }; IPI_RING]);
+static IPI_LOW: crate::guest::slot::PerGuest<[AtomicU32; IPI_RING]> =
+    crate::per_guest!([const { AtomicU32::new(0) }; IPI_RING]);
+static IPI_MASK: crate::guest::slot::PerGuest<[AtomicU32; IPI_RING]> =
+    crate::per_guest!([const { AtomicU32::new(0) }; IPI_RING]);
 static APIC_LDR: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_DFR: PerVcpuCell<u32> = per_vcpu_cell!(0xFFFF_FFFF);
 /// NMI accepted by this vCPU and not yet injected.
@@ -402,6 +414,7 @@ fn accept_icr_low(val: u32) {
         3 => all & !(1u8 << me),
         _ => dest_mask((high >> 24) as u8, val & (1 << 11) != 0),
     };
+    note_win_ipi(me as u8, high, val, mask);
     let vector = icr_startup_page(val);
     match icr_mode(val) {
         0 | 1 => {
@@ -762,6 +775,7 @@ fn read_reg(reg: u32) -> u32 {
             REG_INIT_COUNT => APIC_INIT_COUNT.load(Ordering::Acquire),
             REG_CUR_COUNT => current_count_raw(),
             REG_DIVIDE => (*APIC_DIVIDE.p()),
+            REG_ICR_HIGH => (*APIC_ICR_HIGH.p()),
             REG_LDR => {
                 if slot::vcpus() > 1 {
                     *APIC_LDR.p()
@@ -1180,6 +1194,74 @@ pub fn mmio_access(gpa: u64, is_write: bool, write_val: u32) -> Option<Option<u3
     }
 }
 
+/// Per-vCPU LAPIC snapshot for B13-D10 stop telemetry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LapicDiag {
+    pub svr: u32,
+    pub lvt_timer: u32,
+    pub tpr: u32,
+    pub isr_hi: u32,
+    pub irr_hi: u32,
+    pub ldr: u32,
+    pub dfr: u32,
+    pub init_count: u32,
+    pub cur_count: u32,
+}
+
+fn highest_vec_in_words(words: [u32; 8]) -> u32 {
+    for i in (0..8).rev() {
+        let w = words[i];
+        if w != 0 {
+            return (i as u32) * 32 + (31 - w.leading_zeros());
+        }
+    }
+    0
+}
+
+/// Record one Windows IPI. Linux (`guest_hyperv` off) stays a no-op.
+fn note_win_ipi(src: u8, high: u32, low: u32, mask: u8) {
+    if !crate::devices::guest_hyperv::enabled() {
+        return;
+    }
+    let i = (IPI_N.fetch_add(1, Ordering::AcqRel) as usize) % IPI_RING;
+    IPI_SRC[i].store(u32::from(src), Ordering::Release);
+    IPI_HIGH[i].store(high, Ordering::Release);
+    IPI_LOW[i].store(low, Ordering::Release);
+    IPI_MASK[i].store(u32::from(mask), Ordering::Release);
+}
+
+/// Clear the Windows IPI ring for this slot.
+pub fn reset_ipi_ring() {
+    IPI_N.store(0, Ordering::Release);
+    for i in 0..IPI_RING {
+        IPI_SRC[i].store(0, Ordering::Release);
+        IPI_HIGH[i].store(0, Ordering::Release);
+        IPI_LOW[i].store(0, Ordering::Release);
+        IPI_MASK[i].store(0, Ordering::Release);
+    }
+}
+
+/// Oldest-to-newest IPI ring: `(src, high, low, mask)` and the live count.
+pub fn ipi_ring_snap() -> ([(u8, u32, u32, u8); IPI_RING], u32) {
+    let n = IPI_N.load(Ordering::Acquire);
+    let mut out = [(0u8, 0u32, 0u32, 0u8); IPI_RING];
+    let (start, count) = if n <= IPI_RING as u32 {
+        (0usize, n as usize)
+    } else {
+        ((n as usize) % IPI_RING, IPI_RING)
+    };
+    for k in 0..count {
+        let i = (start + k) % IPI_RING;
+        out[k] = (
+            IPI_SRC[i].load(Ordering::Acquire) as u8,
+            IPI_HIGH[i].load(Ordering::Acquire),
+            IPI_LOW[i].load(Ordering::Acquire),
+            IPI_MASK[i].load(Ordering::Acquire) as u8,
+        );
+    }
+    (out, n)
+}
+
 /// Post-EBS stop snapshot: SVR, LVT timer, TPR, init count, current count,
 /// and the highest IRR vector (0 when IRR is empty).
 pub fn diag_snap() -> (u32, u32, u32, u32, u32, u32) {
@@ -1202,6 +1284,43 @@ pub fn diag_snap() -> (u32, u32, u32, u32, u32, u32) {
             irr,
         )
     }
+}
+
+/// Snapshot one vCPU's LAPIC. Callable from stop while `GuestLock[slot]` is
+/// held and `raynu_f_stop` has not yet called `smp_collapse`.
+///
+/// # Safety
+/// `raynu_f_post_ebs_stop_summary` runs inside `raynu_f_stop` before
+/// `leave_to_e4` / `smp_collapse`. `GuestLock[slot]` is held, so no AP of
+/// this slot is inside a VMEXIT handler: APs are in guest mode, spinning
+/// on `GuestLock[slot]`, or sleeping in `ap_halt_pause`. `ap_halt_pause`
+/// reads `next_deadline_tsc` before `yield_guest_until` drops the lock and
+/// does not touch LAPIC cells afterwards. `home.rs` LAPIC access runs only
+/// on the exit path while that core holds `GuestLock`. `PerVcpuCell` words
+/// of `vcpu != 0` are therefore not concurrently mutated during this read.
+pub fn diag_snap_vcpu(slot_n: usize, vcpu: usize) -> LapicDiag {
+    slot::with_vcpu(slot_n, vcpu, || {
+        // SAFETY: see the function comment. Stop holds GuestLock[slot].
+        unsafe {
+            let mut isr = [0u32; 8];
+            isr.copy_from_slice(&*APIC_ISR.p());
+            let mut irr_words = [0u32; 8];
+            for i in 0..8 {
+                irr_words[i] = APIC_IRR[i].load(Ordering::Acquire);
+            }
+            LapicDiag {
+                svr: *APIC_SVR.p(),
+                lvt_timer: APIC_LVT_TIMER.load(Ordering::Acquire),
+                tpr: *APIC_TPR.p(),
+                isr_hi: highest_vec_in_words(isr),
+                irr_hi: highest_vec_in_words(irr_words),
+                ldr: *APIC_LDR.p(),
+                dfr: *APIC_DFR.p(),
+                init_count: APIC_INIT_COUNT.load(Ordering::Acquire),
+                cur_count: current_count_raw(),
+            }
+        }
+    })
 }
 
 /// F7: restore power-on LAPIC statics for a RayNu-F relaunch. Does not

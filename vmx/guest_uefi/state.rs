@@ -478,6 +478,98 @@ pub(super) static B13D8_IOAPIC_VAL: PerGuest<[AtomicU32; 6]> =
 pub(super) static B13D8_IOAPIC_I: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 /// B13-D9: first Windows post-EBS RTC IRQ 8 raise.
 pub(super) static B13D9_HIT_RTC_IRQ: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// B13-D10: per-vCPU last post-EBS exit image. Linux hot path does not write these.
+pub(super) static VCPU_LAST_RIP: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+pub(super) static VCPU_LAST_RSP: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+pub(super) static VCPU_LAST_RFLAGS: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+pub(super) static VCPU_LAST_CR3: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+pub(super) static VCPU_LAST_REASON: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
+pub(super) static VCPU_EXITS: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
+pub(super) static VCPU_HLTS: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
+pub(super) static VCPU_INJECTS: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
+/// B13-D10: last eight Windows post-EBS injects `(vcpu, vec)`.
+pub(super) const B13D10_INJ_RING: usize = 8;
+pub(super) static B13D10_INJ_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D10_INJ_VCPU: PerGuest<[AtomicU32; B13D10_INJ_RING]> =
+    per_guest!([const { AtomicU32::new(0) }; B13D10_INJ_RING]);
+pub(super) static B13D10_INJ_VEC: PerGuest<[AtomicU32; B13D10_INJ_RING]> =
+    per_guest!([const { AtomicU32::new(0) }; B13D10_INJ_RING]);
+
+/// Clear B13-D10 counters for every vCPU of the current slot.
+pub(super) fn b13d10_reset() {
+    let s = slot::current();
+    for v in 0..slot::MAX_VCPUS {
+        b13d10_reset_vcpu_at(s, v);
+    }
+    B13D10_INJ_N.store(0, Ordering::Release);
+    for i in 0..B13D10_INJ_RING {
+        B13D10_INJ_VCPU[i].store(0, Ordering::Release);
+        B13D10_INJ_VEC[i].store(0, Ordering::Release);
+    }
+    crate::devices::lapic_virt::reset_ipi_ring();
+}
+
+/// Clear one vCPU's B13-D10 counters. Used at AP start.
+pub(super) fn b13d10_reset_vcpu(v: usize) {
+    b13d10_reset_vcpu_at(slot::current(), v);
+}
+
+fn b13d10_reset_vcpu_at(s: usize, v: usize) {
+    if v >= slot::MAX_VCPUS {
+        return;
+    }
+    VCPU_LAST_RIP.at(s, v).store(0, Ordering::Release);
+    VCPU_LAST_RSP.at(s, v).store(0, Ordering::Release);
+    VCPU_LAST_RFLAGS.at(s, v).store(0, Ordering::Release);
+    VCPU_LAST_CR3.at(s, v).store(0, Ordering::Release);
+    VCPU_LAST_REASON.at(s, v).store(0, Ordering::Release);
+    VCPU_EXITS.at(s, v).store(0, Ordering::Release);
+    VCPU_HLTS.at(s, v).store(0, Ordering::Release);
+    VCPU_INJECTS.at(s, v).store(0, Ordering::Release);
+}
+
+/// Record one post-EBS Windows VMEXIT for the current vCPU.
+pub(super) fn b13d10_note_exit(rip: u64, rsp: u64, rflags: u64, cr3: u64, reason: u32, hlt: bool) {
+    VCPU_LAST_RIP.store(rip, Ordering::Release);
+    VCPU_LAST_RSP.store(rsp, Ordering::Release);
+    VCPU_LAST_RFLAGS.store(rflags, Ordering::Release);
+    VCPU_LAST_CR3.store(cr3, Ordering::Release);
+    VCPU_LAST_REASON.store(reason, Ordering::Release);
+    VCPU_EXITS.fetch_add(1, Ordering::AcqRel);
+    if hlt {
+        VCPU_HLTS.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Record one post-EBS Windows inject.
+pub(super) fn b13d10_note_inject(vcpu: usize, vec: u8) {
+    let s = slot::current();
+    if vcpu < slot::MAX_VCPUS {
+        VCPU_INJECTS.at(s, vcpu).fetch_add(1, Ordering::AcqRel);
+    }
+    let i = (B13D10_INJ_N.fetch_add(1, Ordering::AcqRel) as usize) % B13D10_INJ_RING;
+    B13D10_INJ_VCPU[i].store(vcpu as u32, Ordering::Release);
+    B13D10_INJ_VEC[i].store(u32::from(vec), Ordering::Release);
+}
+
+/// Oldest-to-newest inject ring and the live count.
+pub(super) fn b13d10_inject_snap() -> ([(u8, u8); B13D10_INJ_RING], u32) {
+    let n = B13D10_INJ_N.load(Ordering::Acquire);
+    let mut out = [(0u8, 0u8); B13D10_INJ_RING];
+    let (start, count) = if n <= B13D10_INJ_RING as u32 {
+        (0usize, n as usize)
+    } else {
+        ((n as usize) % B13D10_INJ_RING, B13D10_INJ_RING)
+    };
+    for k in 0..count {
+        let i = (start + k) % B13D10_INJ_RING;
+        out[k] = (
+            B13D10_INJ_VCPU[i].load(Ordering::Acquire) as u8,
+            B13D10_INJ_VEC[i].load(Ordering::Acquire) as u8,
+        );
+    }
+    (out, n)
+}
 #[cfg(target_os = "uefi")]
 pub(super) static LAST_EFER: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]

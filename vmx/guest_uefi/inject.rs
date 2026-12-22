@@ -4,6 +4,11 @@ use super::*;
 /// VM-entry inject of virtio INTx / ATA IRQ 14 / LAPIC LVT when the product ISO is armed.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn try_inject_guest_irq() {
+    // An IPI that arrived while this AP was running still posted WAKE.
+    // Leaving that bit set silences every later `wake_vcpu` poke.
+    if slot::current_vcpu() != 0 {
+        let _ = slot::take_wake_vcpu(slot::current(), slot::current_vcpu());
+    }
     if guest_uefi_linux_exc_blocks_irq(
         PF_LINUX_CR2.load(Ordering::Acquire),
         LINUX_EXC_INJECT.swap(false, Ordering::AcqRel),
@@ -285,6 +290,9 @@ pub(super) unsafe fn try_inject_guest_irq() {
             );
         }
         let n = INJECT_N.fetch_add(1, Ordering::AcqRel);
+        if b13d6_win_post_ebs() {
+            b13d10_note_inject(slot::current_vcpu(), vec as u8);
+        }
         if n < 8 {
             serial::write_str_nowait("boot: Stage 46 inject vec=0x");
             write_hex_nowait(u64::from(vec));

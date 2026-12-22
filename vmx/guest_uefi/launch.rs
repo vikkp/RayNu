@@ -1555,6 +1555,14 @@ pub(super) unsafe fn bind_host_rsp() -> bool {
     crate::vmx::vmcs::live_set_host_rsp(slot::current(), slot::current_vcpu(), top).is_ok()
 }
 
+/// LAPIC deadline or halt slice expired. Kept beside [`ap_halt_pause`] so
+/// the halt body stays inside the scheduler source window.
+#[cfg(target_os = "uefi")]
+fn ap_halt_timed_out(pause: bool, deadline: Option<u64>, start: u64, slice: u64) -> bool {
+    (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
+        || cpu::rdtsc().wrapping_sub(start) >= slice
+}
+
 /// A halted vCPU's core waits outside the monitor, then enters it again.
 #[cfg(target_os = "uefi")]
 pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
@@ -1564,14 +1572,15 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let deadline = crate::devices::lapic_virt::next_deadline_tsc();
     let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
     let s = slot::unit_slot(unit);
+    let v = slot::unit_vcpu(unit);
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
             || crate::mgmt::guest_pause::frozen(s)
-            || (pause && deadline.is_some_and(|d| cpu::rdtsc() >= d))
-            || cpu::rdtsc().wrapping_sub(start) >= slice
+            || slot::take_wake_vcpu(s, v)
+            || ap_halt_timed_out(pause, deadline, start, slice)
     });
     slot::set_current(s);
-    slot::set_current_vcpu(slot::unit_vcpu(unit));
+    slot::set_current_vcpu(v);
     if crate::arch::host_smp::recall_waiting(core) {
         remote_recall_and_park(true);
     }

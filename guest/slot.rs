@@ -472,6 +472,15 @@ pub fn take_wake_vcpu(slot: usize, v: usize) -> bool {
     WAKE[slot].fetch_and(!bit, Ordering::AcqRel) & bit != 0
 }
 
+/// True when vCPU `v` has a posted wake that [`take_wake_vcpu`] has not
+/// consumed. A sticky bit silences [`wake_vcpu`]'s `poke_unit`.
+pub fn wake_vcpu_pending(slot: usize, v: usize) -> bool {
+    if slot >= MAX_GUESTS || v >= MAX_VCPUS {
+        return false;
+    }
+    WAKE[slot].load(Ordering::Acquire) & (1u8 << v) != 0
+}
+
 /// One-shot read of vCPU 0's wake bit. [`wake`] sets every bit; this takes
 /// the BSP's, which is the only vCPU a one-CPU guest has.
 pub fn take_wake(slot: usize) -> bool {

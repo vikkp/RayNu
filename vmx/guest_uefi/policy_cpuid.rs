@@ -31,6 +31,12 @@ pub fn guest_uefi_cpuid_smp(mut r: CpuidRegs, leaf: u32, vcpu: u32, n: u32) -> C
 /// Linux `cpuid_count(4, i)` terminator. Subleaf >= this returns type 0.
 /// Not `ISO-INSTALL-OK`.
 pub const GUEST_UEFI_CPUID_LEAF4_LAST_SUB: u32 = 4;
+
+/// Linux-only leaf-4 probe cap. Windows (`hyperv`) keeps real subleaves.
+pub fn guest_uefi_leaf4_linux_count_caps(hyperv: bool, linux_deliver: bool, seen: u32) -> bool {
+    !hyperv && linux_deliver && seen >= GUEST_UEFI_CPUID_LEAF4_LAST_SUB
+}
+
 /// Cap CPUID.0 EAX so identify_cpu cannot walk a bogus max-leaf.
 pub const GUEST_UEFI_CPUID_LEAF0_MAX: u32 = 0x1F;
 
@@ -135,8 +141,12 @@ pub fn guest_uefi_filter_cpuid(leaf: u32, subleaf: u32) -> CpuidRegs {
         // Iron COM2 a8b3547: ticks 437248/437504 reason=0xa same helper.
         4 => {
             let stale = subleaf >= GUEST_UEFI_CPUID_LEAF4_LAST_SUB;
+            // Windows walks real ECX subleaves; `stale` ends that loop.
+            // LINUX_LEAF4 is a Linux leftover-ECX cap and must not zero
+            // cache/topology on a Hyper-V guest (vCPU 1 or a repeat probe).
             #[cfg(target_os = "uefi")]
             let too_many = PF_LINUX_DELIVER.load(Ordering::Acquire) != 0
+                && !crate::devices::guest_hyperv::enabled()
                 && LINUX_LEAF4.fetch_add(1, Ordering::AcqRel) >= GUEST_UEFI_CPUID_LEAF4_LAST_SUB;
             #[cfg(not(target_os = "uefi"))]
             let too_many = false;

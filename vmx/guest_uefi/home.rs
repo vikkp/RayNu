@@ -587,6 +587,16 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
     LAST_EXIT_REASON.store(reason, Ordering::Release);
     LAST_GUEST_RIP.store(rip, Ordering::Release);
     LAST_GUEST_PHYS.store(gpa, Ordering::Release);
+    if b13d6_win_post_ebs() {
+        b13d10_note_exit(
+            rip,
+            ops::vmread(GUEST_RSP).unwrap_or(0),
+            ops::vmread(GUEST_RFLAGS).unwrap_or(0),
+            ops::vmread(GUEST_CR3).unwrap_or(0),
+            reason,
+            (reason & 0xFFFF) == EXIT_REASON_HLT,
+        );
+    }
     restore_fwcfg_identity_overlay();
 
     let linux_handoff = RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire);
