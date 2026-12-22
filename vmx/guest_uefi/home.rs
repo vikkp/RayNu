@@ -1136,6 +1136,11 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                 false
             } else if slot::current_vcpu() != 0 {
                 false
+            } else if !guest_uefi_allow_skip_spin_short_jmp(
+                linux_handoff,
+                crate::devices::guest_hyperv::enabled(),
+            ) {
+                false
             } else {
                 skip_spin_short_jmp(linear, rip)
             };

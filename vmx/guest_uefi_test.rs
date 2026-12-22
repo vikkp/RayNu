@@ -64,7 +64,7 @@ use super::{
     GUEST_UEFI_CPUID_LEAF4_LAST_SUB, GUEST_UEFI_CPUID_LEAF0_MAX,
     GUEST_UEFI_PHYS_BITS_MAX, GUEST_UEFI_PHYS_BITS_MIN, GUEST_UEFI_PHYS_BITS_IRON_CAP,
     GUEST_UEFI_FLASH_WINDOW, GUEST_UEFI_KVM_CPUID_LEAF, GUEST_UEFI_MISC_ENABLE_DEFAULT,
-    GUEST_UEFI_MISC_ENABLE_MSR, GUEST_UEFI_MTRRCAP, GUEST_UEFI_MTRR_DEF_DEFAULT, GUEST_UEFI_MTRR_WB_PACKED, GUEST_UEFI_POST_ATAPI_TAIL, GUEST_UEFI_POST_DXE_TAIL, GUEST_UEFI_RESUME_CAP, GUEST_UEFI_NESTED_RESUME_CAP, GUEST_UEFI_PRODUCT_ISO_RESUME_CAP, GUEST_UEFI_RAYNU_F_DIRECT_CAP, M7_E5_RAYNU_F_DIRECT_NOTE, M7_E5_PHASE_B_SKIP_OVMF_NOTE, M7_E5_PHASE_B_SKIP_OVMF_OK_MARKER, guest_uefi_resume_cap, guest_uefi_raynu_f_resume_cap, guest_uefi_raynu_f_collapse_ovmf_leg, guest_uefi_phase_b_skip_ovmf_to_e4, guest_uefi_exit_cap_unbounded, guest_uefi_exit_count_after, report_ram_return_to_e4, eltorito_stops_guest_uefi,
+    GUEST_UEFI_MISC_ENABLE_MSR, GUEST_UEFI_MTRRCAP, GUEST_UEFI_MTRR_DEF_DEFAULT, GUEST_UEFI_MTRR_WB_PACKED, GUEST_UEFI_POST_ATAPI_TAIL, GUEST_UEFI_POST_DXE_TAIL, GUEST_UEFI_RESUME_CAP, GUEST_UEFI_NESTED_RESUME_CAP, GUEST_UEFI_PRODUCT_ISO_RESUME_CAP, GUEST_UEFI_RAYNU_F_DIRECT_CAP, M7_E5_RAYNU_F_DIRECT_NOTE, M7_E5_PHASE_B_SKIP_OVMF_NOTE, M7_E5_PHASE_B_SKIP_OVMF_OK_MARKER, guest_uefi_resume_cap, guest_uefi_raynu_f_resume_cap, guest_uefi_raynu_f_collapse_ovmf_leg, guest_uefi_phase_b_skip_ovmf_to_e4, guest_uefi_exit_cap_unbounded, guest_uefi_exit_count_after, guest_uefi_should_bump_hypervisor_scan, guest_uefi_allow_skip_spin_short_jmp, report_ram_return_to_e4, eltorito_stops_guest_uefi,
     GUEST_UEFI_SEC_TAIL_GPA, M7_E5_OVMF_ALIVE_OK_MARKER, M7_E5_OVMF_ATAPI_OK_MARKER,
     M7_E5_OVMF_BOTH_OK_MARKER, M7_E5_OVMF_CDROM_OK_MARKER, M7_E5_OVMF_DXE_OK_MARKER,
     M7_E5_OVMF_ELTORITO_OK_MARKER, M7_E5_OVMF_PAST_SEC_OK_MARKER, M7_E5_OVMF_VIRTIO_OK_MARKER,
@@ -2892,6 +2892,12 @@ fn raynu_f_flag_collapses_ovmf_leg_to_first_exit() {
 fn linux_handoff_removes_the_firmware_exit_cap() {
     assert!(guest_uefi_exit_cap_unbounded(true));
     assert!(!guest_uefi_exit_cap_unbounded(false));
+    assert!(!guest_uefi_should_bump_hypervisor_scan(true));
+    assert!(guest_uefi_should_bump_hypervisor_scan(false));
+    assert!(!guest_uefi_allow_skip_spin_short_jmp(true, false));
+    assert!(!guest_uefi_allow_skip_spin_short_jmp(false, true));
+    assert!(!guest_uefi_allow_skip_spin_short_jmp(true, true));
+    assert!(guest_uefi_allow_skip_spin_short_jmp(false, false));
     let cap = GUEST_UEFI_PRODUCT_ISO_RESUME_CAP;
     let saturated = u32::MAX;
     let resume = |handoff: bool, n: u32| guest_uefi_exit_cap_unbounded(handoff) || n < cap;

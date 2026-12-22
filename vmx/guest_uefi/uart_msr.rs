@@ -182,7 +182,9 @@ pub(super) unsafe fn handle_cpuid() -> bool {
             write_hex(rip);
             serial::write_line(" (Stage 46; not ISO-INSTALL-OK)");
         }
-        linux_hypervisor_scan_bump_callee_gprs(leaf);
+        if guest_uefi_should_bump_hypervisor_scan(crate::devices::guest_hyperv::enabled()) {
+            linux_hypervisor_scan_bump_callee_gprs(leaf);
+        }
     }
     if note_unique_cpuid(leaf, sub) {
         serial::write_str("boot: guest-UEFI CPUID leaf=0x");
@@ -639,6 +641,7 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
         return skip_cpuid_msr();
     }
     if crate::devices::guest_hyperv::enabled() {
+        b13d6_note_win_hv_wrmsr(msr, v);
         if msr == crate::devices::guest_hyperv::HV_MSR_HYPERCALL {
             match crate::devices::guest_hyperv::hypercall_write_plan(v) {
                 Ok(None) => return skip_cpuid_msr(),

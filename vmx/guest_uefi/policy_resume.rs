@@ -75,6 +75,12 @@ pub fn guest_uefi_exit_cap_unbounded(raynu_f_linux_handoff: bool) -> bool {
     raynu_f_linux_handoff
 }
 
+/// Legacy OVMF may skip a firmware `jmp $`. After RayNu-F handoff, or on a
+/// Windows guest, the kernel owns RIP and the skip stays off.
+pub fn guest_uefi_allow_skip_spin_short_jmp(linux_handoff: bool, hyperv_enabled: bool) -> bool {
+    !(linux_handoff || hyperv_enabled)
+}
+
 /// Next stored exit count. After Linux handoff the counter holds at
 /// `u32::MAX` and does not wrap to 0 or 1.
 pub fn guest_uefi_exit_count_after(current: u32, linux_handoff: bool) -> u32 {

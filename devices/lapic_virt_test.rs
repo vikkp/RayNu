@@ -38,6 +38,34 @@ fn reset_restores_masked_lvt_and_version() {
 }
 
 #[test]
+fn lvt_esr_reset_readback_and_diag_snap() {
+    let _guard = lock();
+    reset();
+    for off in [0x2F0u64, 0x330, 0x340, 0x350, 0x360, 0x370] {
+        let v = mmio_access(APIC_GPA + off, false, 0).unwrap().unwrap();
+        assert_eq!(v, 0x0001_0000, "LVT {off:#x} masked at reset");
+        assert!(mmio_access(APIC_GPA + off, true, 0x0001_00EF).is_some());
+        let back = mmio_access(APIC_GPA + off, false, 0).unwrap().unwrap();
+        assert_eq!(back, 0x0001_00EF);
+    }
+    assert!(mmio_access(APIC_GPA + 0x280, true, 0xFFFF_FFFF).is_some());
+    assert_eq!(mmio_access(APIC_GPA + 0x280, false, 0).unwrap().unwrap(), 0);
+    reset();
+    for off in [0x2F0u64, 0x330, 0x340, 0x350, 0x360, 0x370] {
+        assert_eq!(
+            mmio_access(APIC_GPA + off, false, 0).unwrap().unwrap(),
+            0x0001_0000
+        );
+    }
+    let (svr, lvt, tpr, init, _cur, irr) = diag_snap();
+    assert_eq!(svr & 0x1FF, 0x1FF);
+    assert_eq!(lvt & (1 << 16), 1 << 16);
+    assert_eq!(tpr, 0);
+    assert_eq!(init, 0);
+    assert_eq!(irr, 0);
+}
+
+#[test]
 fn fill_xapic_page_version_not_zero() {
     let mut page = [0u8; 4096];
     fill_xapic_page(&mut page);
