@@ -842,11 +842,14 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                         crate::devices::guest_virtio_blk::pci_enumerated(),
                     );
                     let ataio = crate::devices::ide_cdrom::ata_io_accesses();
-                    if guest_uefi_firmware_conin_cr_on_hlt(
-                        crate::devices::ide_cdrom::product_iso_window_armed(),
-                        pci_ide,
-                        ataio,
-                        FIRMWARE_CONIN_CR.load(Ordering::Acquire),
+                    if guest_uefi_firmware_hlt_heuristic(
+                        linux,
+                        guest_uefi_firmware_conin_cr_on_hlt(
+                            crate::devices::ide_cdrom::product_iso_window_armed(),
+                            pci_ide,
+                            ataio,
+                            FIRMWARE_CONIN_CR.load(Ordering::Acquire),
+                        ),
                     ) && FIRMWARE_CONIN_CR
                         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                         .is_ok()
@@ -856,12 +859,15 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                             "boot: guest-UEFI firmware ConIn CR (Stage 46; not ISO-INSTALL-OK)",
                         );
                     }
-                    let wait_irq = guest_uefi_firmware_hlt_wait_for_irq(
-                        crate::devices::ide_cdrom::product_iso_window_armed(),
-                        n,
-                        basic,
-                        pci_ide,
-                        ataio,
+                    let wait_irq = guest_uefi_firmware_hlt_heuristic(
+                        linux,
+                        guest_uefi_firmware_hlt_wait_for_irq(
+                            crate::devices::ide_cdrom::product_iso_window_armed(),
+                            n,
+                            basic,
+                            pci_ide,
+                            ataio,
+                        ),
                     );
                     if guest_uefi_firmware_virtual_wire_pic(linux, pci_ide, ataio) && wait_irq
                     {
@@ -916,7 +922,8 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                             }
                         }
                     }
-                    if pci_ide
+                    if !linux
+                        && pci_ide
                         && HLT_STALL_LOGGED
                             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                             .is_ok()
@@ -978,12 +985,15 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                     }
                     if wfe_ok {
                         true
-                    } else if guest_uefi_firmware_hlt_skip_after_inject(
-                        crate::devices::ide_cdrom::product_iso_window_armed(),
-                        n,
-                        basic,
-                        pci_ide,
-                        ataio,
+                    } else if guest_uefi_firmware_hlt_heuristic(
+                        linux,
+                        guest_uefi_firmware_hlt_skip_after_inject(
+                            crate::devices::ide_cdrom::product_iso_window_armed(),
+                            n,
+                            basic,
+                            pci_ide,
+                            ataio,
+                        ),
                     ) {
                         // firmware HLT skip after ataio. Skip HLT +
                         // activity Active so ConnectAll and PACKET continue
@@ -1041,7 +1051,8 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                         // Iron COM2 e3cbfa5: after PIT one-shot, wait-for-irq
                         // stayed true and CpuSleep hung (reason=0xc same RIP).
                         // Skip HLT without more PIT so ConnectAll can move.
-                        if FIRMWARE_PIT_ONESHOT.load(Ordering::Acquire)
+                        if !linux
+                            && FIRMWARE_PIT_ONESHOT.load(Ordering::Acquire)
                             && SKIP_AFTER_ONESHOT_LOGGED
                                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                                 .is_ok()
@@ -1061,6 +1072,18 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                             let hlt_rip = ops::vmread(GUEST_RIP).unwrap_or(0);
                             let extra = guest_uefi_firmware_hlt_insn_len0_skip(linux);
                             let _ = ops::vmwrite(GUEST_RIP, hlt_rip.wrapping_add(extra));
+                        }
+                        if linux {
+                            // HLT VM-exits before retiring, so Blocking by STI
+                            // stays set and the next IRQ cannot inject. RIP is
+                            // already past HLT; clear that shadow. Activity
+                            // stays 0 (Active) from the HLT exit.
+                            let int_state =
+                                ops::vmread(GUEST_INTERRUPTIBILITY_STATE).unwrap_or(0);
+                            let next = guest_uefi_hlt_clear_interruptibility(int_state);
+                            if next != int_state {
+                                let _ = ops::vmwrite(GUEST_INTERRUPTIBILITY_STATE, next);
+                            }
                         }
                         if !linux {
                             let _ = ops::vmwrite(

@@ -109,6 +109,8 @@ use super::{
     guest_uefi_firmware_hlt_wait_for_irq,
     guest_uefi_firmware_hlt_wait_for_irq_oneshot,
     guest_uefi_firmware_hlt_skip_after_inject,
+    guest_uefi_firmware_hlt_heuristic,
+    guest_uefi_hlt_clear_interruptibility,
     guest_uefi_firmware_hlt_skip_without_inject,
     guest_uefi_firmware_skip_pit_inject,
     guest_uefi_firmware_skip_pit_inject_oneshot,
@@ -4662,7 +4664,8 @@ fn b13d10_wake_clear_and_halt_take_wake() {
         .split("pub unsafe fn yield_guest_until")
         .next()
         .unwrap();
-    assert!(halt.contains("slot::take_wake_vcpu(s, v)"));
+    assert!(halt.contains("ap_halt_wake_ready(s, v)"));
+    assert!(launch.contains("slot::wake_vcpu_pending(s, v) && slot::take_wake_vcpu(s, v)"));
     let inj = include_str!("guest_uefi/inject.rs");
     let body = inj
         .split("pub(super) unsafe fn try_inject_guest_irq()")
@@ -4714,4 +4717,76 @@ fn b13d10_inject_ring_wraps_and_reset_hygiene() {
     assert!(include_str!("guest_uefi/home.rs").contains("b13d10_note_exit("));
     assert!(include_str!("guest_uefi/inject.rs").contains("b13d10_note_inject("));
     assert!(include_str!("guest_uefi/smp.rs").contains("b13d10_reset_vcpu(v)"));
+}
+
+#[test]
+fn b13d11_hlt_clears_sti_shadow_and_gates_firmware_heuristics() {
+    assert_eq!(guest_uefi_hlt_clear_interruptibility(0x1), 0x0);
+    assert_eq!(guest_uefi_hlt_clear_interruptibility(0x2), 0x0);
+    assert_eq!(guest_uefi_hlt_clear_interruptibility(0x3), 0x0);
+    assert_eq!(
+        guest_uefi_hlt_clear_interruptibility(0x4),
+        0x4,
+        "bit 2 SMI blocking stays set"
+    );
+    assert_eq!(guest_uefi_hlt_clear_interruptibility(0x9), 0x8);
+    assert_eq!(guest_uefi_hlt_clear_interruptibility(0xB), 0x8);
+
+    assert!(!guest_uefi_firmware_hlt_heuristic(true, true));
+    assert!(guest_uefi_firmware_hlt_heuristic(false, true));
+    assert!(!guest_uefi_firmware_hlt_heuristic(false, false));
+    assert!(!guest_uefi_firmware_hlt_heuristic(
+        true,
+        guest_uefi_firmware_conin_cr_on_hlt(true, true, 0, false)
+    ));
+    assert!(guest_uefi_firmware_hlt_heuristic(
+        false,
+        guest_uefi_firmware_conin_cr_on_hlt(true, true, 0, false)
+    ));
+    crate::devices::ide_cdrom::reset();
+    assert!(
+        guest_uefi_firmware_hlt_heuristic(
+            false,
+            guest_uefi_firmware_hlt_wait_for_irq(true, 16385, 12, true, 0)
+        ),
+        "OVMF product ISO HLT before ATA still waits"
+    );
+    assert!(!guest_uefi_firmware_hlt_heuristic(
+        true,
+        guest_uefi_firmware_hlt_wait_for_irq(true, 16385, 12, true, 0)
+    ));
+    assert!(guest_uefi_firmware_hlt_heuristic(
+        false,
+        guest_uefi_firmware_hlt_skip_after_inject(true, 16385, 12, true, 1)
+    ));
+    assert!(!guest_uefi_firmware_hlt_heuristic(
+        true,
+        guest_uefi_firmware_hlt_skip_after_inject(true, 16385, 12, true, 1)
+    ));
+
+    let home = include_str!("guest_uefi/home.rs");
+    let hlt = home
+        .split("EXIT_REASON_HLT =>")
+        .nth(1)
+        .expect("hlt arm")
+        .split("EXIT_REASON_EPT_VIOLATION")
+        .next()
+        .expect("hlt arm ends");
+    assert!(hlt.contains("guest_uefi_firmware_hlt_heuristic"));
+    assert!(hlt.contains("guest_uefi_firmware_conin_cr_on_hlt"));
+    assert!(hlt.contains("guest_uefi_firmware_hlt_wait_for_irq"));
+    assert!(hlt.contains("guest_uefi_firmware_hlt_skip_after_inject"));
+    assert!(hlt.contains("guest_uefi_hlt_clear_interruptibility(int_state)"));
+    assert!(hlt.contains("if !linux"));
+    assert!(hlt.contains("FIRMWARE_PIT_ONESHOT"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    assert!(launch.contains("slot::wake_vcpu_pending(s, v) && slot::take_wake_vcpu(s, v)"));
+    let halt = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .expect("halt")
+        .split("pub unsafe fn yield_guest_until")
+        .next()
+        .expect("yield follows halt");
+    assert!(halt.contains("ap_halt_wake_ready(s, v)"));
 }
