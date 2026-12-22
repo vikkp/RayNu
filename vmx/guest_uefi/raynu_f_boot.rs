@@ -1239,6 +1239,7 @@ pub(super) fn b13d6_reset_breadcrumbs() {
     for slot in B13D8_IOAPIC_VAL.iter() {
         slot.store(0, Ordering::Release);
     }
+    B13D9_HIT_RTC_IRQ.store(false, Ordering::Release);
 }
 
 pub(super) fn b13d6_win_post_ebs() -> bool {
@@ -1267,6 +1268,18 @@ pub(super) fn b13d6_note_win_hv_wrmsr(msr: u32, val: u64) {
     serial::write_str_nowait(" val=0x");
     write_hex_nowait(val);
     serial::write_byte_nowait(b'\n');
+}
+
+/// First Windows post-EBS RTC IRQ 8. Silent for Linux.
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d9_note_win_rtc_irq() {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    if B13D9_HIT_RTC_IRQ.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D9 win hit rtc_irq\n");
 }
 
 /// First Windows post-EBS hit of one MMIO window or AP start.

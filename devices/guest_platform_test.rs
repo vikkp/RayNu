@@ -1342,6 +1342,106 @@ fn windows_hpet_w1c_high_dword_leaves_low_status() {
     disarm_windows_hpet();
 }
 
+fn arm_windows_rtc_gsi8() {
+    crate::devices::ide_cdrom::reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_hyperv::reset();
+    reset();
+    let extra = crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES + crate::devices::ide_cdrom::ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    crate::devices::ide_cdrom::write_placeholder_iso(
+        &mut iso[..crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES],
+    );
+    assert!(crate::devices::ide_cdrom::present(&iso, 9));
+    crate::devices::guest_hyperv::enable();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    crate::devices::guest_irq::ioapic_write(0, 0x10 + 8 * 2);
+    crate::devices::guest_irq::ioapic_write(0x10, 0xD1);
+}
+
+fn wait_rtc_period() {
+    let start = crate::arch::cpu::rdtsc();
+    while crate::arch::cpu::rdtsc().wrapping_sub(start) < 2_100_000 * 3 {
+        core::hint::spin_loop();
+    }
+}
+
+#[test]
+fn linux_poll_rtc_timer_never_raises_gsi8() {
+    crate::devices::guest_hyperv::reset();
+    reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    super::arm_linux_clock(crate::arch::cpu::rdtsc());
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x42);
+    wait_rtc_period();
+    assert!(!crate::devices::guest_hyperv::enabled());
+    assert!(!super::poll_rtc_timer(), "Linux poll_rtc_timer is a no-op");
+    assert_eq!(crate::devices::guest_irq::take_ioapic_vector(), None);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn windows_rtc_pie_raises_gsi8_once_per_irqf_edge() {
+    arm_windows_rtc_gsi8();
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x42); // PIE=1, rate 6 = 1024 Hz
+    wait_rtc_period();
+    io(0x70, false, 1, 0x0C);
+    let cleared = io(0x71, true, 1, 0) as u8;
+    assert_eq!(cleared & 0xC0, 0xC0, "first Status C read returns PF|IRQF");
+    wait_rtc_period();
+    assert!(super::poll_rtc_timer(), "PIE period raises RTC GSI 8");
+    assert_eq!(
+        crate::devices::guest_irq::take_ioapic_vector(),
+        Some(0xD1),
+        "IOAPIC pin 8 delivers vec 0xD1"
+    );
+    assert!(!super::poll_rtc_timer(), "IRQF stays set until Status C is read");
+    assert_eq!(crate::devices::guest_irq::take_ioapic_vector(), None);
+    io(0x70, false, 1, 0x0C);
+    let again = io(0x71, true, 1, 0) as u8;
+    assert_eq!(again & 0xC0, 0xC0, "Status C read returns PF|IRQF and clears");
+    wait_rtc_period();
+    assert!(super::poll_rtc_timer(), "next PIE period raises GSI 8 again");
+    assert_eq!(crate::devices::guest_irq::take_ioapic_vector(), Some(0xD1));
+    crate::devices::ide_cdrom::reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_hyperv::reset();
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn windows_rtc_clearing_pie_suppresses_gsi8() {
+    arm_windows_rtc_gsi8();
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x42);
+    wait_rtc_period();
+    io(0x70, false, 1, 0x0C);
+    let _ = io(0x71, true, 1, 0);
+    wait_rtc_period();
+    assert!(super::poll_rtc_timer());
+    assert_eq!(crate::devices::guest_irq::take_ioapic_vector(), Some(0xD1));
+    io(0x70, false, 1, 0x0B);
+    io(0x71, false, 1, 0x02); // PIE=0
+    wait_rtc_period();
+    assert!(!super::poll_rtc_timer(), "clearing PIE suppresses IRQF");
+    assert_eq!(crate::devices::guest_irq::take_ioapic_vector(), None);
+    io(0x70, false, 1, 0x0C);
+    let c = io(0x71, true, 1, 0) as u8;
+    assert_eq!(c & 0x80, 0, "IRQF stays clear while PIE=0");
+    crate::devices::ide_cdrom::reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::guest_hyperv::reset();
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
 #[test]
 fn cmos_status_c_latches_pf_without_pie_and_sets_irqf_with_pie() {
     reset();
