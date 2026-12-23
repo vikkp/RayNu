@@ -10,7 +10,7 @@
 use crate::guest::slot::{self, PerGuest, PerGuestCell, MAX_GUESTS};
 use crate::per_guest;
 use crate::per_guest_cell;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub const GUEST_E1000E_PCI_DEV: u8 = 7;
 pub const GUEST_E1000E_PCI_FN: u8 = 0;
@@ -42,6 +42,9 @@ static E1000E_TX_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(fa
 static E1000E_TX_RECHECK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static MAC_CACHED: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static E1000E_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static B13D16_MSIX_WR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D16_MSIX_FIRE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D16_BAR0_UNK_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
 static STATE: PerGuestCell<E1000e> = per_guest_cell!(E1000e::empty());
 static TX_BUF: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; 2048]));
@@ -313,7 +316,7 @@ fn phy_reset(e: &mut E1000e) {
     e.phy[0] = 0x1140;
     e.phy[1] = if carrier_up() { 0x796D } else { 0x7949 };
     e.phy[2] = 0x0141;
-    e.phy[3] = 0x0CB0;
+    e.phy[3] = 0x0CB1;
     e.phy[4] = 0x01E1;
     e.phy[5] = 0x45E1;
     e.phy[9] = 0x0200;
@@ -439,8 +442,147 @@ pub fn reset_runtime() {
         CARRIER_DIRTY[slot].store(false, Ordering::Release);
     }
     E1000E_TX_RECHECK.store(false, Ordering::Release);
+    reset_b13d16_trace();
     crate::devices::guest_virtio_net::stage_clear_slot(slot);
     crate::devices::guest_irq::lower_e1000e();
+}
+
+fn reset_b13d16_trace() {
+    B13D16_MSIX_WR_N.store(0, Ordering::Release);
+    B13D16_MSIX_FIRE_N.store(0, Ordering::Release);
+    B13D16_BAR0_UNK_N.store(0, Ordering::Release);
+}
+
+fn b13d16_win_trace() -> bool {
+    crate::devices::guest_hyperv::windows_post_ebs()
+}
+
+fn b13d16_hex(v: u64, digits: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut shift = digits.saturating_mul(4);
+    while shift > 0 {
+        shift -= 4;
+        let nibble = ((v >> shift) & 0xf) as usize;
+        crate::boot::serial::write_byte_nowait(HEX[nibble]);
+    }
+}
+
+fn b13d16_note_msix_wr(off: u32, size: u8, val: u128, entry: MsixEnt) {
+    if !b13d16_win_trace() {
+        return;
+    }
+    let seen = B13D16_MSIX_WR_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 16 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D16 win e1000e msix wr off=0x");
+    b13d16_hex(u64::from(off), 4);
+    crate::boot::serial::write_str_nowait(" sz=");
+    if size >= 10 {
+        crate::boot::serial::write_byte_nowait(b'0' + size / 10);
+    }
+    crate::boot::serial::write_byte_nowait(b'0' + size % 10);
+    crate::boot::serial::write_str_nowait(" val=0x");
+    b13d16_hex(val as u64, 16);
+    crate::boot::serial::write_str_nowait(" mask=");
+    crate::boot::serial::write_byte_nowait(if entry.masked { b'1' } else { b'0' });
+    crate::boot::serial::write_str_nowait(" addr=0x");
+    b13d16_hex(entry.addr, 16);
+    crate::boot::serial::write_str_nowait(" data=0x");
+    b13d16_hex(u64::from(entry.data), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d16_note_msix_fire(e: &E1000e, iv: u8, sent: bool) {
+    if !b13d16_win_trace() {
+        return;
+    }
+    let seen = B13D16_MSIX_FIRE_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 16 {
+        return;
+    }
+    let i = iv as usize;
+    let (mask, addr, data) = if i < MSIX_N {
+        (e.msix[i].masked, e.msix[i].addr, e.msix[i].data)
+    } else {
+        (true, 0, 0)
+    };
+    crate::boot::serial::write_str_nowait("boot: B13-D16 win e1000e msix fire iv=");
+    b13d16_hex(u64::from(iv), 1);
+    crate::boot::serial::write_str_nowait(" ctrl=0x");
+    b13d16_hex(u64::from(e.msix_ctrl), 4);
+    crate::boot::serial::write_str_nowait(" mask=");
+    crate::boot::serial::write_byte_nowait(if mask { b'1' } else { b'0' });
+    crate::boot::serial::write_str_nowait(" addr=0x");
+    b13d16_hex(addr, 16);
+    crate::boot::serial::write_str_nowait(" data=0x");
+    b13d16_hex(u64::from(data), 8);
+    crate::boot::serial::write_str_nowait(" sent=");
+    crate::boot::serial::write_byte_nowait(if sent { b'1' } else { b'0' });
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d16_note_bar0_unk(write: bool, off: u32, val: u32) {
+    if !b13d16_win_trace() {
+        return;
+    }
+    let seen = B13D16_BAR0_UNK_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 16 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D16 win e1000e bar0 unk wr=");
+    crate::boot::serial::write_byte_nowait(if write { b'1' } else { b'0' });
+    crate::boot::serial::write_str_nowait(" off=0x");
+    b13d16_hex(u64::from(off), 4);
+    crate::boot::serial::write_str_nowait(" val=0x");
+    b13d16_hex(u64::from(val), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn msix_table_bytes(e: &E1000e) -> [u8; 80] {
+    let mut raw = [0u8; 80];
+    for i in 0..MSIX_N {
+        let at = i * 16;
+        raw[at..at + 8].copy_from_slice(&e.msix[i].addr.to_le_bytes());
+        raw[at + 8..at + 12].copy_from_slice(&e.msix[i].data.to_le_bytes());
+        raw[at + 12] = u8::from(e.msix[i].masked);
+    }
+    raw
+}
+
+fn msix_apply_table_write(e: &mut E1000e, off: u32, bytes: &[u8]) -> IrqBatch {
+    let mut irq = IrqBatch::default();
+    let start = off as usize;
+    if start >= 80 || bytes.is_empty() || start + bytes.len() > 80 {
+        return irq;
+    }
+    let mut raw = msix_table_bytes(e);
+    raw[start..start + bytes.len()].copy_from_slice(bytes);
+    let mut unmasked = [false; MSIX_N];
+    for i in 0..MSIX_N {
+        let at = i * 16;
+        let was = e.msix[i].masked;
+        e.msix[i].addr = u64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
+        e.msix[i].data = u32::from_le_bytes(raw[at + 8..at + 12].try_into().unwrap());
+        e.msix[i].masked = raw[at + 12] & 1 != 0;
+        unmasked[i] = was && !e.msix[i].masked;
+    }
+    let log_i = (start / 16).min(MSIX_N - 1);
+    let mut shown = 0u128;
+    for (k, b) in bytes.iter().enumerate().take(16) {
+        shown |= u128::from(*b) << (8 * k);
+    }
+    b13d16_note_msix_wr(off, bytes.len() as u8, shown, e.msix[log_i]);
+    for i in 0..MSIX_N {
+        if unmasked[i]
+            && e.pba & (1 << i) != 0
+            && (e.msix_ctrl & MSIX_EN) != 0
+            && (e.msix_ctrl & MSIX_FM) == 0
+        {
+            irq.merge(fire_msix(e, i as u8));
+        }
+    }
+    irq
 }
 
 fn pci_bdf_match(addr: u32) -> bool {
@@ -564,7 +706,12 @@ fn cfg_write_bytes(e: &mut E1000e, off: u8, size: u8, val: u32) -> IrqBatch {
             e.pba = 0;
         }
         batch.merge(reeval_intx(e));
-        if (e.msix_ctrl & MSIX_EN) != 0 && (e.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
+        let enabled_now = (old & MSIX_EN) == 0 && (e.msix_ctrl & MSIX_EN) != 0;
+        let unmasked_fn = (e.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0;
+        if (e.msix_ctrl & MSIX_EN) != 0
+            && (e.msix_ctrl & MSIX_FM) == 0
+            && (enabled_now || unmasked_fn)
+        {
             flush_msix(e, &mut batch);
         }
     }
@@ -639,18 +786,22 @@ fn fire_msix(e: &mut E1000e, iv: u8) -> IrqBatch {
     let mut batch = IrqBatch::default();
     let i = iv as usize;
     if i >= MSIX_N {
+        b13d16_note_msix_fire(e, iv, false);
         return batch;
     }
     if (e.msix_ctrl & MSIX_FM) != 0 || e.msix[i].masked {
         e.pba |= 1 << i;
+        b13d16_note_msix_fire(e, iv, false);
         return batch;
     }
     e.pba &= !(1 << i);
     let vec = (e.msix[i].data & 0xFF) as u8;
     if (e.msix[i].addr & !0xF_FFFF) != 0xFEE0_0000 || vec < 32 {
+        b13d16_note_msix_fire(e, iv, false);
         return batch;
     }
     batch.push_msix(e.msix[i].addr, vec);
+    b13d16_note_msix_fire(e, iv, true);
     batch
 }
 
@@ -693,7 +844,8 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
                 e.icr &= !(ICR_TXQ0 | ICR_TXDW);
             }
         }
-        if pending & (ICR_LSC | ICR_OTHER) != 0 {
+        let queue = ICR_RXT0 | ICR_RXQ0 | ICR_TXDW | ICR_TXQ0;
+        if pending & !queue != 0 {
             let v = if e.ivar & (1 << 19) != 0 {
                 ((e.ivar >> 16) & 7) as u8
             } else {
@@ -843,7 +995,10 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
             v
         }
         0x5B54 => 0,
-        _ => 0,
+        _ => {
+            b13d16_note_bar0_unk(false, off, 0);
+            0
+        }
     }
 }
 
@@ -947,7 +1102,7 @@ fn mdic_write(e: &mut E1000e, val: u32) {
                     e.phy[0] = val as u16;
                 }
             }
-            4 | 9 => e.phy[reg] = val as u16,
+            4 | 9 | 16 | 18 | 20 | 22 | 24..=31 => e.phy[reg] = val as u16,
             _ => {}
         }
         e.mdic = (1 << 28) | (val & 0x0FFF_FFFF);
@@ -972,6 +1127,9 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
     match off {
         0x0000 => {
             e.ctrl = val & !((1 << 26) | (1 << 31));
+            if val & (1 << 31) != 0 {
+                phy_reset(e);
+            }
             if val & (1 << 26) != 0 {
                 soft_reset(e);
             }
@@ -1034,7 +1192,7 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
             }
         }
         0x5B50 => e.swsm = val & 0x3,
-        _ => {}
+        _ => b13d16_note_bar0_unk(true, off, val),
     }
     let irq = if matches!(off, 0x00C8 | 0x00D0) {
         eval_irq(e)
@@ -1080,6 +1238,61 @@ fn mmio_write_bar3(e: &mut E1000e, off: u32, size: u8, val: u64) -> IrqBatch {
     IrqBatch::default()
 }
 
+pub fn mmio_read_sse(gpa: u64, size: u8) -> u128 {
+    if size != 4 && size != 8 && size != 16 {
+        return 0;
+    }
+    if !enabled() {
+        return 0;
+    }
+    let mut v = 0u128;
+    let mut i = 0u8;
+    while i < size {
+        v |= u128::from(mmio_read(gpa + u64::from(i), 1) as u8) << (8 * u32::from(i));
+        i += 1;
+    }
+    v
+}
+
+pub fn mmio_write_sse(gpa: u64, size: u8, val: u128) -> bool {
+    if size != 4 && size != 8 && size != 16 || !enabled() {
+        return false;
+    }
+    let bytes = val.to_le_bytes();
+    let table = with_e1000e(|e| {
+        let Some(b) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) else {
+            return None;
+        };
+        if gpa < b || gpa + u64::from(size) > b + GUEST_E1000E_BAR3_SIZE {
+            return None;
+        }
+        let off = (gpa - b) as u32;
+        if off < 0x50 && off + u32::from(size) <= 0x50 {
+            Some(msix_apply_table_write(e, off, &bytes[..size as usize]))
+        } else {
+            None
+        }
+    });
+    if let Some(irq) = table {
+        apply_irq(irq);
+        return false;
+    }
+    let mut kick = false;
+    let mut at = 0u8;
+    while at < size {
+        let chunk = (size - at).min(8);
+        let mut word = 0u64;
+        let mut i = 0u8;
+        while i < chunk {
+            word |= u64::from(bytes[(at + i) as usize]) << (8 * u32::from(i));
+            i += 1;
+        }
+        kick |= mmio_write(gpa + u64::from(at), chunk, word);
+        at += chunk;
+    }
+    kick
+}
+
 /// MMIO write. `true` means the caller must `drain_tx` outside `E1000E_LOCK`.
 pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
     let mut tdt = false;
@@ -1102,7 +1315,13 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
         }
         if let Some(b) = bar_ok(e.bar3_probing, e.bar3 & GUEST_E1000E_BAR3_MASK) {
             if gpa >= b && gpa + u64::from(size) <= b + GUEST_E1000E_BAR3_SIZE {
-                return mmio_write_bar3(e, (gpa - b) as u32, size, val);
+                let off = (gpa - b) as u32;
+                if off < 0x50 {
+                    let n = u32::from(size).min(0x50 - off) as usize;
+                    let bytes = val.to_le_bytes();
+                    return msix_apply_table_write(e, off, &bytes[..n]);
+                }
+                return mmio_write_bar3(e, off, size, val);
             }
         }
         IrqBatch::default()

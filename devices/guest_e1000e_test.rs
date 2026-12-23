@@ -157,7 +157,7 @@ fn pcie_bars_eeprom_phy_and_status() {
     mmio_w(0x20, (2 << 26) | (1 << 21) | (2 << 16));
     assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0141);
     mmio_w(0x20, (2 << 26) | (1 << 21) | (3 << 16));
-    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB0);
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB1);
     mmio_w(0x20, (2 << 26) | (1 << 21) | (0 << 16));
     assert_eq!(mmio_r(0x20) & 0xFFFF, 0x1140);
     mmio_w(0x20, (2 << 26) | (1 << 21) | (1 << 16));
@@ -659,5 +659,69 @@ fn interrupts_msix_intx_and_bridge() {
 
     slot::set_vcpu_up(slot, 1, false);
     slot::set_vcpus(1);
+    reset();
+}
+
+#[test]
+fn b13d16_msix_sse_enable_flush_other_and_phy() {
+    setup();
+    bring_up();
+    cfg_write(0x52, 2, 0x8000);
+
+    let mut entry = 0u128;
+    entry |= 0xFEE0_0000;
+    entry |= u128::from(0x41u32) << 64;
+    entry |= 1u128 << 96;
+    assert!(!mmio_write_sse(bar3(), 16, entry));
+    let masked = mmio_read_sse(bar3(), 16);
+    assert_eq!(masked as u64, 0xFEE0_0000);
+    assert_eq!((masked >> 64) as u32, 0x41);
+    assert_eq!((masked >> 96) as u32 & 1, 1);
+    mmio_w(0x00D0, ICR_LSC);
+    mmio_w(0x00C8, ICR_LSC);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 1);
+    entry &= !(1u128 << 96);
+    assert!(!mmio_write_sse(bar3(), 16, entry));
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(pba() & 1, 0);
+    let got = mmio_read_sse(bar3(), 16);
+    assert_eq!(got as u64, 0xFEE0_0000);
+    assert_eq!((got >> 64) as u32, 0x41);
+    assert_eq!((got >> 96) as u32 & 1, 0);
+
+    crate::devices::lapic_virt::reset();
+    cfg_write(0x52, 2, 0);
+    mmio_write(bar3(), 8, 0xFEE0_0000);
+    mmio_write(bar3() + 8, 4, 0x42);
+    mmio_write(bar3() + 12, 1, 0);
+    with_e1000e(|e| e.pba = 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x42));
+    cfg_write(0x52, 2, 0x8000);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x42));
+    assert_eq!(pba() & 1, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_write(bar3(), 8, 0xFEE0_0000);
+    mmio_write(bar3() + 8, 4, 0x43);
+    mmio_write(bar3() + 12, 1, 0);
+    mmio_w(0x00E4, 0);
+    mmio_w(0x00D0, 1 << 9);
+    mmio_w(0x00C8, 1 << 9);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x43));
+
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (3 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB1);
+    mmio_w(0x20, (1 << 26) | (1 << 21) | (22 << 16) | 0x00A5);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (22 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x00A5);
+    mmio_w(0x20, (1 << 26) | (1 << 21) | (3 << 16) | 0x1111);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (3 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB1);
+    mmio_w(0x00, 1 << 31);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (22 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0);
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (3 << 16));
+    assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB1);
     reset();
 }
