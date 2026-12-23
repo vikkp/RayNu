@@ -964,6 +964,9 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                     if size == 8 {
                         let was = n.msix[i].masked;
                         n.msix[i].masked = ((val >> 32) & 1) != 0;
+                        if was && !n.msix[i].masked {
+                            b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
+                        }
                         if was
                             && !n.msix[i].masked
                             && n.pba & (1 << i) != 0
@@ -975,6 +978,9 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                 } else if b == 12 {
                     let was = n.msix[i].masked;
                     n.msix[i].masked = val & 1 != 0;
+                    if was && !n.msix[i].masked {
+                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
+                    }
                     if was
                         && !n.msix[i].masked
                         && n.pba & (1 << i) != 0
@@ -1450,8 +1456,7 @@ fn admin_log(translate: &impl Fn(u64) -> Option<u64>, sqe: Sqe) -> (u32, u8, u8)
                 page[8..16].copy_from_slice(b"1.0     ");
             }
             0x04 => {}
-            0x05 => {}
-            0x06 => {
+            0x05 => {
                 const ADMIN: [u8; 11] = [
                     0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x18,
                 ];
@@ -1464,6 +1469,7 @@ fn admin_log(translate: &impl Fn(u64) -> Option<u64>, sqe: Sqe) -> (u32, u8, u8)
                     page[at] = 1;
                 }
             }
+            0x06 => {}
             _ => return (0, 0, 0x02),
         }
     }

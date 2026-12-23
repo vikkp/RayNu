@@ -792,7 +792,7 @@ fn stornvme_identify_queues_doorbells_and_log_pages() {
     assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0);
     assert_eq!(g.get(data, 16), vec![0u8; 16]);
 
-    submit_admin(&mut g, 3, 0x02, 4, 0, data, 0, 0x06 | (1023 << 16), 0, 0);
+    submit_admin(&mut g, 3, 0x02, 4, 0, data, 0, 0x05 | (1023 << 16), 0, 0);
     assert_eq!(cqe_status(&g, base + 0x2000, 3).1, 0);
     let effects = g.get(data, 2048);
     for opc in [0x00usize, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x18] {
@@ -803,7 +803,12 @@ fn stornvme_identify_queues_doorbells_and_log_pages() {
         assert_eq!(effects[1024 + opc * 4] & 1, 1, "io {opc:#x}");
     }
 
-    assert_eq!(mmio_w(0x1000, 2, 4), Some(0));
+    g.put(data, &[0xA5; 64]);
+    submit_admin(&mut g, 4, 0x02, 5, 0, data, 0, 0x06 | (1023 << 16), 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 4).1, 0);
+    assert_eq!(g.get(data, 64), vec![0u8; 64]);
+
+    assert_eq!(mmio_w(0x1000, 2, 5), Some(0));
     clear_test_disk();
     reset();
 }
