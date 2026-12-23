@@ -192,7 +192,7 @@ fn pcie_and_64bit_bar_probe_and_reprogram() {
 fn controller_lifecycle_preserves_admin_queues() {
     setup();
     enable();
-    assert_eq!(mmio_r(0x00, 8), 0x0000_0020_1401_003F);
+    assert_eq!(mmio_r(0x00, 8), 0x0000_0020_1401_00FF);
     assert_eq!(mmio_r(0x08, 4), 0x0001_0400);
     mmio_w(0x24, 4, 0x0007_0007);
     mmio_w(0x28, 8, 0x1000);
@@ -765,6 +765,45 @@ fn msix_routes_to_the_destination_vcpu_and_flushes_function_mask() {
 
     slot::set_vcpu_up(slot, 1, false);
     slot::set_vcpus(1);
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn stornvme_identify_queues_doorbells_and_log_pages() {
+    setup();
+    enable();
+    assert_eq!(mmio_r(0x00, 4) & 0xFFFF, 0x00FF);
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    let data = base + 0x4000;
+    submit_admin(&mut g, 0, 0x06, 1, 0, data, 0, 0x01, 0, 0);
+    let id = g.get(data, 4096);
+    assert_eq!(id[111], 1);
+    assert_eq!(id[262], 3);
+
+    let cq_base = base + 0x5000;
+    submit_admin(&mut g, 1, 0x05, 2, 0, cq_base, 0, (127 << 16) | 1, 1, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 1).1, 0);
+
+    submit_admin(&mut g, 2, 0x02, 3, 0, data, 0, 0x04 | (1023 << 16), 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 2).1, 0);
+    assert_eq!(g.get(data, 16), vec![0u8; 16]);
+
+    submit_admin(&mut g, 3, 0x02, 4, 0, data, 0, 0x06 | (1023 << 16), 0, 0);
+    assert_eq!(cqe_status(&g, base + 0x2000, 3).1, 0);
+    let effects = g.get(data, 2048);
+    for opc in [0x00usize, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x18] {
+        assert_eq!(effects[opc * 4] & 1, 1, "admin {opc:#x}");
+    }
+    assert_eq!(effects[0x03 * 4] & 1, 0);
+    for opc in [0x00usize, 0x01, 0x02] {
+        assert_eq!(effects[1024 + opc * 4] & 1, 1, "io {opc:#x}");
+    }
+
+    assert_eq!(mmio_w(0x1000, 2, 4), Some(0));
     clear_test_disk();
     reset();
 }

@@ -133,6 +133,7 @@ const SCSI_READ10: u8 = 0x28;
 const SCSI_READ_TOC: u8 = 0x43;
 const SCSI_GET_CONFIG: u8 = 0x46;
 const SCSI_GET_EVENT: u8 = 0x4A;
+const SCSI_READ_DISC_INFO: u8 = 0x51;
 const SCSI_MODE_SENSE10: u8 = 0x5A;
 const SCSI_READ12: u8 = 0xA8;
 const SCSI_SENSE_ILLEGAL: u8 = 0x05;
@@ -170,6 +171,8 @@ struct CdMedia {
     bar2: u32,
     bar3: u32,
     bar4: u32,
+    /// PIIX IDETIM. Bit 15 primary decode, bit 31 secondary decode.
+    idetim: u32,
     ata_feat: u8,
     ata_count: u8,
     ata_lba: [u8; 3],
@@ -213,6 +216,7 @@ impl CdMedia {
             bar2: 0x0171,
             bar3: 0x0375,
             bar4: 1,
+            idetim: 0x0000_8000,
             ata_feat: 0,
             ata_count: 0x01,
             ata_lba: ATAPI_SIG_LBA,
@@ -288,6 +292,8 @@ static LAST_SCSI: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
 static ATA_CMD_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static LAST_ATA_CMD: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
 static ATA_IO_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_ATA_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_SCSI_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static PCI_CMD_WRITES: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static LAST_PCI_CMD_WR: PerGuest<AtomicU16> = per_guest!(AtomicU16::new(0));
 static PCI_CMD_ENABLE_PRINTED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
@@ -724,6 +730,7 @@ pub fn reset() {
     ATA_CMD_N.store(0, Ordering::Release);
     LAST_ATA_CMD.store(0, Ordering::Release);
     ATA_IO_N.store(0, Ordering::Release);
+    reset_b13d13_trace();
     PCI_CMD_WRITES.store(0, Ordering::Release);
     LAST_PCI_CMD_WR.store(0, Ordering::Release);
     PCI_CMD_ENABLE_PRINTED.store(false, Ordering::Release);
@@ -1739,16 +1746,47 @@ fn config_dword(m: &CdMedia, off: u8) -> u32 {
         0x08 => 0x01018000, // class IDE, prog-if 0x80
         // Multifunction bit lives on ISA `00:01.0`. This is PIIX IDE fn1.
         0x0C => 0x0000_0000,
-        0x10 => m.bar0,
-        0x14 => m.bar1,
-        0x18 => m.bar2,
-        0x1C => m.bar3,
+        0x10 => {
+            if windows_library_cd() {
+                0
+            } else {
+                m.bar0
+            }
+        }
+        0x14 => {
+            if windows_library_cd() {
+                0
+            } else {
+                m.bar1
+            }
+        }
+        0x18 => {
+            if windows_library_cd() {
+                0
+            } else {
+                m.bar2
+            }
+        }
+        0x1C => {
+            if windows_library_cd() {
+                0
+            } else {
+                m.bar3
+            }
+        }
         0x20 => m.bar4,
         0x2C => 0x0000_0000,
         // Iron COM2 `7ba1ccf` last IDE CF8 is `00:01.1+30`. QEMU PIIX
         // has no option ROM. Size-probe write of `0xFFFFFFFF` stays WI.
         0x30 => 0,
-        0x3C => 0x0000_010E, // pin 1, IRQ 14
+        0x3C => {
+            if windows_library_cd() {
+                0
+            } else {
+                0x0000_010E // pin 1, IRQ 14
+            }
+        }
+        0x40 => m.idetim,
         _ => 0,
     }
 }
@@ -1829,7 +1867,7 @@ pub fn pci_read_data(port: u16, size: u8) -> u32 {
     })
 }
 
-pub fn pci_write_data(port: u16, _size: u8, val: u32) {
+pub fn pci_write_data(port: u16, size: u8, val: u32) {
     with_cd(|m| {
         if product_iso_hides_ide(m.pci_addr)
             || product_iso_hides_duplicate_slot0_ide(m.pci_addr)
@@ -1857,7 +1895,7 @@ pub fn pci_write_data(port: u16, _size: u8, val: u32) {
             if (n as usize) < PCI_CMD_WR_SEQ_CAP {
                 PCI_CMD_WR_SEQ[n as usize].store(wr, Ordering::Release);
             }
-            if wr == 0 {
+            if wr == 0 && !windows_library_cd() {
                 m.pci_cmd = IDE_PCI_CMD_ENABLE;
                 if !PCI_CMD_ENABLE_PRINTED.swap(true, Ordering::AcqRel) {
                     crate::boot::serial::write_line_nowait(
@@ -1874,6 +1912,8 @@ pub fn pci_write_data(port: u16, _size: u8, val: u32) {
             crate::boot::serial::write_str_nowait(" n=");
             crate::boot::serial::write_byte_nowait(b'0' + (n.min(9) as u8));
             crate::boot::serial::write_line_nowait(" (not ISO-INSTALL-OK)");
+        } else if (0x10..=0x1F).contains(&off) && windows_library_cd() {
+            // Compatibility prog-if 0x80: BAR0..BAR3 stay RAZ/WI.
         } else if aligned == 0x10 {
             // 8-byte I/O BAR (legacy 0x1F0). Probe 0xFFFFFFFF → 0xFFFFFFF9.
             m.bar0 = (val & 0xFFFF_FFF8) | 1;
@@ -1883,6 +1923,19 @@ pub fn pci_write_data(port: u16, _size: u8, val: u32) {
             m.bar2 = (val & 0xFFFF_FFF8) | 1;
         } else if aligned == 0x1C {
             m.bar3 = (val & 0xFFFF_FFFC) | 1;
+        } else if aligned == 0x40 {
+            let shift = u32::from(off & 3) * 8;
+            let bits = match size {
+                1 => 8,
+                2 => 16,
+                _ => 32,
+            };
+            let mask = if bits >= 32 {
+                u32::MAX
+            } else {
+                ((1u32 << bits) - 1) << shift
+            };
+            m.idetim = (m.idetim & !mask) | ((val << shift) & mask);
         } else if aligned == 0x20 {
             // 16-byte I/O BMIDE. Probe 0xFFFFFFFF → 0xFFFFFFF1.
             m.bar4 = (val & 0xFFFF_FFF0) | 1;
@@ -1994,6 +2047,8 @@ fn start_identify(m: &mut CdMedia) {
     // Word 53: words 64–70 valid. Word 64: PIO3 + PIO4.
     m.data[53 * 2] = 0x02;
     m.data[64 * 2] = 0x03;
+    // Word 80: ATA/ATAPI-1 through ATAPI-4.
+    m.data[160..162].copy_from_slice(&0x001Eu16.to_le_bytes());
     m.xfer = AtaXfer::Identify;
     m.xfer_off = 0;
     m.xfer_end = 512;
@@ -2115,6 +2170,7 @@ fn alloc_len(cdb: &[u8; 12], off: usize, wide: bool) -> usize {
 fn finish_packet(m: &mut CdMedia) {
     let op = m.cdb[0];
     LAST_SCSI.store(op, Ordering::Release);
+    b13d13_note_scsi(op);
     match op {
         SCSI_TEST_UNIT | SCSI_START_STOP | SCSI_PREVENT => packet_ok(m),
         SCSI_REQUEST_SENSE => {
@@ -2167,22 +2223,47 @@ fn finish_packet(m: &mut CdMedia) {
             } else {
                 1
             };
+            let msf = (m.cdb[1] & 2) != 0;
+            let format = m.cdb[2] & 0x0F;
             m.data.fill(0);
-            // TOC: first/last track 1, track 1 at LBA 0, lead-out at last.
-            m.data[0] = 0;
-            m.data[1] = 18;
-            m.data[2] = 1;
-            m.data[3] = 1;
-            m.data[4] = 0x01;
-            m.data[5] = 0x14;
-            m.data[6] = 1;
-            m.data[8..12].copy_from_slice(&0u32.to_be_bytes());
-            m.data[12] = 0x01;
-            m.data[13] = 0x14;
-            m.data[14] = 0xAA;
-            m.data[16..20].copy_from_slice(&last.to_be_bytes());
-            let n = alloc_len(&m.cdb, 7, false);
-            begin_packet_data(m, n.min(20).max(4));
+            if format == 1 {
+                // Session info: 12 bytes, first and last session 1, track 1.
+                m.data[0] = 0;
+                m.data[1] = 10;
+                m.data[2] = 1;
+                m.data[3] = 1;
+                m.data[5] = 0x14;
+                m.data[6] = 1;
+                if msf {
+                    m.data[8..12].copy_from_slice(&lba_to_msf(0));
+                }
+                let n = alloc_len(&m.cdb, 7, false);
+                begin_packet_data(m, n.min(12).max(4));
+            } else {
+                // TOC: first/last track 1, track 1 at LBA 0, lead-out at last.
+                m.data[0] = 0;
+                m.data[1] = 18;
+                m.data[2] = 1;
+                m.data[3] = 1;
+                m.data[4] = 0x01;
+                m.data[5] = 0x14;
+                m.data[6] = 1;
+                if msf {
+                    m.data[8..12].copy_from_slice(&lba_to_msf(0));
+                } else {
+                    m.data[8..12].copy_from_slice(&0u32.to_be_bytes());
+                }
+                m.data[12] = 0x01;
+                m.data[13] = 0x14;
+                m.data[14] = 0xAA;
+                if msf {
+                    m.data[16..20].copy_from_slice(&lba_to_msf(last));
+                } else {
+                    m.data[16..20].copy_from_slice(&last.to_be_bytes());
+                }
+                let n = alloc_len(&m.cdb, 7, false);
+                begin_packet_data(m, n.min(20).max(4));
+            }
         }
         SCSI_GET_CONFIG => {
             m.data.fill(0);
@@ -2194,12 +2275,20 @@ fn finish_packet(m: &mut CdMedia) {
         }
         SCSI_GET_EVENT => {
             m.data.fill(0);
-            m.data[0] = 0;
-            m.data[1] = 6;
-            m.data[2] = 0x04; // media class
-            m.data[4] = 0x04; // media present
+            m.data[0..8].copy_from_slice(&[0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00]);
             let n = alloc_len(&m.cdb, 7, false);
             begin_packet_data(m, n.min(8).max(4));
+        }
+        SCSI_READ_DISC_INFO => {
+            m.data.fill(0);
+            m.data[0..2].copy_from_slice(&32u16.to_be_bytes());
+            m.data[2] = 0x0E;
+            m.data[3] = 1;
+            m.data[4] = 1;
+            m.data[5] = 1;
+            m.data[6] = 1;
+            let n = alloc_len(&m.cdb, 7, false);
+            begin_packet_data(m, n.min(34).max(4));
         }
         SCSI_MODE_SENSE6 => {
             let n = m.cdb[4] as usize;
@@ -2223,6 +2312,55 @@ fn finish_packet(m: &mut CdMedia) {
     }
 }
 
+fn lba_to_msf(lba: u32) -> [u8; 4] {
+    let frames = lba.saturating_add(150);
+    let min = (frames / (75 * 60)).min(255) as u8;
+    let sec = ((frames / 75) % 60) as u8;
+    let frame = (frames % 75) as u8;
+    [0, min, sec, frame]
+}
+
+fn b13d13_win_trace() -> bool {
+    crate::devices::guest_hyperv::windows_post_ebs()
+}
+
+fn b13d13_note_ata(cmd: u8) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let n = B13D13_ATA_N.fetch_add(1, Ordering::AcqRel);
+    if n >= 16 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win ata cmd=0x");
+    write_hex8_nowait(cmd);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_scsi(op: u8) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let n = B13D13_SCSI_N.fetch_add(1, Ordering::AcqRel);
+    if n >= 16 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win scsi op=0x");
+    write_hex8_nowait(op);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+pub fn reset_b13d13_trace() {
+    B13D13_ATA_N.store(0, Ordering::Release);
+    B13D13_SCSI_N.store(0, Ordering::Release);
+}
+
+fn write_hex8_nowait(v: u8) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    crate::boot::serial::write_byte_nowait(HEX[(v >> 4) as usize]);
+    crate::boot::serial::write_byte_nowait(HEX[(v & 0xf) as usize]);
+}
+
 fn note_ata_float() {
     if !ATA_FLOAT.swap(true, Ordering::AcqRel) {
         crate::boot::serial::write_line_nowait(
@@ -2236,6 +2374,16 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
     with_cd(|m| {
         if linux_ata_floating_bus(crate::boot::serial::linux_high_half()) {
             note_ata_float();
+            if is_in {
+                let mask = io_mask(size);
+                return (rax & !mask) | (0xffu64 & mask);
+            }
+            return rax;
+        }
+        if windows_library_cd()
+            && ((0x0170..=0x0177).contains(&port) || port == 0x0376)
+            && (m.idetim & 0x8000_0000) == 0
+        {
             if is_in {
                 let mask = io_mask(size);
                 return (rax & !mask) | (0xffu64 & mask);
@@ -2312,6 +2460,7 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                 7 => {
                     LAST_ATA_CMD.store(v, Ordering::Release);
                     ATA_CMD_N.fetch_add(1, Ordering::AcqRel);
+                    b13d13_note_ata(v);
                     if ata_is_slave(m) {
                         apply_no_device(m);
                         return rax;
@@ -2338,6 +2487,9 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                             m.ata_lba = ATAPI_SIG_LBA;
                             m.ata_count = 0x01;
                             m.xfer = AtaXfer::Idle;
+                            if windows_library_cd() {
+                                raise_ata_irq(m);
+                            }
                         }
                         // Nested Intel 48c598a: OUT 0xEF then IN EAX,DX poll.
                         // Default arm ABRT'd (ERR=0x04); firmware never PACKET.
@@ -2345,10 +2497,16 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                             m.ata_err = 0;
                             m.ata_status = ATA_STATUS_DRDY | ATA_STATUS_SEEK;
                             m.xfer = AtaXfer::Idle;
+                            if windows_library_cd() {
+                                raise_ata_irq(m);
+                            }
                         }
                         _ => {
                             m.ata_err = 0x04;
                             m.ata_status = ATA_STATUS_DRDY | ATA_STATUS_ERR;
+                            if windows_library_cd() {
+                                raise_ata_irq(m);
+                            }
                         }
                     }
                 }

@@ -35,7 +35,8 @@ pub(super) unsafe fn emulate_io_port(port: u16, is_in: bool, size: u64) -> bool 
             return true;
         }
         let n = crate::devices::ide_cdrom::ata_commands();
-        if n > before && n <= 8 {
+        // Windows post-EBS ATA/SCSI lines come from ide_cdrom nowait traces.
+        if n > before && n <= 8 && !b13d6_win_post_ebs() {
             serial::write_str("boot: guest-UEFI ata cmd=0x");
             write_hex_u32(u32::from(crate::devices::ide_cdrom::last_ata_cmd()));
             serial::write_str(" n=");

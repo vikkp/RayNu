@@ -7,7 +7,7 @@
     pci_read_data, pci_write_addr, pci_write_data,
     linux_hides_duplicate_slot0_ide, linux_hides_piix_ide, linux_ata_floating_bus,
     product_iso_hides_ide, product_iso_hides_duplicate_slot0_ide,
-    present, present_placeholder, product_iso_window_armed, product_window_armed_from, is_lab_eltorito_media,
+    present, present_library, present_placeholder, product_iso_window_armed, product_window_armed_from, is_lab_eltorito_media,
     is_lab_eltorito_stub_len, reset, retained_len, sectors_read, take_marker, write_eltorito_efi_pe,
     write_eltorito_fat12, edk2_eltorito_partition_blocks, edk2_fat12_bootx64_ok,
     edk2_iso9660_bootx64_ok, edk2_pe_loadimage_ok, write_placeholder_iso,
@@ -761,5 +761,153 @@ fn ata_srst_and_device_reset_invalidate_in_flight_cd_completion() {
         CdCompletion::SlotReset
     );
     slot::set_on(s, was_on);
+    reset();
+}
+
+fn pci_cfg_read(off: u8, size: u8) -> u32 {
+    // PIIX `00:01.1`. Library media hides the slot-0 duplicate at `00:00.1`.
+    pci_write_addr(0x8000_0900 | u32::from(off));
+    pci_read_data(0xCFC + u16::from(off & 3), size)
+}
+
+fn pci_cfg_write(off: u8, size: u8, val: u32) {
+    pci_write_addr(0x8000_0900 | u32::from(off));
+    pci_write_data(0xCFC + u16::from(off & 3), size, val);
+}
+
+fn arm_windows_library_cd() -> std::sync::MutexGuard<'static, ()> {
+    let iso = crate::mgmt::iso_library::iso_test_lock();
+    crate::mgmt::iso_library::clear_library_for_test();
+    crate::devices::guest_hyperv::reset();
+    let ten = 10_240u64 * 1024 * 1024;
+    let bytes = 2u64 * 1024 * 1024 * 1024;
+    crate::mgmt::iso_library::begin_library(
+        crate::mgmt::megaraid::IRON_LD1_BYTES,
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES + ten,
+        bytes,
+    )
+    .unwrap();
+    assert!(crate::mgmt::iso_library::arm_cd_boot());
+    crate::devices::guest_hyperv::enable();
+    assert!(present_library());
+    iso
+}
+
+fn disarm_windows_library_cd() {
+    crate::mgmt::iso_library::clear_library_for_test();
+    crate::devices::guest_hyperv::reset();
+    reset();
+}
+
+fn packet_cdb(cdb: [u8; 12], out: &mut [u8]) {
+    let _ = ata_io(0x01F4, false, 1, 0xFF);
+    let _ = ata_io(0x01F5, false, 1, 0xFF);
+    let _ = ata_io(0x01F7, false, 1, 0xA0);
+    for chunk in cdb.chunks(2) {
+        let w = u64::from(chunk[0]) | (u64::from(chunk[1]) << 8);
+        let _ = ata_io(0x01F0, false, 2, w);
+    }
+    for slot in out.chunks_mut(2) {
+        let w = ata_io(0x01F0, true, 2, 0);
+        slot[0] = w as u8;
+        if slot.len() > 1 {
+            slot[1] = (w >> 8) as u8;
+        }
+    }
+}
+
+#[test]
+fn idetim_defaults_to_primary_decode_and_rmw_keeps_the_other_channel() {
+    reset();
+    assert!(present_placeholder());
+    assert_eq!(pci_cfg_read(0x40, 4), 0x0000_8000);
+    pci_cfg_write(0x40, 2, 0x8001);
+    assert_eq!(pci_cfg_read(0x40, 4), 0x0000_8001);
+    pci_cfg_write(0x42, 2, 0x8000);
+    assert_eq!(pci_cfg_read(0x40, 4), 0x8000_8001);
+    pci_cfg_write(0x41, 1, 0x00);
+    assert_eq!(pci_cfg_read(0x40, 4), 0x8000_0001);
+    reset();
+}
+
+#[test]
+fn windows_ide_compatibility_bars_are_zero_and_ovmf_bars_stay() {
+    reset();
+    crate::devices::guest_hyperv::reset();
+    crate::mgmt::iso_library::clear_library_for_test();
+    assert!(present_placeholder());
+    assert_eq!(pci_cfg_read(0x10, 4), 0x1F1);
+    assert_eq!(pci_cfg_read(0x3C, 4), 0x0000_010E);
+    pci_cfg_write(0x10, 4, 0xFFFF_FFFF);
+    assert_eq!(pci_cfg_read(0x10, 4), 0xFFFF_FFF9);
+    reset();
+
+    let _iso = arm_windows_library_cd();
+    assert_eq!(pci_cfg_read(0x10, 4), 0);
+    assert_eq!(pci_cfg_read(0x14, 4), 0);
+    assert_eq!(pci_cfg_read(0x18, 4), 0);
+    assert_eq!(pci_cfg_read(0x1C, 4), 0);
+    assert_eq!(pci_cfg_read(0x3C, 4), 0);
+    pci_cfg_write(0x10, 4, 0xFFFF_FFFF);
+    assert_eq!(pci_cfg_read(0x10, 4), 0);
+    pci_cfg_write(0x20, 4, 0xFFFF_FFFF);
+    assert_eq!(pci_cfg_read(0x20, 4), 0xFFFF_FFF1);
+    pci_cfg_write(0x04, 2, 0);
+    assert_eq!(pci_cfg_read(0x04, 2) & 0xFFFF, 0);
+    disarm_windows_library_cd();
+}
+
+#[test]
+fn windows_secondary_ide_floats_while_primary_decode_stays() {
+    let _iso = arm_windows_library_cd();
+    assert_ne!(ata_io(0x01F7, true, 1, 0) as u8, 0xFF);
+    assert_eq!(ata_io(0x0177, true, 1, 0) as u8, 0xFF);
+    assert_eq!(ata_io(0x0376, true, 1, 0) as u8, 0xFF);
+    let _ = ata_io(0x0177, false, 1, 0xA1);
+    assert_eq!(ata_io(0x0177, true, 1, 0) as u8, 0xFF);
+    disarm_windows_library_cd();
+}
+
+#[test]
+fn identify_word80_and_mmc_toc_event_disc_info() {
+    reset();
+    assert!(present_placeholder());
+    let _ = ata_io(0x01F7, false, 1, 0xA1);
+    let mut ident = [0u8; 512];
+    for i in 0..256 {
+        let w = ata_io(0x01F0, true, 2, 0) as u16;
+        ident[i * 2] = w as u8;
+        ident[i * 2 + 1] = (w >> 8) as u8;
+    }
+    assert_eq!(u16::from_le_bytes([ident[160], ident[161]]), 0x001E);
+
+    let mut event = [0u8; 8];
+    packet_cdb([0x4A, 1, 0, 0, 0x10, 0, 0, 0, 8, 0, 0, 0], &mut event);
+    assert_eq!(event, [0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00]);
+
+    let mut toc = [0u8; 20];
+    packet_cdb([0x43, 0, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0], &mut toc);
+    assert_eq!(&toc[8..12], &0u32.to_be_bytes());
+    assert_eq!(toc[14], 0xAA);
+
+    let mut toc_msf = [0u8; 20];
+    packet_cdb([0x43, 2, 0, 0, 0, 0, 0, 0, 20, 0, 0, 0], &mut toc_msf);
+    assert_eq!(&toc_msf[8..12], &[0, 0, 2, 0]);
+
+    let mut session = [0u8; 12];
+    packet_cdb([0x43, 0, 1, 0, 0, 0, 0, 0, 12, 0, 0, 0], &mut session);
+    assert_eq!(&session[0..4], &[0, 10, 1, 1]);
+    assert_eq!(session[6], 1);
+    assert_eq!(&session[8..12], &0u32.to_be_bytes());
+
+    let mut session_msf = [0u8; 12];
+    packet_cdb([0x43, 2, 1, 0, 0, 0, 0, 0, 12, 0, 0, 0], &mut session_msf);
+    assert_eq!(&session_msf[8..12], &[0, 0, 2, 0]);
+
+    let mut disc = [0u8; 34];
+    packet_cdb([0x51, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0], &mut disc);
+    assert_eq!(&disc[0..2], &32u16.to_be_bytes());
+    assert_eq!(disc[2], 0x0E);
+    assert_eq!(&disc[3..7], &[1, 1, 1, 1]);
     reset();
 }

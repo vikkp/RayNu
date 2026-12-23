@@ -1119,14 +1119,50 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);
     let Some(op) = decode_mmio_or_retry(&buf, n, insn_len) else {
+        b13d13_note_nvme_mmio_miss(gpa, is_write);
         return skip_insn();
     };
     if op.size != 1 && op.size != 2 && op.size != 4 && op.size != 8 {
         return skip_insn();
     }
+    if op.xchg {
+        let oldr = mmio_gpr_in(op);
+        let oldm = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        if nvme_mmio_write_drain(gpa, op.size, oldr) {
+            return true;
+        }
+        mmio_gpr_out(op, oldm);
+        return skip_insn();
+    }
+    if op.atomic != 0 {
+        let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        if let Some(val) = mmio_apply_atomic(op, cur) {
+            if nvme_mmio_write_drain(gpa, op.size, val) {
+                return true;
+            }
+        }
+        return skip_insn();
+    }
+    if op.cc != 0 {
+        let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        if let Some(val) = mmio_apply_cc(op, cur) {
+            if nvme_mmio_write_drain(gpa, op.size, val) {
+                return true;
+            }
+        }
+        return skip_insn();
+    }
     if op.test || op.cmp {
         let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
         let _ = mmio_apply_test_cmp(op, cur);
+        return skip_insn();
+    }
+    if op.bt != 0 {
+        let cur = crate::devices::guest_nvme::mmio_read(gpa, op.size);
+        let val = mmio_apply_bt(op, cur);
+        if op.is_write && nvme_mmio_write_drain(gpa, op.size, val) {
+            return true;
+        }
         return skip_insn();
     }
     if op.alu != 0 {
@@ -1136,16 +1172,13 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
             if !crate::devices::guest_virtio_blk::mmio_alu_is_mul_pair(op.alu) {
                 mmio_gpr_out(op, val);
             }
-        } else if let Some(qid) = crate::devices::guest_nvme::mmio_write(gpa, op.size, val) {
-            if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
-                == crate::devices::guest_nvme::DrainOutcome::Discarded
-            {
-                return true;
-            }
+        } else if nvme_mmio_write_drain(gpa, op.size, val) {
+            return true;
         }
         return skip_insn();
     }
     if op.is_write != is_write {
+        b13d13_note_nvme_mmio_miss(gpa, is_write);
         return skip_insn();
     }
     if is_write {
@@ -1154,18 +1187,39 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
         } else {
             mmio_gpr_in(op)
         };
-        if let Some(qid) = crate::devices::guest_nvme::mmio_write(gpa, op.size, val) {
-            if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
-                == crate::devices::guest_nvme::DrainOutcome::Discarded
-            {
-                return true;
-            }
+        if nvme_mmio_write_drain(gpa, op.size, val) {
+            return true;
         }
     } else {
         let val = crate::devices::guest_nvme::mmio_read(gpa, op.size);
         mmio_gpr_out(op, val);
     }
     skip_insn()
+}
+
+#[cfg(target_os = "uefi")]
+fn nvme_mmio_write_drain(gpa: u64, size: u8, val: u64) -> bool {
+    if let Some(qid) = crate::devices::guest_nvme::mmio_write(gpa, size, val) {
+        return crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
+            == crate::devices::guest_nvme::DrainOutcome::Discarded;
+    }
+    false
+}
+
+#[cfg(target_os = "uefi")]
+fn b13d13_note_nvme_mmio_miss(gpa: u64, is_write: bool) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    let n = B13D13_NVME_MMIO_MISS_N.fetch_add(1, Ordering::AcqRel);
+    if n >= 8 {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D13 win nvme mmio miss gpa=0x");
+    write_hex_nowait(gpa);
+    serial::write_str_nowait(" is_wr=");
+    serial::write_byte_nowait(if is_write { b'1' } else { b'0' });
+    serial::write_byte_nowait(b'\n');
 }
 
 /// Trap-and-emulate e1000e BAR0 / BAR3.

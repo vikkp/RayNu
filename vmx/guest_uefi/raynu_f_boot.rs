@@ -1246,7 +1246,10 @@ pub(super) fn b13d6_reset_breadcrumbs() {
     {
         SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release);
         B13D12_KBC_N.store(0, Ordering::Release);
+        B13D13_NVME_MMIO_MISS_N.store(0, Ordering::Release);
     }
+    crate::devices::ide_cdrom::reset_b13d13_trace();
+    crate::devices::guest_nvme::reset_b13d13_trace();
 }
 
 pub(super) fn b13d6_win_post_ebs() -> bool {

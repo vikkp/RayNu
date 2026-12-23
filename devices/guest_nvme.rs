@@ -10,7 +10,7 @@
 use crate::guest::slot::{self, PerGuest, PerGuestCell};
 use crate::per_guest;
 use crate::per_guest_cell;
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 pub const GUEST_NVME_PCI_DEV: u8 = 6;
 pub const GUEST_NVME_PCI_FN: u8 = 0;
@@ -22,7 +22,7 @@ pub const GUEST_NVME_BAR0_MASK: u32 = 0xFFFF_C000;
 pub const MAX_IO_QUEUES: u16 = 4;
 pub const MAX_XFER_BYTES: usize = 65536;
 const MAX_Q: usize = 5;
-const QMAX: u16 = 64;
+const QMAX: u16 = 256;
 const PAGE: u64 = 4096;
 const SQE: u64 = 64;
 const CQE: u64 = 16;
@@ -35,6 +35,11 @@ static NVME_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static NVME_IN_FLIGHT: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static NVME_RECHECK_MASK: PerGuest<AtomicU16> = per_guest!(AtomicU16::new(0));
 static NVME_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static B13D13_CC_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_MSIX_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_ADM_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_IO_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D13_XLATE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 
 struct Bounce([u8; MAX_XFER_BYTES]);
 static XFER_BOUNCE: PerGuestCell<Bounce> = per_guest_cell!(Bounce([0; MAX_XFER_BYTES]));
@@ -449,6 +454,141 @@ pub fn reset_runtime() {
     });
     NVME_RECHECK_MASK.store(0, Ordering::Release);
     crate::devices::guest_irq::lower_nvme();
+    reset_b13d13_trace();
+}
+
+pub fn reset_b13d13_trace() {
+    B13D13_CC_N.store(0, Ordering::Release);
+    B13D13_MSIX_N.store(0, Ordering::Release);
+    B13D13_ADM_N.store(0, Ordering::Release);
+    B13D13_IO_N.store(0, Ordering::Release);
+    B13D13_XLATE_N.store(0, Ordering::Release);
+}
+
+fn b13d13_win_trace() -> bool {
+    crate::devices::guest_hyperv::windows_post_ebs()
+}
+
+fn b13d13_hex(v: u64, digits: u32) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut shift = digits.saturating_mul(4);
+    while shift > 0 {
+        shift -= 4;
+        let nibble = ((v >> shift) & 0xf) as usize;
+        crate::boot::serial::write_byte_nowait(HEX[nibble]);
+    }
+}
+
+fn b13d13_note_cc(n: &Nvme) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_CC_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 8 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme cc=0x");
+    b13d13_hex(u64::from(n.cc), 8);
+    crate::boot::serial::write_str_nowait(" csts=0x");
+    b13d13_hex(u64::from(n.csts), 8);
+    crate::boot::serial::write_str_nowait(" aqa=0x");
+    b13d13_hex(u64::from(n.aqa), 8);
+    crate::boot::serial::write_str_nowait(" asq=0x");
+    b13d13_hex(n.asq, 16);
+    crate::boot::serial::write_str_nowait(" acq=0x");
+    b13d13_hex(n.acq, 16);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_msix_ctrl(ctrl: u16) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_MSIX_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 8 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme msix ctrl=0x");
+    b13d13_hex(u64::from(ctrl), 4);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_msix(addr: u64, data: u32) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_MSIX_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 8 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme msix addr=0x");
+    b13d13_hex(addr, 16);
+    crate::boot::serial::write_str_nowait(" data=0x");
+    b13d13_hex(u64::from(data), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_admin(sqe: Sqe, sct: u8, sc: u8, dw0: u32) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_ADM_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 24 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme adm opc=0x");
+    b13d13_hex(u64::from(sqe.opc), 2);
+    crate::boot::serial::write_str_nowait(" cdw10=0x");
+    b13d13_hex(u64::from(sqe.cdw10), 8);
+    crate::boot::serial::write_str_nowait(" cdw11=0x");
+    b13d13_hex(u64::from(sqe.cdw11), 8);
+    crate::boot::serial::write_str_nowait(" -> sct=");
+    b13d13_hex(u64::from(sct), 1);
+    crate::boot::serial::write_str_nowait(" sc=");
+    b13d13_hex(u64::from(sc), 2);
+    crate::boot::serial::write_str_nowait(" dw0=0x");
+    b13d13_hex(u64::from(dw0), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_io(qid: u16, sqe: Sqe, sct: u8, sc: u8) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_IO_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 4 {
+        return;
+    }
+    let lba = u64::from(sqe.cdw10) | (u64::from(sqe.cdw11) << 32);
+    let nlb = u64::from(sqe.cdw12 & 0xFFFF) + 1;
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme io q=");
+    b13d13_hex(u64::from(qid), 1);
+    crate::boot::serial::write_str_nowait(" opc=0x");
+    b13d13_hex(u64::from(sqe.opc), 2);
+    crate::boot::serial::write_str_nowait(" lba=");
+    b13d13_hex(lba, 8);
+    crate::boot::serial::write_str_nowait(" nlb=");
+    b13d13_hex(nlb, 4);
+    crate::boot::serial::write_str_nowait(" -> sct=");
+    b13d13_hex(u64::from(sct), 1);
+    crate::boot::serial::write_str_nowait(" sc=");
+    b13d13_hex(u64::from(sc), 2);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d13_note_xlate(qid: u16, gpa: u64) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D13_XLATE_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 8 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme xlate fail qid=");
+    b13d13_hex(u64::from(qid), 1);
+    crate::boot::serial::write_str_nowait(" gpa=0x");
+    b13d13_hex(gpa, 16);
+    crate::boot::serial::write_byte_nowait(b'\n');
 }
 
 fn pci_bdf_match(addr: u32) -> bool {
@@ -575,6 +715,7 @@ fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqBatch {
         if (n.msix_ctrl & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
             flush_msix(n, &mut batch);
         }
+        b13d13_note_msix_ctrl(n.msix_ctrl);
     }
     batch
 }
@@ -668,7 +809,7 @@ fn flush_msix(n: &mut Nvme, batch: &mut IrqBatch) {
 
 fn mmio_read_u32(n: &Nvme, off: u32) -> u32 {
     match off {
-        0x0000 => 0x1401_003F,
+        0x0000 => 0x1401_00FF,
         0x0004 => 0x0000_0020,
         0x0008 => 0x0001_0400,
         0x000C | 0x0010 => n.intms,
@@ -783,7 +924,7 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
     let mut drain = None;
     let irq = with_nvme(|n| {
         let mut irq = IrqBatch::default();
-        if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off) && size == 4 {
+        if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off) && (size == 2 || size == 4) {
             let qid = ((off - 0x1000) / 8) as usize;
             let tail = (off - 0x1000) % 8 == 0;
             let v = val as u16;
@@ -807,10 +948,19 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                     if size == 8 {
                         n.msix[i].addr = val;
                     }
+                    if !n.msix[i].masked {
+                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
+                    }
                 } else if b == 4 && size == 4 {
                     n.msix[i].addr = (n.msix[i].addr & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32);
+                    if !n.msix[i].masked {
+                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
+                    }
                 } else if b == 8 && size >= 4 {
                     n.msix[i].data = val as u32;
+                    if !n.msix[i].masked {
+                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
+                    }
                     if size == 8 {
                         let was = n.msix[i].masked;
                         n.msix[i].masked = ((val >> 32) & 1) != 0;
@@ -858,6 +1008,7 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
                 if (n.cc & 1) != 0 && ((n.cc >> 14) & 3) != 0 {
                     n.csts = (n.csts & !0x0C) | 0x08;
                 }
+                b13d13_note_cc(n);
             }
             0x0024 => n.aqa = val as u32,
             0x0028 => {
@@ -1072,9 +1223,11 @@ fn fill_identify_ctrl(buf: &mut [u8]) {
     buf[77] = 4; // MDTS
     buf[78..80].copy_from_slice(&1u16.to_le_bytes());
     buf[80..84].copy_from_slice(&0x0001_0400u32.to_le_bytes());
+    buf[111] = 1; // CNTRLTYPE: I/O controller
     buf[258] = 3; // ACL
     buf[259] = 3; // AERL
     buf[260] = 0x02; // FRMW
+    buf[262] = 3; // ELPE: 4 error log entries
     buf[263] = 0; // NPSS
     buf[512] = 0x66;
     buf[513] = 0x44;
@@ -1296,7 +1449,21 @@ fn admin_log(translate: &impl Fn(u64) -> Option<u64>, sqe: Sqe) -> (u32, u8, u8)
                 page[0] = 0x01;
                 page[8..16].copy_from_slice(b"1.0     ");
             }
+            0x04 => {}
             0x05 => {}
+            0x06 => {
+                const ADMIN: [u8; 11] = [
+                    0x00, 0x01, 0x02, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x18,
+                ];
+                for opc in ADMIN {
+                    let at = usize::from(opc) * 4;
+                    page[at] = 1;
+                }
+                for opc in [0x00u8, 0x01, 0x02] {
+                    let at = 1024 + usize::from(opc) * 4;
+                    page[at] = 1;
+                }
+            }
             _ => return (0, 0, 0x02),
         }
     }
@@ -1387,7 +1554,9 @@ fn fetch_sqe(translate: &impl Fn(u64) -> Option<u64>, qid: usize) -> Option<(Sqe
         return None;
     }
     let mut raw = [0u8; 64];
-    if !read_bytes(translate, base + u64::from(head) * SQE, &mut raw) {
+    let gpa = base + u64::from(head) * SQE;
+    if !read_bytes(translate, gpa, &mut raw) {
+        b13d13_note_xlate(qid as u16, gpa);
         return None;
     }
     let sqe = Sqe {
@@ -1427,7 +1596,9 @@ fn write_cqe(
     raw[0..4].copy_from_slice(&dw0.to_le_bytes());
     raw[8..12].copy_from_slice(&((u32::from(sqid) << 16) | u32::from(sq_head)).to_le_bytes());
     raw[12..16].copy_from_slice(&status_dword(sct, sc, phase, cid).to_le_bytes());
-    if !write_bytes(translate, base + u64::from(tail) * CQE, &raw) {
+    let gpa = base + u64::from(tail) * CQE;
+    if !write_bytes(translate, gpa, &raw) {
+        b13d13_note_xlate(cqid, gpa);
         return None;
     }
     let next = if tail + 1 == size { 0 } else { tail + 1 };
@@ -1458,9 +1629,11 @@ fn process_one(
     if qid == 0 {
         if sqe.opc == 0x0C {
             if admin_aer(sqe, sq_head).is_none() {
+                b13d13_note_admin(sqe, 0, 0, 0);
                 return DrainStep::Done;
             }
             let (dw0, sct, sc) = (0, 1, 0x05);
+            b13d13_note_admin(sqe, sct, sc, dw0);
             return finish(translate, cqid, 0, sq_head, dw0, sct, sc, sqe.cid);
         }
         let (dw0, sct, sc) = match sqe.opc {
@@ -1476,6 +1649,7 @@ fn process_one(
             0x18 => (0, 0, 0),
             _ => (0, 0, 0x01),
         };
+        b13d13_note_admin(sqe, sct, sc, dw0);
         finish(translate, cqid, 0, sq_head, dw0, sct, sc, sqe.cid)
     } else {
         let result = match sqe.opc {
@@ -1500,6 +1674,7 @@ fn process_one(
         match result {
             Err(o) => o,
             Ok((dw0, sct, sc)) => {
+                b13d13_note_io(qid as u16, sqe, sct, sc);
                 finish(translate, cqid, qid as u16, sq_head, dw0, sct, sc, sqe.cid)
             }
         }
