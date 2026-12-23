@@ -289,6 +289,67 @@ fn find_esp_opts<R: VolumeRead>(r: &R, verify_array_crc: bool) -> Result<EspPart
     Err(GptError::NoEsp)
 }
 
+/// Every active GPT partition. Same protective MBR and header CRC as
+/// [`find_esp_skip_array_crc`]; the 16 KiB entry-array CRC is skipped.
+/// An entry is active when its type GUID is non-zero, `start_lba != 0`,
+/// and `end_lba >= start_lba`. Returns the number of partitions written.
+pub fn list_gpt_partitions_skip_array_crc<R: VolumeRead>(
+    disk: &R,
+    out: &mut [EspPartition],
+) -> usize {
+    let mut lba0 = [0u8; 512];
+    if !read_lba(disk, 0, &mut lba0) {
+        return 0;
+    }
+    if parse_protective_mbr(&lba0).is_err() {
+        return 0;
+    }
+    let mut lba1 = [0u8; 512];
+    if !read_lba(disk, 1, &mut lba1) {
+        return 0;
+    }
+    let Ok(hdr) = parse_gpt_header(&lba1) else {
+        return 0;
+    };
+    let n = hdr.number_of_entries.min(GPT_MAX_ENTRIES);
+    let es = hdr.size_of_entry as usize;
+    let mut entry = [0u8; 256];
+    if es > entry.len() {
+        return 0;
+    }
+    let mut written = 0usize;
+    for i in 0..n {
+        if written >= out.len() {
+            break;
+        }
+        let off = hdr
+            .partition_entry_lba
+            .saturating_mul(u64::from(GPT_LBA_SIZE))
+            .saturating_add(u64::from(i) * hdr.size_of_entry as u64);
+        if !disk.read_at(off, &mut entry[..es]) {
+            break;
+        }
+        if entry[..16] == [0u8; 16] {
+            continue;
+        }
+        let start = u64_at(&entry, 32);
+        let end = u64_at(&entry, 40);
+        if start == 0 || end < start {
+            continue;
+        }
+        let mut unique_guid = [0u8; 16];
+        unique_guid.copy_from_slice(&entry[16..32]);
+        out[written] = EspPartition {
+            partition_number: i + 1,
+            start_lba: start,
+            end_lba: end,
+            unique_guid,
+        };
+        written += 1;
+    }
+    written
+}
+
 /// Convenience: whether a GPT ESP exists (header CRC + first ESP).
 ///
 /// Skips the 16 KiB partition-array CRC. Iron guest8g SPA Start (`b661808c`):

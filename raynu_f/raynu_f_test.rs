@@ -4773,7 +4773,7 @@ fn raynu_f_b13d3_windows_device_paths() {
         IMAGE_DISK_DEVICE_PATH_OFF, IMAGE_GOP_DEVICE_PATH_OFF,
     };
 
-    assert_eq!(PROTOCOL_SLOTS, 32);
+    assert_eq!(PROTOCOL_SLOTS, 64);
     assert_eq!(WIN_CD_DEVICE_PATH_BYTES, 30);
     assert_eq!(WIN_NVME_DEVICE_PATH_BYTES, 38);
     assert_eq!(GOP_DEVICE_PATH_BYTES, 30);
@@ -4806,6 +4806,42 @@ fn raynu_f_b13d3_windows_device_paths() {
 
     let mut nvme = [0xAAu8; 64];
     assert_eq!(encode_win_nvme_device_path(6, 0, 1, 0, &mut nvme), Some(38));
+    {
+        use super::protocol::{
+            encode_win_nvme_hd_device_path, DP_HD_LEN, DP_MBR_TYPE_GPT, DP_SIG_TYPE_GUID,
+            WIN_NVME_HD_DEVICE_PATH_BYTES,
+        };
+        assert_eq!(WIN_NVME_HD_DEVICE_PATH_BYTES, 80);
+        let mut hd = [0u8; 80];
+        let sig = [0xABu8; 16];
+        assert_eq!(
+            encode_win_nvme_hd_device_path(6, 0, 1, 0, 2, 2048, 4096, sig, &mut hd),
+            Some(80)
+        );
+        assert_eq!(hd[0], DP_TYPE_ACPI);
+        assert_eq!(hd[1], DP_SUBTYPE_ACPI);
+        assert_eq!(u32::from_le_bytes(hd[4..8].try_into().unwrap()), DP_ACPI_HID_PCI_ROOT);
+        assert_eq!(hd[12], DP_TYPE_HARDWARE);
+        assert_eq!(hd[13], DP_SUBTYPE_PCI);
+        assert_eq!(hd[16], 0); // function
+        assert_eq!(hd[17], 6); // device
+        assert_eq!(hd[18], DP_TYPE_MESSAGING);
+        assert_eq!(hd[19], DP_SUBTYPE_NVME);
+        assert_eq!(u32::from_le_bytes(hd[22..26].try_into().unwrap()), 1);
+        let part = DP_ACPI_LEN + DP_PCI_LEN + DP_NVME_LEN;
+        assert_eq!(hd[part], DP_TYPE_MEDIA);
+        assert_eq!(hd[part + 1], DP_SUBTYPE_HD);
+        assert_eq!(u16::from_le_bytes([hd[part + 2], hd[part + 3]]) as usize, DP_HD_LEN);
+        assert_eq!(u32::from_le_bytes(hd[part + 4..part + 8].try_into().unwrap()), 2);
+        assert_eq!(u64::from_le_bytes(hd[part + 8..part + 16].try_into().unwrap()), 2048);
+        assert_eq!(u64::from_le_bytes(hd[part + 16..part + 24].try_into().unwrap()), 4096);
+        assert_eq!(&hd[part + 24..part + 40], &sig);
+        assert_eq!(hd[part + 40], DP_MBR_TYPE_GPT);
+        assert_eq!(hd[part + 41], DP_SIG_TYPE_GUID);
+        assert_eq!(hd[part + DP_HD_LEN], DP_TYPE_END);
+        assert_eq!(hd[part + DP_HD_LEN + 1], DP_SUBTYPE_END_ENTIRE);
+        assert!(encode_win_nvme_hd_device_path(6, 0, 1, 0, 2, 2048, 4096, sig, &mut [0u8; 40]).is_none());
+    }
     assert_eq!(nvme[16], 0, "NVMe PCI Function");
     assert_eq!(nvme[17], 6, "NVMe PCI Device");
     assert_eq!(nvme[18], DP_TYPE_MESSAGING);

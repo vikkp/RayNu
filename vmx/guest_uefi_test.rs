@@ -4883,3 +4883,18 @@ fn b13d14_nvme_msix_mmio_and_traces() {
     assert!(nvme.contains("B13D14_MSIX_WR_N"));
     assert!(nvme.contains("B13D14_MSIX_FIRE_N"));
 }
+
+#[test]
+fn b13d15_win_disk_boot_gpt() {
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let stage = boot
+        .split("fn raynu_f_stage_disk_bootloader")
+        .nth(1)
+        .expect("disk stage");
+    assert!(stage.contains("DISK_BOOT_WIN_BOOTMGFW"));
+    assert!(stage.contains("publish_f7_disk_for_os"));
+    assert!(stage.contains("B13-D15 win disk boot"));
+    assert!(stage.contains("list_gpt_partitions_skip_array_crc"));
+    let exit = include_str!("guest_uefi/raynu_f_exit.rs");
+    assert!(exit.contains("rax=0x"));
+}

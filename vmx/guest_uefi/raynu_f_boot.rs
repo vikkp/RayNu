@@ -313,14 +313,27 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
             }
         }
     }
+    let win_nvme = crate::devices::guest_hyperv::enabled();
     let choice = crate::raynu_f::fat::pick_disk_bootloader(|p| {
         matches!(
             crate::raynu_f::fat::resolve_path(&vol, &vol_reader, p),
             Ok(e) if !e.is_dir()
         )
     });
+    let win_boot = win_nvme
+        && boot_len == 0
+        && matches!(
+            crate::raynu_f::fat::resolve_path(
+                &vol,
+                &vol_reader,
+                crate::raynu_f::fat::DISK_BOOT_WIN_BOOTMGFW
+            ),
+            Ok(e) if !e.is_dir()
+        );
     let path: &[u8] = if boot_len != 0 {
         &boot_path[..boot_len]
+    } else if win_boot {
+        crate::raynu_f::fat::DISK_BOOT_WIN_BOOTMGFW
     } else if let Some(choice) = choice {
         choice.path
     } else {
@@ -346,11 +359,15 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
     write_dec(u64::from(entry.size));
     serial::write_line(" (F7 disk; not ISO-INSTALL-OK)");
     raynu_f_note_esp_grub_cfg(&vol, &vol_reader, path);
-    let publish_file_path = crate::raynu_f::fat::DISK_BOOT_CANDIDATES
-        .iter()
-        .find(|c| c.path.eq_ignore_ascii_case(path))
-        .map(|c| c.publish_file_path)
-        .unwrap_or(true);
+    let publish_file_path = if win_nvme {
+        true
+    } else {
+        crate::raynu_f::fat::DISK_BOOT_CANDIDATES
+            .iter()
+            .find(|c| c.path.eq_ignore_ascii_case(path))
+            .map(|c| c.publish_file_path)
+            .unwrap_or(true)
+    };
     {
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
         let mem = SlabMem {
@@ -364,13 +381,48 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
             sfs: layout.sfs,
             disk_bytes: crate::devices::guest_virtio_blk::disk_bytes(),
         };
-        if crate::raynu_f::diskboot::publish_f7_disk(
-            st,
-            &mem,
-            &esp,
-            publish_file_path,
-            &spec,
-        ) {
+        let published = if win_nvme {
+            let mut parts = [crate::raynu_f::EspPartition {
+                partition_number: 0,
+                start_lba: 0,
+                end_lba: 0,
+                unique_guid: [0; 16],
+            }; 8];
+            let nparts = crate::raynu_f::gpt::list_gpt_partitions_skip_array_crc(&disk, &mut parts);
+            let ok = crate::raynu_f::diskboot::publish_f7_disk_for_os(
+                st,
+                &mem,
+                &esp,
+                publish_file_path,
+                &spec,
+                Some((
+                    crate::devices::guest_nvme::GUEST_NVME_PCI_DEV,
+                    crate::devices::guest_nvme::GUEST_NVME_PCI_FN,
+                )),
+                &parts[..nparts],
+            );
+            if ok {
+                serial::write_str_nowait("boot: B13-D15 win disk boot path=");
+                for &b in path {
+                    serial::write_byte_nowait(b);
+                }
+                serial::write_str_nowait(" esp_part=");
+                write_dec_nowait(u64::from(esp.partition_number));
+                serial::write_str_nowait(" extra_parts=");
+                write_dec_nowait(st.extra_part_count as u64);
+                serial::write_line_nowait("");
+            }
+            ok
+        } else {
+            crate::raynu_f::diskboot::publish_f7_disk(
+                st,
+                &mem,
+                &esp,
+                publish_file_path,
+                &spec,
+            )
+        };
+        if published {
             serial::write_line(
                 "boot: RayNu-F disk whole-disk path (F7; not ISO-INSTALL-OK)",
             );

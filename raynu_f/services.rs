@@ -451,6 +451,26 @@ pub type BlockWriteFn = fn(u32, u64, &[u8]) -> bool;
 /// ASCII capacity for a staged loader path and the opened `grubx64.efi` path.
 pub const GRUB_PATH_CAP: usize = 80;
 
+/// Extra GPT partition handles published for a Windows disk boot.
+pub const MAX_EXTRA_PARTS: usize = 4;
+
+/// One extra GPT partition: BlockIo, DiskIo, media, and the byte offset of
+/// that partition's LBA 0 on the backing disk.
+#[derive(Clone, Copy)]
+pub struct ExtraPart {
+    pub blockio: u64,
+    pub diskio: u64,
+    pub media: BlockMedia,
+    pub byte_off: u64,
+}
+
+const EMPTY_EXTRA_PART: ExtraPart = ExtraPart {
+    blockio: 0,
+    diskio: 0,
+    media: BlockMedia::disk(0),
+    byte_off: 0,
+};
+
 /// All RayNu-F firmware state the dispatcher mutates. Lives in the hypervisor
 /// as a single BSP-owned instance; host tests build their own.
 pub struct FirmwareState {
@@ -472,6 +492,9 @@ pub struct FirmwareState {
     pub media_esp: BlockMedia,
     /// Byte offset of ESP LBA 0 on the virtio disk.
     pub esp_byte_off: u64,
+    /// Windows disk boot: sibling GPT partitions besides the ESP.
+    pub extra_parts: [ExtraPart; MAX_EXTRA_PARTS],
+    pub extra_part_count: usize,
     pub read_blocks: Option<BlockReadFn>,
     pub write_blocks: Option<BlockWriteFn>,
     /// F5: mounted FAT volume + open-file table.
@@ -562,6 +585,8 @@ impl FirmwareState {
             media_disk: BlockMedia::disk(0),
             media_esp: BlockMedia::disk(0),
             esp_byte_off: 0,
+            extra_parts: [EMPTY_EXTRA_PART; MAX_EXTRA_PARTS],
+            extra_part_count: 0,
             read_blocks: None,
             write_blocks: None,
             fs: FileSystem::new(),
@@ -646,6 +671,14 @@ impl FirmwareState {
         } else if this != 0 && this == self.blockio_esp {
             Some(&self.media_esp)
         } else {
+            let n = self.extra_part_count.min(MAX_EXTRA_PARTS);
+            let mut i = 0;
+            while i < n {
+                if this != 0 && this == self.extra_parts[i].blockio {
+                    return Some(&self.extra_parts[i].media);
+                }
+                i += 1;
+            }
             None
         }
     }
@@ -1352,6 +1385,14 @@ fn disk_io_media(st: &FirmwareState, this: u64) -> Option<(BlockMedia, u64)> {
     } else if this != 0 && this == st.diskio_esp {
         Some((st.media_esp, st.esp_byte_off))
     } else {
+        let n = st.extra_part_count.min(MAX_EXTRA_PARTS);
+        let mut i = 0;
+        while i < n {
+            if this != 0 && this == st.extra_parts[i].diskio {
+                return Some((st.extra_parts[i].media, st.extra_parts[i].byte_off));
+            }
+            i += 1;
+        }
         None
     }
 }
@@ -1453,6 +1494,16 @@ fn block_transfer(
     let mut off = lba_offset(&media, lba);
     if a.a1 == st.blockio_esp {
         off = st.esp_byte_off.saturating_add(off);
+    } else {
+        let n = st.extra_part_count.min(MAX_EXTRA_PARTS);
+        let mut i = 0;
+        while i < n {
+            if a.a1 == st.extra_parts[i].blockio {
+                off = st.extra_parts[i].byte_off.saturating_add(off);
+                break;
+            }
+            i += 1;
+        }
     }
     let mut buf = [0u8; 4096];
     let mut done = 0u64;

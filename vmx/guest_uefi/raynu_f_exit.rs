@@ -197,6 +197,8 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
             write_hex(cr2);
             serial::write_str(" rsp=0x");
             write_hex(ops::vmread(GUEST_RSP).unwrap_or(0));
+            serial::write_str(" rax=0x");
+            write_hex(*fgpr(0));
             serial::write_str(" cr3=0x");
             write_hex(ops::vmread(GUEST_CR3).unwrap_or(0));
             serial::write_str(" efer=0x");

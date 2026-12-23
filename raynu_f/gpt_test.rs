@@ -204,6 +204,39 @@ fn missing_mbr_signature_is_rejected() {
 }
 
 #[test]
+fn list_gpt_partitions_returns_esp_and_ntfs() {
+    let mut disk = synthetic_gpt();
+    // Microsoft basic data / NTFS type GUID, partition 2 already holds LINUX_FS.
+    // Rewrite entry 1 as NTFS so the list reports ESP then NTFS.
+    const NTFS_TYPE: [u8; 16] = [
+        0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99,
+        0xC7,
+    ];
+    let ntfs_unique = [0xCDu8; 16];
+    write_entry(&mut disk, 1, &NTFS_TYPE, &ntfs_unique, DATA_START, DATA_END);
+    let array_bytes = (N_ENTRIES * ENTRY_SIZE) as usize;
+    let array_off = (ENTRY_LBA * 512) as usize;
+    let array_crc = crc32(&disk[array_off..array_off + array_bytes]);
+    finish_header(&mut disk, array_crc);
+    let mut parts = [EspPartition {
+        partition_number: 0,
+        start_lba: 0,
+        end_lba: 0,
+        unique_guid: [0; 16],
+    }; 4];
+    let n = list_gpt_partitions_skip_array_crc(&SliceDisk(&disk), &mut parts);
+    assert_eq!(n, 2);
+    assert_eq!(parts[0].partition_number, 1);
+    assert_eq!(parts[0].start_lba, ESP_START);
+    assert_eq!(parts[0].end_lba, ESP_END);
+    assert_eq!(parts[0].unique_guid, ESP_UNIQUE);
+    assert_eq!(parts[1].partition_number, 2);
+    assert_eq!(parts[1].start_lba, DATA_START);
+    assert_eq!(parts[1].end_lba, DATA_END);
+    assert_eq!(parts[1].unique_guid, ntfs_unique);
+}
+
+#[test]
 fn ieee_crc32_known_answer() {
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
 }
