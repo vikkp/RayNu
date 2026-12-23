@@ -1119,10 +1119,62 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
     let mut buf = [0u8; 16];
     let (n, insn_len) = copy_mmio_insn(&mut buf);
     let Some(op) = decode_mmio_or_retry(&buf, n, insn_len) else {
-        b13d13_note_nvme_mmio_miss(gpa, is_write);
+        b13d13_note_nvme_mmio_miss(gpa, is_write, 0, 0);
         return skip_insn();
     };
+    if crate::devices::guest_virtio_blk::mmio_alu_is_hint(op.alu) {
+        return skip_insn();
+    }
+    if crate::devices::guest_virtio_blk::mmio_alu_is_sse(op.alu) {
+        if op.size != 4 && op.size != 8 && op.size != 16 {
+            b13d13_note_nvme_mmio_miss(gpa, is_write, op.size, op.alu);
+            return skip_insn();
+        }
+        if op.is_write {
+            let v = mmio_xmm_in(op.reg);
+            if let Some(qid) = crate::devices::guest_nvme::mmio_write_sse(gpa, op.size, v) {
+                if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
+                    == crate::devices::guest_nvme::DrainOutcome::Discarded
+                {
+                    return true;
+                }
+            }
+        } else {
+            let mem = crate::devices::guest_nvme::mmio_read_sse(gpa, op.size);
+            mmio_xmm_out(
+                op.reg,
+                crate::devices::guest_virtio_blk::mmio_sse_from_mem(mem, op.size),
+            );
+        }
+        return skip_insn();
+    }
+    if crate::devices::guest_virtio_blk::mmio_alu_is_string(op.alu) {
+        let mut drain = None;
+        let Some(done) = mmio_string_step(
+            op,
+            is_write,
+            || crate::devices::guest_nvme::mmio_read(gpa, op.size),
+            |val| {
+                drain = crate::devices::guest_nvme::mmio_write(gpa, op.size, val);
+            },
+            gpa,
+        ) else {
+            return false;
+        };
+        if let Some(qid) = drain {
+            if crate::devices::guest_nvme::drain_sq(qid, guest_uefi_gpa_to_hpa)
+                == crate::devices::guest_nvme::DrainOutcome::Discarded
+            {
+                return true;
+            }
+        }
+        if done {
+            return skip_insn();
+        }
+        return true;
+    }
     if op.size != 1 && op.size != 2 && op.size != 4 && op.size != 8 {
+        b13d13_note_nvme_mmio_miss(gpa, is_write, op.size, op.alu);
         return skip_insn();
     }
     if op.xchg {
@@ -1178,7 +1230,7 @@ pub(super) unsafe fn handle_nvme_bar_ept(gpa: u64, qual: u64) -> bool {
         return skip_insn();
     }
     if op.is_write != is_write {
-        b13d13_note_nvme_mmio_miss(gpa, is_write);
+        b13d13_note_nvme_mmio_miss(gpa, is_write, op.size, op.alu);
         return skip_insn();
     }
     if is_write {
@@ -1207,7 +1259,7 @@ fn nvme_mmio_write_drain(gpa: u64, size: u8, val: u64) -> bool {
 }
 
 #[cfg(target_os = "uefi")]
-fn b13d13_note_nvme_mmio_miss(gpa: u64, is_write: bool) {
+fn b13d13_note_nvme_mmio_miss(gpa: u64, is_write: bool, size: u8, alu: u8) {
     if !b13d6_win_post_ebs() {
         return;
     }
@@ -1219,6 +1271,10 @@ fn b13d13_note_nvme_mmio_miss(gpa: u64, is_write: bool) {
     write_hex_nowait(gpa);
     serial::write_str_nowait(" is_wr=");
     serial::write_byte_nowait(if is_write { b'1' } else { b'0' });
+    serial::write_str_nowait(" sz=");
+    write_dec_nowait(u64::from(size));
+    serial::write_str_nowait(" alu=");
+    write_dec_nowait(u64::from(alu));
     serial::write_byte_nowait(b'\n');
 }
 

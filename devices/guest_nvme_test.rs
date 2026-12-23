@@ -828,3 +828,71 @@ fn unaligned_doorbell_write_leaves_cq_head() {
     clear_test_disk();
     reset();
 }
+
+fn msix_sse_w(off: u32, size: u8, val: u128) -> Option<u16> {
+    mmio_write_sse(bar() + u64::from(off), size, val)
+}
+
+fn msix_sse_r(off: u32, size: u8) -> u128 {
+    mmio_read_sse(bar() + u64::from(off), size)
+}
+
+#[test]
+fn msix_table_sse_and_partial_writes_flush_pending() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    cfg_write(0x52, 2, 0x8000);
+
+    let mut entry = 0u128;
+    entry |= 0xFEE0_0000;
+    entry |= u128::from(0x41u32) << 64;
+    entry |= 1u128 << 96;
+    assert_eq!(msix_sse_w(0x2000, 16, entry), None);
+    assert_eq!(msix_sse_r(0x2000, 16), entry);
+    submit_io(&mut g, 0, 0x00, 1, 1, 0, 0, 0, 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(mmio_r(0x3000, 4) & 1, 1);
+    entry &= !(1u128 << 96);
+    assert_eq!(msix_sse_w(0x2000, 16, entry), None);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(mmio_r(0x3000, 4) & 1, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x100C, 4, 1);
+    mmio_w(0x2004, 8, 0x41u64 << 32);
+    mmio_w(0x200C, 1, 1);
+    submit_io(&mut g, 1, 0x00, 2, 1, 0, 0, 0, 1);
+    assert_eq!(mmio_r(0x3000, 4) & 1, 1);
+    mmio_w(0x200C, 1, 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+
+    mmio_w(0x2001, 2, 0x00E0);
+    assert_eq!(mmio_r(0x2000, 4) & 0x00FF_FF00, 0x0000_E000);
+    mmio_w(0x2008, 4, 0x41);
+    assert_eq!(mmio_r(0x2008, 4), 0x41);
+
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn msix_enable_flushes_pending_unmasked_vector() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    bring_up(&mut g, &mut disk);
+    cfg_write(0x52, 2, 0);
+    mmio_w(0x2000, 8, 0xFEE0_0000);
+    mmio_w(0x2008, 4, 0x41);
+    mmio_w(0x200C, 1, 0);
+    with_nvme(|n| n.pba = 1);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
+    cfg_write(0x52, 2, 0x8000);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+    assert_eq!(mmio_r(0x3000, 4) & 1, 0);
+    clear_test_disk();
+    reset();
+}
