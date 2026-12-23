@@ -53,6 +53,12 @@ pub fn guest_uefi_wrmsr_syscall_passthrough(msr: u32) -> bool {
     )
 }
 
+/// First 16 syscall-path WRMSR notes. Windows writes `KERNEL_GS_BASE` on
+/// every thread switch; later notes stay off COM2.
+pub const fn guest_uefi_should_log_syscall_wrmsr(seen: u32) -> bool {
+    seen < 16
+}
+
 /// Linux 64-bit `cpu_entry_area` read-only IDT (`CPU_ENTRY_AREA_RO_IDT`).
 /// Nested `659bb41`: `#DF` `cs=0x33` `cr2=0xfffffe00000000e0` = IDT[#PF]
 /// under the PTI user CR3 after syscall MSRs were live.

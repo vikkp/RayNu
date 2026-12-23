@@ -63,12 +63,14 @@
 
   if (cv) {
     cv.addEventListener("click", function () {
+      if (cv.focus) cv.focus();
       if (cv.requestPointerLock) cv.requestPointerLock();
     });
     cv.addEventListener("contextmenu", function (e) {
       e.preventDefault();
     });
     cv.addEventListener("mousedown", function (e) {
+      if (cv.focus) cv.focus();
       dragging = true;
       lastX = e.clientX;
       lastY = e.clientY;

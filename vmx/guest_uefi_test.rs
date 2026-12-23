@@ -111,6 +111,7 @@ use super::{
     guest_uefi_firmware_hlt_skip_after_inject,
     guest_uefi_firmware_hlt_heuristic,
     guest_uefi_hlt_clear_interruptibility,
+    guest_uefi_should_log_syscall_wrmsr,
     guest_uefi_firmware_hlt_skip_without_inject,
     guest_uefi_firmware_skip_pit_inject,
     guest_uefi_firmware_skip_pit_inject_oneshot,
@@ -4789,4 +4790,40 @@ fn b13d11_hlt_clears_sti_shadow_and_gates_firmware_heuristics() {
         .next()
         .expect("yield follows halt");
     assert!(halt.contains("ap_halt_wake_ready(s, v)"));
+}
+
+#[test]
+fn b13d12_syscall_wrmsr_log_caps_at_sixteen() {
+    for seen in 0..16 {
+        assert!(guest_uefi_should_log_syscall_wrmsr(seen));
+    }
+    assert!(!guest_uefi_should_log_syscall_wrmsr(16));
+    let launch = include_str!("guest_uefi/raynu_f_launch.rs");
+    assert!(launch.contains("SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release)"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let stop_start = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .expect("breadcrumbs")
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .expect("breadcrumbs end");
+    assert!(stop_start.contains("SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release)"));
+    assert!(stop_start.contains("B13D12_HIT_KBC.store(false, Ordering::Release)"));
+    assert!(stop_start.contains("B13D12_KBC_N.store(0, Ordering::Release)"));
+    let uart = include_str!("guest_uefi/uart_msr.rs");
+    assert!(uart.contains("guest_uefi_should_log_syscall_wrmsr(seen)"));
+    assert!(uart.contains("write_str_nowait(\"boot: guest-UEFI linux syscall WRMSR index=0x\")"));
+    let pio = include_str!("guest_uefi/pio.rs");
+    assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit mouse\")"));
+    assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit kbc\")"));
+    assert!(pio.contains("boot: guest-UEFI kbc wr port=0x"));
+    assert!(pio.contains("boot: B13-D12 win kbc port=0x"));
+    assert!(pio.contains("B13D12_KBC_N.fetch_add(1, Ordering::AcqRel)"));
+    assert!(pio.contains("n < 16"));
+    let kbc = pio
+        .split("is_kbc_port(port)")
+        .nth(2)
+        .expect("windows kbc trace");
+    assert!(!kbc[..80].contains("&& !is_in"));
 }

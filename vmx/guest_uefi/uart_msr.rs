@@ -720,12 +720,15 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
             // KANI-TARGET: guest-UEFI WRMSR HostPassthrough (outside Proven Core).
             cpu::wrmsr(msr, v);
             if guest_uefi_wrmsr_syscall_passthrough(msr) {
-                // nowait: earlycon share hushes write_str (nested 659bb41).
-                serial::write_str_nowait("boot: guest-UEFI linux syscall WRMSR index=0x");
-                write_hex_nowait(u64::from(msr));
-                serial::write_str_nowait(" val=0x");
-                write_hex_nowait(v);
-                serial::write_line_nowait(" (passthrough; not ISO-INSTALL-OK)");
+                let seen = SYSCALL_WRMSR_LOG_N.fetch_add(1, Ordering::AcqRel);
+                if guest_uefi_should_log_syscall_wrmsr(seen) {
+                    // nowait: earlycon share hushes write_str (nested 659bb41).
+                    serial::write_str_nowait("boot: guest-UEFI linux syscall WRMSR index=0x");
+                    write_hex_nowait(u64::from(msr));
+                    serial::write_str_nowait(" val=0x");
+                    write_hex_nowait(v);
+                    serial::write_line_nowait(" (passthrough; not ISO-INSTALL-OK)");
+                }
             }
         }
         _ => {}

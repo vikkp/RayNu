@@ -351,6 +351,12 @@ pub(super) static IO_STRING_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0
 #[cfg(target_os = "uefi")]
 pub(super) static KBC_WR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 #[cfg(target_os = "uefi")]
+pub(super) static SYSCALL_WRMSR_LOG_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// First post-EBS Windows access to the i8042. Stop then Start logs again.
+pub(super) static B13D12_HIT_KBC: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+#[cfg(target_os = "uefi")]
+pub(super) static B13D12_KBC_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+#[cfg(target_os = "uefi")]
 pub(super) static XSETBV_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 #[cfg(target_os = "uefi")]
 pub(super) static USER_CPUID_VENDOR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));

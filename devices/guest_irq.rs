@@ -47,13 +47,14 @@ pub const PIT_IOAPIC_GSI: u8 = 2;
 /// IOAPIC pins that must beat PIT pin 2. Sequential peek 0..23 would
 /// always take virtual-wire GSI 2 and starve ATA/virtio/UART.
 /// IOAPIC I/O over PIT. firmware virtual-wire GSI 14. Not `ISO-INSTALL-OK`.
-const IOAPIC_IO_PINS: [u8; 8] = [
+const IOAPIC_IO_PINS: [u8; 9] = [
     ATA_GSI,
     VIRTIO_GSI,
     VIRTIO_ISO_GSI,
     VIRTIO_PIC_IRQ,
     UART_GSI,
     KBC_GSI,
+    MOUSE_GSI,
     NVME_GSI,
     E1000E_GSI,
 ];
@@ -867,7 +868,9 @@ pub fn ioapic_eoi(vec: u8) {
     });
 }
 
-/// vCPU the pin's redirection entry names, when that vCPU is not current.
+/// vCPU the pin's redirection entry names, when the pin is unmasked.
+/// A match with `current_vcpu` is not a skip: Core 0 can raise a GSI
+/// inside `with_slot` for another guest whose halted vCPU is also 0.
 fn ioapic_poke_target(c: &IrqChip, gsi: u8) -> Option<usize> {
     if (gsi as usize) >= IOAPIC_PINS {
         return None;
@@ -876,22 +879,27 @@ fn ioapic_poke_target(c: &IrqChip, gsi: u8) -> Option<usize> {
     if rte & RTE_MASK != 0 {
         return None;
     }
-    let v = crate::devices::lapic_virt::pick_target(
+    Some(crate::devices::lapic_virt::pick_target(
         (rte >> 56) as u8,
         rte & RTE_DEST_LOGICAL != 0,
-    );
-    if v == crate::guest::slot::current_vcpu() {
-        None
-    } else {
-        Some(v)
-    }
+    ))
 }
 
 fn poke_ioapic_target(v: Option<usize>) {
     let Some(v) = v else {
         return;
     };
-    let u = crate::guest::slot::unit(crate::guest::slot::current(), v);
+    let s = crate::guest::slot::current();
+    let u = crate::guest::slot::unit(s, v);
+    let cores = crate::arch::host_smp::cores_online();
+    if cores <= 1 {
+        if v == crate::guest::slot::current_vcpu() {
+            return;
+        }
+    } else if crate::arch::host_smp::assigned(u) == crate::arch::host_smp::this_core() {
+        return;
+    }
+    crate::guest::slot::wake_vcpu(s, v);
     crate::arch::host_smp::poke_unit(u);
 }
 
@@ -936,6 +944,7 @@ fn ioapic_pin_is_io(pin: u8) -> bool {
         || pin == VIRTIO_PIC_IRQ
         || pin == UART_GSI
         || pin == KBC_GSI
+        || pin == MOUSE_GSI
         || pin == NVME_GSI
         || pin == E1000E_GSI
 }
