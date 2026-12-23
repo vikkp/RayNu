@@ -4810,6 +4810,7 @@ fn b13d12_syscall_wrmsr_log_caps_at_sixteen() {
         .expect("breadcrumbs end");
     assert!(stop_start.contains("SYSCALL_WRMSR_LOG_N.store(0, Ordering::Release)"));
     assert!(stop_start.contains("B13D12_HIT_KBC.store(false, Ordering::Release)"));
+    assert!(stop_start.contains("B13D12_KBC_N.store(0, Ordering::Release)"));
     let uart = include_str!("guest_uefi/uart_msr.rs");
     assert!(uart.contains("guest_uefi_should_log_syscall_wrmsr(seen)"));
     assert!(uart.contains("write_str_nowait(\"boot: guest-UEFI linux syscall WRMSR index=0x\")"));
@@ -4817,4 +4818,12 @@ fn b13d12_syscall_wrmsr_log_caps_at_sixteen() {
     assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit mouse\")"));
     assert!(pio.contains("write_line_nowait(\"boot: B13-D12 win hit kbc\")"));
     assert!(pio.contains("boot: guest-UEFI kbc wr port=0x"));
+    assert!(pio.contains("boot: B13-D12 win kbc port=0x"));
+    assert!(pio.contains("B13D12_KBC_N.fetch_add(1, Ordering::AcqRel)"));
+    assert!(pio.contains("n < 16"));
+    let kbc = pio
+        .split("is_kbc_port(port)")
+        .nth(2)
+        .expect("windows kbc trace");
+    assert!(!kbc[..80].contains("&& !is_in"));
 }

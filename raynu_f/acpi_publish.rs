@@ -35,7 +35,7 @@ pub const MCFG_OFF: usize = 0x580;
 pub const FACP_LEN: usize = 244;
 pub const FACS_LEN: usize = 64;
 pub const MADT_LEN: usize = 74;
-pub const DSDT_LEN: usize = 396;
+pub const DSDT_LEN: usize = 434;
 pub const HPET_LEN: usize = 56;
 pub const MCFG_LEN: usize = 60;
 
@@ -59,7 +59,7 @@ const _: () = assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
 const _: () = assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
 const _: () = assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
 const _: () = assert!(FACS_OFF % 64 == 0);
-const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x34C);
+const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x372);
 
 /// `EFI_ACPI_TABLE_GUID` (`eb9d2d30-2d88-11d3-9a16-0090273fc14d`).
 pub const ACPI10_GUID: [u8; 16] = [
@@ -159,8 +159,9 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         0xD0, 0x0C, 0x0C, 0x08, 0x5F, 0x55, 0x49, 0x44, 0x00,
     ];
     const PS2K: &[u8] = &[
-        0x5B, 0x82, 0x2D, b'P', b'S', b'2', b'K',
+        0x5B, 0x82, 0x34, b'P', b'S', b'2', b'K',
         0x08, b'_', b'H', b'I', b'D', 0x0C, 0x41, 0xD0, 0x03, 0x03,
+        0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F,
         0x08, b'_', b'C', b'R', b'S',
         0x11, 0x18, 0x0A, 0x15,
         0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01,
@@ -168,19 +169,34 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         0x22, 0x02, 0x00,
         0x79, 0x00,
     ];
-    // Device(PS2M) PNP0F13, IRQ 12. Windows acpi.sys enumerates these only
-    // under \_SB, the same NameString guest_acpi.rs uses for PCI0.
+    // Device(PS2M) PNP0F13, IRQ 12, _STA 0x0F. Lives under ISA so PCI0
+    // owns the I/O window and Windows does not raise Code 12.
     const PS2M: &[u8] = &[
-        0x5B, 0x82, 0x1D, b'P', b'S', b'2', b'M',
+        0x5B, 0x82, 0x24, b'P', b'S', b'2', b'M',
         0x08, b'_', b'H', b'I', b'D', 0x0C, 0x41, 0xD0, 0x0F, 0x13,
+        0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F,
         0x08, b'_', b'C', b'R', b'S', 0x11, 0x08, 0x0A, 0x05, 0x22, 0x00, 0x10, 0x79, 0x00,
     ];
-    // Scope(\_SB_) { PS2K, PS2M }. PkgLength 84 = 2 + 4 + 47 + 31.
-    const SB_PS2: &[u8] = &[0x10, 0x44, 0x05, 0x5F, 0x53, 0x42, 0x5F];
+    // Device(ISA_) Name(_ADR, 0x00010000) { PS2K, PS2M }.
+    // PkgLength 108 = 2 + 4 + 10 + 54 + 38. Device is 110 bytes.
+    const ISA_HDR: &[u8] = &[
+        0x5B, 0x82, 0x4C, 0x06, b'I', b'S', b'A', b'_',
+        0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00,
+    ];
+    // Scope(\_SB.PCI0) after PCI0 is defined. PkgLength 122 = 2 + 10 + 110.
+    const SB_PCI0_HDR: &[u8] = &[
+        0x10, 0x4A, 0x07, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
+    ];
     let Some(scope) = pci_scope_irq11() else {
         return 0;
     };
-    let len = 36 + BUTTON.len() + SB_PS2.len() + PS2K.len() + PS2M.len() + scope.len();
+    let len = 36
+        + BUTTON.len()
+        + scope.len()
+        + SB_PCI0_HDR.len()
+        + ISA_HDR.len()
+        + PS2K.len()
+        + PS2M.len();
     if buf.len() < len || DSDT_OFF + len > FACS_OFF {
         return 0;
     }
@@ -188,13 +204,15 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
     let mut at = 36;
     buf[at..at + BUTTON.len()].copy_from_slice(BUTTON);
     at += BUTTON.len();
-    buf[at..at + SB_PS2.len()].copy_from_slice(SB_PS2);
-    at += SB_PS2.len();
+    buf[at..at + scope.len()].copy_from_slice(&scope);
+    at += scope.len();
+    buf[at..at + SB_PCI0_HDR.len()].copy_from_slice(SB_PCI0_HDR);
+    at += SB_PCI0_HDR.len();
+    buf[at..at + ISA_HDR.len()].copy_from_slice(ISA_HDR);
+    at += ISA_HDR.len();
     buf[at..at + PS2K.len()].copy_from_slice(PS2K);
     at += PS2K.len();
     buf[at..at + PS2M.len()].copy_from_slice(PS2M);
-    at += PS2M.len();
-    buf[at..len].copy_from_slice(&scope);
     fix_checksum(&mut buf[..len], 9);
     len
 }
@@ -402,9 +420,9 @@ mod acpi_publish_test {
         assert_eq!(&page[DSDT_OFF..DSDT_OFF + 4], b"DSDT");
         assert_eq!(&page[FACS_OFF..FACS_OFF + 4], b"FACS");
         let dsdt_len = u32::from_le_bytes(page[DSDT_OFF + 4..DSDT_OFF + 8].try_into().unwrap()) as usize;
-        assert_eq!(dsdt_len, 396);
-        assert_eq!(DSDT_LEN, 396);
-        assert_eq!(DSDT_OFF + DSDT_LEN, 0x34C);
+        assert_eq!(dsdt_len, 434);
+        assert_eq!(DSDT_LEN, 434);
+        assert_eq!(DSDT_OFF + DSDT_LEN, 0x372);
         assert!(DSDT_OFF + dsdt_len <= FACS_OFF);
         assert_eq!(
             u16::from_le_bytes(page[FACP_OFF + 109..FACP_OFF + 111].try_into().unwrap()),
@@ -412,15 +430,44 @@ mod acpi_publish_test {
         );
         let dsdt = &page[DSDT_OFF..DSDT_OFF + dsdt_len];
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0C, 0x0C]));
-        const SB_PS2: [u8; 7] = [0x10, 0x44, 0x05, 0x5F, 0x53, 0x42, 0x5F];
+        const SB_PCI0_HDR: [u8; 13] = [
+            0x10, 0x4A, 0x07, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
+        ];
+        const ISA_HDR: [u8; 18] = [
+            0x5B, 0x82, 0x4C, 0x06, b'I', b'S', b'A', b'_',
+            0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00,
+        ];
+        let pci_at = dsdt
+            .windows(3)
+            .position(|w| w == [0x10, 0x4D, 0x0E])
+            .expect("pci_scope_irq11");
         let sb_at = dsdt
-            .windows(SB_PS2.len())
-            .position(|w| w == SB_PS2)
-            .expect("Scope(_SB_) before PS2K");
-        assert_eq!(&dsdt[sb_at + 7..sb_at + 11], &[0x5B, 0x82, 0x2D, b'P']);
-        let pkg = ((SB_PS2[2] as usize) << 4) | ((SB_PS2[1] as usize) & 0x0F);
-        assert_eq!(pkg, 84);
-        assert_eq!(pkg, 2 + 4 + 47 + 31);
+            .windows(SB_PCI0_HDR.len())
+            .position(|w| w == SB_PCI0_HDR)
+            .expect("Scope(_SB.PCI0)");
+        assert!(pci_at < sb_at, "PCI0 is defined before Scope(_SB.PCI0)");
+        assert_eq!(&dsdt[sb_at + SB_PCI0_HDR.len()..sb_at + SB_PCI0_HDR.len() + ISA_HDR.len()], &ISA_HDR);
+        let k_at = sb_at + SB_PCI0_HDR.len() + ISA_HDR.len();
+        assert_eq!(&dsdt[k_at..k_at + 7], &[0x5B, 0x82, 0x34, b'P', b'S', b'2', b'K']);
+        let m_at = k_at + 54;
+        assert_eq!(&dsdt[m_at..m_at + 7], &[0x5B, 0x82, 0x24, b'P', b'S', b'2', b'M']);
+        assert_eq!(m_at + 38, dsdt_len);
+        let sb_pkg = ((SB_PCI0_HDR[2] as usize) << 4) | ((SB_PCI0_HDR[1] as usize) & 0x0F);
+        let isa_pkg = ((ISA_HDR[3] as usize) << 4) | ((ISA_HDR[2] as usize) & 0x0F);
+        assert_eq!(sb_pkg, 122);
+        assert_eq!(sb_pkg, 2 + 10 + 110);
+        assert_eq!(isa_pkg, 108);
+        assert_eq!(isa_pkg, 2 + 4 + 10 + 54 + 38);
+        assert_eq!(dsdt[k_at + 2], 0x34);
+        assert_eq!(0x34, 52);
+        assert_eq!(dsdt[m_at + 2], 0x24);
+        assert_eq!(0x24, 36);
+        assert!(dsdt.windows(7).any(|w| w == [0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F]));
+        assert_eq!(
+            dsdt.windows(7).filter(|w| *w == [0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F]).count(),
+            2
+        );
+        assert!(dsdt.windows(10).any(|w| w == [0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00]));
         assert!(dsdt.windows(4).any(|w| w == *b"PS2K"));
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x03, 0x03]));
         assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0x60, 0x00, 0x60, 0x00, 0x01, 0x01]));
