@@ -2274,10 +2274,18 @@ fn finish_packet(m: &mut CdMedia) {
             begin_packet_data(m, n.min(16).max(8));
         }
         SCSI_GET_EVENT => {
-            m.data.fill(0);
-            m.data[0..8].copy_from_slice(&[0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00]);
             let n = alloc_len(&m.cdb, 7, false);
-            begin_packet_data(m, n.min(8).max(4));
+            if (m.cdb[1] & 1) == 0 {
+                packet_error(m, SCSI_SENSE_ILLEGAL, 0x24);
+            } else if (m.cdb[4] & 0x10) != 0 {
+                m.data.fill(0);
+                m.data[0..8].copy_from_slice(&[0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00]);
+                begin_packet_data(m, n.min(8).max(4));
+            } else {
+                m.data.fill(0);
+                m.data[0..4].copy_from_slice(&[0x00, 0x02, 0x80, 0x10]);
+                begin_packet_data(m, n.min(4).max(4));
+            }
         }
         SCSI_READ_DISC_INFO => {
             m.data.fill(0);
@@ -2314,7 +2322,10 @@ fn finish_packet(m: &mut CdMedia) {
 
 fn lba_to_msf(lba: u32) -> [u8; 4] {
     let frames = lba.saturating_add(150);
-    let min = (frames / (75 * 60)).min(255) as u8;
+    if frames >= 1_152_000 {
+        return [0, 255, 59, 74];
+    }
+    let min = (frames / (75 * 60)) as u8;
     let sec = ((frames / 75) % 60) as u8;
     let frame = (frames % 75) as u8;
     [0, min, sec, frame]
@@ -2380,10 +2391,7 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
             }
             return rax;
         }
-        if windows_library_cd()
-            && ((0x0170..=0x0177).contains(&port) || port == 0x0376)
-            && (m.idetim & 0x8000_0000) == 0
-        {
+        if windows_library_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
             if is_in {
                 let mask = io_mask(size);
                 return (rax & !mask) | (0xffu64 & mask);

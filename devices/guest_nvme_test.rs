@@ -782,6 +782,7 @@ fn stornvme_identify_queues_doorbells_and_log_pages() {
     submit_admin(&mut g, 0, 0x06, 1, 0, data, 0, 0x01, 0, 0);
     let id = g.get(data, 4096);
     assert_eq!(id[111], 1);
+    assert_eq!(id[261], 0x06);
     assert_eq!(id[262], 3);
 
     let cq_base = base + 0x5000;
@@ -809,6 +810,21 @@ fn stornvme_identify_queues_doorbells_and_log_pages() {
     assert_eq!(g.get(data, 64), vec![0u8; 64]);
 
     assert_eq!(mmio_w(0x1000, 2, 5), Some(0));
+    clear_test_disk();
+    reset();
+}
+
+#[test]
+fn unaligned_doorbell_write_leaves_cq_head() {
+    setup();
+    let mut disk = vec![0u8; 4096];
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    bring_up(&mut g, &mut disk);
+    let before = with_nvme(|n| n.cq[0].head);
+    assert_eq!(mmio_w(0x1002, 2, 3), None);
+    assert_eq!(with_nvme(|n| n.cq[0].head), before);
+    assert_eq!(mmio_w(0x1006, 2, 3), None);
+    assert_eq!(with_nvme(|n| n.cq[0].head), before);
     clear_test_disk();
     reset();
 }

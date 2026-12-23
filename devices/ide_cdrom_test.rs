@@ -8,7 +8,7 @@
     linux_hides_duplicate_slot0_ide, linux_hides_piix_ide, linux_ata_floating_bus,
     product_iso_hides_ide, product_iso_hides_duplicate_slot0_ide,
     present, present_library, present_placeholder, product_iso_window_armed, product_window_armed_from, is_lab_eltorito_media,
-    is_lab_eltorito_stub_len, reset, retained_len, sectors_read, take_marker, write_eltorito_efi_pe,
+    is_lab_eltorito_stub_len, lba_to_msf, reset, retained_len, sectors_read, take_marker, write_eltorito_efi_pe,
     write_eltorito_fat12, edk2_eltorito_partition_blocks, edk2_fat12_bootx64_ok,
     edk2_iso9660_bootx64_ok, edk2_pe_loadimage_ok, write_placeholder_iso,
     ELTORITO_BOOTX64_OFF, ELTORITO_PAYLOAD_MAGIC, ELTORITO_SECTOR_COUNT, GUEST_CD_ISO_CAP,
@@ -865,7 +865,43 @@ fn windows_secondary_ide_floats_while_primary_decode_stays() {
     assert_eq!(ata_io(0x0376, true, 1, 0) as u8, 0xFF);
     let _ = ata_io(0x0177, false, 1, 0xA1);
     assert_eq!(ata_io(0x0177, true, 1, 0) as u8, 0xFF);
+    pci_cfg_write(0x42, 2, 0x8000);
+    assert_eq!(pci_cfg_read(0x40, 4) & 0x8000_0000, 0x8000_0000);
+    assert_eq!(ata_io(0x0177, true, 1, 0) as u8, 0xFF);
+    assert_eq!(ata_io(0x0376, true, 1, 0) as u8, 0xFF);
     disarm_windows_library_cd();
+}
+
+#[test]
+fn get_event_requires_polled_media_class() {
+    reset();
+    assert!(present_placeholder());
+
+    let mut nea = [0u8; 4];
+    packet_cdb([0x4A, 1, 0, 0, 0x40, 0, 0, 0, 4, 0, 0, 0], &mut nea);
+    assert_eq!(nea, [0x00, 0x02, 0x80, 0x10]);
+
+    let _ = ata_io(0x01F4, false, 1, 0xFF);
+    let _ = ata_io(0x01F5, false, 1, 0xFF);
+    let _ = ata_io(0x01F7, false, 1, 0xA0);
+    let async_cdb: [u8; 12] = [0x4A, 0, 0, 0, 0x10, 0, 0, 0, 8, 0, 0, 0];
+    for chunk in async_cdb.chunks(2) {
+        let w = u64::from(chunk[0]) | (u64::from(chunk[1]) << 8);
+        let _ = ata_io(0x01F0, false, 2, w);
+    }
+    assert_ne!(ata_io(0x01F7, true, 1, 0) as u8 & 0x01, 0, "CHECK CONDITION");
+
+    let mut sense = [0u8; 18];
+    packet_cdb([0x03, 0, 0, 0, 18, 0, 0, 0, 0, 0, 0, 0], &mut sense);
+    assert_eq!(sense[2] & 0x0F, 0x05);
+    assert_eq!(sense[12], 0x24);
+    reset();
+}
+
+#[test]
+fn lba_to_msf_saturates_dvd_lead_out() {
+    let lead_out = (4_700_000_000u64 / 2048) as u32;
+    assert_eq!(lba_to_msf(lead_out), [0, 255, 59, 74]);
 }
 
 #[test]

@@ -924,7 +924,10 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
     let mut drain = None;
     let irq = with_nvme(|n| {
         let mut irq = IrqBatch::default();
-        if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off) && (size == 2 || size == 4) {
+        if (0x1000..0x1000 + 8 * MAX_Q as u32).contains(&off)
+            && (size == 2 || size == 4)
+            && (off & 3) == 0
+        {
             let qid = ((off - 0x1000) / 8) as usize;
             let tail = (off - 0x1000) % 8 == 0;
             let v = val as u16;
@@ -1233,6 +1236,7 @@ fn fill_identify_ctrl(buf: &mut [u8]) {
     buf[258] = 3; // ACL
     buf[259] = 3; // AERL
     buf[260] = 0x02; // FRMW
+    buf[261] = 0x06; // LPA: Commands Supported and Effects, extended Get Log Page
     buf[262] = 3; // ELPE: 4 error log entries
     buf[263] = 0; // NPSS
     buf[512] = 0x66;
