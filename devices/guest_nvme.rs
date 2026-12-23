@@ -40,6 +40,8 @@ static B13D13_MSIX_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D13_ADM_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D13_IO_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D13_XLATE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D14_MSIX_WR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static B13D14_MSIX_FIRE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 
 struct Bounce([u8; MAX_XFER_BYTES]);
 static XFER_BOUNCE: PerGuestCell<Bounce> = per_guest_cell!(Bounce([0; MAX_XFER_BYTES]));
@@ -463,6 +465,8 @@ pub fn reset_b13d13_trace() {
     B13D13_ADM_N.store(0, Ordering::Release);
     B13D13_IO_N.store(0, Ordering::Release);
     B13D13_XLATE_N.store(0, Ordering::Release);
+    B13D14_MSIX_WR_N.store(0, Ordering::Release);
+    B13D14_MSIX_FIRE_N.store(0, Ordering::Release);
 }
 
 fn b13d13_win_trace() -> bool {
@@ -500,7 +504,11 @@ fn b13d13_note_cc(n: &Nvme) {
     crate::boot::serial::write_byte_nowait(b'\n');
 }
 
-fn b13d13_note_msix_ctrl(ctrl: u16) {
+fn nvme_bar_of(n: &Nvme) -> u64 {
+    (u64::from(n.bar_hi) << 32) | u64::from(n.bar_lo & GUEST_NVME_BAR0_MASK)
+}
+
+fn b13d13_note_msix_ctrl(n: &Nvme) {
     if !b13d13_win_trace() {
         return;
     }
@@ -509,8 +517,114 @@ fn b13d13_note_msix_ctrl(ctrl: u16) {
         return;
     }
     crate::boot::serial::write_str_nowait("boot: B13-D13 win nvme msix ctrl=0x");
-    b13d13_hex(u64::from(ctrl), 4);
+    b13d13_hex(u64::from(n.msix_ctrl), 4);
+    crate::boot::serial::write_str_nowait(" bar=0x");
+    b13d13_hex(nvme_bar_of(n), 16);
     crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d14_note_msix_wr(off: u32, size: u8, val: u128, entry: MsixEnt) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D14_MSIX_WR_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 16 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D14 win nvme msix wr off=0x");
+    b13d13_hex(u64::from(off), 4);
+    crate::boot::serial::write_str_nowait(" sz=");
+    if size >= 10 {
+        crate::boot::serial::write_byte_nowait(b'0' + size / 10);
+    }
+    crate::boot::serial::write_byte_nowait(b'0' + size % 10);
+    crate::boot::serial::write_str_nowait(" val=0x");
+    b13d13_hex(val as u64, 16);
+    crate::boot::serial::write_str_nowait(" mask=");
+    crate::boot::serial::write_byte_nowait(if entry.masked { b'1' } else { b'0' });
+    crate::boot::serial::write_str_nowait(" addr=0x");
+    b13d13_hex(entry.addr, 16);
+    crate::boot::serial::write_str_nowait(" data=0x");
+    b13d13_hex(u64::from(entry.data), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d14_note_msix_fire(n: &Nvme, iv: u8, sent: bool) {
+    if !b13d13_win_trace() {
+        return;
+    }
+    let seen = B13D14_MSIX_FIRE_N.fetch_add(1, Ordering::AcqRel);
+    if seen >= 8 {
+        return;
+    }
+    let i = iv as usize;
+    let (mask, addr, data) = if i < 4 {
+        (n.msix[i].masked, n.msix[i].addr, n.msix[i].data)
+    } else {
+        (true, 0, 0)
+    };
+    crate::boot::serial::write_str_nowait("boot: B13-D14 win nvme msix fire iv=");
+    b13d13_hex(u64::from(iv), 1);
+    crate::boot::serial::write_str_nowait(" ctrl=0x");
+    b13d13_hex(u64::from(n.msix_ctrl), 4);
+    crate::boot::serial::write_str_nowait(" mask=");
+    crate::boot::serial::write_byte_nowait(if mask { b'1' } else { b'0' });
+    crate::boot::serial::write_str_nowait(" addr=0x");
+    b13d13_hex(addr, 16);
+    crate::boot::serial::write_str_nowait(" data=0x");
+    b13d13_hex(u64::from(data), 8);
+    crate::boot::serial::write_str_nowait(" sent=");
+    crate::boot::serial::write_byte_nowait(if sent { b'1' } else { b'0' });
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn msix_table_bytes(n: &Nvme) -> [u8; 64] {
+    let mut raw = [0u8; 64];
+    for i in 0..4 {
+        let at = i * 16;
+        raw[at..at + 8].copy_from_slice(&n.msix[i].addr.to_le_bytes());
+        raw[at + 8..at + 12].copy_from_slice(&n.msix[i].data.to_le_bytes());
+        raw[at + 12] = u8::from(n.msix[i].masked);
+    }
+    raw
+}
+
+fn msix_apply_table_write(n: &mut Nvme, off: u32, bytes: &[u8]) -> IrqBatch {
+    let mut irq = IrqBatch::default();
+    let start = (off - 0x2000) as usize;
+    if start >= 64 || bytes.is_empty() || start + bytes.len() > 64 {
+        return irq;
+    }
+    let mut raw = msix_table_bytes(n);
+    raw[start..start + bytes.len()].copy_from_slice(bytes);
+    let mut unmasked = [false; 4];
+    for i in 0..4 {
+        let at = i * 16;
+        let was = n.msix[i].masked;
+        n.msix[i].addr = u64::from_le_bytes(raw[at..at + 8].try_into().unwrap());
+        n.msix[i].data = u32::from_le_bytes(raw[at + 8..at + 12].try_into().unwrap());
+        n.msix[i].masked = raw[at + 12] & 1 != 0;
+        unmasked[i] = was && !n.msix[i].masked;
+    }
+    let log_i = (start / 16).min(3);
+    let mut shown = 0u128;
+    for (k, b) in bytes.iter().enumerate().take(16) {
+        shown |= u128::from(*b) << (8 * k);
+    }
+    b13d14_note_msix_wr(off, bytes.len() as u8, shown, n.msix[log_i]);
+    if !n.msix[log_i].masked {
+        b13d13_note_msix(n.msix[log_i].addr, n.msix[log_i].data);
+    }
+    for i in 0..4 {
+        if unmasked[i]
+            && n.pba & (1 << i) != 0
+            && (n.msix_ctrl & MSIX_EN) != 0
+            && (n.msix_ctrl & MSIX_FM) == 0
+        {
+            irq.merge(fire_msix(n, i as u8));
+        }
+    }
+    irq
 }
 
 fn b13d13_note_msix(addr: u64, data: u32) {
@@ -712,10 +826,13 @@ fn cfg_write_bytes(n: &mut Nvme, off: u8, size: u8, val: u32) -> IrqBatch {
             n.pba = 0;
         }
         batch.merge(reeval_intx(n));
-        if (n.msix_ctrl & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0 {
+        let enabled_now = (old & MSIX_EN) == 0 && (n.msix_ctrl & MSIX_EN) != 0;
+        let unmasked_fn = (n.msix_ctrl & MSIX_FM) == 0 && (old & MSIX_FM) != 0;
+        if (n.msix_ctrl & MSIX_EN) != 0 && (n.msix_ctrl & MSIX_FM) == 0 && (enabled_now || unmasked_fn)
+        {
             flush_msix(n, &mut batch);
         }
-        b13d13_note_msix_ctrl(n.msix_ctrl);
+        b13d13_note_msix_ctrl(n);
     }
     batch
 }
@@ -783,18 +900,22 @@ fn fire_msix(n: &mut Nvme, iv: u8) -> IrqBatch {
     let mut batch = IrqBatch::default();
     let i = iv as usize;
     if i >= 4 {
+        b13d14_note_msix_fire(n, iv, false);
         return batch;
     }
     if (n.msix_ctrl & MSIX_FM) != 0 || n.msix[i].masked {
         n.pba |= 1 << i;
+        b13d14_note_msix_fire(n, iv, false);
         return batch;
     }
     n.pba &= !(1 << i);
     let vec = (n.msix[i].data & 0xFF) as u8;
     if (n.msix[i].addr & !0xF_FFFF) != 0xFEE0_0000 || vec < 32 {
+        b13d14_note_msix_fire(n, iv, false);
         return batch;
     }
     batch.push_msix(n.msix[i].addr, vec);
+    b13d14_note_msix_fire(n, iv, true);
     batch
 }
 
@@ -835,6 +956,58 @@ fn mmio_read_u32(n: &Nvme, off: u32) -> u32 {
         0x3004 => 0,
         _ => 0,
     }
+}
+
+pub fn mmio_read_sse(gpa: u64, size: u8) -> u128 {
+    if size != 4 && size != 8 && size != 16 {
+        return 0;
+    }
+    let Some(bar) = bar_gpa() else {
+        return 0;
+    };
+    if gpa < bar || gpa + u64::from(size) > bar + GUEST_NVME_BAR0_SIZE {
+        return 0;
+    }
+    let mut v = 0u128;
+    let mut i = 0u8;
+    while i < size {
+        v |= u128::from(mmio_read(gpa + u64::from(i), 1) as u8) << (8 * u32::from(i));
+        i += 1;
+    }
+    v
+}
+
+pub fn mmio_write_sse(gpa: u64, size: u8, val: u128) -> Option<u16> {
+    if size != 4 && size != 8 && size != 16 {
+        return None;
+    }
+    let bar = bar_gpa()?;
+    if gpa < bar || gpa + u64::from(size) > bar + GUEST_NVME_BAR0_SIZE {
+        return None;
+    }
+    let off = (gpa - bar) as u32;
+    if off >= 0x2000 && off + u32::from(size) <= 0x2040 {
+        let bytes = val.to_le_bytes();
+        let irq = with_nvme(|n| msix_apply_table_write(n, off, &bytes[..size as usize]));
+        apply_irq(irq);
+        return None;
+    }
+    let mut drain = None;
+    let mut at = 0u8;
+    while at < size {
+        let chunk = (size - at).min(8);
+        let mut word = 0u64;
+        let mut i = 0u8;
+        while i < chunk {
+            word |= u64::from(((val >> (8 * u32::from(at + i))) & 0xFF) as u8) << (8 * u32::from(i));
+            i += 1;
+        }
+        if let Some(qid) = mmio_write(gpa + u64::from(at), chunk, word) {
+            drain = Some(qid);
+        }
+        at += chunk;
+    }
+    drain
 }
 
 pub fn mmio_read(gpa: u64, size: u8) -> u64 {
@@ -942,57 +1115,9 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> Option<u16> {
             }
             return irq;
         }
-        if (0x2000..0x2040).contains(&off) {
-            let i = ((off - 0x2000) / 16) as usize;
-            let b = (off - 0x2000) % 16;
-            if i < 4 {
-                if b == 0 && size >= 4 {
-                    n.msix[i].addr = (n.msix[i].addr & !0xFFFF_FFFF) | (val & 0xFFFF_FFFF);
-                    if size == 8 {
-                        n.msix[i].addr = val;
-                    }
-                    if !n.msix[i].masked {
-                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
-                    }
-                } else if b == 4 && size == 4 {
-                    n.msix[i].addr = (n.msix[i].addr & 0xFFFF_FFFF) | ((val & 0xFFFF_FFFF) << 32);
-                    if !n.msix[i].masked {
-                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
-                    }
-                } else if b == 8 && size >= 4 {
-                    n.msix[i].data = val as u32;
-                    if !n.msix[i].masked {
-                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
-                    }
-                    if size == 8 {
-                        let was = n.msix[i].masked;
-                        n.msix[i].masked = ((val >> 32) & 1) != 0;
-                        if was && !n.msix[i].masked {
-                            b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
-                        }
-                        if was
-                            && !n.msix[i].masked
-                            && n.pba & (1 << i) != 0
-                            && (n.msix_ctrl & MSIX_EN) != 0
-                        {
-                            irq = fire_msix(n, i as u8);
-                        }
-                    }
-                } else if b == 12 {
-                    let was = n.msix[i].masked;
-                    n.msix[i].masked = val & 1 != 0;
-                    if was && !n.msix[i].masked {
-                        b13d13_note_msix(n.msix[i].addr, n.msix[i].data);
-                    }
-                    if was
-                        && !n.msix[i].masked
-                        && n.pba & (1 << i) != 0
-                        && (n.msix_ctrl & MSIX_EN) != 0
-                    {
-                        irq = fire_msix(n, i as u8);
-                    }
-                }
-            }
+        if (0x2000..0x2040).contains(&off) && matches!(size, 1 | 2 | 4 | 8) {
+            let bytes = val.to_le_bytes();
+            irq = msix_apply_table_write(n, off, &bytes[..size as usize]);
             return irq;
         }
         match off {

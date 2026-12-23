@@ -4857,3 +4857,29 @@ fn b13d13_storage_breadcrumbs_are_nowait_and_reset() {
     assert!(stop_start.contains("reset_b13d13_trace()"));
     assert!(stop_start.contains("B13D13_NVME_MMIO_MISS_N.store(0, Ordering::Release)"));
 }
+
+#[test]
+fn b13d14_nvme_msix_mmio_and_traces() {
+    let ept = include_str!("guest_uefi/pci_ept.rs");
+    let nvme_ept = ept
+        .split("fn handle_nvme_bar_ept")
+        .nth(1)
+        .expect("nvme bar");
+    assert!(nvme_ept.contains("mmio_alu_is_hint(op.alu)"));
+    assert!(nvme_ept.contains("mmio_alu_is_sse(op.alu)"));
+    assert!(nvme_ept.contains("mmio_alu_is_string(op.alu)"));
+    assert!(nvme_ept.contains("mmio_write_sse"));
+    assert!(nvme_ept.contains("mmio_read_sse"));
+    let size_guard = nvme_ept
+        .split("if op.size != 1 && op.size != 2 && op.size != 4 && op.size != 8")
+        .nth(1)
+        .expect("size guard");
+    assert!(size_guard[..180].contains("b13d13_note_nvme_mmio_miss"));
+    let nvme = include_str!("../devices/guest_nvme.rs");
+    assert!(nvme.contains("boot: B13-D14 win nvme msix wr off=0x"));
+    assert!(nvme.contains("boot: B13-D14 win nvme msix fire iv="));
+    assert!(nvme.contains("write_str_nowait(\"boot: B13-D14 win nvme msix wr off=0x\")"));
+    assert!(nvme.contains("write_str_nowait(\"boot: B13-D14 win nvme msix fire iv=\")"));
+    assert!(nvme.contains("B13D14_MSIX_WR_N"));
+    assert!(nvme.contains("B13D14_MSIX_FIRE_N"));
+}
