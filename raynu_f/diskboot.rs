@@ -238,6 +238,12 @@ fn publish_extra_parts(
     dev: u8,
     fun: u8,
 ) -> bool {
+    let n = st.extra_part_count.min(MAX_EXTRA_PARTS);
+    for i in 0..n {
+        if st.extra_parts[i].handle != 0 {
+            st.protocols.uninstall_handle(st.extra_parts[i].handle);
+        }
+    }
     st.extra_part_count = 0;
     for p in extra_parts {
         if p.partition_number == esp.partition_number {
@@ -330,6 +336,7 @@ fn publish_one_extra(
     }
     let idx = st.extra_part_count;
     st.extra_parts[idx] = ExtraPart {
+        handle,
         blockio: gpa,
         diskio: diskio_gpa,
         media,
@@ -1038,5 +1045,119 @@ mod tests {
             ntfs.start_lba * 512
         );
         let _ = GUID_BLOCK_IO;
+    }
+
+    #[test]
+    fn win_nvme_gpt_retry_drops_stale_extra_handles() {
+        use crate::raynu_f::blockio::MEDIA_ID_DISK;
+        use crate::raynu_f::protocol::{BY_PROTOCOL, GUID_BLOCK_IO, MAX_HANDLES};
+        use crate::raynu_f::services::STACK_ARG5_OFF;
+
+        let fat = fat12(b"BOOT       ", b"BOOTX64 EFI");
+        let (_disk, esp) = gpt_with_fat(&fat);
+        let ntfs = EspPartition {
+            partition_number: 2,
+            start_lba: 3000,
+            end_lba: 3099,
+            unique_guid: [0xCD; 16],
+        };
+        let mem = Mock {
+            mem: RefCell::new(vec![0u8; 0x200_0000]),
+        };
+        let mut st = FirmwareState::new();
+        st.sfs = spec().sfs;
+        st.diskio_esp = 0x00C0_0000;
+        let mut diskio = [0u8; crate::raynu_f::diskio::DISK_IO_SIZE];
+        diskio[..8].copy_from_slice(&crate::raynu_f::diskio::DISK_IO_REVISION.to_le_bytes());
+        mem.write(st.diskio_esp, &diskio);
+        st.read_blocks = Some(note_read);
+
+        assert!(publish_f7_disk_for_os(
+            &mut st,
+            &mem,
+            &esp,
+            true,
+            &spec(),
+            Some((6, 0)),
+            &[esp, ntfs],
+        ));
+        let first = st.extra_parts[0].handle;
+        assert_ne!(first, 0);
+        assert!(st.protocols.handle_exists(first));
+
+        assert!(publish_f7_disk_for_os(
+            &mut st,
+            &mem,
+            &esp,
+            true,
+            &spec(),
+            Some((6, 0)),
+            &[esp, ntfs],
+        ));
+        assert_eq!(st.extra_part_count, 1);
+        let live = st.extra_parts[0].handle;
+        assert_ne!(live, 0);
+        assert_ne!(live, first);
+        assert!(!st.protocols.handle_exists(first));
+        assert!(st.protocols.handle_exists(live));
+
+        let mut handles = [0u64; MAX_HANDLES];
+        let n = st
+            .protocols
+            .locate(BY_PROTOCOL, Some(&GUID_BLOCK_IO), &mut handles);
+        assert!(handles[..n].contains(&HANDLE_DISK));
+        assert!(handles[..n].contains(&HANDLE_ESP));
+        assert!(handles[..n].contains(&live));
+        assert!(!handles[..n].contains(&first));
+        for &h in &handles[..n] {
+            assert!(st.protocols.handle_exists(h));
+            assert!(st.protocols.interface_for(h, &GUID_BLOCK_IO).is_some());
+        }
+
+        let extra = st.extra_parts[0];
+        let rsp = 0x1000u64;
+        let buffer = 0x2000u64;
+        mem.write(rsp + STACK_ARG5_OFF, &buffer.to_le_bytes());
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut args = ServiceArgs::regs(extra.blockio, u64::from(MEDIA_ID_DISK), 0, 512);
+        args.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::BlockIoReadBlocks,
+                args,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
+        );
+
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut dio = ServiceArgs::regs(extra.diskio, u64::from(MEDIA_ID_DISK), 0, 16);
+        dio.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::DiskIoRead,
+                dio,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
+        );
     }
 }

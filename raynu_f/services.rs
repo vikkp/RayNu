@@ -454,10 +454,11 @@ pub const GRUB_PATH_CAP: usize = 80;
 /// Extra GPT partition handles published for a Windows disk boot.
 pub const MAX_EXTRA_PARTS: usize = 4;
 
-/// One extra GPT partition: BlockIo, DiskIo, media, and the byte offset of
-/// that partition's LBA 0 on the backing disk.
+/// One extra GPT partition: handle, BlockIo, DiskIo, media, and the byte
+/// offset of that partition's LBA 0 on the backing disk.
 #[derive(Clone, Copy)]
 pub struct ExtraPart {
+    pub handle: u64,
     pub blockio: u64,
     pub diskio: u64,
     pub media: BlockMedia,
@@ -465,6 +466,7 @@ pub struct ExtraPart {
 }
 
 const EMPTY_EXTRA_PART: ExtraPart = ExtraPart {
+    handle: 0,
     blockio: 0,
     diskio: 0,
     media: BlockMedia::disk(0),

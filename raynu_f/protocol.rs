@@ -555,6 +555,19 @@ impl Protocols {
         EFI_NOT_FOUND
     }
 
+    /// Drop every protocol on `handle`. Used when a disk-boot retry
+    /// replaces extra GPT partition handles minted on the previous attempt.
+    pub fn uninstall_handle(&mut self, handle: u64) {
+        if handle == 0 {
+            return;
+        }
+        for s in self.slots.iter_mut() {
+            if s.used && s.handle == handle {
+                *s = EMPTY;
+            }
+        }
+    }
+
     /// Whether `handle` has at least one protocol (i.e. still exists).
     pub fn handle_exists(&self, handle: u64) -> bool {
         self.slots.iter().any(|s| s.used && s.handle == handle)
