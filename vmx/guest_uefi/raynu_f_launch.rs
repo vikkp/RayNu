@@ -477,6 +477,9 @@ pub(super) unsafe fn raynu_f_linux_handoff() {
     // share COM; identity-RIP earlycon would otherwise be cut (iron b983ef8).
     serial::set_linux_earlycon_share(true);
     RAYNU_F_LINUX_HANDOFF.store(true, Ordering::Release);
+    if crate::devices::guest_hyperv::enabled() {
+        crate::devices::guest_hyperv::note_post_ebs();
+    }
     LINUX_EFER_NX_HOLD.store(true, Ordering::Release);
     RAYNU_F_MODE.store(false, Ordering::Release);
     // ADR-025: one TSC base from this handoff. Pre-Linux keeps the step.

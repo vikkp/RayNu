@@ -4827,3 +4827,33 @@ fn b13d12_syscall_wrmsr_log_caps_at_sixteen() {
         .expect("windows kbc trace");
     assert!(!kbc[..80].contains("&& !is_in"));
 }
+
+#[test]
+fn b13d13_storage_breadcrumbs_are_nowait_and_reset() {
+    let ide = include_str!("../devices/ide_cdrom.rs");
+    assert!(ide.contains("boot: B13-D13 win ata cmd=0x"));
+    assert!(ide.contains("boot: B13-D13 win scsi op=0x"));
+    assert!(ide.contains("write_str_nowait(\"boot: B13-D13 win ata cmd=0x\")"));
+    assert!(ide.contains("windows_post_ebs()"));
+    let nvme = include_str!("../devices/guest_nvme.rs");
+    assert!(nvme.contains("boot: B13-D13 win nvme cc=0x"));
+    assert!(nvme.contains("boot: B13-D13 win nvme adm opc=0x"));
+    assert!(nvme.contains("boot: B13-D13 win nvme io q="));
+    assert!(nvme.contains("boot: B13-D13 win nvme xlate fail qid="));
+    assert!(nvme.contains("windows_post_ebs()"));
+    let ept = include_str!("guest_uefi/pci_ept.rs");
+    assert!(ept.contains("boot: B13-D13 win nvme mmio miss gpa=0x"));
+    assert!(ept.contains("op.xchg"));
+    assert!(ept.contains("op.atomic"));
+    assert!(ept.contains("op.bt"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let stop_start = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .expect("breadcrumbs")
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .expect("breadcrumbs end");
+    assert!(stop_start.contains("reset_b13d13_trace()"));
+    assert!(stop_start.contains("B13D13_NVME_MMIO_MISS_N.store(0, Ordering::Release)"));
+}

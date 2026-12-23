@@ -50,11 +50,23 @@ pub fn enable() {
     ENABLED.store(true, Ordering::Release);
 }
 
+/// Windows kernel hand-off. Storage breadcrumbs stay quiet before this.
+static POST_EBS: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+
+pub fn note_post_ebs() {
+    POST_EBS.store(true, Ordering::Release);
+}
+
+pub fn windows_post_ebs() -> bool {
+    enabled() && POST_EBS.load(Ordering::Acquire)
+}
+
 /// Clear runtime MSRs. Keep [`ENABLED`] so Windows Setup survives reboot.
 pub fn reset_runtime() {
     GUEST_OS_ID.store(0, Ordering::Release);
     HYPERCALL_MSR.store(0, Ordering::Release);
     LAST_TIME_REF.store(0, Ordering::Release);
+    POST_EBS.store(false, Ordering::Release);
 }
 
 /// Stop / fresh slot: drop the opt-in and the runtime MSRs.
