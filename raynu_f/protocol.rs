@@ -141,6 +141,9 @@ pub const DP_PCI_LEN: usize = 6;
 pub const WIN_CD_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_ATAPI_LEN + DP_END_LEN;
 /// `ACPI / PCI / NVMe / End`.
 pub const WIN_NVME_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_NVME_LEN + DP_END_LEN;
+/// `ACPI / PCI / NVMe / HD(GPT) / End`.
+pub const WIN_NVME_HD_DEVICE_PATH_BYTES: usize =
+    DP_ACPI_LEN + DP_PCI_LEN + DP_NVME_LEN + DP_HD_LEN + DP_END_LEN;
 /// `ACPI / PCI / ACPI_ADR / End`.
 pub const GOP_DEVICE_PATH_BYTES: usize = DP_ACPI_LEN + DP_PCI_LEN + DP_ACPI_ADR_LEN + DP_END_LEN;
 /// GOP display `_ADR` used by the Windows path (`0x80010100`).
@@ -393,6 +396,48 @@ pub fn encode_win_nvme_device_path(
     Some(WIN_NVME_DEVICE_PATH_BYTES)
 }
 
+/// `ACPI(PNP0A03, 0) / PCI(fun, dev) / NVMe(nsid, eui64) / HD(GPT) / End`.
+/// Zero-fills `out`. Returns `None` when `out` is shorter than 80 bytes.
+pub fn encode_win_nvme_hd_device_path(
+    dev: u8,
+    fun: u8,
+    nsid: u32,
+    eui64: u64,
+    partition_number: u32,
+    start_lba: u64,
+    size_lba: u64,
+    signature: [u8; 16],
+    out: &mut [u8],
+) -> Option<usize> {
+    if out.len() < WIN_NVME_HD_DEVICE_PATH_BYTES {
+        return None;
+    }
+    for b in out.iter_mut() {
+        *b = 0;
+    }
+    write_acpi_root(&mut out[..DP_ACPI_LEN]);
+    let pci = DP_ACPI_LEN;
+    write_pci(&mut out[pci..pci + DP_PCI_LEN], fun, dev);
+    let nvme = pci + DP_PCI_LEN;
+    out[nvme] = DP_TYPE_MESSAGING;
+    out[nvme + 1] = DP_SUBTYPE_NVME;
+    out[nvme + 2..nvme + 4].copy_from_slice(&(DP_NVME_LEN as u16).to_le_bytes());
+    out[nvme + 4..nvme + 8].copy_from_slice(&nsid.to_le_bytes());
+    out[nvme + 8..nvme + 16].copy_from_slice(&eui64.to_le_bytes());
+    let hd = nvme + DP_NVME_LEN;
+    out[hd] = DP_TYPE_MEDIA;
+    out[hd + 1] = DP_SUBTYPE_HD;
+    out[hd + 2..hd + 4].copy_from_slice(&(DP_HD_LEN as u16).to_le_bytes());
+    out[hd + 4..hd + 8].copy_from_slice(&partition_number.to_le_bytes());
+    out[hd + 8..hd + 16].copy_from_slice(&start_lba.to_le_bytes());
+    out[hd + 16..hd + 24].copy_from_slice(&size_lba.to_le_bytes());
+    out[hd + 24..hd + 40].copy_from_slice(&signature);
+    out[hd + 40] = DP_MBR_TYPE_GPT;
+    out[hd + 41] = DP_SIG_TYPE_GUID;
+    write_end(&mut out[hd + DP_HD_LEN..]);
+    Some(WIN_NVME_HD_DEVICE_PATH_BYTES)
+}
+
 /// `ACPI(PNP0A03, 0) / PCI(fun, dev) / ACPI_ADR(adr) / End`.
 /// Zero-fills `out`. Returns `None` when `out` is shorter than 30 bytes.
 pub fn encode_gop_device_path(dev: u8, fun: u8, adr: u32, out: &mut [u8]) -> Option<usize> {
@@ -442,7 +487,7 @@ pub const BY_REGISTER_NOTIFY: u32 = 1;
 pub const BY_PROTOCOL: u32 = 2;
 
 /// Table capacity (2 devices × a few protocols, plus loader installs).
-pub const PROTOCOL_SLOTS: usize = 32;
+pub const PROTOCOL_SLOTS: usize = 64;
 /// Max handles a `LocateHandle` result can hold.
 pub const MAX_HANDLES: usize = 16;
 
@@ -508,6 +553,19 @@ impl Protocols {
             }
         }
         EFI_NOT_FOUND
+    }
+
+    /// Drop every protocol on `handle`. Used when a disk-boot retry
+    /// replaces extra GPT partition handles minted on the previous attempt.
+    pub fn uninstall_handle(&mut self, handle: u64) {
+        if handle == 0 {
+            return;
+        }
+        for s in self.slots.iter_mut() {
+            if s.used && s.handle == handle {
+                *s = EMPTY;
+            }
+        }
     }
 
     /// Whether `handle` has at least one protocol (i.e. still exists).

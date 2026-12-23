@@ -17,11 +17,12 @@ use super::gpt::EspPartition;
 use super::memory::{ALLOCATE_ANY_PAGES, EFI_LOADER_DATA};
 use super::protocol::{
     device_path_is_grub_partition_child, encode_esp_device_path, encode_filepath_device_path,
-    encode_whole_disk_device_path, Guid, DEVICE_PATH_BYTES, DP_END_LEN, DP_HD_LEN,
-    DP_SIG_TYPE_GUID, DP_SUBTYPE_END_ENTIRE, DP_SUBTYPE_HD, DP_TYPE_END, DP_TYPE_MEDIA,
-    GUID_BLOCK_IO, GUID_DEVICE_PATH, GUID_SIMPLE_FILE_SYSTEM, HANDLE_DISK, HANDLE_ESP,
+    encode_whole_disk_device_path, encode_win_nvme_device_path, encode_win_nvme_hd_device_path,
+    Guid, DEVICE_PATH_BYTES, DP_END_LEN, DP_HD_LEN, DP_SIG_TYPE_GUID, DP_SUBTYPE_END_ENTIRE,
+    DP_SUBTYPE_HD, DP_TYPE_END, DP_TYPE_MEDIA, GUID_BLOCK_IO, GUID_DEVICE_PATH,
+    GUID_SIMPLE_FILE_SYSTEM, HANDLE_DISK, HANDLE_ESP,
 };
-use super::services::{FirmwareState, GuestMem};
+use super::services::{ExtraPart, FirmwareState, GuestMem, MAX_EXTRA_PARTS};
 
 /// GPAs the firmware image already reserved for the whole disk.
 pub struct F7DiskPublish {
@@ -54,6 +55,22 @@ pub fn publish_f7_disk(
     publish_partition: bool,
     spec: &F7DiskPublish,
 ) -> bool {
+    publish_f7_disk_for_os(st, mem, esp, publish_partition, spec, None, &[])
+}
+
+/// Same as [`publish_f7_disk`]. When `win_nvme` is `Some((dev, fun))`, the
+/// whole disk and each GPT partition use the Windows ACPI/PCI/NVMe path,
+/// and every partition in `extra_parts` other than the ESP gets its own
+/// BlockIo / DiskIo / DevicePath handle.
+pub fn publish_f7_disk_for_os(
+    st: &mut FirmwareState,
+    mem: &dyn GuestMem,
+    esp: &EspPartition,
+    publish_partition: bool,
+    spec: &F7DiskPublish,
+    win_nvme: Option<(u8, u8)>,
+    extra_parts: &[EspPartition],
+) -> bool {
     if spec.disk_bytes < 512
         || spec.whole_path_gpa == 0
         || spec.media_gpa == 0
@@ -65,10 +82,23 @@ pub fn publish_f7_disk(
     let media = BlockMedia::disk(spec.disk_bytes);
     let mut media_bytes = [0u8; MEDIA_SIZE];
     media.encode(&mut media_bytes);
-    let mut whole = [0u8; DEVICE_PATH_BYTES];
-    encode_whole_disk_device_path(&mut whole);
+    let mut whole = [0u8; 64];
+    let whole_len = if win_nvme.is_some() {
+        whole.len()
+    } else {
+        DEVICE_PATH_BYTES
+    };
+    if let Some((dev, fun)) = win_nvme {
+        if encode_win_nvme_device_path(dev, fun, 1, 0, &mut whole).is_none() {
+            return false;
+        }
+    } else {
+        let mut linux = [0u8; DEVICE_PATH_BYTES];
+        encode_whole_disk_device_path(&mut linux);
+        whole[..DEVICE_PATH_BYTES].copy_from_slice(&linux);
+    }
     if mem.write(spec.media_gpa, &media_bytes) != media_bytes.len()
-        || mem.write(spec.whole_path_gpa, &whole) != whole.len()
+        || mem.write(spec.whole_path_gpa, &whole[..whole_len]) != whole_len
     {
         return false;
     }
@@ -94,7 +124,15 @@ pub fn publish_f7_disk(
     if !publish_partition {
         return true;
     }
-    publish_esp_partition(st, mem, esp, spec.blockio_disk, spec.sfs)
+    if !publish_esp_partition(st, mem, esp, spec.blockio_disk, spec.sfs, win_nvme) {
+        return false;
+    }
+    if let Some((dev, fun)) = win_nvme {
+        if !publish_extra_parts(st, mem, esp, spec.blockio_disk, extra_parts, dev, fun) {
+            return false;
+        }
+    }
+    true
 }
 
 fn publish_esp_partition(
@@ -103,6 +141,7 @@ fn publish_esp_partition(
     esp: &EspPartition,
     disk_blockio: u64,
     sfs: u64,
+    win_nvme: Option<(u8, u8)>,
 ) -> bool {
     let (status, gpa) = st
         .pool
@@ -137,14 +176,32 @@ fn publish_esp_partition(
     proto[0x20..0x28].copy_from_slice(&ptrs[2].to_le_bytes());
     proto[0x28..0x30].copy_from_slice(&ptrs[3].to_le_bytes());
     let mut path = [0u8; 96];
-    let Some(n) = encode_esp_device_path(
-        esp.partition_number,
-        esp.start_lba,
-        esp.size_lba(),
-        esp.unique_guid,
-        &mut path,
-    ) else {
-        return false;
+    let n = if let Some((dev, fun)) = win_nvme {
+        let Some(n) = encode_win_nvme_hd_device_path(
+            dev,
+            fun,
+            1,
+            0,
+            esp.partition_number,
+            esp.start_lba,
+            esp.size_lba(),
+            esp.unique_guid,
+            &mut path,
+        ) else {
+            return false;
+        };
+        n
+    } else {
+        let Some(n) = encode_esp_device_path(
+            esp.partition_number,
+            esp.start_lba,
+            esp.size_lba(),
+            esp.unique_guid,
+            &mut path,
+        ) else {
+            return false;
+        };
+        n
     };
     if mem.write(gpa, &proto) != proto.len()
         || mem.write(media_gpa, &media_bytes) != media_bytes.len()
@@ -169,6 +226,123 @@ fn publish_esp_partition(
     st.media_esp = media;
     st.esp_byte_off = esp.start_lba.saturating_mul(512);
     st.device_handle = HANDLE_ESP;
+    true
+}
+
+fn publish_extra_parts(
+    st: &mut FirmwareState,
+    mem: &dyn GuestMem,
+    esp: &EspPartition,
+    disk_blockio: u64,
+    extra_parts: &[EspPartition],
+    dev: u8,
+    fun: u8,
+) -> bool {
+    let n = st.extra_part_count.min(MAX_EXTRA_PARTS);
+    for i in 0..n {
+        if st.extra_parts[i].handle != 0 {
+            st.protocols.uninstall_handle(st.extra_parts[i].handle);
+        }
+    }
+    st.extra_part_count = 0;
+    for p in extra_parts {
+        if p.partition_number == esp.partition_number {
+            continue;
+        }
+        if st.extra_part_count >= MAX_EXTRA_PARTS {
+            break;
+        }
+        if !publish_one_extra(st, mem, p, disk_blockio, dev, fun) {
+            return false;
+        }
+    }
+    true
+}
+
+fn publish_one_extra(
+    st: &mut FirmwareState,
+    mem: &dyn GuestMem,
+    part: &EspPartition,
+    disk_blockio: u64,
+    dev: u8,
+    fun: u8,
+) -> bool {
+    let (status, gpa) = st
+        .pool
+        .allocate_pages(ALLOCATE_ANY_PAGES, EFI_LOADER_DATA, 1, 0);
+    if status != 0 {
+        return false;
+    }
+    let media = BlockMedia::esp(part.size_lba());
+    let mut media_bytes = [0u8; MEDIA_SIZE];
+    media.encode(&mut media_bytes);
+    let media_gpa = gpa + 0x40;
+    let path_gpa = gpa + 0x80;
+    let diskio_gpa = gpa + 0x100;
+    let offs = [
+        BLOCKIO_RESET_OFF,
+        BLOCKIO_READ_OFF,
+        BLOCKIO_WRITE_OFF,
+        BLOCKIO_FLUSH_OFF,
+    ];
+    let mut ptrs = [0u64; 4];
+    for (i, off) in offs.iter().enumerate() {
+        let mut b = [0u8; 8];
+        if mem.read(disk_blockio + *off as u64, &mut b) != 8 {
+            return false;
+        }
+        ptrs[i] = u64::from_le_bytes(b);
+    }
+    let mut proto = [0u8; BLOCKIO_SIZE];
+    proto[..8].copy_from_slice(&BLOCKIO_REVISION2.to_le_bytes());
+    proto[8..16].copy_from_slice(&media_gpa.to_le_bytes());
+    proto[0x10..0x18].copy_from_slice(&ptrs[0].to_le_bytes());
+    proto[0x18..0x20].copy_from_slice(&ptrs[1].to_le_bytes());
+    proto[0x20..0x28].copy_from_slice(&ptrs[2].to_le_bytes());
+    proto[0x28..0x30].copy_from_slice(&ptrs[3].to_le_bytes());
+    let mut diskio = [0u8; super::diskio::DISK_IO_SIZE];
+    if st.diskio_esp == 0 || mem.read(st.diskio_esp, &mut diskio) != diskio.len() {
+        return false;
+    }
+    let mut path = [0u8; 96];
+    let Some(n) = encode_win_nvme_hd_device_path(
+        dev,
+        fun,
+        1,
+        0,
+        part.partition_number,
+        part.start_lba,
+        part.size_lba(),
+        part.unique_guid,
+        &mut path,
+    ) else {
+        return false;
+    };
+    if mem.write(gpa, &proto) != proto.len()
+        || mem.write(media_gpa, &media_bytes) != media_bytes.len()
+        || mem.write(path_gpa, &path[..n]) != n
+        || mem.write(diskio_gpa, &diskio) != diskio.len()
+    {
+        return false;
+    }
+    let Some(handle) = st.protocols.new_handle() else {
+        return false;
+    };
+    if st.protocols.install(handle, GUID_BLOCK_IO, gpa) != 0
+        || st.protocols.install(handle, super::protocol::GUID_DISK_IO, diskio_gpa) != 0
+        || st.protocols.install(handle, GUID_DEVICE_PATH, path_gpa) != 0
+    {
+        return false;
+    }
+    let idx = st.extra_part_count;
+    st.extra_parts[idx] = ExtraPart {
+        handle,
+        blockio: gpa,
+        diskio: diskio_gpa,
+        media,
+        byte_off: part.start_lba.saturating_mul(512),
+    };
+    st.extra_part_count = idx + 1;
     true
 }
 
@@ -716,6 +890,274 @@ mod tests {
             )
             .status,
             EFI_SUCCESS
+        );
+    }
+
+    static LAST_READ_OFF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+    fn note_read(_media: u32, off: u64, buf: &mut [u8]) -> bool {
+        LAST_READ_OFF.store(off, std::sync::atomic::Ordering::SeqCst);
+        for b in buf.iter_mut() {
+            *b = 0x5A;
+        }
+        true
+    }
+
+    #[test]
+    fn win_nvme_gpt_publishes_esp_and_ntfs_handles() {
+        use crate::raynu_f::blockio::MEDIA_ID_DISK;
+        use crate::raynu_f::protocol::{
+            encode_win_nvme_device_path, encode_win_nvme_hd_device_path, GUID_BLOCK_IO,
+            WIN_NVME_DEVICE_PATH_BYTES, WIN_NVME_HD_DEVICE_PATH_BYTES,
+        };
+        use crate::raynu_f::services::STACK_ARG5_OFF;
+
+        let fat = fat12(b"BOOT       ", b"BOOTX64 EFI");
+        let (mut disk, esp) = gpt_with_fat(&fat);
+        let ntfs = EspPartition {
+            partition_number: 2,
+            start_lba: 3000,
+            end_lba: 3099,
+            unique_guid: [0xCD; 16],
+        };
+        // Second GPT entry so the image matches the extra partition.
+        let off = (2 * 512) as usize + 128;
+        disk[off..off + 16].copy_from_slice(&[
+            0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26,
+            0x99, 0xC7,
+        ]);
+        disk[off + 16..off + 32].copy_from_slice(&ntfs.unique_guid);
+        disk[off + 32..off + 40].copy_from_slice(&ntfs.start_lba.to_le_bytes());
+        disk[off + 40..off + 48].copy_from_slice(&ntfs.end_lba.to_le_bytes());
+
+        let mem = Mock {
+            mem: RefCell::new(vec![0u8; 0x200_0000]),
+        };
+        let mut st = FirmwareState::new();
+        st.loaded_image_proto = F2_TABLES_BASE + IMAGE_LOADED_IMAGE_OFF as u64;
+        st.system_table = F2_TABLES_BASE + IMAGE_SYSTEM_TABLE_OFF as u64;
+        st.sfs = spec().sfs;
+        st.diskio_esp = 0x00C0_0000;
+        let mut diskio = [0u8; crate::raynu_f::diskio::DISK_IO_SIZE];
+        diskio[..8].copy_from_slice(&crate::raynu_f::diskio::DISK_IO_REVISION.to_le_bytes());
+        mem.write(st.diskio_esp, &diskio);
+        st.read_blocks = Some(note_read);
+        assert!(publish_f7_disk_for_os(
+            &mut st,
+            &mem,
+            &esp,
+            true,
+            &spec(),
+            Some((6, 0)),
+            &[esp, ntfs],
+        ));
+        assert_eq!(st.device_handle, HANDLE_ESP);
+        assert_eq!(st.extra_part_count, 1);
+
+        let mut whole = [0u8; 64];
+        assert_eq!(
+            mem.read(spec().whole_path_gpa, &mut whole),
+            whole.len()
+        );
+        let mut expect_whole = [0u8; 64];
+        encode_win_nvme_device_path(6, 0, 1, 0, &mut expect_whole).unwrap();
+        assert_eq!(&whole[..WIN_NVME_DEVICE_PATH_BYTES], &expect_whole[..WIN_NVME_DEVICE_PATH_BYTES]);
+
+        let esp_path_gpa = {
+            let iface = st
+                .protocols
+                .interface_for(HANDLE_ESP, &GUID_DEVICE_PATH)
+                .expect("esp path");
+            iface
+        };
+        let mut esp_path = [0u8; 80];
+        assert_eq!(mem.read(esp_path_gpa, &mut esp_path), 80);
+        let mut expect_esp = [0u8; 80];
+        encode_win_nvme_hd_device_path(
+            6,
+            0,
+            1,
+            0,
+            esp.partition_number,
+            esp.start_lba,
+            esp.size_lba(),
+            esp.unique_guid,
+            &mut expect_esp,
+        )
+        .unwrap();
+        assert_eq!(esp_path, expect_esp);
+        assert_eq!(WIN_NVME_HD_DEVICE_PATH_BYTES, 80);
+
+        st.image_base = 0x0100_0000;
+        st.image_size = 0x1000;
+        st.image_entry = 0x0100_1000;
+        st.image_handle = HANDLE_IMAGE;
+        assert!(publish_loaded_image(&mut st, &mem, 0));
+        let mut device = [0u8; 8];
+        let at = st.loaded_image_proto + LOADED_IMAGE_DEVICE_HANDLE_OFF as u64;
+        assert_eq!(mem.read(at, &mut device), 8);
+        assert_eq!(u64::from_le_bytes(device), HANDLE_ESP);
+
+        let extra = st.extra_parts[0];
+        assert_eq!(extra.byte_off, ntfs.start_lba * 512);
+        let rsp = 0x1000u64;
+        let buffer = 0x2000u64;
+        mem.write(rsp + STACK_ARG5_OFF, &buffer.to_le_bytes());
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut args = ServiceArgs::regs(extra.blockio, u64::from(MEDIA_ID_DISK), 0, 512);
+        args.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::BlockIoReadBlocks,
+                args,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
+        );
+
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut dio = ServiceArgs::regs(extra.diskio, u64::from(MEDIA_ID_DISK), 0, 16);
+        dio.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::DiskIoRead,
+                dio,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
+        );
+        let _ = GUID_BLOCK_IO;
+    }
+
+    #[test]
+    fn win_nvme_gpt_retry_drops_stale_extra_handles() {
+        use crate::raynu_f::blockio::MEDIA_ID_DISK;
+        use crate::raynu_f::protocol::{BY_PROTOCOL, GUID_BLOCK_IO, MAX_HANDLES};
+        use crate::raynu_f::services::STACK_ARG5_OFF;
+
+        let fat = fat12(b"BOOT       ", b"BOOTX64 EFI");
+        let (_disk, esp) = gpt_with_fat(&fat);
+        let ntfs = EspPartition {
+            partition_number: 2,
+            start_lba: 3000,
+            end_lba: 3099,
+            unique_guid: [0xCD; 16],
+        };
+        let mem = Mock {
+            mem: RefCell::new(vec![0u8; 0x200_0000]),
+        };
+        let mut st = FirmwareState::new();
+        st.sfs = spec().sfs;
+        st.diskio_esp = 0x00C0_0000;
+        let mut diskio = [0u8; crate::raynu_f::diskio::DISK_IO_SIZE];
+        diskio[..8].copy_from_slice(&crate::raynu_f::diskio::DISK_IO_REVISION.to_le_bytes());
+        mem.write(st.diskio_esp, &diskio);
+        st.read_blocks = Some(note_read);
+
+        assert!(publish_f7_disk_for_os(
+            &mut st,
+            &mem,
+            &esp,
+            true,
+            &spec(),
+            Some((6, 0)),
+            &[esp, ntfs],
+        ));
+        let first = st.extra_parts[0].handle;
+        assert_ne!(first, 0);
+        assert!(st.protocols.handle_exists(first));
+
+        assert!(publish_f7_disk_for_os(
+            &mut st,
+            &mem,
+            &esp,
+            true,
+            &spec(),
+            Some((6, 0)),
+            &[esp, ntfs],
+        ));
+        assert_eq!(st.extra_part_count, 1);
+        let live = st.extra_parts[0].handle;
+        assert_ne!(live, 0);
+        assert_ne!(live, first);
+        assert!(!st.protocols.handle_exists(first));
+        assert!(st.protocols.handle_exists(live));
+
+        let mut handles = [0u64; MAX_HANDLES];
+        let n = st
+            .protocols
+            .locate(BY_PROTOCOL, Some(&GUID_BLOCK_IO), &mut handles);
+        assert!(handles[..n].contains(&HANDLE_DISK));
+        assert!(handles[..n].contains(&HANDLE_ESP));
+        assert!(handles[..n].contains(&live));
+        assert!(!handles[..n].contains(&first));
+        for &h in &handles[..n] {
+            assert!(st.protocols.handle_exists(h));
+            assert!(st.protocols.interface_for(h, &GUID_BLOCK_IO).is_some());
+        }
+
+        let extra = st.extra_parts[0];
+        let rsp = 0x1000u64;
+        let buffer = 0x2000u64;
+        mem.write(rsp + STACK_ARG5_OFF, &buffer.to_le_bytes());
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut args = ServiceArgs::regs(extra.blockio, u64::from(MEDIA_ID_DISK), 0, 512);
+        args.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::BlockIoReadBlocks,
+                args,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
+        );
+
+        LAST_READ_OFF.store(u64::MAX, std::sync::atomic::Ordering::SeqCst);
+        let mut dio = ServiceArgs::regs(extra.diskio, u64::from(MEDIA_ID_DISK), 0, 16);
+        dio.rsp = rsp;
+        assert_eq!(
+            dispatch(
+                ServiceId::DiskIoRead,
+                dio,
+                &mem,
+                &mut Sink,
+                &mut st,
+                &Clock,
+                0x200_0000,
+            )
+            .status,
+            EFI_SUCCESS
+        );
+        assert_eq!(
+            LAST_READ_OFF.load(std::sync::atomic::Ordering::SeqCst),
+            ntfs.start_lba * 512
         );
     }
 }

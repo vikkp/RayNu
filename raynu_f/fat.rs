@@ -578,6 +578,8 @@ pub const DISK_BOOT_UBUNTU_GRUB: &[u8] = b"\\EFI\\ubuntu\\grubx64.efi";
 pub const DISK_BOOT_REMOVABLE: &[u8] = b"\\EFI\\BOOT\\BOOTX64.EFI";
 /// Alpine's second ESP path.
 pub const DISK_BOOT_ALPINE_GRUB: &[u8] = b"\\EFI\\alpine\\grubx64.efi";
+/// Installed Windows Boot Manager. Checked only on the Windows disk path.
+pub const DISK_BOOT_WIN_BOOTMGFW: &[u8] = b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
 
 /// One disk-ESP loader. `publish_file_path` stores `path` as
 /// `LoadedImage.FilePath` so a relative `grubx64.efi` open stays in that directory.
