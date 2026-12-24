@@ -4898,3 +4898,32 @@ fn b13d15_win_disk_boot_gpt() {
     let exit = include_str!("guest_uefi/raynu_f_exit.rs");
     assert!(exit.contains("rax=0x"));
 }
+
+#[test]
+fn b13d16_e1000e_msix_mmio_and_traces() {
+    let ept = include_str!("guest_uefi/pci_ept.rs");
+    let e1000e = ept
+        .split("fn handle_e1000e_bar_ept")
+        .nth(1)
+        .expect("e1000e bar");
+    assert!(e1000e.contains("mmio_alu_is_hint(op.alu)"));
+    assert!(e1000e.contains("mmio_alu_is_sse(op.alu)"));
+    assert!(e1000e.contains("mmio_alu_is_string(op.alu)"));
+    assert!(e1000e.contains("mmio_write_sse"));
+    assert!(e1000e.contains("mmio_read_sse"));
+    assert!(e1000e.contains("op.xchg"));
+    assert!(e1000e.contains("op.atomic"));
+    assert!(e1000e.contains("op.cc"));
+    assert!(e1000e.contains("op.bt"));
+    assert!(e1000e.contains("boot: B13-D16 win e1000e mmio miss gpa=0x"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs")
+        .nth(1)
+        .expect("breadcrumbs");
+    assert!(reset.contains("B13D16_E1000E_MMIO_MISS_N.store(0, Ordering::Release)"));
+    let nic = include_str!("../devices/guest_e1000e.rs");
+    assert!(nic.contains("boot: B13-D16 win e1000e msix wr off=0x"));
+    assert!(nic.contains("boot: B13-D16 win e1000e msix fire iv="));
+    assert!(nic.contains("boot: B13-D16 win e1000e bar0 unk wr="));
+}
