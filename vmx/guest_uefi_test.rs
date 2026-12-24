@@ -4358,7 +4358,8 @@ fn b13c3b_slot_reset_and_windows_bar_trap() {
         .1;
     let string_body = string.split_once("fn maybe_virtio_stall_dump").unwrap().0;
     assert!(string_body.contains("if emulate_io_port(port, is_in, u64::from(size))"));
-    assert!(!string_body.contains("finish_cd_library_read()"));
+    assert!(string_body.contains("ide_cdrom::take_data_bulk"));
+    assert!(string_body.contains("finish_cd_library_read()"));
     let finish = src
         .split_once("fn finish_cd_library_read() -> bool")
         .expect("finish")
@@ -4926,4 +4927,30 @@ fn b13d16_e1000e_msix_mmio_and_traces() {
     assert!(nic.contains("boot: B13-D16 win e1000e msix wr off=0x"));
     assert!(nic.contains("boot: B13-D16 win e1000e msix fire iv="));
     assert!(nic.contains("boot: B13-D16 win e1000e bar0 unk wr="));
+}
+
+#[test]
+fn b13d17_win_atapi_bulk_insw() {
+    let src = super::GUEST_UEFI_SRC;
+    let string = src
+        .split_once("pub(super) unsafe fn handle_io_string(")
+        .expect("handle_io_string")
+        .1;
+    let string_body = string.split_once("fn maybe_virtio_stall_dump").unwrap().0;
+    assert!(
+        string_body.contains("paged && is_in && !df && size == 2")
+            || (string_body.contains("paged")
+                && string_body.contains("is_in")
+                && string_body.contains("!df")
+                && string_body.contains("size == 2"))
+    );
+    assert!(string_body.contains("crate::devices::ide_cdrom::is_ata_data_port(port)"));
+    assert!(
+        string_body.contains("crate::devices::ide_cdrom::take_data_bulk(port, &mut chunk[..want])")
+    );
+    assert!(string_body.contains("if finish_cd_library_read()"));
+    assert!(string_body.contains("write_guest_linear_bytes(addr, &chunk[..taken])"));
+    let ide = include_str!("../devices/ide_cdrom.rs");
+    assert!(ide.contains("pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize"));
+    assert!(ide.contains("pub fn is_ata_data_port(port: u16) -> bool"));
 }

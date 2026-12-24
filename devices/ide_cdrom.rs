@@ -2544,6 +2544,53 @@ fn io_mask(size: u8) -> u64 {
     }
 }
 
+/// Bulk IN of the ATA data FIFO. One [`GUEST_CD_LOCK`] acquisition.
+///
+/// Returns 0 when the caller should fall back to the per-word path.
+/// A successful return is always an even byte count.
+pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize {
+    if !is_ata_data_port(port)
+        || dst.len() < 2
+        || linux_ata_floating_bus(crate::boot::serial::linux_high_half())
+    {
+        return 0;
+    }
+    with_cd(|m| {
+        if windows_library_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
+            return 0;
+        }
+        if !m.visible || ata_is_slave(m) {
+            return 0;
+        }
+        if m.xfer != AtaXfer::PacketData && m.xfer != AtaXfer::Identify {
+            return 0;
+        }
+        if m.xfer_off >= m.xfer_end {
+            return 0;
+        }
+        let take = (m.xfer_end - m.xfer_off).min(dst.len() & !1) & !1;
+        if take < 2 {
+            return 0;
+        }
+        dst[..take].copy_from_slice(&m.data[m.xfer_off..m.xfer_off + take]);
+        m.xfer_off += take;
+        if m.xfer_off >= m.xfer_end {
+            if m.xfer == AtaXfer::PacketData {
+                if m.pkt_left > 0 {
+                    fill_read_drq(m);
+                } else {
+                    packet_ok(m);
+                }
+            } else {
+                m.xfer = AtaXfer::Idle;
+                m.ata_status = ATA_STATUS_DRDY | ATA_STATUS_SEEK;
+                raise_ata_irq(m);
+            }
+        }
+        take
+    })
+}
+
 fn read_data(m: &mut CdMedia, size: u8) -> u64 {
     let n = size as usize;
     if m.xfer != AtaXfer::Identify && m.xfer != AtaXfer::PacketData {
