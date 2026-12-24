@@ -597,6 +597,9 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             (reason & 0xFFFF) == EXIT_REASON_HLT,
         );
     }
+    if crate::devices::guest_hyperv::windows_post_ebs() {
+        b13d18_note_win_exit(reason, qual, gpa);
+    }
     restore_fwcfg_identity_overlay();
 
     let linux_handoff = RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire);

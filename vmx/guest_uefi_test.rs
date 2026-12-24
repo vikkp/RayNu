@@ -4954,3 +4954,23 @@ fn b13d17_win_atapi_bulk_insw() {
     assert!(ide.contains("pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize"));
     assert!(ide.contains("pub fn is_ata_data_port(port: u16) -> bool"));
 }
+
+#[test]
+fn b13d18_win_xray_is_windows_nowait_and_reset() {
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    assert!(boot.contains("fn b13d18_note_win_exit"));
+    assert!(boot.contains("windows_post_ebs()"));
+    assert!(boot.contains("boot: B13-D18 win xray tot="));
+    assert!(boot.contains("write_str_nowait(\"boot: B13-D18 win xray tot=\")"));
+    assert!(boot.contains("write_dec_nowait"));
+    assert!(!boot.contains("write_str(\"boot: B13-D18"));
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs")
+        .nth(1)
+        .expect("breadcrumbs");
+    assert!(reset.contains("B13D18_XRAY_TOT.store(0, Ordering::Relaxed)"));
+    assert!(reset.contains("B13D18_XRAY_LAST_TSC.store(0, Ordering::Relaxed)"));
+    let home = include_str!("guest_uefi/home.rs");
+    assert!(home.contains("windows_post_ebs()"));
+    assert!(home.contains("b13d18_note_win_exit(reason, qual, gpa)"));
+}
