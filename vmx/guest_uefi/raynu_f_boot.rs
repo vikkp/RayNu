@@ -1667,7 +1667,6 @@ pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
             B13D18_XRAY_IO.fetch_add(1, Ordering::Relaxed);
         }
         EXIT_REASON_EPT_VIOLATION => {
-            B13D18_XRAY_LAST_EPT_GPA.store(gpa, Ordering::Relaxed);
             if (0xFEE0_0000..0xFEE0_1000).contains(&gpa) {
                 B13D18_XRAY_EPT_APIC.fetch_add(1, Ordering::Relaxed);
             } else if crate::devices::guest_e1000e::covers(gpa) {
@@ -1675,6 +1674,7 @@ pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
             } else if crate::devices::guest_nvme::covers(gpa) {
                 B13D18_XRAY_EPT_NVME.fetch_add(1, Ordering::Relaxed);
             } else {
+                B13D18_XRAY_LAST_EPT_GPA.store(gpa, Ordering::Relaxed);
                 B13D18_XRAY_EPT_OTH.fetch_add(1, Ordering::Relaxed);
             }
         }

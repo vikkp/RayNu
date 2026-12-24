@@ -100,6 +100,11 @@ pub(super) static TEST_BUMP_RESET_DURING_TX: AtomicBool = AtomicBool::new(false)
 #[cfg(test)]
 pub(super) static TEST_RESET_REARM_TDT: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+pub(super) static TEST_TX_HOLD_ONCE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_TX_HOLD_REM: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 struct MsixEnt {
@@ -118,7 +123,6 @@ struct TxCtx {
     tucse: u16,
     is_tcp: bool,
     is_ip: bool,
-    is_tse: bool,
     hdrlen: u8,
     mss: u16,
 }
@@ -272,7 +276,6 @@ impl E1000e {
                 tucse: 0,
                 is_tcp: false,
                 is_ip: false,
-                is_tse: false,
                 hdrlen: 0,
                 mss: 0,
             },
@@ -513,6 +516,8 @@ pub fn reset_runtime() {
     {
         TEST_TX_COUNT.store(0, Ordering::Release);
         TEST_TX_LEN.store(0, Ordering::Release);
+        TEST_TX_HOLD_ONCE.store(false, Ordering::Release);
+        TEST_TX_HOLD_REM.store(0, Ordering::Release);
     }
     crate::devices::guest_virtio_net::stage_clear_slot(slot);
     crate::devices::guest_irq::lower_e1000e();
@@ -1608,7 +1613,7 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         )
     });
     let (rctl, rfctl, rdba, rdlen, rdh, rdt, accept) = snap;
-    if rctl & 2 != 0 && rdh == rdt && accept {
+    if rctl & 2 != 0 && rdlen >= 16 && rdba != 0 && rdh == rdt && accept {
         RX_DROPPED_FULL.fetch_add(1, Ordering::Relaxed);
     }
     if rctl & 2 == 0 || rdlen < 16 || rdba == 0 || rdh == rdt || !accept {
@@ -1746,9 +1751,101 @@ fn tcp_csum_ipv6(seg: &[u8], ip_off: usize, tcp_off: usize) -> u16 {
     !(sum as u16)
 }
 
+fn ipv4_csum_end(buf: &[u8], ip_off: usize, ipcse: u16) -> usize {
+    if ipcse != 0 {
+        return (ipcse as usize).min(buf.len().saturating_sub(1));
+    }
+    if ip_off < buf.len() && (buf[ip_off] >> 4) == 4 {
+        let ihl = ((buf[ip_off] & 0x0F) as usize) * 4;
+        if ihl >= 20 && ip_off + ihl <= buf.len() {
+            return ip_off + ihl - 1;
+        }
+    }
+    buf.len().saturating_sub(1)
+}
+
+enum TsoSend {
+    Sent,
+    Held,
+    Discarded,
+    Reset,
+}
+
+fn send_tso_segment(
+    seg: &[u8],
+    translate: &impl Fn(u64) -> Option<u64>,
+    s: usize,
+    snap_gen: u64,
+    reset_gen: u64,
+    packet_retries: &mut u32,
+    retry_used: &mut u64,
+) -> TsoSend {
+    let mut seg_retries = 0u32;
+    #[cfg(not(test))]
+    let hz = {
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        if hz < 1_000_000 {
+            2_000_000_000
+        } else {
+            hz
+        }
+    };
+    #[cfg(not(test))]
+    let mut retry_start = 0u64;
+    loop {
+        let ok = send_frame(seg, translate);
+        let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
+        if !slot_ok {
+            return TsoSend::Discarded;
+        }
+        if !rst_ok {
+            return TsoSend::Reset;
+        }
+        if ok {
+            #[cfg(not(test))]
+            if retry_start != 0 {
+                *retry_used =
+                    retry_used.saturating_add(crate::arch::cpu::rdtsc().wrapping_sub(retry_start));
+            }
+            return TsoSend::Sent;
+        }
+        #[cfg(test)]
+        {
+            let _ = retry_used;
+            if seg_retries >= 8 || *packet_retries >= 32 {
+                return TsoSend::Held;
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let now = crate::arch::cpu::rdtsc();
+            if retry_start == 0 {
+                retry_start = now;
+            }
+            let seg_elapsed = now.wrapping_sub(retry_start);
+            let packet_elapsed = retry_used.saturating_add(seg_elapsed);
+            if seg_elapsed >= hz / 5_000 || packet_elapsed >= hz / 1_000 {
+                *retry_used = packet_elapsed;
+                return TsoSend::Held;
+            }
+            core::hint::spin_loop();
+        }
+        seg_retries = seg_retries.saturating_add(1);
+        *packet_retries = packet_retries.saturating_add(1);
+    }
+}
+
 fn send_frame(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     #[cfg(test)]
     {
+        if TEST_TX_HOLD_ONCE.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let rem = TEST_TX_HOLD_REM.load(Ordering::Acquire);
+        if rem > 0 {
+            TEST_TX_HOLD_REM.store(rem - 1, Ordering::Release);
+            return false;
+        }
         let _ = translate;
         let n = eth.len().min(2048);
         // SAFETY: test capture buffer for this slot.
@@ -1860,7 +1957,6 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     tucse: u16::from_le_bytes([raw[6], raw[7]]),
                     is_tcp: raw[11] & 1 != 0,
                     is_ip: raw[11] & 2 != 0,
-                    is_tse: raw[11] & 4 != 0,
                     hdrlen: raw[13],
                     mss: u16::from_le_bytes([raw[14], raw[15]]),
                 };
@@ -1938,6 +2034,8 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                         let mut off = 0usize;
                         let mut seg_idx = 0u16;
                         let mut tso_abort = false;
+                        let mut packet_retries = 0u32;
+                        let mut retry_used = 0u64;
                         while hdrlen + off < flen {
                             let chunk = (flen - hdrlen - off).min(seg_mss);
                             let mut seg = [0u8; TX_MAX];
@@ -1962,16 +2060,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                                     seg[ipcso] = 0;
                                     seg[ipcso + 1] = 0;
                                 }
-                                let end = if ctx.ipcse == 0 {
-                                    let ihl = ((seg[ip_off] & 0x0F) as usize) * 4;
-                                    if ihl >= 20 && ip_off + ihl <= seg_len {
-                                        ip_off + ihl - 1
-                                    } else {
-                                        seg_len.saturating_sub(1)
-                                    }
-                                } else {
-                                    (ctx.ipcse as usize).min(seg_len.saturating_sub(1))
-                                };
+                                let end = ipv4_csum_end(&seg[..seg_len], ip_off, ctx.ipcse);
                                 let c = csum16(&seg[..seg_len], ctx.ipcss as usize, end);
                                 write_csum(&mut seg[..seg_len], ipcso, c);
                             } else if ip_off + 40 <= seg_len {
@@ -2008,19 +2097,26 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                             let s = slot::current();
                             let snap_gen = slot::slot_gen(s);
                             let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
-                            let ok = send_frame(&seg[..seg_len], &translate);
-                            let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
-                            if !slot_ok {
-                                return DrainOutcome::Discarded;
-                            }
-                            if !rst_ok {
-                                tso_abort = true;
-                                break;
-                            }
-                            if ok {
-                                TX_FRAMES.fetch_add(1, Ordering::Relaxed);
-                            } else {
-                                TX_HELD.fetch_add(1, Ordering::Relaxed);
+                            match send_tso_segment(
+                                &seg[..seg_len],
+                                &translate,
+                                s,
+                                snap_gen,
+                                reset_gen,
+                                &mut packet_retries,
+                                &mut retry_used,
+                            ) {
+                                TsoSend::Discarded => return DrainOutcome::Discarded,
+                                TsoSend::Reset => {
+                                    tso_abort = true;
+                                    break;
+                                }
+                                TsoSend::Sent => {
+                                    TX_FRAMES.fetch_add(1, Ordering::Relaxed);
+                                }
+                                TsoSend::Held => {
+                                    TX_HELD.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                             TX_TSO_SEGS.fetch_add(1, Ordering::Relaxed);
                             b13d16_note_tx_first(seg_len, tctl);
@@ -2044,11 +2140,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                                 buf[off] = 0;
                                 buf[off + 1] = 0;
                             }
-                            let end = if ctx.ipcse == 0 {
-                                flen.saturating_sub(1)
-                            } else {
-                                (ctx.ipcse as usize).min(flen.saturating_sub(1))
-                            };
+                            let end = ipv4_csum_end(&buf[..flen], ctx.ipcss as usize, ctx.ipcse);
                             let c = csum16(buf, ctx.ipcss as usize, end);
                             write_csum(buf, off, c);
                         }
@@ -2179,6 +2271,8 @@ pub fn tx_captures() -> Vec<Vec<u8>> {
 pub fn tx_capture_reset() {
     TEST_TX_COUNT.store(0, Ordering::Release);
     TEST_TX_LEN.store(0, Ordering::Release);
+    TEST_TX_HOLD_ONCE.store(false, Ordering::Release);
+    TEST_TX_HOLD_REM.store(0, Ordering::Release);
 }
 
 #[cfg(test)]

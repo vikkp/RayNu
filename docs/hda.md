@@ -1,8 +1,8 @@
 ---
 hda_version: 1
-last_updated: 2026-12-19
-last_commit: 3bfd5b5f195e4b98a4f4e59b7a17ccd813809896
-last_commit_short: 3bfd5b5f
+last_updated: 2026-12-24
+last_commit: PENDING
+last_commit_short: PENDING
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -355,10 +355,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | iron `c4e747b217ee` / run `50554603594`; merge `3bfd5b5f` |
-| Summary | **B10 lived** 2026-12-19 on R640 iron. Gates 1–2 on `3def7241c203` / run `50550886471` (source `fe87b010`). Gates 3–4 on `d0885b9ed1f3` / run `50554603594` (source `c4e747b2`). `current_clocksource=tsc`. `lock_wait_max_us=14376`. Audit `chain_ok=true` `lifecycle=10`. Evidence `docs/evidence/r640/2026-12-19-d0885b9e-wave-12-b10-pause-resume-ok.md`. PR #476, merge `3bfd5b5f`. Wave 12 stays open. `B11`–`B18` stay planned. S1 stays 68 of 68. Final catalog 76 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
+| Commit | PENDING B13-D18 Pass-3 on `cursor/wave12-b13d18-win-e1000e-tso-xray` |
+| Summary | **B13-D18 Pass-3** host-only. Bounded TSO TX retry when BCM5720 holds a segment, shared IPv4 checksum end for TSO and non-TSO `ixsm`, X-Ray `lgpa` only on other EPT exits. PR #503 stays open. `B13` stays `planned`. Wave 12 stays open. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. Not lived on iron. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | Wave 12 B10 iron gates 1–4. No doorbell. No format of UBUNTU0. |
+| Gates touched | none. Host tests and EFI size only. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -385,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-24 | wave-12-b13d18-pass3 | 0.0 | 99 | **B13-D18 Pass-3 host-only.** Bounded TSO TX retry, shared `ipv4_csum_end`, X-Ray `lgpa` only on other EPT exits. PR #503 stays open and unmerged. `B13` stays `planned`. Wave 12 stays open. S1 stays 68 of 68. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. Not lived on iron. |
 | 2026-12-19 | wave-12-b10-lived | 0.0 | 99 | **B10 lived on iron.** Gates 1–2 on `3def7241c203` / run `50550886471` (source `fe87b010`). Gates 3–4 on `d0885b9ed1f3` / run `50554603594` (source `c4e747b2`). Unsigned SHA-256 `8ecd3fd4a8468576d5e80e9e2c38aac75ba316fa1580fe80236b998cc8cc1419`. Signed stick SHA-256 `f870ca31f87fdf1ee871f3b1b52b6271f353d9a86a3e219bf0e7fa3062ae8e6c`. `current_clocksource=tsc`. `lock_wait_max_us=14376`. Audit `chain_ok=true` `lifecycle=10`. Evidence `docs/evidence/r640/2026-12-19-d0885b9e-wave-12-b10-pause-resume-ok.md`. PR #476, merge `3bfd5b5f`. Wave 12 stays open. `B11`–`B18` stay planned. S1 stays 68 of 68. Final 76 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-11-closed | 0.0 | 99 | **Wave 11 closed (2/2 lived: `D12`, `D13`).** Gates 1–2 on `c7c216068726` / run `50048516638` (source `cf196f3cfe88`). Gates 3–4 on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Gate 2 was not re-run after the `Single`-only delta. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`. Wave 12 is current. S1 stays 68 of 68. Final 75 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-16 | wave-10-closed | 0.0 | 99 | **Wave 10 closed (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`).** `I4` lived on host-only Kani, pin `0.67.0`, PR #470, 19 harnesses, unsafe census 20/20, marker `RAYNU-V-M3-KANI-OK`. Current wave advanced to Wave 11 (`D12`, `D13`). `D12` and `D13` stay planned. GitHub Latest and the rollback stay `v0.1.9-wave9-closed`. No new tag. Not an R640 flash. Scores held. Months **0.0 held**. Overall **99 held**. |

@@ -4966,6 +4966,18 @@ fn b13d18_win_xray_is_windows_nowait_and_reset() {
     assert!(boot.contains("B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed)"));
     assert!(boot.contains("write_str_nowait(\" cro=\")"));
     assert!(boot.contains("write_str_nowait(\" lgpa=0x\")"));
+    let ept = boot
+        .split("EXIT_REASON_EPT_VIOLATION =>")
+        .nth(1)
+        .expect("ept xray");
+    let ept = ept.split("EXIT_REASON_PREEMPTION_TIMER").next().expect("ept arm");
+    let apic = ept.find("B13D18_XRAY_EPT_APIC").expect("ept apic");
+    let nvme = ept.find("guest_nvme::covers").expect("ept nvme");
+    let gpa = ept
+        .find("B13D18_XRAY_LAST_EPT_GPA.store(gpa, Ordering::Relaxed)")
+        .expect("lgpa store");
+    assert!(gpa > apic);
+    assert!(gpa > nvme);
     assert!(!boot.contains("write_str(\"boot: B13-D18"));
     let reset = boot
         .split("fn b13d6_reset_breadcrumbs")

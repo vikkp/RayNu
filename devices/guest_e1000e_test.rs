@@ -946,6 +946,53 @@ fn b13d18_multi_desc_popts_latches_from_first_descriptor() {
 }
 
 #[test]
+fn b13d18_nontso_ixsm_ipcse_zero_uses_ihl() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    program_tx(ring, 8);
+    let mut pkt = vec![0u8; 14 + 20 + 20 + 8];
+    pkt[12] = 0x08;
+    pkt[14] = 0x45;
+    pkt[16..18].copy_from_slice(&((20 + 20 + 8) as u16).to_be_bytes());
+    pkt[22] = 64;
+    pkt[23] = 6;
+    pkt[26..30].copy_from_slice(&[10, 0, 0, 1]);
+    pkt[30..34].copy_from_slice(&[10, 0, 0, 2]);
+    pkt[24] = 0xAA;
+    pkt[25] = 0xBB;
+    let tcp_seed = pseudo_sum(&pkt, 26, 30, 6, 28);
+    pkt[50] = (tcp_seed >> 8) as u8;
+    pkt[51] = tcp_seed as u8;
+    let p = g.base + 0x5000;
+    g.put(p, &pkt);
+    put_ctx(
+        &mut g,
+        ring,
+        0,
+        14,
+        24,
+        0,
+        34,
+        50,
+        0x20 | 0x01 | 0x02,
+        54,
+        0,
+    );
+    put_adv(&mut g, ring, 1, p, pkt.len() as u32, true, false, 0x100);
+    mmio_w(0x3818, 2);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let out = tx_capture();
+    assert_eq!(out.len(), pkt.len());
+    assert_ne!(&out[24..26], &[0xAA, 0xBB]);
+    assert!(ipv4_csum_ok(&out), "non-TSO ixsm IPCSE=0");
+    reset();
+}
+
+#[test]
 fn b13d18_ipv4_tso_splits_3000_byte_payload() {
     setup();
     bring_up();
@@ -1184,5 +1231,128 @@ fn b13d18_icr_other_w1c_and_eiame_queue_clear() {
     mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
     assert_eq!(icr() & ICR_TXDW, 0);
     assert_ne!(icr() & ICR_LSC, 0);
+    reset();
+}
+
+fn tso_ipv4_3000(g: &mut Guest, ring: u64) {
+    let payload = 3000usize;
+    let mut pkt = vec![0u8; 54 + payload];
+    pkt[12] = 0x08;
+    pkt[14] = 0x45;
+    pkt[16..18].copy_from_slice(&((20 + 20 + payload) as u16).to_be_bytes());
+    pkt[18..20].copy_from_slice(&0x1111u16.to_be_bytes());
+    pkt[22] = 64;
+    pkt[23] = 6;
+    pkt[26..30].copy_from_slice(&[10, 0, 0, 1]);
+    pkt[30..34].copy_from_slice(&[10, 0, 0, 2]);
+    pkt[34..36].copy_from_slice(&1234u16.to_be_bytes());
+    pkt[36..38].copy_from_slice(&80u16.to_be_bytes());
+    pkt[38..42].copy_from_slice(&0x1000_0000u32.to_be_bytes());
+    pkt[46] = 0x50;
+    pkt[47] = 0x01 | 0x08 | 0x80;
+    for i in 0..payload {
+        pkt[54 + i] = (i as u8).wrapping_mul(3);
+    }
+    let a = g.base + 0x4000;
+    let b = g.base + 0x8000;
+    g.put(a, &pkt[..1000]);
+    g.put(b, &pkt[1000..]);
+    put_ctx(
+        g,
+        ring,
+        0,
+        14,
+        24,
+        33,
+        34,
+        50,
+        0x20 | 0x01 | 0x02 | 0x04,
+        54,
+        1460,
+    );
+    put_adv(g, ring, 1, a, 1000, false, true, 0);
+    put_adv(
+        g,
+        ring,
+        2,
+        b,
+        (pkt.len() - 1000) as u32,
+        true,
+        true,
+        0,
+    );
+}
+
+#[test]
+fn b13d18_tso_tx_hold_retries_then_sends() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    program_tx(ring, 8);
+    tso_ipv4_3000(&mut g, ring);
+    TEST_TX_HOLD_REM.store(2, Ordering::Release);
+    mmio_w(0x3818, 3);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let frames = tx_captures();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].len(), 1514);
+    assert_eq!(frames[1].len(), 1514);
+    assert_eq!(frames[2].len(), 134);
+    for (i, frame) in frames.iter().enumerate() {
+        assert_eq!(
+            u32::from_be_bytes(frame[38..42].try_into().unwrap()),
+            0x1000_0000u32.wrapping_add((i as u32) * 1460)
+        );
+        assert!(ipv4_csum_ok(frame), "retry ipv4 csum seg {i}");
+        assert!(tcp4_csum_ok(frame), "retry tcp csum seg {i}");
+    }
+    let (tx, segs, held, _, _, _) = stats_snapshot();
+    assert_eq!(tx, 3);
+    assert_eq!(segs, 3);
+    assert_eq!(held, 0);
+    reset();
+}
+
+#[test]
+fn b13d18_tso_tx_hold_once_recovers() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    program_tx(ring, 8);
+    tso_ipv4_3000(&mut g, ring);
+    TEST_TX_HOLD_ONCE.store(true, Ordering::Release);
+    mmio_w(0x3818, 3);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let frames = tx_captures();
+    assert_eq!(frames.len(), 3);
+    let (_, _, held, _, _, _) = stats_snapshot();
+    assert_eq!(held, 0);
+    reset();
+}
+
+#[test]
+fn b13d18_tso_tx_hold_permanent_bails_out() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    program_tx(ring, 8);
+    tso_ipv4_3000(&mut g, ring);
+    TEST_TX_HOLD_REM.store(10_000, Ordering::Release);
+    mmio_w(0x3818, 3);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert!(tx_captures().is_empty());
+    let (tx, segs, held, _, _, _) = stats_snapshot();
+    assert_eq!(tx, 0);
+    assert_eq!(segs, 3);
+    assert_eq!(held, 3);
     reset();
 }
