@@ -725,3 +725,78 @@ fn b13d16_msix_sse_enable_flush_other_and_phy() {
     assert_eq!(mmio_r(0x20) & 0xFFFF, 0x0CB1);
     reset();
 }
+
+fn msix_vec(entry: u32, vec: u32) {
+    let base = u64::from(entry) * 16;
+    mmio_write(bar3() + base, 8, 0xFEE0_0000);
+    mmio_write(bar3() + base + 8, 4, u64::from(vec));
+    mmio_write(bar3() + base + 12, 1, 0);
+}
+
+#[test]
+fn b13d16_pass2_ivar_eiame_ics_and_bar0() {
+    setup();
+    bring_up();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(1, 0x51);
+    msix_vec(2, 0x52);
+    // RXQ1 IVAR bits 6:4 = 1, enable bit 7. TXQ1 bits 14:12 = 2, enable bit 15.
+    mmio_w(0x00E4, (1 << 7) | (1 << 4) | (1 << 15) | (2 << 12));
+    mmio_w(0x00D0, ICR_RXQ1 | ICR_TXQ1);
+    mmio_w(0x00C8, ICR_RXQ1);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x51));
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00C8, ICR_TXQ1);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+
+    crate::devices::lapic_virt::reset();
+    let _ = mmio_r(0x00C0);
+    msix_vec(0, 0x60);
+    mmio_w(0x0018, CTRL_EXT_EIAME);
+    mmio_w(0x00E0, ICR_OTHER | ICR_LSC);
+    mmio_w(0x00DC, ICR_OTHER);
+    mmio_w(0x00D0, ICR_OTHER | ICR_LSC);
+    mmio_w(0x00C8, ICR_OTHER | ICR_LSC);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x60));
+    assert_eq!(icr() & ICR_OTHER, 0);
+    assert_ne!(icr() & ICR_LSC, 0);
+    let seen = mmio_r(0x00C0);
+    assert_ne!(seen & ICR_LSC, 0);
+    assert_eq!(seen & ICR_OTHER, 0);
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00C8, ICR_OTHER | ICR_LSC);
+    assert!(
+        !crate::devices::lapic_virt::has_irr_vec(0x60),
+        "EIAME masks IMS until ICR is read and IMS is restored"
+    );
+    mmio_w(0x00D0, ICR_OTHER | ICR_LSC);
+    mmio_w(0x00C8, ICR_OTHER | ICR_LSC);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x60));
+
+    let _ = mmio_r(0x00C0);
+    mmio_w(0x00C8, ICR_INT_ASSERTED | ICR_LSC);
+    assert_eq!(mmio_r(0x00C8) & ICR_INT_ASSERTED, 0);
+    assert_ne!(mmio_r(0x00C8) & ICR_LSC, 0);
+
+    mmio_w(0x00E8, 0x1111);
+    mmio_w(0x00F8, 0x5555);
+    assert_eq!(mmio_r(0x00E8), 0x1111);
+    assert_eq!(mmio_r(0x00F8), 0x5555);
+    mmio_w(0x0E00, 0x0E00_0001);
+    mmio_w(0x5B00, 0x5B00_0002);
+    mmio_w(0x5B64, 0x5B64_0003);
+    mmio_w(0x3840, 0x3840_0004);
+    mmio_w(0x3928, 0x3928_0005);
+    mmio_w(0x3940, 0x3940_0006);
+    assert_eq!(mmio_r(0x0E00), 0x0E00_0001);
+    assert_eq!(mmio_r(0x5B00), 0x5B00_0002);
+    assert_eq!(mmio_r(0x5B64), 0x5B64_0003);
+    assert_eq!(mmio_r(0x3840), 0x3840_0004);
+    assert_eq!(mmio_r(0x3928), 0x3928_0005);
+    assert_eq!(mmio_r(0x3940), 0x3940_0006);
+    mmio_w(0x5600, 0xFFFF_FFFF);
+    mmio_w(0x57FC, 0x1234_5678);
+    assert_eq!(mmio_r(0x5600), 0);
+    assert_eq!(mmio_r(0x57FC), 0);
+    reset();
+}
