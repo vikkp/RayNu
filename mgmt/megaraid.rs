@@ -924,6 +924,19 @@ pub fn perc_io_chunk(lba: u64, remain: usize, max_bytes: usize) -> usize {
     512
 }
 
+/// Next SCSI length for one guest or library buffer, without LBA alignment.
+///
+/// Any 512-byte multiple up to `max_bytes`. 64 KiB when the library DMA
+/// pages are armed, 4 KiB when only the spare LD page is armed. A length
+/// that is not a multiple of 512 returns 0. [`perc_io_chunk`] stays the
+/// aligned stepper for the 8 GiB image copy.
+pub fn perc_io_chunk_var(remain: usize, max_bytes: usize) -> usize {
+    if remain < 512 || remain % 512 != 0 || max_bytes < 512 {
+        return 0;
+    }
+    remain.min(max_bytes) & !511
+}
+
 /// WRITE(16) of the image window. LBA 0 is allowed here. The mailbox packer
 /// [`pack_ld_write16`] still refuses LBA 0. UBUNTU0 sizes return `None`.
 /// `blocks` is 1 (guest I/O) or 8 (the copy, and only on an 8-sector boundary).
@@ -951,11 +964,12 @@ pub fn pack_ld_write16_image(
     encode_polled_write16(target_id, lba, blocks, data_phys)
 }
 
-/// WRITE(16) of one guest sector in the free tail.
+/// WRITE(16) of one guest run in the free tail.
 ///
 /// `spare_off` is the first byte of that disk and must be the 8 GiB window
 /// or later. LBAs inside the window, including LBA 0, are refused. UBUNTU0
-/// sizes return `None`. The 8-sector image copy does not use this packer.
+/// sizes return `None`. `blocks` is any count in `1..=128` at any LBA
+/// inside the placed disk. The 8-sector image copy does not use this packer.
 pub fn pack_ld_write16_tail(
     spare_bytes: u64,
     target_id: u8,
@@ -971,13 +985,7 @@ pub fn pack_ld_write16_tail(
     if spare_off < 512 || spare_off % 512 != 0 || disk_bytes % 512 != 0 {
         return None;
     }
-    if blocks != 1 && blocks != PERC_IMAGE_CHUNK_SECTORS && blocks != LIBRARY_WRITE_SECTORS {
-        return None;
-    }
-    if blocks == PERC_IMAGE_CHUNK_SECTORS && lba % u64::from(PERC_IMAGE_CHUNK_SECTORS) != 0 {
-        return None;
-    }
-    if blocks == LIBRARY_WRITE_SECTORS && lba % u64::from(LIBRARY_WRITE_SECTORS) != 0 {
+    if blocks == 0 || blocks > LIBRARY_WRITE_SECTORS {
         return None;
     }
     let lo = spare_off / 512;
@@ -1504,24 +1512,17 @@ pub fn pack_ld_get_list(context: u32, reply_phys: u64, reply_bytes: u32) -> [u8;
     f
 }
 
-/// Polled READ(16) of 1, 8, or 128 blocks.
+/// Polled READ(16) of 1 to 128 blocks at any LBA.
 ///
-/// Eight blocks start on an 8-sector boundary. 128 blocks start on a
-/// 128-sector boundary. Sense is the 32 bytes after the payload. The spare
-/// size fence belongs to the caller. This frame is a read.
+/// Sense is the 32 bytes after the payload. The spare size fence belongs
+/// to the caller. This frame is a read.
 pub fn pack_ld_read16_chunk(
     target_id: u8,
     lba: u64,
     blocks: u32,
     data_phys: u64,
 ) -> Option<[u8; MFI_FRAME_BYTES]> {
-    if blocks != 1 && blocks != PERC_IMAGE_CHUNK_SECTORS && blocks != LIBRARY_WRITE_SECTORS {
-        return None;
-    }
-    if blocks == PERC_IMAGE_CHUNK_SECTORS && lba % u64::from(PERC_IMAGE_CHUNK_SECTORS) != 0 {
-        return None;
-    }
-    if blocks == LIBRARY_WRITE_SECTORS && lba % u64::from(LIBRARY_WRITE_SECTORS) != 0 {
+    if blocks == 0 || blocks > LIBRARY_WRITE_SECTORS {
         return None;
     }
     let data_bytes = blocks.checked_mul(512)?;
@@ -3870,8 +3871,10 @@ fn perc_guest_max_bytes() -> usize {
     }
 }
 
-/// DMA page for one guest payload. 64 KiB uses the library pages. 4 KiB
-/// and 512 bytes stay on the LD page, which has room for 4 KiB plus sense.
+/// DMA page for one guest payload. More than 4 KiB uses the 17-page library
+/// buffer (64 KiB plus sense). 4 KiB and below stay on the LD page, which
+/// is the last two pages of the eight-page fusion DMA block (8 KiB), enough
+/// for 4 KiB plus 32 sense bytes.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn perc_io_data_phys(nbytes: usize) -> u64 {
     if nbytes > PERC_IMAGE_CHUNK_BYTES as usize {
@@ -3881,7 +3884,7 @@ fn perc_io_data_phys(nbytes: usize) -> u64 {
     }
 }
 
-/// Polled READ(16) of 1, 8, or 128 blocks. Sense is the 32 bytes after the
+/// Polled READ(16) of 1 to 128 blocks. Sense is the 32 bytes after the
 /// payload. The payload itself is left for firmware to fill. No doorbell.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn issue_ld_read16_n(
@@ -4267,7 +4270,8 @@ fn perc_image_read_uefi(off: u64, buf: &mut [u8]) -> bool {
     true
 }
 
-/// Sector-aligned install-disk read. One READ(16) per 64 KiB, 4 KiB, or sector.
+/// Sector-aligned install-disk read. One READ(16) of any 512-byte multiple
+/// up to 64 KiB, including unaligned LBAs.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn perc_image_read_aligned(
     off: u64,
@@ -4297,7 +4301,7 @@ fn perc_image_read_aligned(
                 }
             }
         };
-        let n = perc_io_chunk(lba, buf.len() - done, max);
+        let n = perc_io_chunk_var(buf.len() - done, max);
         if n == 0 {
             perc_image_io_fail(lba);
             return false;
@@ -4329,7 +4333,7 @@ fn perc_image_read_aligned(
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         // SAFETY: firmware wrote `n` bytes at `data_phys`. `n` fits in `buf`
         // and in the DMA page chosen for this chunk. No write CDB was posted.
-        // KANI-TARGET: host tests cover perc_io_chunk, not this copy.
+        // KANI-TARGET: host tests cover perc_io_chunk_var, not this copy.
         unsafe {
             core::ptr::copy_nonoverlapping(data_phys as *const u8, buf[done..].as_mut_ptr(), n);
         }
@@ -4404,8 +4408,9 @@ fn perc_image_flush_uefi() -> bool {
 
 /// Install-disk write of the latched image.
 ///
-/// A tail disk posts 64 KiB on a 128-sector spare boundary, else 4 KiB, else
-/// one sector. The 8 GiB window stays at 4 KiB: its packer refuses 128 blocks.
+/// A tail disk posts any 512-byte multiple up to 64 KiB at any LBA. The
+/// 8 GiB window stays at 4 KiB on [`perc_io_chunk`]: its packer refuses
+/// 128 blocks.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn perc_image_write_uefi(off: u64, buf: &[u8]) -> bool {
     if !PERC_IMAGE_BOOT.load(core::sync::atomic::Ordering::Acquire) {
@@ -4460,7 +4465,11 @@ fn perc_image_write_uefi(off: u64, buf: &[u8]) -> bool {
                 }
             }
         };
-        let n = perc_io_chunk(lba, remain, max);
+        let n = if spare_base == 0 {
+            perc_io_chunk(lba, remain, max)
+        } else {
+            perc_io_chunk_var(remain, max)
+        };
         if n == 0 {
             perc_image_io_fail(lba);
             return false;
@@ -4847,8 +4856,9 @@ fn perc_spare_arm(bar: u64, target: u8, bytes: u64, data_phys: u64, frame_phys: 
     }
 }
 
-/// Guest IN path. 64 KiB, 4 KiB, or one sector per READ(16). Never a WRITE.
-/// The iron marker prints once, after the first full success.
+/// Guest IN path. Any 512-byte multiple up to 64 KiB per READ(16), at any
+/// LBA. Never a WRITE. The iron marker prints once, after the first full
+/// success.
 ///
 /// One sector WRITE(16). LBA 0 is never posted. Caller holds PercLock
 /// for this sector only ([`perc_spare_write_sector`]).
@@ -4902,7 +4912,7 @@ fn perc_spare_read_uefi(lba: u64, buf: &mut [u8]) -> bool {
     let mut off = 0usize;
     while off < buf.len() {
         let sec = lba + (off as u64 / 512);
-        let n = perc_io_chunk(sec, buf.len() - off, max);
+        let n = perc_io_chunk_var(buf.len() - off, max);
         if n == 0 {
             perc_guest_rd_fail(sec);
             return false;
@@ -4925,7 +4935,7 @@ fn perc_spare_read_uefi(lba: u64, buf: &mut [u8]) -> bool {
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         // SAFETY: firmware wrote `n` bytes at `data_phys`. `n` fits in `buf`
         // and in the DMA page chosen for this chunk. No write CDB was posted.
-        // KANI-TARGET: host tests cover perc_io_chunk, not this copy.
+        // KANI-TARGET: host tests cover perc_io_chunk_var, not this copy.
         unsafe {
             core::ptr::copy_nonoverlapping(data_phys as *const u8, buf[off..].as_mut_ptr(), n);
         }

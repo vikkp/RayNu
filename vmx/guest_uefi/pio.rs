@@ -185,7 +185,52 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
     let mut filled = 0u64;
     let paged = crate::devices::guest_hyperv::enabled()
         && (ops::vmread(GUEST_CR0).unwrap_or(0) & (1 << 31)) != 0;
-    for _ in 0..count {
+    let mut rem = count;
+    // Windows paged `rep insw` from the ATAPI data FIFO. One lock and one
+    // guest-linear write per page-capped chunk, instead of a lock and a
+    // CR3 walk per word. Odd addresses, DF, overlay, OUT, and non-Windows
+    // paths stay on the per-word loop below.
+    if paged
+        && is_in
+        && !df
+        && size == 2
+        && !overlay
+        && count > 1
+        && crate::devices::ide_cdrom::is_ata_data_port(port)
+    {
+        let mut chunk = [0u8; 1024];
+        while rem > 0 {
+            let page_left = (0x1000 - (addr & 0xFFF)) as usize;
+            let want = page_left.min(1024).min((rem.min(512) as usize) * 2) & !1;
+            if want < 2 {
+                if emulate_io_port(port, is_in, u64::from(size)) {
+                    return true;
+                }
+                let n = usize::from(size).min(4);
+                let mut tmp = [0u8; 4];
+                for i in 0..n {
+                    tmp[i] = ((*fgpr(0) >> (8 * i)) & 0xff) as u8;
+                }
+                let _ = write_guest_linear_bytes(addr, &tmp[..n]);
+                addr = guest_uefi_io_string_advance(addr, size, df);
+                rem -= 1;
+                continue;
+            }
+            let taken = crate::devices::ide_cdrom::take_data_bulk(port, &mut chunk[..want]);
+            if taken == 0 {
+                break;
+            }
+            let _ = write_guest_linear_bytes(addr, &chunk[..taken]);
+            let last = u64::from(chunk[taken - 2]) | (u64::from(chunk[taken - 1]) << 8);
+            *fgpr(0) = (*fgpr(0) & !0xffff) | last;
+            addr = addr.wrapping_add(taken as u64);
+            rem -= (taken / 2) as u64;
+            if finish_cd_library_read() {
+                return true;
+            }
+        }
+    }
+    for _ in 0..rem {
         if !is_in {
             if paged {
                 let mut tmp = [0u8; 4];

@@ -2,6 +2,7 @@
     ata_io, ata_io_accesses, bmide_io, cdrom_visible_evidence, eltorito_boot_image_read,
     eltorito_catalog_read, eltorito_validation_checksum_ok, host_identify_word0, host_read10,
     is_ata_data_port, is_ata_primary_port, is_bmide_port, is_pci_data_port, last_ata_cmd, last_read_lba, last_scsi,
+    take_data_bulk,
     last_pci_cmd_wr, last_pci_rom_wr, pci_addr_selects_cd, pci_bdf, pci_cmd, pci_cmd_writes, pci_cmd_wr_at,
     pci_config_addr,
     pci_read_data, pci_write_addr, pci_write_data,
@@ -679,6 +680,77 @@ fn product_iso_read10_eight_sectors_four_sector_drq() {
         assert_eq!(buf[i * ISO_SECTOR], 0xD0 + i as u8, "sector {i}");
     }
     reset();
+}
+
+fn start_read10_count(lba: u32, nsec: u16, cyl: u16) {
+    let _ = ata_io(0x01F4, false, 1, u64::from(cyl as u8));
+    let _ = ata_io(0x01F5, false, 1, u64::from((cyl >> 8) as u8));
+    let _ = ata_io(0x01F7, false, 1, 0xA0);
+    let cdb = [
+        0x28u8,
+        0,
+        (lba >> 24) as u8,
+        (lba >> 16) as u8,
+        (lba >> 8) as u8,
+        lba as u8,
+        0,
+        (nsec >> 8) as u8,
+        nsec as u8,
+        0,
+        0,
+        0,
+    ];
+    for chunk in cdb.chunks(2) {
+        let w = u64::from(chunk[0]) | (u64::from(chunk.get(1).copied().unwrap_or(0)) << 8);
+        let _ = ata_io(0x01F0, false, 2, w);
+    }
+}
+
+#[test]
+fn take_data_bulk_matches_word_read10_across_drq_and_raises_irq14() {
+    use crate::devices::guest_irq::{self, ioapic_write, take_inject_vector, ATA_GSI};
+    use crate::devices::guest_platform;
+    reset();
+    guest_irq::reset();
+    guest_platform::reset();
+    let extra = MOCK_EFI_ISO_BYTES + 32 * ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    write_placeholder_iso(&mut iso[..MOCK_EFI_ISO_BYTES]);
+    for i in 0..32 {
+        iso[MOCK_EFI_ISO_BYTES + i * ISO_SECTOR] = 0xE0 + i as u8;
+        iso[MOCK_EFI_ISO_BYTES + i * ISO_SECTOR + ISO_SECTOR - 1] = 0x50 + i as u8;
+    }
+    assert!(present(&iso, 9));
+    let lba = (MOCK_EFI_ISO_BYTES / ISO_SECTOR) as u32;
+    let words = host_read10_count(lba, 32, 0xFFFF);
+    assert_eq!(words.len(), 32 * ISO_SECTOR);
+
+    reset();
+    guest_irq::reset();
+    guest_platform::reset();
+    assert!(present(&iso, 9));
+    ioapic_write(0, 0x10 + 2 * u32::from(ATA_GSI));
+    ioapic_write(0x10, 0x40);
+    start_read10_count(lba, 32, 0xFFFF);
+    let mut bulk = vec![0u8; 32 * ISO_SECTOR];
+    let mut done = 0usize;
+    let mut crossed = false;
+    while done < bulk.len() {
+        let want = (bulk.len() - done).min(1024);
+        let taken = take_data_bulk(0x1F0, &mut bulk[done..done + want]);
+        assert!(taken >= 2 && taken % 2 == 0, "taken={taken} done={done}");
+        done += taken;
+        if done == 31 * ISO_SECTOR {
+            crossed = true;
+        }
+    }
+    assert!(crossed, "must observe the 31-sector DRQ boundary");
+    assert_eq!(bulk, words);
+    assert_eq!(take_inject_vector(), Some(0x40));
+    assert_eq!(take_data_bulk(0x1F7, &mut [0u8; 2]), 0);
+    reset();
+    guest_irq::reset();
+    guest_platform::reset();
 }
 
 #[test]

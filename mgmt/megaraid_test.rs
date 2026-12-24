@@ -442,7 +442,7 @@ fn fwstate_load_is_one_harpoon_and_does_not_bus_master() {
         place.spare_off,
         place.disk_bytes,
     )
-    .is_none());
+    .is_some());
     assert!(super::pack_ld_write16_tail(
         super::IRON_LD1_BYTES,
         1,
@@ -462,7 +462,7 @@ fn fwstate_load_is_one_harpoon_and_does_not_bus_master() {
         place.spare_off,
         place.disk_bytes,
     )
-    .is_none());
+    .is_some());
     assert_eq!(
         u64::from_be_bytes(packed[0x22..0x2A].try_into().unwrap()),
         tail_lba
@@ -554,7 +554,7 @@ fn pack_ld_read16_chunk_is_a_read_of_one_4k_or_64k() {
         super::PERC_IMAGE_CHUNK_BYTES
     );
     assert!(
-        super::pack_ld_read16_chunk(1, 1, super::PERC_IMAGE_CHUNK_SECTORS, 0x1006000).is_none()
+        super::pack_ld_read16_chunk(1, 1, super::PERC_IMAGE_CHUNK_SECTORS, 0x1006000).is_some()
     );
     let big = super::pack_ld_read16_chunk(1, 256, super::LIBRARY_WRITE_SECTORS, 0x2000000).unwrap();
     assert!(super::frame_is_read(&big));
@@ -566,9 +566,117 @@ fn pack_ld_read16_chunk_is_a_read_of_one_4k_or_64k() {
         u64::from_le_bytes(big[0x18..0x20].try_into().unwrap()),
         0x2000000 + 65536
     );
-    assert!(super::pack_ld_read16_chunk(1, 64, super::LIBRARY_WRITE_SECTORS, 0x2000000).is_none());
-    assert!(super::pack_ld_read16_chunk(1, 0, 2, 0x1006000).is_none());
+    assert!(super::pack_ld_read16_chunk(1, 64, super::LIBRARY_WRITE_SECTORS, 0x2000000).is_some());
+    assert!(super::pack_ld_read16_chunk(1, 0, 2, 0x1006000).is_some());
     assert!(super::pack_ld_read16_chunk(1, 0, 1, 0).is_none());
+}
+
+#[test]
+fn perc_io_chunk_var_takes_any_512_multiple_up_to_max() {
+    let big = super::PERC_GUEST_XFER_MAX;
+    let mid = super::PERC_IMAGE_CHUNK_BYTES as usize;
+    assert_eq!(super::perc_io_chunk_var(512, big), 512);
+    assert_eq!(super::perc_io_chunk_var(1536, big), 1536);
+    assert_eq!(super::perc_io_chunk_var(16 * 1024, big), 16 * 1024);
+    assert_eq!(super::perc_io_chunk_var(62 * 1024, big), 62 * 1024);
+    assert_eq!(super::perc_io_chunk_var(big, big), big);
+    assert_eq!(super::perc_io_chunk_var(big + 512, big), big);
+    assert_eq!(super::perc_io_chunk_var(big, mid), mid);
+    assert_eq!(super::perc_io_chunk_var(1536, mid), 1536);
+    assert_eq!(super::perc_io_chunk_var(1000, big), 0);
+    assert_eq!(super::perc_io_chunk_var(0, big), 0);
+    assert_eq!(super::perc_io_chunk_var(512, 256), 0);
+    assert_eq!(
+        super::FUSION_DMA_PAGES - 6,
+        2,
+        "LD DMA page is the last two fusion pages"
+    );
+}
+
+#[test]
+fn pack_ld_read16_and_write16_tail_accept_variable_blocks() {
+    let ten = 10_240u64 * 1024 * 1024;
+    let place =
+        super::place_in_free_tail(super::IRON_LD1_BYTES, super::PERC_IMAGE_BYTES, true, ten)
+            .unwrap();
+    let tail_lba = super::PERC_IMAGE_BYTES / 512;
+    for blocks in [1u32, 3, 17, 64, 124, 128] {
+        let rd = super::pack_ld_read16_chunk(1, 7, blocks, 0x2000000).unwrap();
+        assert!(super::frame_is_read(&rd));
+        assert_eq!(
+            u32::from_le_bytes(rd[0x38..0x3C].try_into().unwrap()),
+            blocks * 512
+        );
+        assert_eq!(u64::from_be_bytes(rd[0x22..0x2A].try_into().unwrap()), 7);
+        let wr = super::pack_ld_write16_tail(
+            super::IRON_LD1_BYTES,
+            1,
+            tail_lba + 1,
+            blocks,
+            0x2000000,
+            place.spare_off,
+            place.disk_bytes,
+        )
+        .unwrap();
+        assert!(super::frame_is_write(&wr));
+        assert_eq!(
+            u32::from_be_bytes(wr[0x2A..0x2E].try_into().unwrap()),
+            blocks
+        );
+    }
+    assert!(super::pack_ld_read16_chunk(1, 0, 0, 0x1006000).is_none());
+    assert!(super::pack_ld_read16_chunk(1, 0, 129, 0x2000000).is_none());
+    assert!(super::pack_ld_write16_tail(
+        super::IRON_LD1_BYTES,
+        1,
+        tail_lba,
+        0,
+        0x1006000,
+        place.spare_off,
+        place.disk_bytes,
+    )
+    .is_none());
+    assert!(super::pack_ld_write16_tail(
+        super::IRON_LD1_BYTES,
+        1,
+        tail_lba,
+        129,
+        0x2000000,
+        place.spare_off,
+        place.disk_bytes,
+    )
+    .is_none());
+    let last = tail_lba + (ten / 512) - 1;
+    assert!(super::pack_ld_write16_tail(
+        super::IRON_LD1_BYTES,
+        1,
+        last,
+        2,
+        0x1006000,
+        place.spare_off,
+        place.disk_bytes,
+    )
+    .is_none());
+    assert!(super::pack_ld_write16_tail(
+        super::DATASTORE_TOO_SMALL_BYTES,
+        1,
+        tail_lba,
+        3,
+        0x1006000,
+        place.spare_off,
+        place.disk_bytes,
+    )
+    .is_none());
+    assert!(super::pack_ld_write16_tail(
+        super::IRON_LD1_BYTES,
+        1,
+        0,
+        3,
+        0x1006000,
+        place.spare_off,
+        place.disk_bytes,
+    )
+    .is_none());
 }
 
 #[test]

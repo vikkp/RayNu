@@ -846,8 +846,7 @@ pub fn read_at(off: u64, buf: &mut [u8]) -> bool {
         let Some(lba) = library_chunk_lba(off + done as u64) else {
             return false;
         };
-        let n = crate::mgmt::megaraid::perc_io_chunk(
-            lba,
+        let n = crate::mgmt::megaraid::perc_io_chunk_var(
             buf.len() - done,
             crate::mgmt::megaraid::PERC_GUEST_XFER_MAX,
         );
