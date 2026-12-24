@@ -1661,7 +1661,7 @@ pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
         }
         EXIT_REASON_MSR_READ | EXIT_REASON_MSR_WRITE => {
             B13D18_XRAY_MSR.fetch_add(1, Ordering::Relaxed);
-            B13D18_XRAY_LAST_MSR.store(*fgpr(1) as u32, Ordering::Relaxed);
+            B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed);
         }
         EXIT_REASON_IO_INSTRUCTION => {
             B13D18_XRAY_IO.fetch_add(1, Ordering::Relaxed);
@@ -1728,8 +1728,9 @@ fn b13d18_maybe_print_xray() {
     let ext = B13D18_XRAY_EXT.swap(0, Ordering::Relaxed);
     let win = B13D18_XRAY_WIN.swap(0, Ordering::Relaxed);
     let oth = B13D18_XRAY_OTH.swap(0, Ordering::Relaxed);
-    let _ = B13D18_XRAY_CR_OTH.swap(0, Ordering::Relaxed);
+    let cro = B13D18_XRAY_CR_OTH.swap(0, Ordering::Relaxed);
     let lmsr = B13D18_XRAY_LAST_MSR.load(Ordering::Relaxed);
+    let lgpa = B13D18_XRAY_LAST_EPT_GPA.load(Ordering::Relaxed);
     let (tx, tso, held, rx, rdrop, irq) = crate::devices::guest_e1000e::stats_snapshot();
     let dtx = tx.wrapping_sub(B13D18_XRAY_NET_TX.swap(tx, Ordering::Relaxed));
     let dtso = tso.wrapping_sub(B13D18_XRAY_NET_TSO.swap(tso, Ordering::Relaxed));
@@ -1763,8 +1764,12 @@ fn b13d18_maybe_print_xray() {
     write_dec_nowait(win);
     serial::write_str_nowait(" oth=");
     write_dec_nowait(oth);
+    serial::write_str_nowait(" cro=");
+    write_dec_nowait(cro);
     serial::write_str_nowait(" lmsr=0x");
     write_hex_nowait(u64::from(lmsr));
+    serial::write_str_nowait(" lgpa=0x");
+    write_hex_nowait(lgpa);
     serial::write_str_nowait(" | net tx=");
     write_dec_nowait(dtx);
     serial::write_str_nowait(" tso=");

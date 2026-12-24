@@ -4963,6 +4963,9 @@ fn b13d18_win_xray_is_windows_nowait_and_reset() {
     assert!(boot.contains("boot: B13-D18 win xray tot="));
     assert!(boot.contains("write_str_nowait(\"boot: B13-D18 win xray tot=\")"));
     assert!(boot.contains("write_dec_nowait"));
+    assert!(boot.contains("B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed)"));
+    assert!(boot.contains("write_str_nowait(\" cro=\")"));
+    assert!(boot.contains("write_str_nowait(\" lgpa=0x\")"));
     assert!(!boot.contains("write_str(\"boot: B13-D18"));
     let reset = boot
         .split("fn b13d6_reset_breadcrumbs")

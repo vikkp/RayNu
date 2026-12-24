@@ -1963,7 +1963,12 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                                     seg[ipcso + 1] = 0;
                                 }
                                 let end = if ctx.ipcse == 0 {
-                                    seg_len.saturating_sub(1)
+                                    let ihl = ((seg[ip_off] & 0x0F) as usize) * 4;
+                                    if ihl >= 20 && ip_off + ihl <= seg_len {
+                                        ip_off + ihl - 1
+                                    } else {
+                                        seg_len.saturating_sub(1)
+                                    }
                                 } else {
                                     (ctx.ipcse as usize).min(seg_len.saturating_sub(1))
                                 };

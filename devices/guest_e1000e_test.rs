@@ -1036,6 +1036,44 @@ fn b13d18_ipv4_tso_splits_3000_byte_payload() {
         }
         assert!(tcp4_csum_ok(frame), "tcp csum seg {i}");
     }
+
+    // IPCSE == 0 must still checksum only the IPv4 header, not the payload.
+    tx_capture_reset();
+    program_tx(ring, 8);
+    g.put(a, &pkt[..1000]);
+    g.put(b, &pkt[1000..]);
+    put_ctx(
+        &mut g,
+        ring,
+        0,
+        14,
+        24,
+        0,
+        34,
+        50,
+        0x20 | 0x01 | 0x02 | 0x04,
+        54,
+        1460,
+    );
+    put_adv(&mut g, ring, 1, a, 1000, false, true, 0);
+    put_adv(
+        &mut g,
+        ring,
+        2,
+        b,
+        (pkt.len() - 1000) as u32,
+        true,
+        true,
+        0,
+    );
+    mmio_w(0x3818, 3);
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    let frames = tx_captures();
+    assert_eq!(frames.len(), 3);
+    for (i, frame) in frames.iter().enumerate() {
+        assert!(ipv4_csum_ok(frame), "ipv4 csum IPCSE=0 seg {i}");
+    }
     reset();
 }
 
