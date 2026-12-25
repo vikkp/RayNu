@@ -645,9 +645,12 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
     if crate::devices::guest_hyperv::enabled() {
         b13d6_note_win_hv_wrmsr(msr, v);
         if msr == crate::devices::guest_hyperv::HV_MSR_REFERENCE_TSC {
+            let host_now = cpu::rdtsc();
+            let guest_now = host_now.wrapping_add(ops::vmread(VMCS_TSC_OFFSET).unwrap_or(0));
             match crate::devices::guest_hyperv::ref_tsc_write_plan(
                 v,
-                cpu::rdtsc(),
+                host_now,
+                guest_now,
                 crate::devices::guest_platform::hpet_base_tsc(),
                 {
                     let hz = crate::boot::raynu_f_flag::tsc_hz();
@@ -795,9 +798,9 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     crate::devices::guest_nvme::reset();
     crate::devices::guest_hyperv::reset();
     crate::devices::guest_e1000e::reset();
-    b13d19_disarm_slot(slot::current());
     b23_drop_slot(slot::current());
     smp_collapse();
+    b13d19_disarm_slot(slot::current());
     // The guest in the current slot is done. While another guest is on,
     // the CPU goes to it and this does not return (ADR-022).
     if !guest_sched::on_guest_left() {

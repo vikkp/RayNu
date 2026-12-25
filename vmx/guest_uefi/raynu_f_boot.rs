@@ -1238,7 +1238,6 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     crate::devices::guest_nvme::reset();
     crate::devices::guest_hyperv::reset();
     crate::devices::guest_e1000e::reset();
-    b13d19_disarm_slot(slot::current());
     leave_to_e4();
 }
 

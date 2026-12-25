@@ -464,8 +464,10 @@ fn monitor_stubs_take_the_lock_around_the_registers() {
         "vmexit starts in the monitor"
     );
     let enter = src.find("fn enter_guest()").expect("enter");
-    let enter_head = &src[enter..enter + 180];
-    assert!(enter_head.contains("monitor_leave()"));
+    let enter_head = &src[enter..enter + 700];
+    let inv = enter_head.find("invvpid_context").expect("ap invvpid");
+    let leave = enter_head.find("monitor_leave()").expect("monitor_leave");
+    assert!(inv < leave, "AP INVVPID runs on this core before the monitor drops");
 }
 
 #[test]
@@ -566,7 +568,10 @@ fn on_ap_wake_calls_enter_guest_while_it_holds() {
     assert!(body.contains("launch_on_core"), "on_ap_wake scans then launches");
     assert!(!body.contains("acquire()"), "on_ap_wake does not take a global lock");
     let enter = g.find("unsafe fn enter_guest()").expect("enter");
-    assert!(g[enter..enter + 240].contains("monitor_leave()"));
+    let enter_body = &g[enter..enter + 700];
+    let inv = enter_body.find("invvpid_context").expect("ap invvpid");
+    let leave = enter_body.find("monitor_leave()").expect("monitor_leave");
+    assert!(inv < leave, "AP INVVPID runs while this core still holds");
     let smp = include_str!("host_smp.rs");
     let leave = smp.find("fn monitor_leave()").expect("leave");
     let lb = &smp[leave..leave + 900];

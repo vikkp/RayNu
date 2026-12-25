@@ -126,20 +126,41 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
 
 #[cfg(target_os = "uefi")]
 unsafe fn b13d19_restore_linux_controls() {
-    let mut primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
-    primary |= CPU_BASED_CR8_LOAD_EXITING | CPU_BASED_CR8_STORE_EXITING;
-    primary &= !CPU_BASED_USE_TPR_SHADOW;
-    let _ = ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(primary));
-    let mut secondary = ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) as u32;
-    secondary &= !SECONDARY_ENABLE_VPID;
-    let _ = ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(secondary));
-    b13d19_set_fsgs_passthrough(false);
+    let primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    if primary & CPU_BASED_USE_TPR_SHADOW != 0 {
+        let proc_msr = if true_ctl_msrs_supported() {
+            IA32_VMX_TRUE_PROCBASED_CTLS
+        } else {
+            IA32_VMX_PROCBASED_CTLS
+        };
+        let next = adjust_vmx_controls(
+            (primary | CPU_BASED_CR8_LOAD_EXITING | CPU_BASED_CR8_STORE_EXITING)
+                & !CPU_BASED_USE_TPR_SHADOW,
+            proc_msr,
+        );
+        let _ = ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next));
+    }
+    let secondary = ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    if secondary & SECONDARY_ENABLE_VPID != 0 {
+        let _ = ops::vmwrite(
+            SECONDARY_VM_EXEC_CONTROL,
+            u64::from(secondary & !SECONDARY_ENABLE_VPID),
+        );
+    }
+    if B13D19_MSR_BITMAP_HPA.load(Ordering::Acquire) != 0 {
+        b13d19_set_fsgs_passthrough(false);
+    }
 }
 
 #[cfg(target_os = "uefi")]
 unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) {
-    let Ok(bmp) = ops::vmread(MSR_BITMAP) else {
-        return;
+    let bmp = if passthrough {
+        let Ok(bmp) = ops::vmread(MSR_BITMAP) else {
+            return;
+        };
+        bmp
+    } else {
+        B13D19_MSR_BITMAP_HPA.swap(0, Ordering::AcqRel)
     };
     if bmp == 0 || bmp & 0xFFF != 0 {
         return;
@@ -158,6 +179,9 @@ unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) {
             };
             core::ptr::write_volatile(p, next);
         }
+    }
+    if passthrough {
+        B13D19_MSR_BITMAP_HPA.store(bmp, Ordering::Release);
     }
 }
 
@@ -197,8 +221,18 @@ pub(super) unsafe fn b13d19_disarm_slot(s: usize) {
         crate::devices::lapic_virt::set_tpr_shadow(s, v, false);
         invvpid_context(win_vpid_for(s, v));
     }
-    if ops::vmptrld(*SAVED_VMCS.p_at(s, 0)).is_ok() {
-        b13d19_set_fsgs_passthrough(false);
+    let bmp = B13D19_MSR_BITMAP_HPA.of(s).swap(0, Ordering::AcqRel);
+    if bmp != 0 && bmp & 0xFFF == 0 {
+        for msr in [0xC000_0100u32, 0xC000_0101, 0xC000_0102] {
+            for write in [false, true] {
+                let Some((byte, bit)) = win_fsgs_msr_bitmap_loc(msr, write) else {
+                    continue;
+                };
+                let p = (bmp as *mut u8).add(byte);
+                let cur = core::ptr::read_volatile(p);
+                core::ptr::write_volatile(p, cur | (1 << bit));
+            }
+        }
     }
 }
 
@@ -1388,9 +1422,16 @@ pub(super) unsafe fn enter_guest() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
+    let ap_launch = AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel);
+    if ap_launch
+        && ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) & u64::from(SECONDARY_ENABLE_VPID)
+            != 0
+    {
+        invvpid_context(win_vpid_for(slot::current(), slot::current_vcpu()));
+    }
     let lock = crate::arch::host_smp::monitor_leave();
     let frame = exit_frame_ptr();
-    if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
+    if ap_launch {
         guest_uefi_vmlaunch(frame, lock)
     } else {
         guest_uefi_vmresume(frame, lock)

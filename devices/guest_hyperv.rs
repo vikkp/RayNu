@@ -174,7 +174,8 @@ pub fn ref_tsc_msr() -> u64 {
 /// `Ok(Some((gpa, hdr)))` means zero the 4 KiB page at `gpa` and write `hdr`.
 pub fn ref_tsc_write_plan(
     val: u64,
-    now: u64,
+    host_now: u64,
+    guest_now: u64,
     base: u64,
     hz: u64,
 ) -> Result<Option<(u64, [u8; 24])>, ()> {
@@ -187,8 +188,8 @@ pub fn ref_tsc_write_plan(
         return Ok(Some((val & !0xFFF, hdr)));
     }
     let scale = (((10_000_000u128) << 64) / u128::from(hz)) as u64;
-    let scaled_now = ((u128::from(now) * u128::from(scale)) >> 64) as u64;
-    let ref_now = time_ref_count_at(now, base, hz);
+    let scaled_now = ((u128::from(guest_now) * u128::from(scale)) >> 64) as u64;
+    let ref_now = time_ref_count_at(host_now, base, hz);
     let offset = (ref_now as i64).wrapping_sub(scaled_now as i64);
     hdr[0..4].copy_from_slice(&1u32.to_le_bytes());
     hdr[8..16].copy_from_slice(&scale.to_le_bytes());

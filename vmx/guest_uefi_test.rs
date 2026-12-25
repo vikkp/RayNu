@@ -5060,4 +5060,20 @@ fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
     let boot = include_str!("guest_uefi/raynu_f_boot.rs");
     assert!(boot.contains("lport=0x"));
     assert!(boot.contains("B13D18_XRAY_LAST_IO_PORT"));
+    let enter = launch.find("unsafe fn enter_guest()").expect("enter_guest");
+    let enter_body = &launch[enter..enter + 700];
+    let ap = enter_body
+        .find("AP_NEEDS_LAUNCH.swap(false")
+        .expect("ap_launch");
+    let inv = enter_body.find("invvpid_context").expect("ap invvpid");
+    let leave = enter_body.find("monitor_leave()").expect("monitor_leave");
+    assert!(ap < inv && inv < leave);
+    let uart = include_str!("guest_uefi/uart_msr.rs");
+    let e4 = uart.find("unsafe fn leave_to_e4()").expect("leave_to_e4");
+    let e4_body = &uart[e4..e4 + 900];
+    let collapse = e4_body.find("smp_collapse()").expect("collapse");
+    let disarm = e4_body.find("b13d19_disarm_slot").expect("disarm");
+    assert!(collapse < disarm);
+    let exit = include_str!("guest_uefi/raynu_f_exit.rs");
+    assert!(exit.contains("EXIT_REASON_TPR_BELOW_THRESHOLD"));
 }

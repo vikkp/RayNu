@@ -113,7 +113,7 @@ fn b13d19_ref_tsc_write_plan_scale_offset_and_disable() {
     let hz = 2_100_000_000u64;
     let now = 4_200_000_000u64;
     let base = 1u64;
-    let plan = ref_tsc_write_plan(0x5001, now, base, hz).expect("plan");
+    let plan = ref_tsc_write_plan(0x5001, now, now, base, hz).expect("plan");
     let (gpa, hdr) = plan.expect("enabled");
     assert_eq!(gpa, 0x5000);
     assert_eq!(u32::from_le_bytes(hdr[0..4].try_into().unwrap()), 1);
@@ -130,12 +130,24 @@ fn b13d19_ref_tsc_write_plan_scale_offset_and_disable() {
     assert!(delta < 2, "reference TSC advances ~10_000_000 ticks/s");
     assert!(recon_later.wrapping_sub(recon) > 9_000_000);
 
-    let low = ref_tsc_write_plan(0x6001, now, base, 999_999)
+    let low = ref_tsc_write_plan(0x6001, now, now, base, 999_999)
         .expect("low hz")
         .expect("page");
     assert_eq!(u32::from_le_bytes(low.1[0..4].try_into().unwrap()), 0);
 
-    assert_eq!(ref_tsc_write_plan(0x7000, now, base, hz), Ok(None));
+    let guest_now = now.wrapping_add(0x1000);
+    let shifted = ref_tsc_write_plan(0x5001, now, guest_now, base, hz)
+        .expect("guest tsc")
+        .expect("page");
+    let scale_g = u64::from_le_bytes(shifted.1[8..16].try_into().unwrap());
+    let offset_g = i64::from_le_bytes(shifted.1[16..24].try_into().unwrap());
+    let scaled_g = ((u128::from(guest_now) * u128::from(scale_g)) >> 64) as u64;
+    assert_eq!(
+        (scaled_g as i64).wrapping_add(offset_g) as u64,
+        time_ref_count_at(now, base, hz)
+    );
+
+    assert_eq!(ref_tsc_write_plan(0x7000, now, now, base, hz), Ok(None));
     assert_eq!(ref_tsc_msr(), 0x7000);
     reset();
 }
