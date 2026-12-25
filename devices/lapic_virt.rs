@@ -1342,7 +1342,7 @@ pub fn diag_snap() -> (u32, u32, u32, u32, u32, u32) {
         (
             *APIC_SVR.p(),
             APIC_LVT_TIMER.load(Ordering::Acquire),
-            *APIC_TPR.p(),
+            tpr(),
             APIC_INIT_COUNT.load(Ordering::Acquire),
             current_count_raw(),
             irr,
@@ -1375,7 +1375,7 @@ pub fn diag_snap_vcpu(slot_n: usize, vcpu: usize) -> LapicDiag {
             LapicDiag {
                 svr: *APIC_SVR.p(),
                 lvt_timer: APIC_LVT_TIMER.load(Ordering::Acquire),
-                tpr: *APIC_TPR.p(),
+                tpr: tpr(),
                 isr_hi: highest_vec_in_words(isr),
                 irr_hi: highest_vec_in_words(irr_words),
                 ldr: *APIC_LDR.p(),

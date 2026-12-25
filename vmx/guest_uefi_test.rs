@@ -5076,4 +5076,35 @@ fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
     assert!(collapse < disarm);
     let exit = include_str!("guest_uefi/raynu_f_exit.rs");
     assert!(exit.contains("EXIT_REASON_TPR_BELOW_THRESHOLD"));
+    let setup_fn = launch
+        .find("unsafe fn setup_guest_uefi_vmcs(")
+        .expect("setup_guest_uefi_vmcs");
+    let setup_fn_body = &launch[setup_fn..setup_fn + 9000];
+    assert!(setup_fn_body.contains("init_bitmaps: bool"));
+    let io_wipe = setup_fn_body
+        .find("write_bytes(a as *mut u8, 0xFF, 4096)")
+        .expect("io wipe");
+    let io_guard = setup_fn_body[..io_wipe]
+        .rfind("if init_bitmaps")
+        .expect("io init_bitmaps");
+    assert!(io_wipe - io_guard < 80);
+    let msr_wipe = setup_fn_body
+        .find("write_bytes(bmp as *mut u8, 0xFF, 4096)")
+        .expect("msr wipe");
+    let msr_guard = setup_fn_body[..msr_wipe]
+        .rfind("if init_bitmaps")
+        .expect("msr init_bitmaps");
+    assert!(msr_wipe - msr_guard < 80);
+    let ap_setup = body.find("setup_guest_uefi_vmcs(").expect("ap setup");
+    let ap_args = &body[ap_setup..ap_setup + 220];
+    assert!(ap_args.contains("false"));
+    let relaunch = raynu
+        .find("unsafe fn raynu_f_reset_relaunch(")
+        .expect("relaunch");
+    let relaunch_body = &raynu[relaunch..relaunch + 400];
+    let collapse_r = relaunch_body.find("smp_collapse()").expect("relaunch collapse");
+    let disarm_r = relaunch_body
+        .find("b13d19_disarm_slot(relaunch_slot)")
+        .expect("relaunch disarm");
+    assert!(collapse_r < disarm_r);
 }

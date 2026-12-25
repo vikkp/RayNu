@@ -39,7 +39,7 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
         eptp,
         Some(io_a),
         Some(io_b),
-        Some(msr_bmp),
+        Some(msr_bmp), false,
     )
     .is_err()
     {

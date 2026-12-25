@@ -543,8 +543,18 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
     // context, in the exit path it is what the last VM exit loaded from a
     // VMCS that was written from that same context.
     *SAVED_VMCS.p() = vmcs;
-    if setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, Some(io_a), Some(io_b), Some(msr_bmp))
-        .is_err()
+    if setup_guest_uefi_vmcs(
+        vmcs,
+        host_rsp,
+        gdt,
+        tss,
+        eptp,
+        Some(io_a),
+        Some(io_b),
+        Some(msr_bmp),
+        true,
+    )
+    .is_err()
     {
         *SAVED_VMCS.p() = 0;
         let _ = ops::vmclear(vmcs);

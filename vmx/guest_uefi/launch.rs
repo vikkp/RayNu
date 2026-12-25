@@ -97,30 +97,36 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
     if let Some(next) = win_enable_tpr_shadow_primary(primary, proc_msr) {
         let page = crate::devices::lapic_virt::vapic_page_phys(s, v);
         if page != 0 && page & 0xFFF == 0 {
-            let _ = ops::vmwrite(VIRTUAL_APIC_PAGE_ADDR, page);
-            let _ = ops::vmwrite(TPR_THRESHOLD, 0);
-            let _ = ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next));
-            crate::devices::lapic_virt::set_tpr_shadow(s, v, true);
-            primary = next;
-            tpr_on = true;
+            if ops::vmwrite(VIRTUAL_APIC_PAGE_ADDR, page).is_ok()
+                && ops::vmwrite(TPR_THRESHOLD, 0).is_ok()
+                && ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next)).is_ok()
+            {
+                crate::devices::lapic_virt::set_tpr_shadow(s, v, true);
+                primary = next;
+                tpr_on = true;
+            }
         }
     }
     if let Some(next) = win_enable_vpid_secondary(secondary, proc2, vpid_cap) {
         let id = win_vpid_for(s, v);
-        let _ = ops::vmwrite(VIRTUAL_PROCESSOR_ID, u64::from(id));
-        let _ = ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(next));
-        invvpid_context(id);
-        secondary = next;
-        vpid_n = id;
+        if ops::vmwrite(VIRTUAL_PROCESSOR_ID, u64::from(id)).is_ok()
+            && ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(next)).is_ok()
+        {
+            invvpid_context(id);
+            secondary = next;
+            vpid_n = id;
+        }
     }
-    b13d19_set_fsgs_passthrough(true);
+    let msr_pass = b13d19_set_fsgs_passthrough(true);
     let _ = (primary, secondary);
     if v == 0 {
         serial::write_str("boot: B13-D19 win vmx tpr_shadow=");
         write_dec(u64::from(tpr_on));
         serial::write_str(" vpid=");
         write_dec(u64::from(vpid_n));
-        serial::write_line(" msr_pass=1");
+        serial::write_str(" msr_pass=");
+        write_dec(u64::from(msr_pass));
+        serial::write_byte(b'\n');
     }
 }
 
@@ -153,17 +159,17 @@ unsafe fn b13d19_restore_linux_controls() {
 }
 
 #[cfg(target_os = "uefi")]
-unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) {
+unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) -> bool {
     let bmp = if passthrough {
         let Ok(bmp) = ops::vmread(MSR_BITMAP) else {
-            return;
+            return false;
         };
         bmp
     } else {
         B13D19_MSR_BITMAP_HPA.swap(0, Ordering::AcqRel)
     };
     if bmp == 0 || bmp & 0xFFF != 0 {
-        return;
+        return false;
     }
     for msr in [0xC000_0100u32, 0xC000_0101, 0xC000_0102] {
         for write in [false, true] {
@@ -183,6 +189,7 @@ unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) {
     if passthrough {
         B13D19_MSR_BITMAP_HPA.store(bmp, Ordering::Release);
     }
+    true
 }
 
 /// After `lapic_virt::reset`, arm this AP's TPR shadow when the VMCS has it.
@@ -820,7 +827,7 @@ pub(super) unsafe fn launch_uefi(
         serial::write_line("boot: guest-UEFI CMOS LowMemory 2GiB (GCD)");
     }
 
-    if let Err(e) = setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, io_a, io_b, msr_bmp) {
+    if let Err(e) = setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, io_a, io_b, msr_bmp, true) {
         serial::write_str("boot: guest-UEFI VMCS setup failed: ");
         serial::write_line(match e {
             LaunchError::EptUnsupported => "EptUnsupported",
@@ -889,6 +896,7 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
     io_a: Option<u64>,
     io_b: Option<u64>,
     msr_bmp: Option<u64>,
+    init_bitmaps: bool,
 ) -> Result<(), LaunchError> {
     let (gdt_base, gdt_limit, tr, tr_base) = install_host_tss(gdt, tss)?;
     let use_true = true_ctl_msrs_supported();
@@ -998,14 +1006,18 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
         let (Some(a), Some(b)) = (io_a, io_b) else {
             return Err(LaunchError::PrepareFailed);
         };
-        core::ptr::write_bytes(a as *mut u8, 0xFF, 4096);
-        core::ptr::write_bytes(b as *mut u8, 0xFF, 4096);
+        if init_bitmaps {
+            core::ptr::write_bytes(a as *mut u8, 0xFF, 4096);
+            core::ptr::write_bytes(b as *mut u8, 0xFF, 4096);
+        }
     }
     if primary & CPU_BASED_USE_MSR_BITMAPS != 0 {
         let Some(bmp) = msr_bmp else {
             return Err(LaunchError::PrepareFailed);
         };
-        core::ptr::write_bytes(bmp as *mut u8, 0xFF, 4096);
+        if init_bitmaps {
+            core::ptr::write_bytes(bmp as *mut u8, 0xFF, 4096);
+        }
     }
 
     let host_cr0 = cpu::read_cr0();

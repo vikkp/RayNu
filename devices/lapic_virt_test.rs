@@ -671,4 +671,14 @@ fn b13d19_tpr_shadow_page_and_blocked_threshold() {
 
     set_tpr_shadow(s, v, false);
     reset();
+
+    set_tpr_shadow(s, v, true);
+    set_tpr(0x10);
+    // SAFETY: simulate hardware MOV CR8 writing the Virtual-APIC TPR word.
+    unsafe {
+        core::ptr::write_volatile((page + 0x80) as *mut u32, 0x70);
+    }
+    assert_eq!(diag_snap_vcpu(s, v).tpr, 0x70);
+    set_tpr_shadow(s, v, false);
+    reset();
 }
