@@ -1383,6 +1383,34 @@ fn b13d20_tx_drain_over_64_and_tdwbal_writeback() {
     assert_eq!(tdh(), 80);
     assert_eq!(g.get(wb, 4), 80u32.to_le_bytes());
     reset();
+
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g0 = Guest::new(0, 0x40000);
+    let ring0 = 0x1000u64;
+    let payload0 = 0x4000u64;
+    program_tx(ring0, 8);
+    g0.put(payload0, &[0x5A; 60]);
+    put_legacy(&mut g0, ring0, 0, payload0, 60, 0x09, 0, 0);
+    g0.put(0, &0xA5A5_A5A5u32.to_le_bytes());
+    mmio_w(0x3838, 1);
+    mmio_w(0x383C, 0);
+    assert!(mmio_w(0x3818, 1));
+    let t0 = g0.translate();
+    assert_eq!(drain_tx(t0), DrainOutcome::Done);
+    assert_eq!(tdh(), 1);
+    assert_eq!(g0.get(0, 4), 0xA5A5_A5A5u32.to_le_bytes());
+
+    let src = include_str!("guest_e1000e.rs");
+    let eop = src
+        .rfind("(eval_irq(e), e.tdh, e.tdwbal, e.tdwbah)")
+        .expect("eop snap");
+    let eop_body = &src[eop..eop + 180];
+    let wb_at = eop_body.find("tdwba_writeback").expect("eop writeback");
+    let irq_at = eop_body.find("apply_irq(irq)").expect("eop irq");
+    assert!(wb_at < irq_at, "TDH write-back lands before TX MSI-X");
+    reset();
 }
 
 fn tso_ipv4_3000(g: &mut Guest, ring: u64) {

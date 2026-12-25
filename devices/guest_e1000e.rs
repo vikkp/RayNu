@@ -2017,14 +2017,10 @@ fn tdwba_writeback(translate: &impl Fn(u64) -> Option<u64>, tdh: u32, tdwbal: u3
     if tdwbal & 1 == 0 {
         return;
     }
-    let s = slot::current();
-    let snap_gen = slot::slot_gen(s);
-    let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
-    let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
-    if !slot_ok || !rst_ok {
+    let gpa = (u64::from(tdwbah) << 32) | u64::from(tdwbal & !3);
+    if gpa == 0 {
         return;
     }
-    let gpa = (u64::from(tdwbah) << 32) | u64::from(tdwbal & !3);
     let _ = write_bytes(translate, gpa, &tdh.to_le_bytes());
 }
 
@@ -2339,8 +2335,8 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     e.gotcl = e.gotcl.wrapping_add(frame_len as u32);
                     (eval_irq(e), e.tdh, e.tdwbal, e.tdwbah)
                 });
-                apply_irq(irq);
                 tdwba_writeback(&translate, head, bal, bah);
+                apply_irq(irq);
             } else {
                 if rs {
                     raw[12] |= 1;
