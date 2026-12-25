@@ -634,3 +634,51 @@ fn remote_lapic_writes_go_through_one_seam() {
         "MSI-X must not write a LAPIC bank"
     );
 }
+
+#[test]
+fn b13d19_tpr_shadow_page_and_blocked_threshold() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    let page = vapic_page_phys(s, v);
+    assert_ne!(page, 0);
+    assert_eq!(page & 0xFFF, 0);
+    set_tpr_shadow(s, v, true);
+    assert!(tpr_shadow_active());
+    set_tpr(0x2A);
+    assert_eq!(tpr(), 0x2A);
+    // SAFETY: test reads the Virtual-APIC TPR word.
+    let shadow = unsafe { core::ptr::read_volatile((page + 0x80) as *const u32) };
+    assert_eq!(shadow & 0xFF, 0x2A);
+
+    reset();
+    set_tpr_shadow(s, v, true);
+    assert_eq!(blocked_irr_tpr_threshold(), 0, "idle");
+    latch_irr(0x40);
+    set_tpr(0);
+    assert_eq!(blocked_irr_tpr_threshold(), 0, "unblocked");
+    set_tpr(0x40);
+    let blocked = blocked_irr_tpr_threshold();
+    assert_eq!(blocked, 4);
+    assert!(blocked <= (tpr() >> 4) & 0xF);
+    latch_irr(0x50);
+    set_tpr(0x50);
+    let blocked = blocked_irr_tpr_threshold();
+    assert_eq!(blocked, 5, "highest IRR");
+    assert!(blocked <= (tpr() >> 4) & 0xF);
+    assert!(blocked_irr_tpr_threshold() <= (tpr() >> 4) & 0xF);
+
+    set_tpr_shadow(s, v, false);
+    reset();
+
+    set_tpr_shadow(s, v, true);
+    set_tpr(0x10);
+    // SAFETY: simulate hardware MOV CR8 writing the Virtual-APIC TPR word.
+    unsafe {
+        core::ptr::write_volatile((page + 0x80) as *mut u32, 0x70);
+    }
+    assert_eq!(diag_snap_vcpu(s, v).tpr, 0x70);
+    set_tpr_shadow(s, v, false);
+    reset();
+}

@@ -1,6 +1,248 @@
 #[allow(unused_imports)]
 use super::*;
 
+/// Windows VPID: nonzero and distinct for every `(slot, vcpu)` in `1..=16`.
+pub fn win_vpid_for(slot: usize, vcpu: usize) -> u16 {
+    (slot * slot::MAX_VCPUS + vcpu + 1) as u16
+}
+
+/// Enable TPR shadow and drop CR8 exiting when the capability MSRs allow it.
+pub fn win_enable_tpr_shadow_primary(primary: u32, proc_msr: u64) -> Option<u32> {
+    let allowed0 = proc_msr as u32;
+    let allowed1 = (proc_msr >> 32) as u32;
+    if allowed1 & crate::vmx::fields::CPU_BASED_USE_TPR_SHADOW == 0 {
+        return None;
+    }
+    if allowed0 & crate::vmx::fields::CPU_BASED_CR8_LOAD_EXITING != 0
+        || allowed0 & crate::vmx::fields::CPU_BASED_CR8_STORE_EXITING != 0
+    {
+        return None;
+    }
+    Some(
+        (primary | crate::vmx::fields::CPU_BASED_USE_TPR_SHADOW)
+            & !(crate::vmx::fields::CPU_BASED_CR8_LOAD_EXITING
+                | crate::vmx::fields::CPU_BASED_CR8_STORE_EXITING),
+    )
+}
+
+/// Enable VPID when secondary controls and INVVPID capabilities allow it.
+pub fn win_enable_vpid_secondary(secondary: u32, proc2_msr: u64, vpid_cap: u64) -> Option<u32> {
+    let allowed1 = (proc2_msr >> 32) as u32;
+    if allowed1 & crate::vmx::fields::SECONDARY_ENABLE_VPID == 0 {
+        return None;
+    }
+    if vpid_cap & (1 << 32) == 0 {
+        return None;
+    }
+    if vpid_cap & ((1 << 41) | (1 << 42)) == 0 {
+        return None;
+    }
+    Some(secondary | crate::vmx::fields::SECONDARY_ENABLE_VPID)
+}
+
+/// MSR-bitmap byte/bit for `0xC000_0100..0102`. `write` selects the write map.
+pub fn win_fsgs_msr_bitmap_loc(msr: u32, write: bool) -> Option<(usize, u8)> {
+    if !(0xC000_0100..=0xC000_0102).contains(&msr) {
+        return None;
+    }
+    let base = if write { 3072 } else { 1024 };
+    Some((base + ((msr - 0xC000_0000) / 8) as usize, (msr & 7) as u8))
+}
+
+/// INVVPID one Windows VPID. Type 1 when the CPU advertises it, else type 2.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn invvpid_context(vpid: u16) {
+    if vpid == 0 {
+        return;
+    }
+    let cap = cpu::rdmsr(IA32_VMX_EPT_VPID_CAP);
+    let typ = if cap & (1 << 41) != 0 {
+        1u64
+    } else if cap & (1 << 42) != 0 {
+        2u64
+    } else {
+        return;
+    };
+    let desc = [u64::from(vpid), 0];
+    core::arch::asm!(
+        "invvpid {typ}, [{desc}]",
+        typ = in(reg) typ,
+        desc = in(reg) desc.as_ptr(),
+        options(nostack),
+    );
+}
+
+/// Arm or restore Windows-only TPR shadow, VPID, and FS/GS MSR passthrough
+/// on the current VMCS. Linux guests keep the pre-B13-D19 controls.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
+    let s = slot::current();
+    let v = slot::current_vcpu();
+    if !windows {
+        crate::devices::lapic_virt::set_tpr_shadow(s, v, false);
+        b13d19_restore_linux_controls();
+        return;
+    }
+    let proc_msr = if true_ctl_msrs_supported() {
+        cpu::rdmsr(IA32_VMX_TRUE_PROCBASED_CTLS)
+    } else {
+        cpu::rdmsr(IA32_VMX_PROCBASED_CTLS)
+    };
+    let proc2 = cpu::rdmsr(IA32_VMX_PROCBASED_CTLS2);
+    let vpid_cap = cpu::rdmsr(IA32_VMX_EPT_VPID_CAP);
+    let mut primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    let mut secondary = ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    let mut tpr_on = false;
+    let mut vpid_n = 0u16;
+    if let Some(next) = win_enable_tpr_shadow_primary(primary, proc_msr) {
+        let page = crate::devices::lapic_virt::vapic_page_phys(s, v);
+        if page != 0 && page & 0xFFF == 0 {
+            if ops::vmwrite(VIRTUAL_APIC_PAGE_ADDR, page).is_ok()
+                && ops::vmwrite(TPR_THRESHOLD, 0).is_ok()
+                && ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next)).is_ok()
+            {
+                crate::devices::lapic_virt::set_tpr_shadow(s, v, true);
+                primary = next;
+                tpr_on = true;
+            }
+        }
+    }
+    if let Some(next) = win_enable_vpid_secondary(secondary, proc2, vpid_cap) {
+        let id = win_vpid_for(s, v);
+        if ops::vmwrite(VIRTUAL_PROCESSOR_ID, u64::from(id)).is_ok()
+            && ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(next)).is_ok()
+        {
+            invvpid_context(id);
+            secondary = next;
+            vpid_n = id;
+        }
+    }
+    let msr_pass = b13d19_set_fsgs_passthrough(true);
+    let _ = (primary, secondary);
+    if v == 0 {
+        serial::write_str("boot: B13-D19 win vmx tpr_shadow=");
+        write_dec(u64::from(tpr_on));
+        serial::write_str(" vpid=");
+        write_dec(u64::from(vpid_n));
+        serial::write_str(" msr_pass=");
+        write_dec(u64::from(msr_pass));
+        serial::write_byte(b'\n');
+    }
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn b13d19_restore_linux_controls() {
+    let primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    if primary & CPU_BASED_USE_TPR_SHADOW != 0 {
+        let proc_msr = if true_ctl_msrs_supported() {
+            IA32_VMX_TRUE_PROCBASED_CTLS
+        } else {
+            IA32_VMX_PROCBASED_CTLS
+        };
+        let next = adjust_vmx_controls(
+            (primary | CPU_BASED_CR8_LOAD_EXITING | CPU_BASED_CR8_STORE_EXITING)
+                & !CPU_BASED_USE_TPR_SHADOW,
+            proc_msr,
+        );
+        let _ = ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next));
+    }
+    let secondary = ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    if secondary & SECONDARY_ENABLE_VPID != 0 {
+        let _ = ops::vmwrite(
+            SECONDARY_VM_EXEC_CONTROL,
+            u64::from(secondary & !SECONDARY_ENABLE_VPID),
+        );
+    }
+    if B13D19_MSR_BITMAP_HPA.load(Ordering::Acquire) != 0 {
+        b13d19_set_fsgs_passthrough(false);
+    }
+}
+
+#[cfg(target_os = "uefi")]
+unsafe fn b13d19_set_fsgs_passthrough(passthrough: bool) -> bool {
+    let bmp = if passthrough {
+        let Ok(bmp) = ops::vmread(MSR_BITMAP) else {
+            return false;
+        };
+        bmp
+    } else {
+        B13D19_MSR_BITMAP_HPA.swap(0, Ordering::AcqRel)
+    };
+    if bmp == 0 || bmp & 0xFFF != 0 {
+        return false;
+    }
+    for msr in [0xC000_0100u32, 0xC000_0101, 0xC000_0102] {
+        for write in [false, true] {
+            let Some((byte, bit)) = win_fsgs_msr_bitmap_loc(msr, write) else {
+                continue;
+            };
+            let p = (bmp as *mut u8).add(byte);
+            let cur = core::ptr::read_volatile(p);
+            let next = if passthrough {
+                cur & !(1 << bit)
+            } else {
+                cur | (1 << bit)
+            };
+            core::ptr::write_volatile(p, next);
+        }
+    }
+    if passthrough {
+        B13D19_MSR_BITMAP_HPA.store(bmp, Ordering::Release);
+    }
+    true
+}
+
+/// After `lapic_virt::reset`, arm this AP's TPR shadow when the VMCS has it.
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d19_ap_shadow_after_reset(s: usize, v: usize, primary: u64) {
+    if primary & u64::from(CPU_BASED_USE_TPR_SHADOW) != 0 {
+        crate::devices::lapic_virt::set_tpr_shadow(s, v, true);
+    }
+}
+
+/// Write this AP's own Virtual-APIC page and VPID while its VMCS is current.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b13d19_arm_ap_vmcs(s: usize, v: usize, primary: u64, secondary: u64) -> bool {
+    if primary & u64::from(CPU_BASED_USE_TPR_SHADOW) != 0 {
+        let vapic = crate::devices::lapic_virt::vapic_page_phys(s, v);
+        if ops::vmwrite(VIRTUAL_APIC_PAGE_ADDR, vapic).is_err()
+            || ops::vmwrite(TPR_THRESHOLD, 0).is_err()
+        {
+            return false;
+        }
+    }
+    if secondary & u64::from(SECONDARY_ENABLE_VPID) != 0 {
+        let id = win_vpid_for(s, v);
+        if ops::vmwrite(VIRTUAL_PROCESSOR_ID, u64::from(id)).is_err() {
+            return false;
+        }
+        invvpid_context(id);
+    }
+    true
+}
+
+/// Drop TPR shadow and INVVPID every vCPU of `s` on Stop / teardown.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b13d19_disarm_slot(s: usize) {
+    for v in 0..slot::MAX_VCPUS {
+        crate::devices::lapic_virt::set_tpr_shadow(s, v, false);
+        invvpid_context(win_vpid_for(s, v));
+    }
+    let bmp = B13D19_MSR_BITMAP_HPA.of(s).swap(0, Ordering::AcqRel);
+    if bmp != 0 && bmp & 0xFFF == 0 {
+        for msr in [0xC000_0100u32, 0xC000_0101, 0xC000_0102] {
+            for write in [false, true] {
+                let Some((byte, bit)) = win_fsgs_msr_bitmap_loc(msr, write) else {
+                    continue;
+                };
+                let p = (bmp as *mut u8).add(byte);
+                let cur = core::ptr::read_volatile(p);
+                core::ptr::write_volatile(p, cur | (1 << bit));
+            }
+        }
+    }
+}
+
 /// Launch retained ESP `OVMF.fd` on a private VMCS + EPT.
 ///
 /// INVARIANTS:
@@ -585,7 +827,7 @@ pub(super) unsafe fn launch_uefi(
         serial::write_line("boot: guest-UEFI CMOS LowMemory 2GiB (GCD)");
     }
 
-    if let Err(e) = setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, io_a, io_b, msr_bmp) {
+    if let Err(e) = setup_guest_uefi_vmcs(vmcs, host_rsp, gdt, tss, eptp, io_a, io_b, msr_bmp, true) {
         serial::write_str("boot: guest-UEFI VMCS setup failed: ");
         serial::write_line(match e {
             LaunchError::EptUnsupported => "EptUnsupported",
@@ -654,6 +896,7 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
     io_a: Option<u64>,
     io_b: Option<u64>,
     msr_bmp: Option<u64>,
+    init_bitmaps: bool,
 ) -> Result<(), LaunchError> {
     let (gdt_base, gdt_limit, tr, tr_base) = install_host_tss(gdt, tss)?;
     let use_true = true_ctl_msrs_supported();
@@ -763,14 +1006,18 @@ pub(super) unsafe fn setup_guest_uefi_vmcs(
         let (Some(a), Some(b)) = (io_a, io_b) else {
             return Err(LaunchError::PrepareFailed);
         };
-        core::ptr::write_bytes(a as *mut u8, 0xFF, 4096);
-        core::ptr::write_bytes(b as *mut u8, 0xFF, 4096);
+        if init_bitmaps {
+            core::ptr::write_bytes(a as *mut u8, 0xFF, 4096);
+            core::ptr::write_bytes(b as *mut u8, 0xFF, 4096);
+        }
     }
     if primary & CPU_BASED_USE_MSR_BITMAPS != 0 {
         let Some(bmp) = msr_bmp else {
             return Err(LaunchError::PrepareFailed);
         };
-        core::ptr::write_bytes(bmp as *mut u8, 0xFF, 4096);
+        if init_bitmaps {
+            core::ptr::write_bytes(bmp as *mut u8, 0xFF, 4096);
+        }
     }
 
     let host_cr0 = cpu::read_cr0();
@@ -1187,9 +1434,16 @@ pub(super) unsafe fn enter_guest() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
+    let ap_launch = AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel);
+    if ap_launch
+        && ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) & u64::from(SECONDARY_ENABLE_VPID)
+            != 0
+    {
+        invvpid_context(win_vpid_for(slot::current(), slot::current_vcpu()));
+    }
     let lock = crate::arch::host_smp::monitor_leave();
     let frame = exit_frame_ptr();
-    if AP_NEEDS_LAUNCH.swap(false, Ordering::AcqRel) {
+    if ap_launch {
         guest_uefi_vmlaunch(frame, lock)
     } else {
         guest_uefi_vmresume(frame, lock)

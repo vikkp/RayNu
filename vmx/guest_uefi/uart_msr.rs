@@ -644,6 +644,58 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
     }
     if crate::devices::guest_hyperv::enabled() {
         b13d6_note_win_hv_wrmsr(msr, v);
+        if msr == crate::devices::guest_hyperv::HV_MSR_REFERENCE_TSC {
+            let host_now = cpu::rdtsc();
+            let guest_now = host_now.wrapping_add(ops::vmread(VMCS_TSC_OFFSET).unwrap_or(0));
+            match crate::devices::guest_hyperv::ref_tsc_write_plan(
+                v,
+                host_now,
+                guest_now,
+                crate::devices::guest_platform::hpet_base_tsc(),
+                {
+                    let hz = crate::boot::raynu_f_flag::tsc_hz();
+                    if hz == 0 {
+                        crate::devices::lapic_virt::TSC_HZ_FALLBACK
+                    } else {
+                        hz
+                    }
+                },
+            ) {
+                Ok(None) => return skip_cpuid_msr(),
+                Ok(Some((gpa, hdr))) => {
+                    let flash = guest_uefi_flash_off(gpa).is_some();
+                    let wrote = if !flash {
+                        match (
+                            guest_uefi_gpa_to_hpa(gpa),
+                            guest_uefi_gpa_to_hpa(gpa.wrapping_add(4095)),
+                        ) {
+                            (Some(hpa), Some(_)) => {
+                                // SAFETY: GPA is writable guest RAM, not flash.
+                                unsafe {
+                                    core::ptr::write_bytes(hpa as *mut u8, 0, 4096);
+                                    core::ptr::copy_nonoverlapping(
+                                        hdr.as_ptr(),
+                                        hpa as *mut u8,
+                                        hdr.len(),
+                                    );
+                                }
+                                true
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    if wrote {
+                        crate::devices::guest_hyperv::commit_ref_tsc_msr(v);
+                    } else {
+                        crate::devices::guest_hyperv::commit_ref_tsc_msr(v & !1);
+                    }
+                    return skip_cpuid_msr();
+                }
+                Err(()) => return skip_cpuid_msr(),
+            }
+        }
         if msr == crate::devices::guest_hyperv::HV_MSR_HYPERCALL {
             match crate::devices::guest_hyperv::hypercall_write_plan(v) {
                 Ok(None) => return skip_cpuid_msr(),
@@ -748,6 +800,7 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     crate::devices::guest_e1000e::reset();
     b23_drop_slot(slot::current());
     smp_collapse();
+    b13d19_disarm_slot(slot::current());
     // The guest in the current slot is done. While another guest is on,
     // the CPU goes to it and this does not return (ADR-022).
     if !guest_sched::on_guest_left() {

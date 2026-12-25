@@ -400,6 +400,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     if !b23_note_enter() {
         leave_to_e4();
     }
+    b13d19_apply_vmcs(crate::devices::guest_hyperv::enabled());
     let lock = crate::arch::host_smp::monitor_leave();
     raynu_f_vmlaunch(exit_frame_ptr(), lock);
 }
@@ -684,6 +685,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     }
     smp_collapse();
     let relaunch_slot = slot::current();
+    b13d19_disarm_slot(relaunch_slot);
     guest_sched::recall_slot(relaunch_slot);
     crate::mgmt::guest_pause::reset_on_start(relaunch_slot);
     if let Some(block) = crate::arch::host_smp::slot_launch_block(relaunch_slot) {
