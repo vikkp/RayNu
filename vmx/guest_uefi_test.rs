@@ -4954,3 +4954,38 @@ fn b13d17_win_atapi_bulk_insw() {
     assert!(ide.contains("pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize"));
     assert!(ide.contains("pub fn is_ata_data_port(port: u16) -> bool"));
 }
+
+#[test]
+fn b13d18_win_xray_is_windows_nowait_and_reset() {
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    assert!(boot.contains("fn b13d18_note_win_exit"));
+    assert!(boot.contains("windows_post_ebs()"));
+    assert!(boot.contains("boot: B13-D18 win xray tot="));
+    assert!(boot.contains("write_str_nowait(\"boot: B13-D18 win xray tot=\")"));
+    assert!(boot.contains("write_dec_nowait"));
+    assert!(boot.contains("B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed)"));
+    assert!(boot.contains("write_str_nowait(\" cro=\")"));
+    assert!(boot.contains("write_str_nowait(\" lgpa=0x\")"));
+    let ept = boot
+        .split("EXIT_REASON_EPT_VIOLATION =>")
+        .nth(1)
+        .expect("ept xray");
+    let ept = ept.split("EXIT_REASON_PREEMPTION_TIMER").next().expect("ept arm");
+    let apic = ept.find("B13D18_XRAY_EPT_APIC").expect("ept apic");
+    let nvme = ept.find("guest_nvme::covers").expect("ept nvme");
+    let gpa = ept
+        .find("B13D18_XRAY_LAST_EPT_GPA.store(gpa, Ordering::Relaxed)")
+        .expect("lgpa store");
+    assert!(gpa > apic);
+    assert!(gpa > nvme);
+    assert!(!boot.contains("write_str(\"boot: B13-D18"));
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs")
+        .nth(1)
+        .expect("breadcrumbs");
+    assert!(reset.contains("B13D18_XRAY_TOT.store(0, Ordering::Relaxed)"));
+    assert!(reset.contains("B13D18_XRAY_LAST_TSC.store(0, Ordering::Relaxed)"));
+    let home = include_str!("guest_uefi/home.rs");
+    assert!(home.contains("windows_post_ebs()"));
+    assert!(home.contains("b13d18_note_win_exit(reason, qual, gpa)"));
+}

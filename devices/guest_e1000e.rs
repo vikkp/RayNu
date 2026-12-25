@@ -39,6 +39,7 @@ const CTRL_EXT_EIAME: u32 = 1 << 24;
 const EIAC_MASK: u32 = ICR_RXQ0 | ICR_RXQ1 | ICR_TXQ0 | ICR_TXQ1 | ICR_OTHER;
 const ICR_QUEUE: u32 = ICR_RXT0 | ICR_RXQ0 | ICR_RXQ1 | ICR_TXDW | ICR_TXQ0 | ICR_TXQ1;
 const TX_MAX: usize = 1514;
+const TX_TSO_MAX: usize = 65536 + 256;
 const MSIX_N: usize = 5;
 
 static ENABLED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
@@ -54,15 +55,44 @@ static B13D16_TX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false)
 static B13D16_RX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
 static STATE: PerGuestCell<E1000e> = per_guest_cell!(E1000e::empty());
-static TX_BUF: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; 2048]));
+static TX_BUF: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; TX_TSO_MAX]));
+static TX_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static TX_TSO_SEGS: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static TX_HELD: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static RX_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static RX_DROPPED_FULL: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static MSIX_FIRES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
-struct TxBuf([u8; 2048]);
+struct TxBuf([u8; TX_TSO_MAX]);
 
 #[cfg(test)]
 pub(super) static TEST_TX_LEN: core::sync::atomic::AtomicUsize =
     core::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-pub(super) static TEST_TX_FRAME: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; 2048]));
+pub(super) static TEST_TX_FRAME: PerGuestCell<TxCap> = per_guest_cell!(TxCap([0; 2048]));
+#[cfg(test)]
+struct TxCap([u8; 2048]);
+#[cfg(test)]
+const TEST_TX_FRAME_CAP: usize = 8;
+#[cfg(test)]
+pub(super) static TEST_TX_COUNT: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+pub(super) static TEST_TX_LENS: [core::sync::atomic::AtomicUsize; TEST_TX_FRAME_CAP] = [
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+    core::sync::atomic::AtomicUsize::new(0),
+];
+#[cfg(test)]
+pub(super) static TEST_TX_FRAMES: PerGuestCell<TxCapRing> =
+    per_guest_cell!(TxCapRing([[0; 2048]; TEST_TX_FRAME_CAP]));
+#[cfg(test)]
+struct TxCapRing([[u8; 2048]; TEST_TX_FRAME_CAP]);
 #[cfg(test)]
 pub(super) static TEST_BUMP_GEN_DURING_TX: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
@@ -70,6 +100,11 @@ pub(super) static TEST_BUMP_RESET_DURING_TX: AtomicBool = AtomicBool::new(false)
 #[cfg(test)]
 pub(super) static TEST_RESET_REARM_TDT: core::sync::atomic::AtomicU32 =
     core::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+pub(super) static TEST_TX_HOLD_ONCE: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+pub(super) static TEST_TX_HOLD_REM: core::sync::atomic::AtomicUsize =
+    core::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Copy)]
 struct MsixEnt {
@@ -87,6 +122,9 @@ struct TxCtx {
     tucso: u8,
     tucse: u16,
     is_tcp: bool,
+    is_ip: bool,
+    hdrlen: u8,
+    mss: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +193,9 @@ struct E1000e {
     gotcl: u32,
     tx_ctx: TxCtx,
     tx_len: usize,
+    tx_ixsm: bool,
+    tx_txsm: bool,
+    tx_tse: bool,
 }
 
 impl E1000e {
@@ -234,8 +275,14 @@ impl E1000e {
                 tucso: 0,
                 tucse: 0,
                 is_tcp: false,
+                is_ip: false,
+                hdrlen: 0,
+                mss: 0,
             },
             tx_len: 0,
+            tx_ixsm: false,
+            tx_txsm: false,
+            tx_tse: false,
         }
     }
 }
@@ -435,7 +482,7 @@ pub fn apply_carrier_dirty() {
     let batch = with_e1000e(|e| {
         e.phy[1] = if carrier_up() { 0x796D } else { 0x7949 };
         e.phy[17] = if carrier_up() { 0xAC00 } else { 0x0000 };
-        e.icr |= ICR_LSC | ICR_OTHER;
+        e.icr |= ICR_LSC;
         eval_irq(e)
     });
     apply_irq(batch);
@@ -464,8 +511,37 @@ pub fn reset_runtime() {
     }
     E1000E_TX_RECHECK.store(false, Ordering::Release);
     reset_b13d16_trace();
+    reset_stats();
+    #[cfg(test)]
+    {
+        TEST_TX_COUNT.store(0, Ordering::Release);
+        TEST_TX_LEN.store(0, Ordering::Release);
+        TEST_TX_HOLD_ONCE.store(false, Ordering::Release);
+        TEST_TX_HOLD_REM.store(0, Ordering::Release);
+    }
     crate::devices::guest_virtio_net::stage_clear_slot(slot);
     crate::devices::guest_irq::lower_e1000e();
+}
+
+fn reset_stats() {
+    TX_FRAMES.store(0, Ordering::Relaxed);
+    TX_TSO_SEGS.store(0, Ordering::Relaxed);
+    TX_HELD.store(0, Ordering::Relaxed);
+    RX_FRAMES.store(0, Ordering::Relaxed);
+    RX_DROPPED_FULL.store(0, Ordering::Relaxed);
+    MSIX_FIRES.store(0, Ordering::Relaxed);
+}
+
+/// Lock-free TX/RX/MSI-X counters for the Windows X-Ray.
+pub fn stats_snapshot() -> (u64, u64, u64, u64, u64, u64) {
+    (
+        TX_FRAMES.load(Ordering::Relaxed),
+        TX_TSO_SEGS.load(Ordering::Relaxed),
+        TX_HELD.load(Ordering::Relaxed),
+        RX_FRAMES.load(Ordering::Relaxed),
+        RX_DROPPED_FULL.load(Ordering::Relaxed),
+        MSIX_FIRES.load(Ordering::Relaxed),
+    )
 }
 
 fn reset_b13d16_trace() {
@@ -862,6 +938,7 @@ fn fire_msix(e: &mut E1000e, iv: u8) -> IrqBatch {
         return batch;
     }
     batch.push_msix(e.msix[i].addr, vec);
+    MSIX_FIRES.fetch_add(1, Ordering::Relaxed);
     b13d16_note_msix_fire(e, iv, true);
     batch
 }
@@ -931,20 +1008,18 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
         }
         let auto = e.eiac & fired_eiac & EIAC_MASK;
         e.icr &= !auto;
+        if auto & ICR_RXQ0 != 0 {
+            e.icr &= !ICR_RXT0;
+        }
+        if auto & ICR_TXQ0 != 0 {
+            e.icr &= !ICR_TXDW;
+        }
         if e.ctrl_ext & CTRL_EXT_EIAME != 0 {
             if auto != 0 {
                 e.ims &= !e.iam;
             }
-        } else {
-            if auto & ICR_RXQ0 != 0 {
-                e.icr &= !ICR_RXT0;
-            }
-            if auto & ICR_TXQ0 != 0 {
-                e.icr &= !ICR_TXDW;
-            }
-            if auto & ICR_OTHER != 0 {
-                e.icr &= !(pending & !ICR_QUEUE);
-            }
+        } else if auto & ICR_OTHER != 0 {
+            e.icr &= !(pending & !ICR_QUEUE);
         }
         return batch;
     }
@@ -984,6 +1059,9 @@ fn soft_reset(e: &mut E1000e) {
     e.tdh = 0;
     e.tdt = 0;
     e.tx_len = 0;
+    e.tx_ixsm = false;
+    e.tx_txsm = false;
+    e.tx_tse = false;
     e.mta = [0; 128];
     e.eiac = 0;
     e.iam = 0;
@@ -1014,12 +1092,13 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
         0x0018 => e.ctrl_ext,
         0x0020 => e.mdic,
         0x00C0 => {
-            let v = e.icr
-                | if e.icr & e.ims != 0 {
-                    ICR_INT_ASSERTED
-                } else {
-                    0
-                };
+            let mut v = e.icr;
+            if e.icr & !(ICR_QUEUE | ICR_OTHER) != 0 {
+                v |= ICR_OTHER;
+            }
+            if v & e.ims != 0 {
+                v |= ICR_INT_ASSERTED;
+            }
             e.icr = 0;
             if e.ctrl_ext & (1 << 27) != 0 {
                 e.ims &= !e.iam;
@@ -1242,7 +1321,12 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
         0x0014 => eerd_write(e, val),
         0x0018 => e.ctrl_ext = val,
         0x0020 => mdic_write(e, val),
-        0x00C0 => e.icr &= !val,
+        0x00C0 => {
+            e.icr &= !val;
+            if e.icr & !(ICR_QUEUE | ICR_OTHER) == 0 {
+                e.icr &= !ICR_OTHER;
+            }
+        }
         0x00C4 => e.itr = val,
         0x00C8 => e.icr |= val & !ICR_INT_ASSERTED,
         0x00D0 => e.ims |= val,
@@ -1529,6 +1613,9 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         )
     });
     let (rctl, rfctl, rdba, rdlen, rdh, rdt, accept) = snap;
+    if rctl & 2 != 0 && rdlen >= 16 && rdba != 0 && rdh == rdt && accept {
+        RX_DROPPED_FULL.fetch_add(1, Ordering::Relaxed);
+    }
     if rctl & 2 == 0 || rdlen < 16 || rdba == 0 || rdh == rdt || !accept {
         return false;
     }
@@ -1576,6 +1663,7 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         eval_irq(e)
     });
     apply_irq(irq);
+    RX_FRAMES.fetch_add(1, Ordering::Relaxed);
     b13d16_note_rx_first(copy, rctl);
     true
 }
@@ -1607,14 +1695,168 @@ fn write_csum(buf: &mut [u8], off: usize, csum: u16) {
     }
 }
 
+fn tcp_csum_ipv4(seg: &[u8], ip_off: usize, tcp_off: usize) -> u16 {
+    if ip_off + 20 > seg.len() || tcp_off >= seg.len() {
+        return 0;
+    }
+    let tcp_len = (seg.len() - tcp_off) as u16;
+    let mut sum = 0u32;
+    let mut add = |b0: u8, b1: u8| {
+        sum += u32::from(u16::from_be_bytes([b0, b1]));
+    };
+    add(seg[ip_off + 12], seg[ip_off + 13]);
+    add(seg[ip_off + 14], seg[ip_off + 15]);
+    add(seg[ip_off + 16], seg[ip_off + 17]);
+    add(seg[ip_off + 18], seg[ip_off + 19]);
+    add(0, 6);
+    add((tcp_len >> 8) as u8, tcp_len as u8);
+    let mut i = tcp_off;
+    while i + 1 < seg.len() {
+        add(seg[i], seg[i + 1]);
+        i += 2;
+    }
+    if i < seg.len() {
+        add(seg[i], 0);
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn tcp_csum_ipv6(seg: &[u8], ip_off: usize, tcp_off: usize) -> u16 {
+    if ip_off + 40 > seg.len() || tcp_off >= seg.len() {
+        return 0;
+    }
+    let tcp_len = (seg.len() - tcp_off) as u32;
+    let mut sum = 0u32;
+    let mut i = ip_off + 8;
+    while i + 1 < ip_off + 40 {
+        sum += u32::from(u16::from_be_bytes([seg[i], seg[i + 1]]));
+        i += 2;
+    }
+    sum += 6;
+    sum += tcp_len;
+    let mut j = tcp_off;
+    while j + 1 < seg.len() {
+        sum += u32::from(u16::from_be_bytes([seg[j], seg[j + 1]]));
+        j += 2;
+    }
+    if j < seg.len() {
+        sum += u32::from(seg[j]) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xFFFF) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn ipv4_csum_end(buf: &[u8], ip_off: usize, ipcse: u16) -> usize {
+    if ipcse != 0 {
+        return (ipcse as usize).min(buf.len().saturating_sub(1));
+    }
+    if ip_off < buf.len() && (buf[ip_off] >> 4) == 4 {
+        let ihl = ((buf[ip_off] & 0x0F) as usize) * 4;
+        if ihl >= 20 && ip_off + ihl <= buf.len() {
+            return ip_off + ihl - 1;
+        }
+    }
+    buf.len().saturating_sub(1)
+}
+
+enum TsoSend {
+    Sent,
+    Held,
+    Discarded,
+    Reset,
+}
+
+fn send_tso_segment(
+    seg: &[u8],
+    translate: &impl Fn(u64) -> Option<u64>,
+    s: usize,
+    snap_gen: u64,
+    reset_gen: u64,
+    packet_retries: &mut u32,
+    retry_used: &mut u64,
+) -> TsoSend {
+    let mut seg_retries = 0u32;
+    #[cfg(not(test))]
+    let hz = {
+        let hz = crate::boot::raynu_f_flag::tsc_hz();
+        if hz < 1_000_000 {
+            2_000_000_000
+        } else {
+            hz
+        }
+    };
+    #[cfg(not(test))]
+    let mut retry_start = 0u64;
+    loop {
+        let ok = send_frame(seg, translate);
+        let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
+        if !slot_ok {
+            return TsoSend::Discarded;
+        }
+        if !rst_ok {
+            return TsoSend::Reset;
+        }
+        if ok {
+            #[cfg(not(test))]
+            if retry_start != 0 {
+                *retry_used =
+                    retry_used.saturating_add(crate::arch::cpu::rdtsc().wrapping_sub(retry_start));
+            }
+            return TsoSend::Sent;
+        }
+        #[cfg(test)]
+        {
+            let _ = retry_used;
+            if seg_retries >= 8 || *packet_retries >= 32 {
+                return TsoSend::Held;
+            }
+        }
+        #[cfg(not(test))]
+        {
+            let now = crate::arch::cpu::rdtsc();
+            if retry_start == 0 {
+                retry_start = now;
+            }
+            let seg_elapsed = now.wrapping_sub(retry_start);
+            let packet_elapsed = retry_used.saturating_add(seg_elapsed);
+            if seg_elapsed >= hz / 5_000 || packet_elapsed >= hz / 1_000 {
+                *retry_used = packet_elapsed;
+                return TsoSend::Held;
+            }
+            core::hint::spin_loop();
+        }
+        seg_retries = seg_retries.saturating_add(1);
+        *packet_retries = packet_retries.saturating_add(1);
+    }
+}
+
 fn send_frame(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     #[cfg(test)]
     {
+        if TEST_TX_HOLD_ONCE.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let rem = TEST_TX_HOLD_REM.load(Ordering::Acquire);
+        if rem > 0 {
+            TEST_TX_HOLD_REM.store(rem - 1, Ordering::Release);
+            return false;
+        }
         let _ = translate;
         let n = eth.len().min(2048);
         // SAFETY: test capture buffer for this slot.
         unsafe {
             (&mut (*TEST_TX_FRAME.p()).0)[..n].copy_from_slice(&eth[..n]);
+            let slot = TEST_TX_COUNT.load(Ordering::Acquire);
+            if slot < TEST_TX_FRAME_CAP {
+                (&mut (*TEST_TX_FRAMES.p()).0)[slot][..n].copy_from_slice(&eth[..n]);
+                TEST_TX_LENS[slot].store(n, Ordering::Release);
+                TEST_TX_COUNT.store(slot + 1, Ordering::Release);
+            }
         }
         TEST_TX_LEN.store(n, Ordering::Release);
         if TEST_BUMP_GEN_DURING_TX.swap(false, Ordering::AcqRel) {
@@ -1675,8 +1917,13 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             if n >= 64 {
                 break;
             }
-            let snap = with_e1000e(|e| (e.tdba, e.tdlen, e.tdh, e.tdt, e.tctl, e.tx_ctx, e.tx_len));
-            let (tdba, tdlen, tdh, tdt, tctl, ctx, mut flen) = snap;
+            let snap = with_e1000e(|e| {
+                (
+                    e.tdba, e.tdlen, e.tdh, e.tdt, e.tctl, e.tx_ctx, e.tx_len, e.tx_ixsm, e.tx_txsm,
+                    e.tx_tse,
+                )
+            });
+            let (tdba, tdlen, tdh, tdt, tctl, ctx, mut flen, mut ixsm, mut txsm, mut tse) = snap;
             if (tctl & 2) == 0 || tdlen < 16 || tdba == 0 || tdh == tdt {
                 break;
             }
@@ -1709,6 +1956,9 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     tucso: raw[5],
                     tucse: u16::from_le_bytes([raw[6], raw[7]]),
                     is_tcp: raw[11] & 1 != 0,
+                    is_ip: raw[11] & 2 != 0,
+                    hdrlen: raw[13],
+                    mss: u16::from_le_bytes([raw[14], raw[15]]),
                 };
                 let rs = cmd & 0x08 != 0 || cmd_type & (1 << 27) != 0;
                 if rs {
@@ -1730,7 +1980,14 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             };
             let eop = cmd & 1 != 0 || cmd_type & (1 << 24) != 0;
             let rs = cmd & 0x08 != 0 || cmd_type & (1 << 27) != 0;
-            let take = dlen.min(TX_MAX.saturating_sub(flen));
+            if dext && dtyp == 1 {
+                let olinfo = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+                ixsm |= (olinfo & 0x100 != 0) || (raw[13] & 1 != 0);
+                txsm |= (olinfo & 0x200 != 0) || (raw[13] & 2 != 0);
+                tse |= (cmd & 0x04 != 0) || (cmd_type & (1 << 26) != 0);
+            }
+            let cap = if tse { TX_TSO_MAX } else { TX_MAX };
+            let take = dlen.min(cap.saturating_sub(flen));
             if take != 0 && addr != 0 {
                 let buf = tx_buf_mut();
                 if !read_bytes(&translate, addr, &mut buf[flen..flen + take]) {
@@ -1739,69 +1996,203 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                 flen += take;
             }
             if eop {
-                if tctl & (1 << 3) != 0 && flen < 60 {
-                    tx_buf_mut()[flen..60].fill(0);
-                    flen = 60;
-                }
-                let olinfo = u32::from_le_bytes(raw[12..16].try_into().unwrap());
-                let ixsm = dext && (olinfo & 0x100 != 0 || raw[13] & 1 != 0);
-                let txsm = dext && (olinfo & 0x200 != 0 || raw[13] & 2 != 0);
-                {
-                    let buf = tx_buf_mut();
-                    if ixsm {
-                        let off = ctx.ipcso as usize;
-                        if off + 1 < flen {
-                            buf[off] = 0;
-                            buf[off + 1] = 0;
-                        }
-                        let end = if ctx.ipcse == 0 {
-                            flen.saturating_sub(1)
-                        } else {
-                            (ctx.ipcse as usize).min(flen.saturating_sub(1))
+                let hdrlen = ctx.hdrlen as usize;
+                let do_tso = tse
+                    && ctx.mss > 0
+                    && hdrlen >= 54
+                    && hdrlen < flen
+                    && hdrlen < TX_MAX;
+                if do_tso {
+                    let seg_mss = (ctx.mss as usize).min(TX_MAX - hdrlen);
+                    if seg_mss != 0 {
+                        let ip_off = ctx.ipcss as usize;
+                        let tcp_off = ctx.tucss as usize;
+                        let (base_id, base_seq, base_flags) = {
+                            let buf = tx_buf_mut();
+                            let id = if ctx.is_ip && ip_off + 6 <= flen {
+                                u16::from_be_bytes([buf[ip_off + 4], buf[ip_off + 5]])
+                            } else {
+                                0
+                            };
+                            let seq = if tcp_off + 8 <= flen {
+                                u32::from_be_bytes([
+                                    buf[tcp_off + 4],
+                                    buf[tcp_off + 5],
+                                    buf[tcp_off + 6],
+                                    buf[tcp_off + 7],
+                                ])
+                            } else {
+                                0
+                            };
+                            let flags = if tcp_off + 14 <= flen {
+                                buf[tcp_off + 13]
+                            } else {
+                                0
+                            };
+                            (id, seq, flags)
                         };
-                        let c = csum16(buf, ctx.ipcss as usize, end);
-                        write_csum(buf, off, c);
-                    }
-                    if txsm {
-                        let end = if ctx.tucse == 0 {
-                            flen.saturating_sub(1)
-                        } else {
-                            (ctx.tucse as usize).min(flen.saturating_sub(1))
-                        };
-                        let mut c = csum16(buf, ctx.tucss as usize, end);
-                        if !ctx.is_tcp && c == 0 {
-                            c = 0xFFFF;
+                        let mut off = 0usize;
+                        let mut seg_idx = 0u16;
+                        let mut tso_abort = false;
+                        let mut packet_retries = 0u32;
+                        let mut retry_used = 0u64;
+                        while hdrlen + off < flen {
+                            let chunk = (flen - hdrlen - off).min(seg_mss);
+                            let mut seg = [0u8; TX_MAX];
+                            let mut seg_len = hdrlen + chunk;
+                            {
+                                let buf = tx_buf_mut();
+                                seg[..hdrlen].copy_from_slice(&buf[..hdrlen]);
+                                seg[hdrlen..seg_len]
+                                    .copy_from_slice(&buf[hdrlen + off..hdrlen + off + chunk]);
+                            }
+                            let is_first = off == 0;
+                            let is_last = hdrlen + off + chunk >= flen;
+                            if ctx.is_ip {
+                                if ip_off + 20 <= seg_len {
+                                    let tot = (seg_len - ip_off) as u16;
+                                    seg[ip_off + 2..ip_off + 4].copy_from_slice(&tot.to_be_bytes());
+                                    let id = base_id.wrapping_add(seg_idx);
+                                    seg[ip_off + 4..ip_off + 6].copy_from_slice(&id.to_be_bytes());
+                                }
+                                let ipcso = ctx.ipcso as usize;
+                                if ipcso + 1 < seg_len {
+                                    seg[ipcso] = 0;
+                                    seg[ipcso + 1] = 0;
+                                }
+                                let end = ipv4_csum_end(&seg[..seg_len], ip_off, ctx.ipcse);
+                                let c = csum16(&seg[..seg_len], ctx.ipcss as usize, end);
+                                write_csum(&mut seg[..seg_len], ipcso, c);
+                            } else if ip_off + 40 <= seg_len {
+                                let plen = (seg_len - ip_off - 40) as u16;
+                                seg[ip_off + 4..ip_off + 6].copy_from_slice(&plen.to_be_bytes());
+                            }
+                            if ctx.is_tcp && tcp_off + 20 <= seg_len {
+                                let seq = base_seq.wrapping_add(off as u32);
+                                seg[tcp_off + 4..tcp_off + 8].copy_from_slice(&seq.to_be_bytes());
+                                let mut flags = base_flags;
+                                if !is_last {
+                                    flags &= !(0x01 | 0x08);
+                                }
+                                if !is_first {
+                                    flags &= !0x80;
+                                }
+                                seg[tcp_off + 13] = flags;
+                                let tucso = ctx.tucso as usize;
+                                if tucso + 1 < seg_len {
+                                    seg[tucso] = 0;
+                                    seg[tucso + 1] = 0;
+                                }
+                                let c = if ctx.is_ip {
+                                    tcp_csum_ipv4(&seg[..seg_len], ip_off, tcp_off)
+                                } else {
+                                    tcp_csum_ipv6(&seg[..seg_len], ip_off, tcp_off)
+                                };
+                                write_csum(&mut seg[..seg_len], tucso, c);
+                            }
+                            if tctl & (1 << 3) != 0 && seg_len < 60 {
+                                seg[seg_len..60].fill(0);
+                                seg_len = 60;
+                            }
+                            let s = slot::current();
+                            let snap_gen = slot::slot_gen(s);
+                            let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
+                            match send_tso_segment(
+                                &seg[..seg_len],
+                                &translate,
+                                s,
+                                snap_gen,
+                                reset_gen,
+                                &mut packet_retries,
+                                &mut retry_used,
+                            ) {
+                                TsoSend::Discarded => return DrainOutcome::Discarded,
+                                TsoSend::Reset => {
+                                    tso_abort = true;
+                                    break;
+                                }
+                                TsoSend::Sent => {
+                                    TX_FRAMES.fetch_add(1, Ordering::Relaxed);
+                                }
+                                TsoSend::Held => {
+                                    TX_HELD.fetch_add(1, Ordering::Relaxed);
+                                }
+                            }
+                            TX_TSO_SEGS.fetch_add(1, Ordering::Relaxed);
+                            b13d16_note_tx_first(seg_len, tctl);
+                            off += chunk;
+                            seg_idx = seg_idx.wrapping_add(1);
                         }
-                        write_csum(buf, ctx.tucso as usize, c);
+                        if tso_abort {
+                            break;
+                        }
                     }
-                    if !dext && cmd & 0x04 != 0 {
-                        let css = raw[14] as usize;
-                        let cso = raw[10] as usize;
-                        let c = csum16(buf, css, flen.saturating_sub(1));
-                        write_csum(buf, cso, c);
+                } else {
+                    if tctl & (1 << 3) != 0 && flen < 60 {
+                        tx_buf_mut()[flen..60].fill(0);
+                        flen = 60;
                     }
+                    {
+                        let buf = tx_buf_mut();
+                        if ixsm {
+                            let off = ctx.ipcso as usize;
+                            if off + 1 < flen {
+                                buf[off] = 0;
+                                buf[off + 1] = 0;
+                            }
+                            let end = ipv4_csum_end(&buf[..flen], ctx.ipcss as usize, ctx.ipcse);
+                            let c = csum16(buf, ctx.ipcss as usize, end);
+                            write_csum(buf, off, c);
+                        }
+                        if txsm {
+                            let end = if ctx.tucse == 0 {
+                                flen.saturating_sub(1)
+                            } else {
+                                (ctx.tucse as usize).min(flen.saturating_sub(1))
+                            };
+                            let mut c = csum16(buf, ctx.tucss as usize, end);
+                            if !ctx.is_tcp && c == 0 {
+                                c = 0xFFFF;
+                            }
+                            write_csum(buf, ctx.tucso as usize, c);
+                        }
+                        if !dext && cmd & 0x04 != 0 {
+                            let css = raw[14] as usize;
+                            let cso = raw[10] as usize;
+                            let c = csum16(buf, css, flen.saturating_sub(1));
+                            write_csum(buf, cso, c);
+                        }
+                    }
+                    let s = slot::current();
+                    let snap_gen = slot::slot_gen(s);
+                    let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
+                    let frame_len = flen.min(TX_MAX);
+                    let ok = send_frame(&tx_buf_mut()[..frame_len], &translate);
+                    let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
+                    if !slot_ok {
+                        return DrainOutcome::Discarded;
+                    }
+                    if !rst_ok {
+                        break;
+                    }
+                    if ok {
+                        TX_FRAMES.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        TX_HELD.fetch_add(1, Ordering::Relaxed);
+                    }
+                    b13d16_note_tx_first(frame_len, tctl);
                 }
-                let s = slot::current();
-                let snap_gen = slot::slot_gen(s);
-                let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
-                let frame_len = flen;
-                let ok = send_frame(&tx_buf_mut()[..frame_len], &translate);
-                let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
-                if !slot_ok {
-                    return DrainOutcome::Discarded;
-                }
-                if !rst_ok {
-                    break;
-                }
-                let _ = ok;
-                b13d16_note_tx_first(frame_len, tctl);
                 if rs {
                     raw[12] |= 1;
                     let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
                 }
+                let frame_len = flen;
                 let irq = with_e1000e(|e| {
                     e.tdh = (e.tdh + 1) % n_desc;
                     e.tx_len = 0;
+                    e.tx_ixsm = false;
+                    e.tx_txsm = false;
+                    e.tx_tse = false;
                     e.icr |= ICR_TXDW | ICR_TXQ0;
                     e.gptc = e.gptc.wrapping_add(1);
                     e.gotcl = e.gotcl.wrapping_add(frame_len as u32);
@@ -1815,6 +2206,9 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                 }
                 with_e1000e(|e| {
                     e.tx_len = flen;
+                    e.tx_ixsm = ixsm;
+                    e.tx_txsm = txsm;
+                    e.tx_tse = tse;
                     e.tdh = (e.tdh + 1) % n_desc;
                 });
             }
@@ -1857,6 +2251,28 @@ pub fn tx_capture() -> Vec<u8> {
     let n = TEST_TX_LEN.load(Ordering::Acquire);
     // SAFETY: test capture.
     unsafe { (&(*TEST_TX_FRAME.p()).0)[..n].to_vec() }
+}
+
+#[cfg(test)]
+pub fn tx_captures() -> Vec<Vec<u8>> {
+    let n = TEST_TX_COUNT.load(Ordering::Acquire).min(TEST_TX_FRAME_CAP);
+    let mut out = Vec::new();
+    for i in 0..n {
+        let len = TEST_TX_LENS[i].load(Ordering::Acquire);
+        // SAFETY: test capture ring.
+        unsafe {
+            out.push((&(*TEST_TX_FRAMES.p()).0)[i][..len].to_vec());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn tx_capture_reset() {
+    TEST_TX_COUNT.store(0, Ordering::Release);
+    TEST_TX_LEN.store(0, Ordering::Release);
+    TEST_TX_HOLD_ONCE.store(false, Ordering::Release);
+    TEST_TX_HOLD_REM.store(0, Ordering::Release);
 }
 
 #[cfg(test)]

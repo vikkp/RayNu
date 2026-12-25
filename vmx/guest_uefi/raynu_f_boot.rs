@@ -1300,6 +1300,29 @@ pub(super) fn b13d6_reset_breadcrumbs() {
         B13D12_KBC_N.store(0, Ordering::Release);
         B13D13_NVME_MMIO_MISS_N.store(0, Ordering::Release);
         B13D16_E1000E_MMIO_MISS_N.store(0, Ordering::Release);
+        B13D18_XRAY_TOT.store(0, Ordering::Relaxed);
+        B13D18_XRAY_CR8.store(0, Ordering::Relaxed);
+        B13D18_XRAY_CR_OTH.store(0, Ordering::Relaxed);
+        B13D18_XRAY_MSR.store(0, Ordering::Relaxed);
+        B13D18_XRAY_IO.store(0, Ordering::Relaxed);
+        B13D18_XRAY_EPT_APIC.store(0, Ordering::Relaxed);
+        B13D18_XRAY_EPT_E1000E.store(0, Ordering::Relaxed);
+        B13D18_XRAY_EPT_NVME.store(0, Ordering::Relaxed);
+        B13D18_XRAY_EPT_OTH.store(0, Ordering::Relaxed);
+        B13D18_XRAY_PRE.store(0, Ordering::Relaxed);
+        B13D18_XRAY_HLT.store(0, Ordering::Relaxed);
+        B13D18_XRAY_EXT.store(0, Ordering::Relaxed);
+        B13D18_XRAY_WIN.store(0, Ordering::Relaxed);
+        B13D18_XRAY_OTH.store(0, Ordering::Relaxed);
+        B13D18_XRAY_LAST_MSR.store(0, Ordering::Relaxed);
+        B13D18_XRAY_LAST_EPT_GPA.store(0, Ordering::Relaxed);
+        B13D18_XRAY_LAST_TSC.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_TX.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_TSO.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_HELD.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_RX.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_RDROP.store(0, Ordering::Relaxed);
+        B13D18_XRAY_NET_IRQ.store(0, Ordering::Relaxed);
     }
     crate::devices::ide_cdrom::reset_b13d13_trace();
     crate::devices::guest_nvme::reset_b13d13_trace();
@@ -1617,6 +1640,148 @@ pub(super) fn b13d7_note_win_hvcall(code: u16, rcx: u64, status: u64) {
     write_hex_nowait(rcx);
     serial::write_str_nowait(" status=0x");
     write_hex_nowait(status);
+    serial::write_byte_nowait(b'\n');
+}
+
+/// Windows-only VM-exit buckets. Linux guests never increment or print.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
+    if !crate::devices::guest_hyperv::windows_post_ebs() {
+        return;
+    }
+    B13D18_XRAY_TOT.fetch_add(1, Ordering::Relaxed);
+    let basic = reason & 0xFFFF;
+    match basic {
+        EXIT_REASON_CR_ACCESS => {
+            if (qual & 0xF) == 8 {
+                B13D18_XRAY_CR8.fetch_add(1, Ordering::Relaxed);
+            } else {
+                B13D18_XRAY_CR_OTH.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        EXIT_REASON_MSR_READ | EXIT_REASON_MSR_WRITE => {
+            B13D18_XRAY_MSR.fetch_add(1, Ordering::Relaxed);
+            B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed);
+        }
+        EXIT_REASON_IO_INSTRUCTION => {
+            B13D18_XRAY_IO.fetch_add(1, Ordering::Relaxed);
+        }
+        EXIT_REASON_EPT_VIOLATION => {
+            if (0xFEE0_0000..0xFEE0_1000).contains(&gpa) {
+                B13D18_XRAY_EPT_APIC.fetch_add(1, Ordering::Relaxed);
+            } else if crate::devices::guest_e1000e::covers(gpa) {
+                B13D18_XRAY_EPT_E1000E.fetch_add(1, Ordering::Relaxed);
+            } else if crate::devices::guest_nvme::covers(gpa) {
+                B13D18_XRAY_EPT_NVME.fetch_add(1, Ordering::Relaxed);
+            } else {
+                B13D18_XRAY_LAST_EPT_GPA.store(gpa, Ordering::Relaxed);
+                B13D18_XRAY_EPT_OTH.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        EXIT_REASON_PREEMPTION_TIMER => {
+            B13D18_XRAY_PRE.fetch_add(1, Ordering::Relaxed);
+        }
+        EXIT_REASON_HLT => {
+            B13D18_XRAY_HLT.fetch_add(1, Ordering::Relaxed);
+        }
+        EXIT_REASON_EXTERNAL_INTERRUPT => {
+            B13D18_XRAY_EXT.fetch_add(1, Ordering::Relaxed);
+        }
+        EXIT_REASON_INTERRUPT_WINDOW => {
+            B13D18_XRAY_WIN.fetch_add(1, Ordering::Relaxed);
+        }
+        _ => {
+            B13D18_XRAY_OTH.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    b13d18_maybe_print_xray();
+}
+
+#[cfg(target_os = "uefi")]
+fn b13d18_maybe_print_xray() {
+    if !crate::devices::guest_hyperv::windows_post_ebs() {
+        return;
+    }
+    let hz = crate::boot::raynu_f_flag::tsc_hz();
+    let hz = if hz < 1_000_000 { 2_000_000_000 } else { hz };
+    let now = cpu::rdtsc();
+    let last = B13D18_XRAY_LAST_TSC.load(Ordering::Relaxed);
+    if last != 0 && now.wrapping_sub(last) < hz.saturating_mul(10) {
+        return;
+    }
+    if B13D18_XRAY_LAST_TSC
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    let tot = B13D18_XRAY_TOT.swap(0, Ordering::Relaxed);
+    let cr8 = B13D18_XRAY_CR8.swap(0, Ordering::Relaxed);
+    let msr = B13D18_XRAY_MSR.swap(0, Ordering::Relaxed);
+    let io = B13D18_XRAY_IO.swap(0, Ordering::Relaxed);
+    let apic = B13D18_XRAY_EPT_APIC.swap(0, Ordering::Relaxed);
+    let e1000e = B13D18_XRAY_EPT_E1000E.swap(0, Ordering::Relaxed);
+    let nvme = B13D18_XRAY_EPT_NVME.swap(0, Ordering::Relaxed);
+    let ept = B13D18_XRAY_EPT_OTH.swap(0, Ordering::Relaxed);
+    let pre = B13D18_XRAY_PRE.swap(0, Ordering::Relaxed);
+    let hlt = B13D18_XRAY_HLT.swap(0, Ordering::Relaxed);
+    let ext = B13D18_XRAY_EXT.swap(0, Ordering::Relaxed);
+    let win = B13D18_XRAY_WIN.swap(0, Ordering::Relaxed);
+    let oth = B13D18_XRAY_OTH.swap(0, Ordering::Relaxed);
+    let cro = B13D18_XRAY_CR_OTH.swap(0, Ordering::Relaxed);
+    let lmsr = B13D18_XRAY_LAST_MSR.load(Ordering::Relaxed);
+    let lgpa = B13D18_XRAY_LAST_EPT_GPA.load(Ordering::Relaxed);
+    let (tx, tso, held, rx, rdrop, irq) = crate::devices::guest_e1000e::stats_snapshot();
+    let dtx = tx.wrapping_sub(B13D18_XRAY_NET_TX.swap(tx, Ordering::Relaxed));
+    let dtso = tso.wrapping_sub(B13D18_XRAY_NET_TSO.swap(tso, Ordering::Relaxed));
+    let dheld = held.wrapping_sub(B13D18_XRAY_NET_HELD.swap(held, Ordering::Relaxed));
+    let drx = rx.wrapping_sub(B13D18_XRAY_NET_RX.swap(rx, Ordering::Relaxed));
+    let drdrop = rdrop.wrapping_sub(B13D18_XRAY_NET_RDROP.swap(rdrop, Ordering::Relaxed));
+    let dirq = irq.wrapping_sub(B13D18_XRAY_NET_IRQ.swap(irq, Ordering::Relaxed));
+    serial::write_str_nowait("boot: B13-D18 win xray tot=");
+    write_dec_nowait(tot);
+    serial::write_str_nowait(" cr8=");
+    write_dec_nowait(cr8);
+    serial::write_str_nowait(" msr=");
+    write_dec_nowait(msr);
+    serial::write_str_nowait(" io=");
+    write_dec_nowait(io);
+    serial::write_str_nowait(" apic=");
+    write_dec_nowait(apic);
+    serial::write_str_nowait(" e1000e=");
+    write_dec_nowait(e1000e);
+    serial::write_str_nowait(" nvme=");
+    write_dec_nowait(nvme);
+    serial::write_str_nowait(" ept=");
+    write_dec_nowait(ept);
+    serial::write_str_nowait(" pre=");
+    write_dec_nowait(pre);
+    serial::write_str_nowait(" hlt=");
+    write_dec_nowait(hlt);
+    serial::write_str_nowait(" ext=");
+    write_dec_nowait(ext);
+    serial::write_str_nowait(" win=");
+    write_dec_nowait(win);
+    serial::write_str_nowait(" oth=");
+    write_dec_nowait(oth);
+    serial::write_str_nowait(" cro=");
+    write_dec_nowait(cro);
+    serial::write_str_nowait(" lmsr=0x");
+    write_hex_nowait(u64::from(lmsr));
+    serial::write_str_nowait(" lgpa=0x");
+    write_hex_nowait(lgpa);
+    serial::write_str_nowait(" | net tx=");
+    write_dec_nowait(dtx);
+    serial::write_str_nowait(" tso=");
+    write_dec_nowait(dtso);
+    serial::write_str_nowait(" held=");
+    write_dec_nowait(dheld);
+    serial::write_str_nowait(" rx=");
+    write_dec_nowait(drx);
+    serial::write_str_nowait(" rdrop=");
+    write_dec_nowait(drdrop);
+    serial::write_str_nowait(" irq=");
+    write_dec_nowait(dirq);
     serial::write_byte_nowait(b'\n');
 }
 
