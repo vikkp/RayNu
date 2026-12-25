@@ -18,11 +18,13 @@ static ENABLED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static GUEST_OS_ID: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static HYPERCALL_MSR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static LAST_TIME_REF: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static REF_TSC_MSR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
 pub const HV_MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 pub const HV_MSR_HYPERCALL: u32 = 0x4000_0001;
 pub const HV_MSR_VP_INDEX: u32 = 0x4000_0002;
 pub const HV_MSR_TIME_REF_COUNT: u32 = 0x4000_0020;
+pub const HV_MSR_REFERENCE_TSC: u32 = 0x4000_0021;
 pub const HV_MSR_TSC_FREQUENCY: u32 = 0x4000_0022;
 pub const HV_MSR_APIC_FREQUENCY: u32 = 0x4000_0023;
 
@@ -66,6 +68,7 @@ pub fn reset_runtime() {
     GUEST_OS_ID.store(0, Ordering::Release);
     HYPERCALL_MSR.store(0, Ordering::Release);
     LAST_TIME_REF.store(0, Ordering::Release);
+    REF_TSC_MSR.store(0, Ordering::Release);
     POST_EBS.store(false, Ordering::Release);
 }
 
@@ -112,7 +115,7 @@ pub fn apply_cpuid(leaf: u32, mut r: CpuidRegs) -> CpuidRegs {
             r.edx = 0;
         }
         0x4000_0003 => {
-            r.eax = (1 << 1) | (1 << 5) | (1 << 6) | (1 << 11);
+            r.eax = (1 << 1) | (1 << 5) | (1 << 6) | (1 << 9) | (1 << 11);
             r.ebx = 0;
             r.ecx = 0;
             r.edx = 1 << 8;
@@ -163,6 +166,40 @@ pub fn hypercall_msr() -> u64 {
     HYPERCALL_MSR.load(Ordering::Acquire)
 }
 
+pub fn ref_tsc_msr() -> u64 {
+    REF_TSC_MSR.load(Ordering::Acquire)
+}
+
+/// Plan a Reference TSC page write. `Ok(None)` disables the page.
+/// `Ok(Some((gpa, hdr)))` means zero the 4 KiB page at `gpa` and write `hdr`.
+pub fn ref_tsc_write_plan(
+    val: u64,
+    now: u64,
+    base: u64,
+    hz: u64,
+) -> Result<Option<(u64, [u8; 24])>, ()> {
+    if val & 1 == 0 {
+        REF_TSC_MSR.store(val, Ordering::Release);
+        return Ok(None);
+    }
+    let mut hdr = [0u8; 24];
+    if hz < 1_000_000 {
+        return Ok(Some((val & !0xFFF, hdr)));
+    }
+    let scale = (((10_000_000u128) << 64) / u128::from(hz)) as u64;
+    let scaled_now = ((u128::from(now) * u128::from(scale)) >> 64) as u64;
+    let ref_now = time_ref_count_at(now, base, hz);
+    let offset = (ref_now as i64).wrapping_sub(scaled_now as i64);
+    hdr[0..4].copy_from_slice(&1u32.to_le_bytes());
+    hdr[8..16].copy_from_slice(&scale.to_le_bytes());
+    hdr[16..24].copy_from_slice(&offset.to_le_bytes());
+    Ok(Some((val & !0xFFF, hdr)))
+}
+
+pub fn commit_ref_tsc_msr(val: u64) {
+    REF_TSC_MSR.store(val, Ordering::Release);
+}
+
 /// Decide the hypercall MSR write. `Ok(gpa)` means write [`HYPERCALL_STUB`]
 /// at that page-aligned GPA, then store `val`. `Ok` is never used for a
 /// rejected enable: those return `Err(())` after clearing bit 0.
@@ -200,6 +237,7 @@ pub fn rdmsr(msr: u32) -> Option<u64> {
             crate::devices::guest_platform::hpet_base_tsc(),
             tsc_hz(),
         )),
+        HV_MSR_REFERENCE_TSC => Some(ref_tsc_msr()),
         HV_MSR_TSC_FREQUENCY => Some(tsc_hz()),
         HV_MSR_APIC_FREQUENCY => Some(crate::devices::lapic_virt::APIC_BUS_HZ),
         _ => None,
@@ -223,7 +261,7 @@ pub fn wrmsr_simple(msr: u32, val: u64) -> Option<bool> {
         HV_MSR_VP_INDEX | HV_MSR_TIME_REF_COUNT | HV_MSR_TSC_FREQUENCY | HV_MSR_APIC_FREQUENCY => {
             Some(true)
         }
-        HV_MSR_HYPERCALL => None,
+        HV_MSR_HYPERCALL | HV_MSR_REFERENCE_TSC => None,
         _ => None,
     }
 }

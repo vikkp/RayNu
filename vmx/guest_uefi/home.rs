@@ -1102,6 +1102,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             }
             EXIT_REASON_EPT_VIOLATION => handle_ept(gpa, qual),
             EXIT_REASON_CR_ACCESS => handle_cr(qual),
+            EXIT_REASON_TPR_BELOW_THRESHOLD => true,
             EXIT_REASON_EXCEPTION_NMI => handle_exception_nmi(intr, rip, linear, qual),
             EXIT_REASON_EXTERNAL_INTERRUPT => true,
             EXIT_REASON_INTERRUPT_WINDOW => true,

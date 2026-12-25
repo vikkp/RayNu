@@ -4,6 +4,25 @@ use super::*;
 /// VM-entry inject of virtio INTx / ATA IRQ 14 / LAPIC LVT when the product ISO is armed.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn try_inject_guest_irq() {
+    struct SyncTpr {
+        injected: bool,
+    }
+    impl Drop for SyncTpr {
+        fn drop(&mut self) {
+            if !crate::devices::lapic_virt::tpr_shadow_active() {
+                return;
+            }
+            let thr = if self.injected {
+                0
+            } else {
+                crate::devices::lapic_virt::blocked_irr_tpr_threshold()
+                    .min((crate::devices::lapic_virt::tpr() >> 4) & 0xF)
+            };
+            // SAFETY: VMX-root resume; this vCPU's VMCS is current.
+            let _ = unsafe { ops::vmwrite(TPR_THRESHOLD, u64::from(thr)) };
+        }
+    }
+    let mut sync = SyncTpr { injected: false };
     // An IPI that arrived while this AP was running still posted WAKE.
     // Leaving that bit set silences every later `wake_vcpu` poke.
     if slot::current_vcpu() != 0 {
@@ -284,6 +303,10 @@ pub(super) unsafe fn try_inject_guest_irq() {
         let _ = ops::vmwrite(VM_ENTRY_INTERRUPTION_INFO, info as u64);
         let _ = ops::vmwrite(GUEST_INTERRUPTIBILITY_STATE, 0);
         let _ = ops::vmwrite(GUEST_ACTIVITY_STATE, 0);
+        if crate::devices::lapic_virt::tpr_shadow_active() {
+            let _ = ops::vmwrite(TPR_THRESHOLD, 0);
+        }
+        sync.injected = true;
         if guest_uefi_firmware_note_pit_injected(linux, vec, ataio) {
             serial::write_line_nowait(
                 "boot: Stage 46 PIT one-shot (not ISO-INSTALL-OK)",

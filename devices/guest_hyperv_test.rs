@@ -44,7 +44,8 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
     let hv2 = apply_cpuid(0x4000_0002, zero());
     assert_eq!(hv2.eax | hv2.ebx | hv2.ecx | hv2.edx, 0);
     let hv3 = apply_cpuid(0x4000_0003, zero());
-    assert_eq!(hv3.eax, 0x0000_0862);
+    assert_eq!(hv3.eax, 0x0000_0A62);
+    assert_ne!(hv3.eax & (1 << 9), 0);
     assert_eq!(hv3.edx, 1 << 8);
     let hv4 = apply_cpuid(0x4000_0004, zero());
     assert_eq!(hv4.eax, 1 << 5);
@@ -101,6 +102,42 @@ fn hypercall_stub_is_vmcall_and_dispatch_handles_spin_wait() {
     assert_eq!(dispatch_hypercall(0x0008), (0x0008, 0));
     assert_eq!(dispatch_hypercall(0x0008_0001), (0x0001, 2));
     assert_eq!(dispatch_hypercall(0xFFFF), (0xFFFF, 2));
+}
+
+#[test]
+fn b13d19_ref_tsc_write_plan_scale_offset_and_disable() {
+    reset();
+    enable();
+    crate::devices::guest_platform::reset();
+    enable();
+    let hz = 2_100_000_000u64;
+    let now = 4_200_000_000u64;
+    let base = 1u64;
+    let plan = ref_tsc_write_plan(0x5001, now, base, hz).expect("plan");
+    let (gpa, hdr) = plan.expect("enabled");
+    assert_eq!(gpa, 0x5000);
+    assert_eq!(u32::from_le_bytes(hdr[0..4].try_into().unwrap()), 1);
+    let scale = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+    let offset = i64::from_le_bytes(hdr[16..24].try_into().unwrap());
+    let scaled = ((u128::from(now) * u128::from(scale)) >> 64) as u64;
+    let recon = (scaled as i64).wrapping_add(offset) as u64;
+    assert_eq!(recon, time_ref_count_at(now, base, hz));
+    let later = now + hz;
+    let scaled_later = ((u128::from(later) * u128::from(scale)) >> 64) as u64;
+    let recon_later = (scaled_later as i64).wrapping_add(offset) as u64;
+    let want_later = time_ref_count_at(later, base, hz);
+    let delta = recon_later.abs_diff(want_later);
+    assert!(delta < 2, "reference TSC advances ~10_000_000 ticks/s");
+    assert!(recon_later.wrapping_sub(recon) > 9_000_000);
+
+    let low = ref_tsc_write_plan(0x6001, now, base, 999_999)
+        .expect("low hz")
+        .expect("page");
+    assert_eq!(u32::from_le_bytes(low.1[0..4].try_into().unwrap()), 0);
+
+    assert_eq!(ref_tsc_write_plan(0x7000, now, base, hz), Ok(None));
+    assert_eq!(ref_tsc_msr(), 0x7000);
+    reset();
 }
 
 #[test]

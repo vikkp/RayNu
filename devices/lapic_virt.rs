@@ -141,6 +141,11 @@ pub fn clamp_preempt_to_deadline(
 
 static APIC_ID: PerVcpuCell<u32> = per_vcpu_cell!(0);
 static APIC_TPR: PerVcpuCell<u32> = per_vcpu_cell!(0);
+/// Virtual-APIC page for Windows TPR shadow. 4 KiB aligned, `.bss` zeros.
+#[repr(C, align(4096))]
+struct VirtApicPage([u8; 4096]);
+static VIRT_APIC: PerVcpuCell<VirtApicPage> = per_vcpu_cell!(VirtApicPage([0; 4096]));
+static TPR_SHADOW_ON: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
 static APIC_SVR: PerVcpuCell<u32> = per_vcpu_cell!(0xFF | SVR_ENABLED);
 static APIC_LVT_TIMER: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(LVT_MASKED | 0xEF));
 static APIC_ESR: PerVcpu<AtomicU32> = per_vcpu!(AtomicU32::new(0));
@@ -599,8 +604,64 @@ pub fn take_self_ipi() -> Option<u32> {
     take_irr_vec(vec, false)
 }
 
+/// 4 KiB-aligned physical address of `(slot, vcpu)`'s Virtual-APIC page.
+pub fn vapic_page_phys(slot: usize, vcpu: usize) -> u64 {
+    let addr = VIRT_APIC.p_at(slot, vcpu) as u64;
+    debug_assert!(addr != 0 && addr & 0xFFF == 0);
+    addr
+}
+
+/// Arm or drop TPR shadow for one vCPU. VMCS setup owns this flag so
+/// `reset()` does not desync an AP whose VMCS still has TPR shadow.
+pub fn set_tpr_shadow(slot: usize, vcpu: usize, on: bool) {
+    TPR_SHADOW_ON.at(slot, vcpu).store(on, Ordering::Release);
+    if on {
+        let tpr = unsafe { (*APIC_TPR.p_at(slot, vcpu)) & 0xFF };
+        vapic_write_tpr(slot, vcpu, tpr);
+    }
+}
+
+pub fn tpr_shadow_active() -> bool {
+    TPR_SHADOW_ON
+        .at(slot::current(), slot::current_vcpu())
+        .load(Ordering::Acquire)
+}
+
+fn vapic_write_tpr(slot: usize, vcpu: usize, val: u32) {
+    let page = VIRT_APIC.p_at(slot, vcpu) as *mut u8;
+    // SAFETY: page is 4 KiB and owned by this vCPU; TPR is the u32 at 0x80.
+    unsafe {
+        core::ptr::write_volatile(page.add(0x80) as *mut u32, val & 0xFF);
+    }
+}
+
+fn vapic_read_tpr(slot: usize, vcpu: usize) -> u32 {
+    let page = VIRT_APIC.p_at(slot, vcpu) as *const u8;
+    // SAFETY: same page as [`vapic_write_tpr`].
+    unsafe { core::ptr::read_volatile(page.add(0x80) as *const u32) & 0xFF }
+}
+
+/// Highest IRR class that TPR is blocking, or 0 when idle / deliverable.
+/// The result is always `<= VTPR[7:4]` (Intel SDM §26.2.1.1).
+pub fn blocked_irr_tpr_threshold() -> u32 {
+    let s = slot::current();
+    let vcpu = slot::current_vcpu();
+    let Some(v) = irr_highest(s, vcpu) else {
+        return 0;
+    };
+    let tpr = tpr();
+    if (tpr & 0xF0) >= (u32::from(v) & 0xF0) {
+        u32::from(v >> 4).min((tpr >> 4) & 0xF)
+    } else {
+        0
+    }
+}
+
 /// APIC TPR (8-bit). CR8 is bits 7:4.
 pub fn tpr() -> u32 {
+    if tpr_shadow_active() {
+        return vapic_read_tpr(slot::current(), slot::current_vcpu());
+    }
     // SAFETY: VMEXIT / host-test path.
     unsafe { (*APIC_TPR.p()) & 0xFF }
 }
@@ -609,6 +670,9 @@ pub fn set_tpr(val: u32) {
     // SAFETY: VMEXIT / host-test path.
     unsafe {
         (*APIC_TPR.p()) = val & 0xFF;
+    }
+    if tpr_shadow_active() {
+        vapic_write_tpr(slot::current(), slot::current_vcpu(), val);
     }
 }
 
@@ -649,7 +713,7 @@ pub fn latch_irr_msi(addr: u64, vec: u8) {
 fn processor_priority() -> u32 {
     // SAFETY: VMEXIT path.
     unsafe {
-        let tpr = (*APIC_TPR.p()) & 0xFF;
+        let tpr = tpr();
         let isr = match highest_bit(APIC_ISR.p().cast_const()) {
             Some(v) => (v as u32) & 0xF0,
             None => 0,
@@ -760,7 +824,7 @@ fn read_reg(reg: u32) -> u32 {
         match reg {
             REG_ID => (*APIC_ID.p()),
             REG_VERSION => XAPIC_VERSION,
-            REG_TPR => (*APIC_TPR.p()),
+            REG_TPR => tpr(),
             REG_PPR => processor_priority(),
             REG_EOI => 0,
             REG_SVR => (*APIC_SVR.p()),
@@ -826,7 +890,7 @@ fn write_reg(reg: u32, val: u32) {
     // SAFETY: single-threaded VMEXIT path.
     unsafe {
         match reg {
-            REG_TPR => (*APIC_TPR.p()) = val,
+            REG_TPR => set_tpr(val),
             REG_EOI => handle_eoi(),
             REG_SVR => {
                 (*APIC_SVR.p()) = val;
@@ -1333,6 +1397,7 @@ pub fn reset() {
         (*APIC_LDR.p()) = 0;
         (*APIC_DFR.p()) = 0xFFFF_FFFF;
         (*APIC_TPR.p()) = 0;
+        core::ptr::write_bytes(VIRT_APIC.p() as *mut u8, 0, 4096);
         (*APIC_SVR.p()) = 0xFF | SVR_ENABLED;
         APIC_LVT_TIMER.store(LVT_MASKED | 0xEF, Ordering::Release);
         APIC_ESR.store(0, Ordering::Release);

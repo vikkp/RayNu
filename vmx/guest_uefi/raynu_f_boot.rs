@@ -1238,6 +1238,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     crate::devices::guest_nvme::reset();
     crate::devices::guest_hyperv::reset();
     crate::devices::guest_e1000e::reset();
+    b13d19_disarm_slot(slot::current());
     leave_to_e4();
 }
 
@@ -1316,6 +1317,7 @@ pub(super) fn b13d6_reset_breadcrumbs() {
         B13D18_XRAY_OTH.store(0, Ordering::Relaxed);
         B13D18_XRAY_LAST_MSR.store(0, Ordering::Relaxed);
         B13D18_XRAY_LAST_EPT_GPA.store(0, Ordering::Relaxed);
+        B13D18_XRAY_LAST_IO_PORT.store(0, Ordering::Relaxed);
         B13D18_XRAY_LAST_TSC.store(0, Ordering::Relaxed);
         B13D18_XRAY_NET_TX.store(0, Ordering::Relaxed);
         B13D18_XRAY_NET_TSO.store(0, Ordering::Relaxed);
@@ -1659,12 +1661,16 @@ pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
                 B13D18_XRAY_CR_OTH.fetch_add(1, Ordering::Relaxed);
             }
         }
+        EXIT_REASON_TPR_BELOW_THRESHOLD => {
+            B13D18_XRAY_CR8.fetch_add(1, Ordering::Relaxed);
+        }
         EXIT_REASON_MSR_READ | EXIT_REASON_MSR_WRITE => {
             B13D18_XRAY_MSR.fetch_add(1, Ordering::Relaxed);
             B13D18_XRAY_LAST_MSR.store(*fgpr(2) as u32, Ordering::Relaxed);
         }
         EXIT_REASON_IO_INSTRUCTION => {
             B13D18_XRAY_IO.fetch_add(1, Ordering::Relaxed);
+            B13D18_XRAY_LAST_IO_PORT.store(io_port_from_qual(qual), Ordering::Relaxed);
         }
         EXIT_REASON_EPT_VIOLATION => {
             if (0xFEE0_0000..0xFEE0_1000).contains(&gpa) {
@@ -1731,6 +1737,7 @@ fn b13d18_maybe_print_xray() {
     let cro = B13D18_XRAY_CR_OTH.swap(0, Ordering::Relaxed);
     let lmsr = B13D18_XRAY_LAST_MSR.load(Ordering::Relaxed);
     let lgpa = B13D18_XRAY_LAST_EPT_GPA.load(Ordering::Relaxed);
+    let lport = B13D18_XRAY_LAST_IO_PORT.load(Ordering::Relaxed);
     let (tx, tso, held, rx, rdrop, irq) = crate::devices::guest_e1000e::stats_snapshot();
     let dtx = tx.wrapping_sub(B13D18_XRAY_NET_TX.swap(tx, Ordering::Relaxed));
     let dtso = tso.wrapping_sub(B13D18_XRAY_NET_TSO.swap(tso, Ordering::Relaxed));
@@ -1770,6 +1777,8 @@ fn b13d18_maybe_print_xray() {
     write_hex_nowait(u64::from(lmsr));
     serial::write_str_nowait(" lgpa=0x");
     write_hex_nowait(lgpa);
+    serial::write_str_nowait(" lport=0x");
+    write_hex_nowait(u64::from(lport));
     serial::write_str_nowait(" | net tx=");
     write_dec_nowait(dtx);
     serial::write_str_nowait(" tso=");

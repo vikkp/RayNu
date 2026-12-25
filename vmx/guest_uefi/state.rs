@@ -393,6 +393,9 @@ pub(super) static B13D18_XRAY_LAST_MSR: PerGuest<AtomicU32> = per_guest!(AtomicU
 #[cfg(target_os = "uefi")]
 pub(super) static B13D18_XRAY_LAST_EPT_GPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]
+pub(super) static B13D18_XRAY_LAST_IO_PORT: PerGuest<core::sync::atomic::AtomicU16> =
+    per_guest!(core::sync::atomic::AtomicU16::new(0));
+#[cfg(target_os = "uefi")]
 pub(super) static B13D18_XRAY_LAST_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]
 pub(super) static B13D18_XRAY_NET_TX: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));

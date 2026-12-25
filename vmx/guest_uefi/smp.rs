@@ -79,6 +79,7 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
         ap_fail(sender, v);
         return;
     }
+    if !b13d19_arm_ap_vmcs(s, v, primary, secondary) { ap_fail(sender, v); return; }
     if ops::vmptrld(sender).is_err() {
         serial::write_line_nowait(
             "boot: B7 VMPTRLD refused the sender VMCS (ADR-023; not ISO-INSTALL-OK)",
@@ -87,6 +88,7 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
     }
     slot::with_vcpu(s, v, || {
         crate::devices::lapic_virt::reset();
+        b13d19_ap_shadow_after_reset(s, v, primary);
         let reinject_clear = 0u32;
         REINJECT_INFO.store(reinject_clear, Ordering::Release);
         LINUX_EXC_INJECT.store(false, Ordering::Release);

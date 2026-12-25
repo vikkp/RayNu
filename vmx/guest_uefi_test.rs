@@ -4989,3 +4989,75 @@ fn b13d18_win_xray_is_windows_nowait_and_reset() {
     assert!(home.contains("windows_post_ebs()"));
     assert!(home.contains("b13d18_note_win_exit(reason, qual, gpa)"));
 }
+
+#[test]
+fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
+    use crate::guest::slot;
+    let mut seen = [false; 65];
+    for s in 0..slot::MAX_GUESTS {
+        for v in 0..slot::MAX_VCPUS {
+            let id = super::win_vpid_for(s, v);
+            assert_ne!(id, 0);
+            assert!(!seen[id as usize], "duplicate vpid {id}");
+            seen[id as usize] = true;
+        }
+    }
+    let proc_ok = (0xFFFF_FFFFu64 << 32) | 0; // allowed1 all, allowed0 none forced
+    let primary = super::win_enable_tpr_shadow_primary(
+        crate::vmx::fields::CPU_BASED_CR8_LOAD_EXITING
+            | crate::vmx::fields::CPU_BASED_CR8_STORE_EXITING,
+        proc_ok,
+    )
+    .expect("tpr shadow");
+    assert_ne!(primary & crate::vmx::fields::CPU_BASED_USE_TPR_SHADOW, 0);
+    assert_eq!(primary & crate::vmx::fields::CPU_BASED_CR8_LOAD_EXITING, 0);
+    assert_eq!(primary & crate::vmx::fields::CPU_BASED_CR8_STORE_EXITING, 0);
+    assert!(super::win_enable_tpr_shadow_primary(0, 0).is_none());
+
+    let vpid_cap = (1 << 32) | (1 << 41);
+    let secondary = super::win_enable_vpid_secondary(0, proc_ok, vpid_cap).expect("vpid");
+    assert_ne!(secondary & crate::vmx::fields::SECONDARY_ENABLE_VPID, 0);
+    assert!(super::win_enable_vpid_secondary(0, proc_ok, 0).is_none());
+
+    assert_eq!(
+        super::win_fsgs_msr_bitmap_loc(0xC000_0100, false),
+        Some((1024 + 0x100 / 8, 0))
+    );
+    assert_eq!(
+        super::win_fsgs_msr_bitmap_loc(0xC000_0101, true),
+        Some((3072 + 0x101 / 8, 1))
+    );
+    assert_eq!(
+        super::win_fsgs_msr_bitmap_loc(0xC000_0102, false),
+        Some((1024 + 0x102 / 8, 2))
+    );
+    assert!(super::win_fsgs_msr_bitmap_loc(0xC000_0080, false).is_none());
+
+    let smp = include_str!("guest_uefi/smp.rs");
+    let start = smp.find("unsafe fn ap_start(").expect("ap_start");
+    let body = &smp[start..start + 5500];
+    assert!(body.contains("b13d19_arm_ap_vmcs(s, v, primary, secondary)"));
+    assert!(body.contains("b13d19_ap_shadow_after_reset(s, v, primary)"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    assert!(launch.contains("set_tpr_shadow(s, v, true)"));
+    assert!(launch.contains("vapic_page_phys(s, v)"));
+    assert!(launch.contains("win_vpid_for(s, v)"));
+    let home = include_str!("guest_uefi/home.rs");
+    let tpr = home
+        .find("EXIT_REASON_TPR_BELOW_THRESHOLD => true")
+        .expect("tpr exit");
+    let window = &home[tpr..tpr + 80];
+    assert!(!window.contains("skip_insn()"));
+    let raynu = include_str!("guest_uefi/raynu_f_launch.rs");
+    assert!(raynu.contains("b13d19_apply_vmcs(crate::devices::guest_hyperv::enabled())"));
+    assert!(launch.contains("b13d19_restore_linux_controls"));
+    let setup = launch
+        .find("Same wanted bits as E4, plus CR8 load/store exiting")
+        .expect("linux primary");
+    let setup_body = &launch[setup..setup + 700];
+    assert!(setup_body.contains("CPU_BASED_CR8_LOAD_EXITING"));
+    assert!(!setup_body.contains("CPU_BASED_USE_TPR_SHADOW |"));
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    assert!(boot.contains("lport=0x"));
+    assert!(boot.contains("B13D18_XRAY_LAST_IO_PORT"));
+}

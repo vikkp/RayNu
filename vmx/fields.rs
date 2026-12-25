@@ -6,6 +6,10 @@
 
 #![allow(dead_code)]
 
+// ── 16-bit control ──────────────────────────────────────────────────
+/// VPID (SDM Appendix B). 0 is reserved; Windows VPIDs start at 1.
+pub const VIRTUAL_PROCESSOR_ID: u64 = 0x0000_0000;
+
 // ── 16-bit guest state ──────────────────────────────────────────────
 pub const GUEST_ES_SELECTOR: u64 = 0x0000_0800;
 pub const GUEST_CS_SELECTOR: u64 = 0x0000_0802;
@@ -31,6 +35,8 @@ pub const VMCS_TSC_OFFSET: u64 = 0x0000_2010;
 pub const IO_BITMAP_A: u64 = 0x0000_2000;
 pub const IO_BITMAP_B: u64 = 0x0000_2002;
 pub const MSR_BITMAP: u64 = 0x0000_2004;
+/// Virtual-APIC page (SDM Appendix B). Windows TPR shadow only.
+pub const VIRTUAL_APIC_PAGE_ADDR: u64 = 0x0000_2012;
 /// EPT pointer (EPTP).
 pub const EPT_POINTER: u64 = 0x0000_201A;
 pub const VMCS_LINK_POINTER: u64 = 0x0000_2800;
@@ -181,6 +187,8 @@ pub const SECONDARY_ENABLE_XSAVES: u32 = 1 << 20;
 /// Secondary proc-based: unrestricted guest (Intel SDM Vol. 3C Table 24-7 bit 7).
 /// Guest-UEFI contract only (ADR-014 Stage 15). Do not OR into the E4 SHELL VMCS.
 pub const SECONDARY_ENABLE_UNRESTRICTED_GUEST: u32 = 1 << 7;
+/// Secondary proc-based: enable VPID (bit 5). Windows guests only (B13-D19).
+pub const SECONDARY_ENABLE_VPID: u32 = 1 << 5;
 
 // ── VM-exit / VM-entry control bits ─────────────────────────────────
 pub const VM_EXIT_HOST_ADDR_SPACE_SIZE: u32 = 1 << 9;
@@ -223,8 +231,12 @@ pub const EXIT_REASON_MSR_WRITE: u32 = 32;
 pub const EXIT_REASON_VMENTRY_GUEST_STATE: u32 = 33;
 /// VM-entry failure due to MSR loading.
 pub const EXIT_REASON_VMENTRY_MSR_LOAD: u32 = 34;
+/// TPR below threshold. MOV CR8 already retired (SDM 25.1.3 / Appendix C).
+pub const EXIT_REASON_TPR_BELOW_THRESHOLD: u32 = 43;
 /// EPT violation.
 pub const EXIT_REASON_EPT_VIOLATION: u32 = 48;
+/// IA32_VMX_EPT_VPID_CAP. Also named in `arch/cpu.rs`.
+pub const IA32_VMX_EPT_VPID_CAP: u32 = 0x48C;
 /// XSETBV (always exits from non-root).
 pub const EXIT_REASON_XSETBV: u32 = 55;
 
