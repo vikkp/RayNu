@@ -1227,10 +1227,161 @@ fn b13d18_icr_other_w1c_and_eiame_queue_clear() {
     mmio_w(0x00C8, ICR_LSC);
     mmio_w(0x00C8, ICR_RXQ0 | ICR_RXT0);
     assert_eq!(icr() & ICR_RXT0, 0);
+    assert_eq!(mmio_r(0x00D0) & ICR_RXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_TXQ0, 0);
     mmio_w(0x00D0, ICR_RXQ0 | ICR_RXT0 | ICR_TXQ0 | ICR_TXDW | ICR_LSC);
     mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
     assert_eq!(icr() & ICR_TXDW, 0);
     assert_ne!(icr() & ICR_LSC, 0);
+    assert_eq!(mmio_r(0x00D0) & ICR_TXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_RXQ0, 0);
+    reset();
+}
+
+fn mdic_read(reg: u32) -> u16 {
+    mmio_w(0x20, (2 << 26) | (1 << 21) | (reg << 16));
+    (mmio_r(0x20) & 0xFFFF) as u16
+}
+
+#[test]
+fn b13d20_eiame_rx_preserves_tx_and_other_ims() {
+    setup();
+    bring_up();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(0, 0x60);
+    msix_vec(1, 0x61);
+    mmio_w(0x00E4, (1 << 3) | (1 << 11) | (1 << 8));
+    mmio_w(0x0018, CTRL_EXT_EIAME);
+    mmio_w(0x00E0, 0xFFFF_FFFF);
+    mmio_w(0x00DC, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
+    let _ = mmio_r(0x00C0);
+
+    mmio_w(0x00C8, ICR_RXQ0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x60));
+    assert_eq!(mmio_r(0x00D0) & ICR_RXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_TXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_OTHER, 0);
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00C8, ICR_TXQ0);
+    assert!(
+        crate::devices::lapic_virt::has_irr_vec(0x61),
+        "TXQ0 stays deliverable after RXQ0 EIAME mask"
+    );
+    assert_eq!(mmio_r(0x00D0) & ICR_TXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_OTHER, 0);
+
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00C8, ICR_TXQ0);
+    assert_eq!(mmio_r(0x00D0) & ICR_TXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_RXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_OTHER, 0);
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00C8, ICR_RXQ0);
+    assert!(
+        crate::devices::lapic_virt::has_irr_vec(0x60),
+        "RXQ0 stays deliverable after TXQ0 EIAME mask"
+    );
+
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER | ICR_LSC);
+    let _ = mmio_r(0x00C0);
+    mmio_w(0x00C8, ICR_OTHER | ICR_LSC);
+    assert_eq!(mmio_r(0x00D0) & ICR_OTHER, 0);
+    assert_eq!(mmio_r(0x00D0) & ICR_LSC, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_RXQ0, 0);
+    assert_ne!(mmio_r(0x00D0) & ICR_TXQ0, 0);
+    reset();
+}
+
+#[test]
+fn b13d20_rx_pads_short_peer_frame_to_60() {
+    setup();
+    bring_up();
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let ring = g.base + 0x1000;
+    let buf = g.base + 0x4000;
+    program_rx(&mut g, ring, buf, 8);
+    let mac = mac0();
+    let mut arp = [0u8; 42];
+    arp[..6].copy_from_slice(&mac);
+    arp[6..12].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    arp[12] = 0x08;
+    arp[13] = 0x06;
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&arp, &t));
+    }
+    assert_eq!(g.get(buf, 42), arp);
+    assert_eq!(g.get(buf + 42, 18), vec![0u8; 18]);
+    assert_eq!(g.get(ring + 8, 2), 60u16.to_le_bytes());
+
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 4));
+    mmio_w(0x2810, 0);
+    mmio_w(0x2818, 7);
+    g.put(buf, &[0u8; 64]);
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&arp, &t));
+    }
+    assert_eq!(g.get(buf, 42), arp);
+    assert_eq!(g.get(buf + 42, 22), vec![0u8; 22]);
+    assert_eq!(g.get(ring + 8, 2), 64u16.to_le_bytes());
+    reset();
+}
+
+#[test]
+fn b13d20_phy_reg6_lp_an_able() {
+    setup();
+    crate::mgmt::host_link::reset_for_test();
+    bring_up();
+    assert!(crate::mgmt::host_link::guest_carrier());
+    mmio_w(0x00, 1 << 31);
+    assert_eq!(mdic_read(6), 0x0005);
+
+    let _ = crate::mgmt::host_link::observe(
+        1,
+        [0; 6],
+        crate::mgmt::host_link::LinkSample {
+            up: false,
+            mbps: 0,
+            full_duplex: false,
+            bmsr: 0x7949,
+            driven: true,
+        },
+    );
+    assert!(!crate::mgmt::host_link::guest_carrier());
+    note_carrier_change();
+    apply_carrier_dirty();
+    assert_eq!(mdic_read(6), 0x0004);
+    mmio_w(0x00, 1 << 31);
+    assert_eq!(mdic_read(6), 0x0004);
+
+    crate::mgmt::host_link::reset_for_test();
+    reset();
+}
+
+#[test]
+fn b13d20_tx_drain_over_64_and_tdwbal_writeback() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring = g.base + 0x1000;
+    let payload = g.base + 0x4000;
+    let wb = g.base + 0x8000;
+    program_tx(ring, 128);
+    g.put(payload, &[0x5A; 60]);
+    for i in 0..80u32 {
+        put_legacy(&mut g, ring, i, payload, 60, 0x09, 0, 0);
+    }
+    mmio_w(0x3838, (wb as u32) | 1);
+    mmio_w(0x383C, (wb >> 32) as u32);
+    assert!(mmio_w(0x3818, 80));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(tdh(), 80);
+    assert_eq!(g.get(wb, 4), 80u32.to_le_bytes());
     reset();
 }
 

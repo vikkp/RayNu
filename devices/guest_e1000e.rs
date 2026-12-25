@@ -53,6 +53,8 @@ static B13D16_MSIX_FIRE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D16_BAR0_UNK_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D16_TX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static B13D16_RX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static B13D20_SW_RST_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+const ZERO_PAD: [u8; 60] = [0; 60];
 static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
 static STATE: PerGuestCell<E1000e> = per_guest_cell!(E1000e::empty());
 static TX_BUF: PerGuestCell<TxBuf> = per_guest_cell!(TxBuf([0; TX_TSO_MAX]));
@@ -176,6 +178,8 @@ struct E1000e {
     tdlen: u32,
     tdh: u32,
     tdt: u32,
+    tdwbal: u32,
+    tdwbah: u32,
     tidv: u32,
     txdctl: u32,
     tadv: u32,
@@ -252,6 +256,8 @@ impl E1000e {
             tdlen: 0,
             tdh: 0,
             tdt: 0,
+            tdwbal: 0,
+            tdwbah: 0,
             tidv: 0,
             txdctl: 0,
             tadv: 0,
@@ -387,6 +393,7 @@ fn phy_reset(e: &mut E1000e) {
     e.phy[3] = 0x0CB1;
     e.phy[4] = 0x01E1;
     e.phy[5] = 0x45E1;
+    e.phy[6] = if carrier_up() { 0x0005 } else { 0x0004 };
     e.phy[9] = 0x0200;
     e.phy[10] = 0x3800;
     e.phy[15] = 0x3000;
@@ -481,6 +488,7 @@ pub fn apply_carrier_dirty() {
     }
     let batch = with_e1000e(|e| {
         e.phy[1] = if carrier_up() { 0x796D } else { 0x7949 };
+        e.phy[6] = if carrier_up() { 0x0005 } else { 0x0004 };
         e.phy[17] = if carrier_up() { 0xAC00 } else { 0x0000 };
         e.icr |= ICR_LSC;
         eval_irq(e)
@@ -550,6 +558,69 @@ fn reset_b13d16_trace() {
     B13D16_BAR0_UNK_N.store(0, Ordering::Release);
     B13D16_TX_FIRST.store(false, Ordering::Release);
     B13D16_RX_FIRST.store(false, Ordering::Release);
+    B13D20_SW_RST_N.store(0, Ordering::Release);
+}
+
+#[derive(Clone, Copy)]
+struct B13d20SwRst {
+    tdh: u32,
+    tdt: u32,
+    rdh: u32,
+    rdt: u32,
+    icr: u32,
+    ims: u32,
+    iam: u32,
+    eiac: u32,
+    ctrl_ext: u32,
+}
+
+fn b13d20_dec(mut v: u32) {
+    if v == 0 {
+        crate::boot::serial::write_byte_nowait(b'0');
+        return;
+    }
+    let mut buf = [0u8; 10];
+    let mut n = 0usize;
+    while v > 0 {
+        buf[n] = b'0' + (v % 10) as u8;
+        v /= 10;
+        n += 1;
+    }
+    while n > 0 {
+        n -= 1;
+        crate::boot::serial::write_byte_nowait(buf[n]);
+    }
+}
+
+fn b13d20_note_sw_rst(s: B13d20SwRst) {
+    if !b13d16_win_trace() {
+        return;
+    }
+    let n = B13D20_SW_RST_N.fetch_add(1, Ordering::AcqRel);
+    if n >= 8 {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D20 win e1000e sw_rst n=");
+    b13d20_dec(n);
+    crate::boot::serial::write_str_nowait(" tdh=");
+    b13d20_dec(s.tdh);
+    crate::boot::serial::write_str_nowait(" tdt=");
+    b13d20_dec(s.tdt);
+    crate::boot::serial::write_str_nowait(" rdh=");
+    b13d20_dec(s.rdh);
+    crate::boot::serial::write_str_nowait(" rdt=");
+    b13d20_dec(s.rdt);
+    crate::boot::serial::write_str_nowait(" icr=0x");
+    b13d16_hex(u64::from(s.icr), 8);
+    crate::boot::serial::write_str_nowait(" ims=0x");
+    b13d16_hex(u64::from(s.ims), 8);
+    crate::boot::serial::write_str_nowait(" iam=0x");
+    b13d16_hex(u64::from(s.iam), 8);
+    crate::boot::serial::write_str_nowait(" eiac=0x");
+    b13d16_hex(u64::from(s.eiac), 8);
+    crate::boot::serial::write_str_nowait(" cext=0x");
+    b13d16_hex(u64::from(s.ctrl_ext), 8);
+    crate::boot::serial::write_byte_nowait(b'\n');
 }
 
 fn b13d16_win_trace() -> bool {
@@ -1016,7 +1087,17 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
         }
         if e.ctrl_ext & CTRL_EXT_EIAME != 0 {
             if auto != 0 {
-                e.ims &= !e.iam;
+                let mut mask = auto;
+                if auto & ICR_RXQ0 != 0 {
+                    mask |= ICR_RXT0;
+                }
+                if auto & ICR_TXQ0 != 0 {
+                    mask |= ICR_TXDW;
+                }
+                if auto & ICR_OTHER != 0 {
+                    mask |= e.iam & !ICR_QUEUE;
+                }
+                e.ims &= !mask;
             }
         } else if auto & ICR_OTHER != 0 {
             e.icr &= !(pending & !ICR_QUEUE);
@@ -1058,6 +1139,8 @@ fn soft_reset(e: &mut E1000e) {
     e.rdt = 0;
     e.tdh = 0;
     e.tdt = 0;
+    e.tdwbal = 0;
+    e.tdwbah = 0;
     e.tx_len = 0;
     e.tx_ixsm = false;
     e.tx_txsm = false;
@@ -1135,6 +1218,8 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
         0x3820 => e.tidv,
         0x3828 => e.txdctl,
         0x382C => e.tadv,
+        0x3838 => e.tdwbal,
+        0x383C => e.tdwbah,
         0x3840 => e.tarc0,
         0x3928 => e.txdctl1,
         0x3940 => e.tarc1,
@@ -1306,8 +1391,9 @@ fn eerd_write(e: &mut E1000e, val: u32) {
     }
 }
 
-fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
+fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Option<B13d20SwRst>) {
     let mut tdt = false;
+    let mut sw_rst = None;
     match off {
         0x0000 => {
             e.ctrl = val & !((1 << 26) | (1 << 31));
@@ -1315,6 +1401,17 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
                 phy_reset(e);
             }
             if val & (1 << 26) != 0 {
+                sw_rst = Some(B13d20SwRst {
+                    tdh: e.tdh,
+                    tdt: e.tdt,
+                    rdh: e.rdh,
+                    rdt: e.rdt,
+                    icr: e.icr,
+                    ims: e.ims,
+                    iam: e.iam,
+                    eiac: e.eiac,
+                    ctrl_ext: e.ctrl_ext,
+                });
                 soft_reset(e);
             }
         }
@@ -1360,6 +1457,8 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
             tdt = true;
         }
         0x3820 => e.tidv = val,
+        0x3838 => e.tdwbal = val,
+        0x383C => e.tdwbah = val,
         0x3828 => e.txdctl = val,
         0x382C => e.tadv = val,
         0x3840 => e.tarc0 = val,
@@ -1400,7 +1499,7 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool) {
     } else {
         IrqBatch::default()
     };
-    (irq, tdt)
+    (irq, tdt, sw_rst)
 }
 
 pub fn mmio_read_sse(gpa: u64, size: u8) -> u128 {
@@ -1461,6 +1560,7 @@ pub fn mmio_write_sse(gpa: u64, size: u8, val: u128) -> bool {
 /// MMIO write. `true` means the caller must `drain_tx` outside `E1000E_LOCK`.
 pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
     let mut tdt = false;
+    let mut sw_rst = None;
     let irq = with_e1000e(|e| {
         if !enabled() {
             return IrqBatch::default();
@@ -1468,12 +1568,16 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
         if let Some(b) = bar_ok(e.bar0_probing, e.bar0 & GUEST_E1000E_BAR0_MASK) {
             if gpa >= b && gpa + u64::from(size) <= b + GUEST_E1000E_BAR0_SIZE {
                 let off = ((gpa - b) as u32) & !3;
-                let (mut irq, kick) = mmio_write_bar0(e, off, val as u32);
+                let (mut irq, kick, rst) = mmio_write_bar0(e, off, val as u32);
                 tdt = kick;
+                sw_rst = rst;
                 if size == 8 {
-                    let (irq_hi, kick_hi) = mmio_write_bar0(e, off + 4, (val >> 32) as u32);
+                    let (irq_hi, kick_hi, rst_hi) = mmio_write_bar0(e, off + 4, (val >> 32) as u32);
                     irq.merge(irq_hi);
                     tdt |= kick_hi;
+                    if rst_hi.is_some() {
+                        sw_rst = rst_hi;
+                    }
                 }
                 return irq;
             }
@@ -1492,6 +1596,9 @@ pub fn mmio_write(gpa: u64, size: u8, val: u64) -> bool {
         IrqBatch::default()
     });
     apply_irq(irq);
+    if let Some(snap) = sw_rst {
+        b13d20_note_sw_rst(snap);
+    }
     tdt
 }
 
@@ -1635,9 +1742,17 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     if buf == 0 || !write_bytes(translate, buf, &eth[..body]) {
         return false;
     }
-    let mut copy = body;
-    if !secrc && eth.len() + 4 <= max && write_bytes(translate, buf + eth.len() as u64, &[0u8; 4]) {
-        copy = eth.len() + 4;
+    let padded = if body < 60 && max >= 60 {
+        if !write_bytes(translate, buf + body as u64, &ZERO_PAD[..60 - body]) {
+            return false;
+        }
+        60
+    } else {
+        body
+    };
+    let mut copy = padded;
+    if !secrc && padded + 4 <= max && write_bytes(translate, buf + padded as u64, &[0u8; 4]) {
+        copy = padded + 4;
     }
     let ext = ((rctl >> 10) & 3) == 1 || (rfctl & (1 << 15)) != 0;
     if ext {
@@ -1898,6 +2013,28 @@ fn completion_live(s: usize, snap_gen: u64, reset_gen: u64) -> (bool, bool) {
     (slot_ok, rst_ok)
 }
 
+fn tdwba_writeback(translate: &impl Fn(u64) -> Option<u64>, tdh: u32, tdwbal: u32, tdwbah: u32) {
+    if tdwbal & 1 == 0 {
+        return;
+    }
+    let s = slot::current();
+    let snap_gen = slot::slot_gen(s);
+    let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
+    let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
+    if !slot_ok || !rst_ok {
+        return;
+    }
+    let gpa = (u64::from(tdwbah) << 32) | u64::from(tdwbal & !3);
+    let _ = write_bytes(translate, gpa, &tdh.to_le_bytes());
+}
+
+fn advance_tdh(n_desc: u32) -> (u32, u32, u32) {
+    with_e1000e(|e| {
+        e.tdh = (e.tdh + 1) % n_desc;
+        (e.tdh, e.tdwbal, e.tdwbah)
+    })
+}
+
 /// Drain the TX ring. Completions discarded after a slot change return [`DrainOutcome::Discarded`].
 pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
     if E1000E_TX_IN_FLIGHT.swap(true, Ordering::AcqRel) {
@@ -1914,7 +2051,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
     for _ in 0..8 {
         let mut n = 0u32;
         loop {
-            if n >= 64 {
+            if n >= 512 {
                 break;
             }
             let snap = with_e1000e(|e| {
@@ -1931,6 +2068,9 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             if n_desc == 0 {
                 break;
             }
+            if n >= n_desc.min(512) {
+                break;
+            }
             let mut raw = [0u8; 16];
             if !read_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &mut raw) {
                 break;
@@ -1941,9 +2081,8 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
             let dtyp = ((cmd_type >> 20) & 0xF) as u8;
             let context = dext && dtyp == 0;
             if dext && dtyp != 0 && dtyp != 1 {
-                with_e1000e(|e| {
-                    e.tdh = (e.tdh + 1) % n_desc;
-                });
+                let (head, bal, bah) = advance_tdh(n_desc);
+                tdwba_writeback(&translate, head, bal, bah);
                 n += 1;
                 continue;
             }
@@ -1965,10 +2104,12 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     raw[12] |= 1;
                     let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
                 }
-                with_e1000e(|e| {
+                let (head, bal, bah) = with_e1000e(|e| {
                     e.tx_ctx = ctx;
                     e.tdh = (e.tdh + 1) % n_desc;
+                    (e.tdh, e.tdwbal, e.tdwbah)
                 });
+                tdwba_writeback(&translate, head, bal, bah);
                 n += 1;
                 continue;
             }
@@ -2187,7 +2328,7 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
                 }
                 let frame_len = flen;
-                let irq = with_e1000e(|e| {
+                let (irq, head, bal, bah) = with_e1000e(|e| {
                     e.tdh = (e.tdh + 1) % n_desc;
                     e.tx_len = 0;
                     e.tx_ixsm = false;
@@ -2196,21 +2337,24 @@ pub fn drain_tx(translate: impl Fn(u64) -> Option<u64>) -> DrainOutcome {
                     e.icr |= ICR_TXDW | ICR_TXQ0;
                     e.gptc = e.gptc.wrapping_add(1);
                     e.gotcl = e.gotcl.wrapping_add(frame_len as u32);
-                    eval_irq(e)
+                    (eval_irq(e), e.tdh, e.tdwbal, e.tdwbah)
                 });
                 apply_irq(irq);
+                tdwba_writeback(&translate, head, bal, bah);
             } else {
                 if rs {
                     raw[12] |= 1;
                     let _ = write_bytes(&translate, tdba + u64::from(tdh % n_desc) * 16, &raw);
                 }
-                with_e1000e(|e| {
+                let (head, bal, bah) = with_e1000e(|e| {
                     e.tx_len = flen;
                     e.tx_ixsm = ixsm;
                     e.tx_txsm = txsm;
                     e.tx_tse = tse;
                     e.tdh = (e.tdh + 1) % n_desc;
+                    (e.tdh, e.tdwbal, e.tdwbah)
                 });
+                tdwba_writeback(&translate, head, bal, bah);
             }
             n += 1;
         }
