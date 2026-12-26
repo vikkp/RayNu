@@ -1096,7 +1096,13 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
         }
         let pending = e.icr & e.ims;
         let mut fired_eiac = 0u32;
-        if pending & (ICR_RXT0 | ICR_RXQ0) != 0 {
+        let msix_rx_q = (e.ims & (ICR_RXQ0 | ICR_RXQ1)) != 0;
+        let msix_tx_q = (e.ims & (ICR_TXQ0 | ICR_TXQ1)) != 0;
+        let rx0 = (pending & ICR_RXQ0) != 0
+            || (!msix_rx_q && (pending & ICR_RXT0) != 0 && (e.icr & ICR_RXQ1) == 0);
+        let tx0 = (pending & ICR_TXQ0) != 0
+            || (!msix_tx_q && (pending & ICR_TXDW) != 0 && (e.icr & ICR_TXQ1) == 0);
+        if rx0 {
             let v = if e.ivar & (1 << 3) != 0 {
                 (e.ivar & 7) as u8
             } else {
@@ -1114,7 +1120,7 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
             batch.merge(fire_msix(e, v));
             fired_eiac |= ICR_RXQ1;
         }
-        if pending & (ICR_TXDW | ICR_TXQ0) != 0 {
+        if tx0 {
             let v = if e.ivar & (1 << 11) != 0 {
                 ((e.ivar >> 8) & 7) as u8
             } else {
@@ -1143,25 +1149,27 @@ fn eval_irq(e: &mut E1000e) -> IrqBatch {
         }
         let auto = e.eiac & fired_eiac & EIAC_MASK;
         e.icr &= !auto;
-        if auto & (ICR_RXQ0 | ICR_RXQ1) != 0 {
+        if auto & (ICR_RXQ0 | ICR_RXQ1) != 0 && (e.icr & (ICR_RXQ0 | ICR_RXQ1)) == 0 {
             e.icr &= !ICR_RXT0;
         }
-        if auto & (ICR_TXQ0 | ICR_TXQ1) != 0 {
+        if auto & (ICR_TXQ0 | ICR_TXQ1) != 0 && (e.icr & (ICR_TXQ0 | ICR_TXQ1)) == 0 {
             e.icr &= !ICR_TXDW;
         }
         if e.ctrl_ext & CTRL_EXT_EIAME != 0 {
             if auto != 0 {
-                let mut mask = auto;
-                if auto & (ICR_RXQ0 | ICR_RXQ1) != 0 {
-                    mask |= ICR_RXT0;
-                }
-                if auto & (ICR_TXQ0 | ICR_TXQ1) != 0 {
-                    mask |= ICR_TXDW;
-                }
-                if auto & ICR_OTHER != 0 {
-                    mask |= e.iam & !ICR_QUEUE;
-                }
+                let mask = auto
+                    | if auto & ICR_OTHER != 0 {
+                        e.iam & !ICR_QUEUE
+                    } else {
+                        0
+                    };
                 e.ims &= !mask;
+                if auto & (ICR_RXQ0 | ICR_RXQ1) != 0 && (e.ims & (ICR_RXQ0 | ICR_RXQ1)) == 0 {
+                    e.ims &= !ICR_RXT0;
+                }
+                if auto & (ICR_TXQ0 | ICR_TXQ1) != 0 && (e.ims & (ICR_TXQ0 | ICR_TXQ1)) == 0 {
+                    e.ims &= !ICR_TXDW;
+                }
             }
         } else if auto & ICR_OTHER != 0 {
             e.icr &= !(pending & !ICR_QUEUE);
@@ -1831,7 +1839,11 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         return false;
     }
     let snap = with_e1000e(|e| {
-        let q = if e.rxq[0].configured() {
+        let q = if e.rxq[0].configured() && e.rxq[0].rdh != e.rxq[0].rdt {
+            0usize
+        } else if e.rxq[1].configured() && e.rxq[1].rdh != e.rxq[1].rdt {
+            1usize
+        } else if e.rxq[0].configured() {
             0usize
         } else if e.rxq[1].configured() {
             1usize

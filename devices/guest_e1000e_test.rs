@@ -1613,6 +1613,7 @@ fn b13d21_txq1_drains_fires_txq1_msix_and_writes_back_tdwbal1() {
     assert_eq!(g.get(ring1 + 16 + 12, 1), vec![0x01]);
     assert_eq!(g.get(wb1, 4), 2u32.to_le_bytes());
     assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
     assert_ne!(icr() & (ICR_TXDW | ICR_TXQ1), 0);
     assert_eq!(icr() & ICR_TXQ0, 0);
 
@@ -1766,5 +1767,84 @@ fn b13d21_flow_ctrl_and_stats_clean() {
     assert_eq!(mmio_r(0x2160), 0);
     assert_eq!(mmio_r(0x2168), 0);
     crate::devices::guest_hyperv::reset();
+    reset();
+}
+
+#[test]
+fn b13d21_q1_msix_eiame_preserves_q0_and_rx_falls_back() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(0, 0x50);
+    msix_vec(1, 0x51);
+    msix_vec(2, 0x52);
+    msix_vec(3, 0x53);
+    // RXQ0 vec 0, TXQ0 vec 1, TXQ1 vec 2, RXQ1 vec 3.
+    mmio_w(
+        0x00E4,
+        (1 << 3) | (1 << 11) | (1 << 8) | (1 << 15) | (2 << 12) | (1 << 7) | (3 << 4),
+    );
+    mmio_w(0x0018, CTRL_EXT_EIAME);
+    mmio_w(0x00DC, ICR_RXQ0 | ICR_RXQ1 | ICR_TXQ0 | ICR_TXQ1);
+    let ims = ICR_RXQ0 | ICR_RXQ1 | ICR_TXQ0 | ICR_TXQ1 | ICR_RXT0 | ICR_TXDW;
+    mmio_w(0x00D0, ims);
+
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring1 = g.base + 0x2000;
+    let payload = g.base + 0x5000;
+    program_txq1(ring1, 8);
+    g.put(payload, &[0x5A; 60]);
+    put_legacy(&mut g, ring1, 0, payload, 60, 0x09, 0, 0);
+    assert!(mmio_w(0x3918, 1));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x50));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x53));
+    let ims_after_tx = mmio_r(0x00D0);
+    assert_eq!(ims_after_tx & ICR_TXQ1, 0);
+    assert_ne!(ims_after_tx & ICR_TXQ0, 0);
+    assert_ne!(ims_after_tx & ICR_RXQ0, 0);
+    assert_ne!(ims_after_tx & ICR_RXQ1, 0);
+    assert_ne!(ims_after_tx & ICR_TXDW, 0);
+    assert_ne!(ims_after_tx & ICR_RXT0, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00D0, ims);
+    let ring0 = g.base + 0x1000;
+    let buf0 = g.base + 0x8000;
+    let rx1 = g.base + 0x3000;
+    let buf1 = g.base + 0xC000;
+    program_rx(&mut g, ring0, buf0, 8);
+    program_rxq1(&mut g, rx1, buf1, 8);
+    mmio_w(0x2810, 7);
+    mmio_w(0x2818, 7);
+    let mac = mac0();
+    let mut uni = [0u8; 64];
+    uni[..6].copy_from_slice(&mac);
+    uni[6..12].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    let dropped_before = stats_snapshot().4;
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&uni, &t));
+    }
+    assert_eq!(stats_snapshot().4, dropped_before);
+    assert_eq!(g.get(buf1, 64), uni);
+    assert_eq!(g.get(buf0, 1), vec![0]);
+    assert_eq!(mmio_r(0x2910), 1);
+    assert_eq!(rdh(), 7);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x53));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x50));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x52));
+    let ims_after_rx = mmio_r(0x00D0);
+    assert_eq!(ims_after_rx & ICR_RXQ1, 0);
+    assert_ne!(ims_after_rx & ICR_RXQ0, 0);
+    assert_ne!(ims_after_rx & ICR_TXQ0, 0);
+    assert_ne!(ims_after_rx & ICR_TXQ1, 0);
+    assert_ne!(ims_after_rx & ICR_RXT0, 0);
+    assert_ne!(ims_after_rx & ICR_TXDW, 0);
     reset();
 }
