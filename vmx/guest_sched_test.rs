@@ -1102,6 +1102,23 @@ fn p1a_core0_halt_pause_audit_fixes() {
     assert!(service.contains("freeze_paused_slot(s, true)"));
     assert!(service.contains("start_pending_from_idle"));
     assert!(!service.contains("take_core0_home"));
+    assert!(service.contains("pause_pending(s)"));
+    assert!(service.contains("home_unit_for(s)"));
+    assert!(service.contains("guest_sched::switch_in(slot::unit(s, v)"));
+    let home = service.find("home_unit_for(s)").expect("adopt");
+    let acquire = service[home..]
+        .find("acquire_guest(s)")
+        .expect("lock after adopt");
+    assert!(acquire > 0, "home_unit_for runs before GuestLock");
+    let offload = service.find("offload_for_start(unit)").expect("offload start");
+    let start = service.find("start_pending_from_idle()").expect("start");
+    assert!(offload < start);
+    assert!(service.contains("assigned(unit) != 0"));
+    assert!(service.contains("wake_vcpu(t, 0)"));
+    assert!(service.contains("t == park_s || crate::mgmt::guest_pause::frozen(t)"));
+    assert!(wake.contains("t == s || crate::mgmt::guest_pause::frozen(t)"));
+    assert!(wake.contains("staging_has_frames(ts)"));
+    assert!(wake.contains("assigned(u) != 0"));
 }
 
 #[test]

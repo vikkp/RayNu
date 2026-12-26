@@ -1953,48 +1953,117 @@ unsafe fn core0_service_parked_control(unit: usize) {
     let park_v = slot::unit_vcpu(unit);
     if let Some((s, req)) = crate::arch::host_smp::take_home_req() {
         if req == crate::arch::host_smp::REQ_PAUSE {
-            crate::arch::host_smp::acquire_guest(s);
-            freeze_paused_slot(s, true);
-            if s == park_s {
-                enter_runnable_or_pause_idle();
+            if crate::mgmt::guest_pause::pause_pending(s) {
+                crate::arch::host_smp::acquire_guest(s);
+                freeze_paused_slot(s, true);
+                if s == park_s {
+                    enter_runnable_or_pause_idle();
+                }
+                crate::arch::host_smp::release_guest(s);
             }
-            crate::arch::host_smp::release_guest(s);
-        } else if req == crate::arch::host_smp::REQ_RESET {
+        } else if req == crate::arch::host_smp::REQ_RESET || req == crate::arch::host_smp::REQ_LEAVE
+        {
+            if s != park_s {
+                core0_reload_and_offload(unit, true);
+            }
+            // Recall/adopt with no GuestLock held (ADR-024).
+            let v = crate::arch::host_smp::home_unit_for(s);
             crate::arch::host_smp::acquire_guest(s);
             slot::set_current(s);
-            raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
-        } else if req == crate::arch::host_smp::REQ_LEAVE {
-            crate::arch::host_smp::acquire_guest(s);
-            slot::set_current(s);
+            slot::set_current_vcpu(v);
+            let on = guest_sched::switch_in(slot::unit(s, v), cpu::rdtsc());
+            if !on {
+                leave_to_e4();
+            }
+            if req == crate::arch::host_smp::REQ_RESET {
+                raynu_f_reset_relaunch(crate::devices::guest_platform::ResetSrc::Acpi);
+            }
             serial::set_linux_earlycon_share(false);
             serial::set_linux_high_half(false);
             raynu_f_stop("home-leave");
         }
-        // REQ_SERVICE: leave the request consumed and resume `s` below.
+        // REQ_SERVICE: leave the request consumed and resume the parked slot below.
     }
     if crate::mgmt::guest_pause::pause_pending(park_s) {
         crate::arch::host_smp::acquire_guest(park_s);
         freeze_paused_slot(park_s, true);
         enter_runnable_or_pause_idle();
     }
+    let mut resumed_other = false;
+    let mut resumed_park = false;
     for t in 0..slot::MAX_GUESTS {
         if crate::mgmt::guest_pause::resume_pending(t) {
             crate::arch::host_smp::acquire_guest(t);
-            let _ = resume_paused_slot(t);
+            let resumed = resume_paused_slot(t);
             crate::arch::host_smp::release_guest(t);
+            if resumed {
+                slot::wake_vcpu(t, 0);
+                if t == park_s {
+                    resumed_park = true;
+                } else {
+                    resumed_other = true;
+                }
+            }
         }
+    }
+    if resumed_other {
+        core0_reload_and_offload(unit, false);
+    }
+    if resumed_park {
+        crate::arch::host_smp::acquire_guest(park_s);
+        slot::set_current(park_s);
+        slot::set_current_vcpu(0);
+        if guest_sched::switch_in(slot::unit(park_s, 0), cpu::rdtsc()) {
+            enter_guest();
+        }
+        crate::arch::host_smp::release_guest(park_s);
     }
     for t in 0..slot::MAX_GUESTS {
-        if slot::is_on(t) && slot::with_slot(t, crate::mgmt::perc_boot_choice::stop_pending) {
-            crate::arch::host_smp::acquire_guest(t);
-            slot::set_current(t);
-            crate::mgmt::guest_pause::note_stopped(t);
-            let _ = slot::with_slot(t, crate::mgmt::perc_boot_choice::take_guest_stop);
-            raynu_f_stop("spa-stop");
+        if !slot::is_on(t)
+            || !(t == park_s || crate::mgmt::guest_pause::frozen(t))
+            || !slot::with_slot(t, crate::mgmt::perc_boot_choice::stop_pending)
+        {
+            continue;
         }
+        if !crate::mgmt::guest_pause::frozen(t)
+            && crate::arch::host_smp::assigned(slot::unit(t, 0)) != 0
+        {
+            let _ = crate::arch::host_smp::home_unit_for(t);
+        }
+        crate::arch::host_smp::acquire_guest(t);
+        slot::set_current(t);
+        slot::set_current_vcpu(0);
+        let vmcs = *SAVED_VMCS.p_at(t, 0);
+        if vmcs != 0 {
+            let _ = ops::vmptrld(vmcs);
+        }
+        crate::mgmt::guest_pause::note_stopped(t);
+        let _ = slot::with_slot(t, crate::mgmt::perc_boot_choice::take_guest_stop);
+        raynu_f_stop("spa-stop");
     }
     if guest_sched::start_waiting() {
+        crate::arch::host_smp::acquire_guest(park_s);
+        slot::set_current(park_s);
+        slot::set_current_vcpu(park_v);
+        let vmcs = slot_vmcs();
+        if vmcs != 0 {
+            let _ = ops::vmptrld(vmcs);
+        }
+        crate::arch::host_smp::offload_for_start(unit);
+        crate::arch::host_smp::release_guest(park_s);
         guest_sched::start_pending_from_idle();
+        if crate::arch::host_smp::assigned(unit) != 0 {
+            if slot::is_on(park_s) {
+                let v = crate::arch::host_smp::home_unit_for(park_s);
+                crate::arch::host_smp::acquire_guest(park_s);
+                slot::set_current(park_s);
+                if guest_sched::switch_in(slot::unit(park_s, v), cpu::rdtsc()) {
+                    enter_guest();
+                }
+                leave_to_e4();
+            }
+            enter_runnable_or_pause_idle();
+        }
         slot::set_current(park_s);
         slot::set_current_vcpu(park_v);
     }
@@ -2007,7 +2076,8 @@ unsafe fn core0_service_parked_control(unit: usize) {
         if !slot::is_on(ts)
             || !slot::vcpu_up(ts, tv)
             || crate::mgmt::guest_pause::frozen(ts)
-            || !slot::wake_vcpu_pending(ts, tv)
+            || !(slot::wake_vcpu_pending(ts, tv)
+                || crate::devices::guest_virtio_net::staging_has_frames(ts))
         {
             continue;
         }
@@ -2025,6 +2095,27 @@ unsafe fn core0_service_parked_control(unit: usize) {
         crate::arch::host_smp::release_guest(ts);
         break;
     }
+}
+
+/// Reload the parked unit's VMCS and move it off core 0 when a free core
+/// exists. `for_start` counts the guest core 0 is about to build.
+#[cfg(target_os = "uefi")]
+unsafe fn core0_reload_and_offload(unit: usize, for_start: bool) {
+    let park_s = slot::unit_slot(unit);
+    let park_v = slot::unit_vcpu(unit);
+    crate::arch::host_smp::acquire_guest(park_s);
+    slot::set_current(park_s);
+    slot::set_current_vcpu(park_v);
+    let vmcs = slot_vmcs();
+    if vmcs != 0 {
+        let _ = ops::vmptrld(vmcs);
+    }
+    if for_start {
+        crate::arch::host_smp::offload_for_start(unit);
+    } else {
+        crate::arch::host_smp::offload(unit);
+    }
+    crate::arch::host_smp::release_guest(park_s);
 }
 
 /// Immediate wake conditions for [`core0_halt_pause`]. Peek only.
@@ -2049,12 +2140,30 @@ fn core0_halt_wake(
         if crate::mgmt::guest_pause::resume_pending(t) {
             return true;
         }
-        if slot::is_on(t) && slot::with_slot(t, crate::mgmt::perc_boot_choice::stop_pending) {
+        if slot::is_on(t)
+            && (t == s || crate::mgmt::guest_pause::frozen(t))
+            && slot::with_slot(t, crate::mgmt::perc_boot_choice::stop_pending)
+        {
             return true;
         }
     }
     if slot::wake_vcpu_pending(s, v) {
         return true;
+    }
+    for u in 0..slot::MAX_UNITS {
+        if u == slot::unit(s, v) || crate::arch::host_smp::assigned(u) != 0 {
+            continue;
+        }
+        let ts = slot::unit_slot(u);
+        let tv = slot::unit_vcpu(u);
+        if slot::is_on(ts)
+            && slot::vcpu_up(ts, tv)
+            && !crate::mgmt::guest_pause::frozen(ts)
+            && (slot::wake_vcpu_pending(ts, tv)
+                || crate::devices::guest_virtio_net::staging_has_frames(ts))
+        {
+            return true;
+        }
     }
     if crate::devices::guest_virtio_net::staging_has_frames(s)
         || crate::devices::guest_virtio_net::carrier_dirty_pending(s)
