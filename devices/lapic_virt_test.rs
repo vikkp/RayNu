@@ -682,3 +682,20 @@ fn b13d19_tpr_shadow_page_and_blocked_threshold() {
     set_tpr_shadow(s, v, false);
     reset();
 }
+
+#[test]
+fn latch_irr_msi_wakes_parked_vcpu0_when_uniprocessor() {
+    let _guard = lock();
+    use crate::guest::slot;
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    slot::set_vcpus(1);
+    let _ = slot::take_wake_vcpu(0, 0);
+    latch_irr_msi(0xFEE0_0000, 0x40);
+    assert!(
+        slot::wake_vcpu_pending(0, 0),
+        "uniprocessor MSI-X must wake a parked vCPU 0"
+    );
+    let _ = slot::take_wake_vcpu(0, 0);
+    reset();
+}

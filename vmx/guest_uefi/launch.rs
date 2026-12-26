@@ -1857,6 +1857,126 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     guest_sched::reenter(unit)
 }
 
+/// Core 0 idle HLT park after OS handoff (ADR-028 P1-A).
+///
+/// Host `RFLAGS.IF` is 0. This loop uses `PAUSE` only: never host `HLT`,
+/// never `MWAIT`. `GuestLock[slot]` is released so a sibling AP of the
+/// same guest does not spin on that lock while vCPU 0 is idle.
+///
+/// The park slice is `min(LAPIC deadline, 1 ms)`. After the slice, timers
+/// and RX are polled under `GuestLock`. If nothing became deliverable and
+/// no host control action is pending, the park repeats instead of a
+/// no-op `VMRESUME` → `HLT`. A 50 ms heartbeat still re-enters so a
+/// missed wake cannot stall the guest forever.
+#[cfg(target_os = "uefi")]
+pub unsafe fn core0_halt_pause(unit: usize) -> ! {
+    let s = slot::unit_slot(unit);
+    let v = slot::unit_vcpu(unit);
+    let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
+    let slice = hz / 1_000;
+    let heartbeat = hz / 20;
+    guest_sched::switch_out(unit, true, cpu::rdtsc());
+    if let Some(held) = crate::arch::host_smp::held_slot(0) {
+        crate::arch::host_smp::release_guest(held);
+    }
+    let park_start = cpu::rdtsc();
+    loop {
+        let deadline = crate::devices::lapic_virt::next_deadline_tsc();
+        let start = cpu::rdtsc();
+        loop {
+            crate::mgmt::maybe_tick_standing_spa();
+            let _ = serial::drain_guest_tx(4);
+            crate::arch::host_smp::note_core0_exit(0, 0);
+            crate::arch::host_smp::note_exit_phase(2);
+            let now = cpu::rdtsc();
+            guest_sched::beat_if_due(now);
+            crate::devices::guest_virtio_net::poll_wire_to_staging();
+            if core0_halt_wake(s, v, deadline, start, slice, now) {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        crate::arch::host_smp::acquire_guest(s);
+        slot::set_current(s);
+        slot::set_current_vcpu(v);
+        // SAFETY: this core's pending INVEPT bit. The guest is not loaded.
+        unsafe { crate::arch::host_smp::take_pending_invept() };
+        let _ = slot::take_wake_vcpu(s, v);
+        take_core0_home();
+        b4_service();
+        crate::devices::guest_virtio_net::poll_rx(guest_uefi_gpa_to_hpa);
+        let _ = crate::devices::lapic_virt::poll_timer_expiry();
+        crate::devices::guest_platform::poll_hpet_timers();
+        if crate::devices::guest_platform::poll_rtc_timer() {
+            b13d9_note_win_rtc_irq();
+        }
+        if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
+            LAPIC_WAKE_PACE.store(true, Ordering::Release);
+        }
+        try_inject_guest_irq();
+        let injected = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0) & (1 << 31) != 0;
+        let control = crate::arch::host_smp::home_req_pending_any()
+            || guest_sched::start_waiting()
+            || crate::mgmt::guest_pause::pause_pending(s)
+            || crate::mgmt::guest_pause::resume_pending(s)
+            || slot::with_slot(s, crate::mgmt::perc_boot_choice::stop_pending);
+        let heartbeat_due = cpu::rdtsc().wrapping_sub(park_start) >= heartbeat;
+        if injected || control || heartbeat_due || crate::devices::lapic_virt::has_pending_irr() {
+            crate::sched::vcpu::live_halt(s, v);
+            clamp_firmware_preempt();
+            guest_sched::reenter(unit);
+        }
+        // Nothing deliverable. Drop the lock and park again.
+        crate::arch::host_smp::release_guest(s);
+    }
+}
+
+/// Immediate wake conditions for [`core0_halt_pause`]. Peek only: home
+/// requests stay posted for `take_core0_home` after the lock is retaken.
+#[cfg(target_os = "uefi")]
+fn core0_halt_wake(
+    s: usize,
+    v: usize,
+    deadline: Option<u64>,
+    start: u64,
+    slice: u64,
+    now: u64,
+) -> bool {
+    if crate::arch::host_smp::home_req_pending_any() || guest_sched::start_waiting() {
+        return true;
+    }
+    if crate::mgmt::guest_pause::pause_pending(s) {
+        return true;
+    }
+    for t in 0..slot::MAX_GUESTS {
+        if crate::mgmt::guest_pause::resume_pending(t) {
+            return true;
+        }
+        if slot::is_on(t) && slot::with_slot(t, crate::mgmt::perc_boot_choice::stop_pending) {
+            return true;
+        }
+    }
+    if slot::wake_vcpu_pending(s, v) {
+        return true;
+    }
+    if crate::devices::guest_virtio_net::staging_has_frames(s)
+        || crate::devices::guest_virtio_net::carrier_dirty_pending(s)
+        || crate::devices::guest_e1000e::carrier_dirty_pending(s)
+    {
+        return true;
+    }
+    if crate::devices::guest_uart::host_rx_ready() {
+        return true;
+    }
+    if deadline.is_some_and(|d| now >= d) {
+        return true;
+    }
+    if crate::devices::lapic_virt::has_pending_irr() {
+        return true;
+    }
+    now.wrapping_sub(start) >= slice
+}
+
 /// Drop `GuestLock` until `done()`, then take the same slot back.
 ///
 /// # Safety

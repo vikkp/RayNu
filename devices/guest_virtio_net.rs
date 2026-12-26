@@ -230,6 +230,45 @@ fn staged_len(slot: usize) -> usize {
     stage_ring(slot).len
 }
 
+/// True when `slot` has a staged RX frame. NicLock only.
+pub fn staging_has_frames(slot: usize) -> bool {
+    slot < MAX_GUESTS && staged_len(slot) != 0
+}
+
+/// True when a carrier change is waiting for `slot`. Atomic only.
+pub fn carrier_dirty_pending(slot: usize) -> bool {
+    slot < MAX_GUESTS && CARRIER_DIRTY[slot].load(Ordering::Acquire)
+}
+
+/// Pull `:39` / single-port frames into per-slot staging rings.
+///
+/// Takes NicLock only (inside `egress_recv` and `stage_push`). Does not
+/// write any slot's virtio-net or e1000e `PerGuestCell` RX ring. A staged
+/// frame wakes that slot's vCPU 0 so a parked core-0 halt can resume.
+pub fn poll_wire_to_staging() {
+    let macs = active_guest_macs();
+    if macs.iter().all(Option::is_none) {
+        return;
+    }
+    for _ in 0..4 {
+        let mut buf = [0u8; 1514];
+        let Some(n) = crate::mgmt::bcm5720_mmio::egress_recv(&mut buf) else {
+            break;
+        };
+        if n < 14 {
+            continue;
+        }
+        let mask = rx_slot_mask(&buf[..6], &macs);
+        for t in 0..MAX_GUESTS {
+            if mask & (1 << t) == 0 {
+                continue;
+            }
+            stage_push(t, &buf[..n]);
+            slot::wake_vcpu(t, 0);
+        }
+    }
+}
+
 /// Copy this slot's staged frames into its virtio RX ring. Frames are
 /// dropped when the driver has not set `DRIVER_OK`.
 fn drain_staged(translate: &impl Fn(u64) -> Option<u64>) {
@@ -1067,6 +1106,10 @@ fn post_to_slots(eth: &[u8], mask: u8, translate: &impl Fn(u64) -> Option<u64>) 
         // Another guest's ring is not written here. Its exit drains the stage.
         stage_push(t, eth);
         slot::wake(t);
+        // Parked vCPU 0 waits on its own WAKE bit. `wake` already sets every
+        // up vCPU; the explicit poke keeps the P1-A audit honest if a later
+        // change narrows `wake`.
+        slot::wake_vcpu(t, 0);
         crate::arch::host_smp::poke_core(crate::arch::host_smp::assigned(slot::unit(t, 0)));
     }
 }
@@ -2157,5 +2200,38 @@ mod guest_virtio_net_test {
         }
         assert_eq!(last, 0xEE);
         assert_eq!(staged_len(3), 0);
+    }
+
+    #[test]
+    fn poll_wire_to_staging_does_not_touch_guest_rx_rings() {
+        let src = include_str!("guest_virtio_net.rs");
+        let start = src.find("pub fn poll_wire_to_staging()").expect("poll");
+        let end = src[start..]
+            .find("fn drain_staged")
+            .map(|n| start + n)
+            .expect("drain follows poll");
+        let body = &src[start..end];
+        assert!(body.contains("stage_push"));
+        assert!(body.contains("slot::wake_vcpu(t, 0)"));
+        assert!(body.contains("egress_recv"));
+        assert!(!body.contains("post_rx"));
+        assert!(!body.contains("deliver_rx"));
+        assert!(!body.contains("with_net"));
+    }
+
+    #[test]
+    fn staged_peer_rx_wakes_vcpu0() {
+        use crate::guest::slot;
+        slot::set_current(0);
+        let _ = slot::take_wake_vcpu(1, 0);
+        clear_staged(1);
+        let mut eth = [0u8; 14];
+        eth[12] = 8;
+        stage_push(1, &eth);
+        slot::wake_vcpu(1, 0);
+        assert!(staging_has_frames(1));
+        assert!(slot::wake_vcpu_pending(1, 0));
+        let _ = slot::take_wake_vcpu(1, 0);
+        clear_staged(1);
     }
 }

@@ -1009,3 +1009,95 @@ fn scheduler_is_wired_into_the_one_exit_path() {
     // The scheduler never prints an iron marker.
     assert!(!s.contains("RAYNU-V-"));
 }
+
+#[test]
+fn core0_should_halt_park_only_post_ebs_idle_core0() {
+    // Single-guest idle on core 0 after OS handoff.
+    assert!(core0_should_halt_park(0, true, true, false, false));
+    // Multi-guest Pick::Stay idle, no other runnable unit on core 0.
+    assert!(core0_should_halt_park(0, true, true, false, false));
+    // Pre-EBS / RayNu-F firmware must not park.
+    assert!(!core0_should_halt_park(0, true, true, true, false));
+    assert!(!core0_should_halt_park(0, true, false, false, false));
+    // Non-zero core never uses the core-0 park.
+    assert!(!core0_should_halt_park(1, true, true, false, false));
+    // Busy: not idle.
+    assert!(!core0_should_halt_park(0, false, true, false, false));
+    // Another runnable unit on core 0: stay on the scheduler.
+    assert!(!core0_should_halt_park(0, true, true, false, true));
+}
+
+#[test]
+fn p1a_resume_hooks_both_core0_idle_paths_and_keeps_ap_slice() {
+    let sched = include_str!("guest_sched.rs");
+    let resume = sched
+        .split("pub unsafe fn resume(idle: bool)")
+        .nth(1)
+        .expect("resume");
+    assert!(resume.contains("if !slot::cpu_shared()"));
+    assert!(resume.contains("core0_should_halt_park"));
+    assert!(resume.contains("core0_halt_pause(cu)"));
+    let stay = resume.split("Pick::Stay =>").nth(1).expect("stay");
+    assert!(stay.contains("core0_halt_pause(cu)"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    let halt = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .expect("ap halt")
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .expect("core0 follows ap");
+    assert!(halt.contains("hz / 5_000"), "AP 200 µs cap stays");
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .expect("core0 halt");
+    assert!(core0.contains("spin_loop"));
+    assert!(!core0.contains("mwait"));
+    assert!(!core0.contains("\"hlt\""));
+    assert!(core0.contains("maybe_tick_standing_spa"));
+    assert!(core0.contains("poll_wire_to_staging"));
+    assert!(core0.contains("take_wake_vcpu"));
+    assert!(core0.contains("release_guest"));
+}
+
+#[test]
+fn p1a_irq_wake_audit_covers_device_injectors() {
+    let irq = include_str!("../devices/guest_irq.rs");
+    assert!(irq.contains("slot::wake_vcpu(s, v)"));
+    let lapic = include_str!("../devices/lapic_virt.rs");
+    let msi = lapic
+        .split("pub fn latch_irr_msi")
+        .nth(1)
+        .expect("msi")
+        .split("fn processor_priority")
+        .next()
+        .expect("msi end");
+    assert!(msi.contains("slot::wake_vcpu(s, 0)"));
+    assert!(msi.contains("slot::wake_vcpu(s, v)"));
+    assert!(lapic.contains("slot::wake_vcpu(s, v)"));
+    let msix = include_str!("../devices/guest_msix.rs");
+    assert!(msix.contains("lapic_virt::latch_irr_msi"));
+    let nvme = include_str!("../devices/guest_nvme.rs");
+    assert!(nvme.contains("latch_irr_msi") || nvme.contains("raise_nvme"));
+    let e1000e = include_str!("../devices/guest_e1000e.rs");
+    assert!(e1000e.contains("latch_irr_msi") || e1000e.contains("raise_e1000e"));
+    let net = include_str!("../devices/guest_virtio_net.rs");
+    assert!(net.contains("slot::wake_vcpu(t, 0)"));
+    assert!(net.contains("pub fn poll_wire_to_staging"));
+    let poll_at = net.find("pub fn poll_wire_to_staging()").expect("poll");
+    let poll_end = net[poll_at..]
+        .find("fn drain_staged")
+        .map(|n| poll_at + n)
+        .expect("drain follows poll");
+    let poll = &net[poll_at..poll_end];
+    assert!(poll.contains("stage_push"));
+    assert!(poll.contains("wake_vcpu(t, 0)"));
+    assert!(!poll.contains("post_rx"));
+    assert!(!poll.contains("deliver_rx"));
+    let blk = include_str!("../devices/guest_virtio_blk.rs");
+    assert!(blk.contains("raise_virtio"));
+    let inj = include_str!("guest_uefi/inject.rs");
+    assert!(inj.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
+    assert!(!inj.contains("if slot::current_vcpu() != 0"));
+}

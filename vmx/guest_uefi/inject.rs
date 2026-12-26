@@ -23,11 +23,10 @@ pub(super) unsafe fn try_inject_guest_irq() {
         }
     }
     let mut sync = SyncTpr { injected: false };
-    // An IPI that arrived while this AP was running still posted WAKE.
-    // Leaving that bit set silences every later `wake_vcpu` poke.
-    if slot::current_vcpu() != 0 {
-        let _ = slot::take_wake_vcpu(slot::current(), slot::current_vcpu());
-    }
+    // An IPI that arrived while this vCPU was running still posted WAKE.
+    // Leaving that bit set silences every later `wake_vcpu` poke, including
+    // vCPU 0 after a core-0 halt park (ADR-028 P1-A).
+    let _ = slot::take_wake_vcpu(slot::current(), slot::current_vcpu());
     if guest_uefi_linux_exc_blocks_irq(
         PF_LINUX_CR2.load(Ordering::Acquire),
         LINUX_EXC_INJECT.swap(false, Ordering::AcqRel),

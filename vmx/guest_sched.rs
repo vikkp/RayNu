@@ -182,6 +182,22 @@ pub fn guest_idle(exit_was_hlt: bool, entry_intr_info: u64) -> bool {
     exit_was_hlt && (entry_intr_info & (1 << 31)) == 0
 }
 
+/// Core 0 may park a post-EBS halted vCPU instead of immediately
+/// `VMRESUME`ing the `HLT`. Firmware (`raynu_f_mode`) and a second
+/// runnable unit on core 0 stay on the existing resume path.
+///
+/// True only when `core == 0 && idle && linux_handoff && !raynu_f_mode
+/// && !has_other_runnable_on_core0`.
+pub fn core0_should_halt_park(
+    core: usize,
+    idle: bool,
+    linux_handoff: bool,
+    raynu_f_mode: bool,
+    has_other_runnable_on_core0: bool,
+) -> bool {
+    core == 0 && idle && linux_handoff && !raynu_f_mode && !has_other_runnable_on_core0
+}
+
 /// Preemption-timer value for a resume while more than one guest is on.
 ///
 /// Returns `(value, paced, due)`. `paced` exits are scheduling (or UART
@@ -1184,6 +1200,17 @@ mod hw {
             super::super::pause_core0_idle();
         }
         if !slot::cpu_shared() {
+            // Post-EBS idle HLT on core 0 parks instead of spinning
+            // VMRESUME → HLT. Firmware and pre-EBS stay on enter_guest.
+            if super::core0_should_halt_park(
+                0,
+                idle,
+                super::super::raynu_f_os_handoff(),
+                super::super::raynu_f_running(),
+                false,
+            ) {
+                super::super::core0_halt_pause(cu);
+            }
             super::super::enter_guest()
         }
         let now = cpu::rdtsc();
@@ -1197,6 +1224,20 @@ mod hw {
         let home = |u: usize| crate::arch::host_smp::assigned(u);
         match pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home) {
             Pick::Stay => {
+                let other_runnable = (0..MAX_UNITS).any(|u| {
+                    u != cu
+                        && crate::arch::host_smp::assigned(u) == 0
+                        && runnable(other(u, now), starve)
+                });
+                if super::core0_should_halt_park(
+                    0,
+                    idle,
+                    super::super::raynu_f_os_handoff(),
+                    super::super::raynu_f_running(),
+                    other_runnable,
+                ) {
+                    super::super::core0_halt_pause(cu);
+                }
                 super::super::clamp_firmware_preempt();
                 super::super::enter_guest()
             }
@@ -1224,6 +1265,18 @@ mod hw {
                 super::super::enter_guest()
             }
         }
+    }
+
+    /// Core-0 halt park: print the guest beat and the B21 cores line when due.
+    pub fn beat_if_due(now: u64) {
+        let hz = tsc_hz();
+        let fb = super::super::UART_PACE_TSC_HZ_FALLBACK;
+        beat(
+            slot::console_owner(),
+            now,
+            us_to_tsc(BEAT_US, hz, fb),
+        );
+        crate::arch::host_smp::maybe_core_line(now, us_to_tsc(BEAT_US, hz, fb));
     }
 
     /// One COM2 line every [`BEAT_US`] while guests share the CPU: how

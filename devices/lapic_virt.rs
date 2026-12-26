@@ -698,15 +698,20 @@ pub fn latch_irr(vec: u8) {
 /// address names the vCPU (destination in bits 19:12, logical when bit 2
 /// is set).
 pub fn latch_irr_msi(addr: u64, vec: u8) {
+    let s = slot::current();
     if slot::vcpus() == 1 {
         latch_irr(vec);
+        // A parked vCPU 0 waits on WAKE. IRR alone does not clear that wait
+        // until the 200 µs AP poll (ADR-028 P1-A).
+        slot::wake_vcpu(s, 0);
         return;
     }
     let v = pick_target(((addr >> 12) & 0xFF) as u8, addr & 4 != 0);
     if v == slot::current_vcpu() {
         latch_irr(vec);
+        slot::wake_vcpu(s, v);
     } else if vec >= 16 {
-        post_remote(slot::current(), v, vec, false);
+        post_remote(s, v, vec, false);
     }
 }
 
