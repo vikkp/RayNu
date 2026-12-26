@@ -530,6 +530,11 @@ pub fn note_carrier_change() {
     }
 }
 
+/// True when a carrier change is waiting for `slot`. Atomic only.
+pub fn carrier_dirty_pending(slot: usize) -> bool {
+    slot < MAX_GUESTS && CARRIER_DIRTY[slot].load(Ordering::Acquire)
+}
+
 pub fn apply_carrier_dirty() {
     let cur = slot::current();
     if cur >= MAX_GUESTS || !enabled() {

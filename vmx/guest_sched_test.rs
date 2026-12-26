@@ -1009,3 +1009,171 @@ fn scheduler_is_wired_into_the_one_exit_path() {
     // The scheduler never prints an iron marker.
     assert!(!s.contains("RAYNU-V-"));
 }
+
+#[test]
+fn core0_should_halt_park_only_post_ebs_idle_core0() {
+    // Single-guest idle on core 0 after OS handoff.
+    assert!(core0_should_halt_park(0, true, true, false, false));
+    // Multi-guest Pick::Stay idle, no other runnable unit on core 0.
+    assert!(core0_should_halt_park(0, true, true, false, false));
+    // Pre-EBS / RayNu-F firmware must not park.
+    assert!(!core0_should_halt_park(0, true, true, true, false));
+    assert!(!core0_should_halt_park(0, true, false, false, false));
+    // Non-zero core never uses the core-0 park.
+    assert!(!core0_should_halt_park(1, true, true, false, false));
+    // Busy: not idle.
+    assert!(!core0_should_halt_park(0, false, true, false, false));
+    // Another runnable unit on core 0: stay on the scheduler.
+    assert!(!core0_should_halt_park(0, true, true, false, true));
+}
+
+#[test]
+fn p1a_resume_hooks_both_core0_idle_paths_and_keeps_ap_slice() {
+    let sched = include_str!("guest_sched.rs");
+    let resume = sched
+        .split("pub unsafe fn resume(idle: bool)")
+        .nth(1)
+        .expect("resume");
+    assert!(resume.contains("if !slot::cpu_shared()"));
+    assert!(resume.contains("core0_should_halt_park"));
+    assert!(resume.contains("core0_halt_pause(cu)"));
+    let stay = resume.split("Pick::Stay =>").nth(1).expect("stay");
+    assert!(stay.contains("core0_halt_pause(cu)"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    let halt = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .expect("ap halt")
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .expect("core0 follows ap");
+    assert!(halt.contains("hz / 5_000"), "AP 200 µs cap stays");
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .expect("core0 halt");
+    assert!(core0.contains("spin_loop"));
+    assert!(!core0.contains("mwait"));
+    assert!(!core0.contains("\"hlt\""));
+    assert!(core0.contains("maybe_tick_standing_spa"));
+    assert!(core0.contains("poll_wire_to_staging"));
+    assert!(core0.contains("take_wake_vcpu"));
+    assert!(core0.contains("release_guest"));
+}
+
+#[test]
+fn p1a_core0_halt_pause_audit_fixes() {
+    let launch = include_str!("guest_uefi/launch.rs");
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .expect("core0")
+        .split("/// Host control while")
+        .next()
+        .expect("service follows park");
+    assert!(
+        !core0.contains("take_core0_home"),
+        "park already saved the unit; take_core0_home would switch_out again"
+    );
+    let vmptrld = core0.find("ops::vmptrld(vmcs)").expect("reload vmcs");
+    let inject = core0.find("try_inject_guest_irq()").expect("inject");
+    assert!(vmptrld < inject, "VMPTRLD before try_inject_guest_irq");
+    let switch_in = core0.find("guest_sched::switch_in(unit").expect("switch_in");
+    let clamp = core0.find("clamp_firmware_preempt()").expect("clamp");
+    let enter = core0.find("enter_guest()").expect("enter");
+    assert!(switch_in < clamp && clamp < enter);
+    assert!(!core0.contains("guest_sched::reenter"));
+    assert!(core0.contains("injected || intr_window_armed || heartbeat_due"));
+    assert!(!core0.contains("has_pending_irr"));
+    assert!(core0.contains("hz / 20_000"));
+    let wake = launch
+        .split("fn core0_halt_wake")
+        .nth(1)
+        .expect("wake")
+        .split("pub unsafe fn yield_guest_until")
+        .next()
+        .expect("wake end");
+    assert!(!wake.contains("host_rx_ready"));
+    assert!(!wake.contains("has_pending_irr"));
+    let service = launch
+        .split("unsafe fn core0_service_parked_control")
+        .nth(1)
+        .expect("service");
+    assert!(service.contains("freeze_paused_slot(s, true)"));
+    assert!(service.contains("start_pending_from_idle"));
+    assert!(!service.contains("take_core0_home"));
+    assert!(service.contains("pause_pending(s)"));
+    assert!(service.contains("home_unit_for(s)"));
+    assert!(service.contains("guest_sched::switch_in(slot::unit(s, v)"));
+    let home = service.find("home_unit_for(s)").expect("adopt");
+    let acquire = service[home..]
+        .find("acquire_guest(s)")
+        .expect("lock after adopt");
+    assert!(acquire > 0, "home_unit_for runs before GuestLock");
+    let offload = service
+        .find("core0_reload_and_offload(unit, true)")
+        .expect("offload start");
+    let start = service.find("start_pending_from_idle()").expect("start");
+    assert!(offload < start);
+    let helper = launch
+        .split("unsafe fn core0_reload_and_offload")
+        .nth(1)
+        .expect("reload helper");
+    let assigned = helper.find("assigned(unit) != 0").expect("already offloaded");
+    let load = helper.find("ops::vmptrld").expect("reload vmcs");
+    assert!(assigned < load, "do not VMPTRLD a unit already on an AP");
+    assert!(service.contains("assigned(unit) != 0"));
+    let units = service.find("for u in 0..slot::MAX_UNITS").expect("core0 units");
+    let reclaim = service[units..]
+        .find("assigned(unit) != 0")
+        .expect("reclaim after unit loop");
+    assert!(reclaim > 0, "AP-homed unit reclaim sits after the core-0 unit loop");
+    assert!(service[units + reclaim..].contains("home_unit_for(park_s)"));
+    assert!(service[units + reclaim..].contains("enter_runnable_or_pause_idle"));
+    assert!(service.contains("wake_vcpu(t, 0)"));
+    assert!(service.contains("t == park_s || crate::mgmt::guest_pause::frozen(t)"));
+    assert!(wake.contains("t == s || crate::mgmt::guest_pause::frozen(t)"));
+    assert!(wake.contains("staging_has_frames(ts)"));
+    assert!(wake.contains("assigned(u) != 0"));
+}
+
+#[test]
+fn p1a_irq_wake_audit_covers_device_injectors() {
+    let irq = include_str!("../devices/guest_irq.rs");
+    assert!(irq.contains("slot::wake_vcpu(s, v)"));
+    let lapic = include_str!("../devices/lapic_virt.rs");
+    let msi = lapic
+        .split("pub fn latch_irr_msi")
+        .nth(1)
+        .expect("msi")
+        .split("fn processor_priority")
+        .next()
+        .expect("msi end");
+    assert!(msi.contains("slot::wake_vcpu(s, 0)"));
+    assert!(msi.contains("slot::wake_vcpu(s, v)"));
+    assert!(lapic.contains("slot::wake_vcpu(s, v)"));
+    let msix = include_str!("../devices/guest_msix.rs");
+    assert!(msix.contains("lapic_virt::latch_irr_msi"));
+    let nvme = include_str!("../devices/guest_nvme.rs");
+    assert!(nvme.contains("latch_irr_msi") || nvme.contains("raise_nvme"));
+    let e1000e = include_str!("../devices/guest_e1000e.rs");
+    assert!(e1000e.contains("latch_irr_msi") || e1000e.contains("raise_e1000e"));
+    let net = include_str!("../devices/guest_virtio_net.rs");
+    assert!(net.contains("slot::wake_vcpu(t, 0)"));
+    assert!(net.contains("pub fn poll_wire_to_staging"));
+    let poll_at = net.find("pub fn poll_wire_to_staging()").expect("poll");
+    let poll_end = net[poll_at..]
+        .find("fn drain_staged")
+        .map(|n| poll_at + n)
+        .expect("drain follows poll");
+    let poll = &net[poll_at..poll_end];
+    assert!(poll.contains("stage_push"));
+    assert!(poll.contains("wake_vcpu(t, 0)"));
+    assert!(!poll.contains("post_rx"));
+    assert!(!poll.contains("deliver_rx"));
+    let blk = include_str!("../devices/guest_virtio_blk.rs");
+    assert!(blk.contains("raise_virtio"));
+    let inj = include_str!("guest_uefi/inject.rs");
+    assert!(inj.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
+    assert!(!inj.contains("if slot::current_vcpu() != 0"));
+}
