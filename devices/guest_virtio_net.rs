@@ -16,7 +16,7 @@
 use crate::guest::slot::{self, PerGuest, PerGuestCell, MAX_GUESTS};
 use crate::{per_guest, per_guest_cell};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 use crate::devices::guest_platform::{pci_bdf, pci_cfg_offset};
 use crate::mgmt::guest_nic_start::armed_start;
@@ -186,6 +186,13 @@ unsafe impl Sync for StageCell {}
 static STAGE: [StageCell; MAX_GUESTS] =
     [const { StageCell(UnsafeCell::new(StageRing::empty())) }; MAX_GUESTS];
 
+/// Lock-free staged-frame count. Written under NicLock with the ring.
+static STAGED_COUNT: [AtomicUsize; MAX_GUESTS] = [const { AtomicUsize::new(0) }; MAX_GUESTS];
+
+fn note_staged_count(slot: usize, len: usize) {
+    STAGED_COUNT[slot % MAX_GUESTS].store(len, Ordering::Release);
+}
+
 fn stage_ring(slot: usize) -> &'static mut StageRing {
     // SAFETY: NicLock is held. The index is a guest slot.
     // KANI-TARGET: virtio-net staging ring (outside Proven Core).
@@ -204,6 +211,7 @@ fn stage_push(slot: usize, eth: &[u8]) {
     }
     ring.q[i].data[..n].copy_from_slice(&eth[..n]);
     ring.q[i].len = n as u16;
+    note_staged_count(slot, ring.len);
 }
 
 fn pop_staged(slot: usize) -> Option<StagedFrame> {
@@ -215,6 +223,7 @@ fn pop_staged(slot: usize) -> Option<StagedFrame> {
     let frame = ring.q[ring.head];
     ring.head = (ring.head + 1) % STAGE_CAP;
     ring.len -= 1;
+    note_staged_count(slot, ring.len);
     Some(frame)
 }
 
@@ -223,6 +232,7 @@ fn clear_staged(slot: usize) {
     let ring = stage_ring(slot);
     ring.head = 0;
     ring.len = 0;
+    note_staged_count(slot, 0);
 }
 
 fn staged_len(slot: usize) -> usize {
@@ -230,9 +240,9 @@ fn staged_len(slot: usize) -> usize {
     stage_ring(slot).len
 }
 
-/// True when `slot` has a staged RX frame. NicLock only.
+/// True when `slot` has a staged RX frame. Lock-free: no NicLock.
 pub fn staging_has_frames(slot: usize) -> bool {
-    slot < MAX_GUESTS && staged_len(slot) != 0
+    slot < MAX_GUESTS && STAGED_COUNT[slot].load(Ordering::Acquire) != 0
 }
 
 /// True when a carrier change is waiting for `slot`. Atomic only.
@@ -298,6 +308,7 @@ pub fn stage_clear_slot(slot: usize) {
         let ring = stage_ring(slot);
         ring.head = 0;
         ring.len = 0;
+        note_staged_count(slot, 0);
     }
 }
 
@@ -2233,5 +2244,32 @@ mod guest_virtio_net_test {
         assert!(slot::wake_vcpu_pending(1, 0));
         let _ = slot::take_wake_vcpu(1, 0);
         clear_staged(1);
+    }
+
+    #[test]
+    fn staging_has_frames_is_lock_free() {
+        let src = include_str!("guest_virtio_net.rs");
+        let body = src
+            .split("pub fn staging_has_frames(slot: usize)")
+            .nth(1)
+            .expect("staging_has_frames")
+            .split("pub fn carrier_dirty_pending")
+            .next()
+            .expect("carrier follows");
+        assert!(body.contains("STAGED_COUNT"));
+        assert!(body.contains("Ordering::Acquire"));
+        assert!(!body.contains("NicLock"));
+        assert!(!body.contains("staged_len"));
+        clear_staged(2);
+        assert!(!staging_has_frames(2));
+        let mut eth = [0u8; 14];
+        eth[12] = 8;
+        stage_push(2, &eth);
+        assert!(staging_has_frames(2));
+        assert!(pop_staged(2).is_some());
+        assert!(!staging_has_frames(2));
+        stage_push(2, &eth);
+        clear_staged(2);
+        assert!(!staging_has_frames(2));
     }
 }

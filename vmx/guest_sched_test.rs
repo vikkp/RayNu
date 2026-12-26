@@ -1062,6 +1062,49 @@ fn p1a_resume_hooks_both_core0_idle_paths_and_keeps_ap_slice() {
 }
 
 #[test]
+fn p1a_core0_halt_pause_audit_fixes() {
+    let launch = include_str!("guest_uefi/launch.rs");
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .expect("core0")
+        .split("/// Host control while")
+        .next()
+        .expect("service follows park");
+    assert!(
+        !core0.contains("take_core0_home"),
+        "park already saved the unit; take_core0_home would switch_out again"
+    );
+    let vmptrld = core0.find("ops::vmptrld(vmcs)").expect("reload vmcs");
+    let inject = core0.find("try_inject_guest_irq()").expect("inject");
+    assert!(vmptrld < inject, "VMPTRLD before try_inject_guest_irq");
+    let switch_in = core0.find("guest_sched::switch_in(unit").expect("switch_in");
+    let clamp = core0.find("clamp_firmware_preempt()").expect("clamp");
+    let enter = core0.find("enter_guest()").expect("enter");
+    assert!(switch_in < clamp && clamp < enter);
+    assert!(!core0.contains("guest_sched::reenter"));
+    assert!(core0.contains("injected || intr_window_armed || heartbeat_due"));
+    assert!(!core0.contains("has_pending_irr"));
+    assert!(core0.contains("hz / 20_000"));
+    let wake = launch
+        .split("fn core0_halt_wake")
+        .nth(1)
+        .expect("wake")
+        .split("pub unsafe fn yield_guest_until")
+        .next()
+        .expect("wake end");
+    assert!(!wake.contains("host_rx_ready"));
+    assert!(!wake.contains("has_pending_irr"));
+    let service = launch
+        .split("unsafe fn core0_service_parked_control")
+        .nth(1)
+        .expect("service");
+    assert!(service.contains("freeze_paused_slot(s, true)"));
+    assert!(service.contains("start_pending_from_idle"));
+    assert!(!service.contains("take_core0_home"));
+}
+
+#[test]
 fn p1a_irq_wake_audit_covers_device_injectors() {
     let irq = include_str!("../devices/guest_irq.rs");
     assert!(irq.contains("slot::wake_vcpu(s, v)"));
