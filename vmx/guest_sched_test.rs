@@ -1114,6 +1114,13 @@ fn p1a_core0_halt_pause_audit_fixes() {
     let start = service.find("start_pending_from_idle()").expect("start");
     assert!(offload < start);
     assert!(service.contains("assigned(unit) != 0"));
+    let units = service.find("for u in 0..slot::MAX_UNITS").expect("core0 units");
+    let reclaim = service[units..]
+        .find("assigned(unit) != 0")
+        .expect("reclaim after unit loop");
+    assert!(reclaim > 0, "AP-homed unit reclaim sits after the core-0 unit loop");
+    assert!(service[units + reclaim..].contains("home_unit_for(park_s)"));
+    assert!(service[units + reclaim..].contains("enter_runnable_or_pause_idle"));
     assert!(service.contains("wake_vcpu(t, 0)"));
     assert!(service.contains("t == park_s || crate::mgmt::guest_pause::frozen(t)"));
     assert!(wake.contains("t == s || crate::mgmt::guest_pause::frozen(t)"));

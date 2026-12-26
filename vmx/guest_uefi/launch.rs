@@ -2052,18 +2052,6 @@ unsafe fn core0_service_parked_control(unit: usize) {
         crate::arch::host_smp::offload_for_start(unit);
         crate::arch::host_smp::release_guest(park_s);
         guest_sched::start_pending_from_idle();
-        if crate::arch::host_smp::assigned(unit) != 0 {
-            if slot::is_on(park_s) {
-                let v = crate::arch::host_smp::home_unit_for(park_s);
-                crate::arch::host_smp::acquire_guest(park_s);
-                slot::set_current(park_s);
-                if guest_sched::switch_in(slot::unit(park_s, v), cpu::rdtsc()) {
-                    enter_guest();
-                }
-                leave_to_e4();
-            }
-            enter_runnable_or_pause_idle();
-        }
         slot::set_current(park_s);
         slot::set_current_vcpu(park_v);
     }
@@ -2094,6 +2082,21 @@ unsafe fn core0_service_parked_control(unit: usize) {
         }
         crate::arch::host_smp::release_guest(ts);
         break;
+    }
+    // Start or a resumed sibling may have moved `unit` onto an AP. Core 0
+    // must not VMPTRLD that unit again (ADR-024 I1/I2).
+    if crate::arch::host_smp::assigned(unit) != 0 {
+        if slot::is_on(park_s) && !crate::mgmt::guest_pause::frozen(park_s) {
+            let v = crate::arch::host_smp::home_unit_for(park_s);
+            crate::arch::host_smp::acquire_guest(park_s);
+            slot::set_current(park_s);
+            slot::set_current_vcpu(v);
+            if guest_sched::switch_in(slot::unit(park_s, v), cpu::rdtsc()) {
+                enter_guest();
+            }
+            leave_to_e4();
+        }
+        enter_runnable_or_pause_idle();
     }
 }
 
