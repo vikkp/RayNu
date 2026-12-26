@@ -22,9 +22,27 @@ A rebuild of the source commit does not stamp `c7880e2009c1` unless `GITHUB_SHA`
 
 Host: Dell PowerEdge R640, service tag D0324Y2. Windows guest at `10.99.99.204`. Ubuntu guest `raynusrv2` at `10.99.99.200`. SPA `https://10.99.99.201:8443/`.
 
+## COM2 (`build: sha=c7880e2009c1 run=51876647931`)
+
+This paste is the disk-boot of already-installed Windows beside Ubuntu. It is not a fresh ISO install, not a Windows cold reboot, and not a host reboot.
+
+Host: `boot: F4 hw topo dimms=4/24 ram_mib=65536 numa=2 slit=1`, `boot: B21 host cores online=16 of 16`, `boot: HOST-NIC coexist listening on 10.99.99.201:8443`.
+
+Ubuntu slot 0: `boot: RayNu-F found \EFI\ubuntu\grubx64.efi`, `Linux version 7.0.0-48-generic`, `DMI: RayNu-V RayNu-V Virtual Machine, BIOS RayNu-F 2.0`, `smp: Brought up 1 node, 2 CPUs`, `raynusrv2 login:`.
+
+Windows slot 1 start: `boot: guest slot 1 disk bytes=42949672960`, `boot: B7 guest slot 1 vcpus=2`, `boot: B13-A above4g hpa=0x22ba00000 bytes=2147483648`, `report_ram_mib=2016` plus that 2 GiB above-4G window. `boot: RayNu-F GPT ESP lba=2048 sectors=204800 part=1`, `boot: B13-D15 win disk boot path=\EFI\BOOT\BOOTX64.EFI esp_part=1 extra_parts=3`, `boot: B13-D19 win vmx tpr_shadow=1 vpid=5 msr_pass=1`, `RAYNU-V-RAYNU-F-EBS-OK`. Concurrent placement: `boot: B21 cores 0:[1.0] 1:[0.1] 2:[0.0] 3:[1.1]`.
+
+Devices after EBS: `boot: B13-D6 win hit nvme`, NVMe admin identify and I/O reads, `boot: B13-D6 win hit e1000e`, four MSI-X vectors programmed, `boot: B13-D16 win e1000e rx first len=004a`, `boot: B13-D16 win e1000e tx first len=004e`. Dual-queue arm: `boot: B13-D20 win e1000e sw_rst n=5 tdh=0 tdt=0 rdh=0 rdt=255 tdh1=0 tdt1=0 rdh1=0 rdt1=255`. X-Ray `held=0` and `rdrop=0` on every sample in this paste. Settled idle: `cr8=238`, `msr=0`, `ept=0`, `kicks=136293/136293 recalls=0`. `BugCheckCode` and `BugCheckProgress` returned not found.
+
+`boot: guests on=2` with `g1 runs=` climbing through `15219780` and `g1 cpu_ms=458028`. Stop: `boot: B13-D13 win nvme cc=0x00464001 csts=0x00000009`, `boot: B4 power off`, `boot: RayNu-F stop home-leave exits=7079 wall_ms=3538528` (58 min 58.5 s), `RAYNU-V-AUDIT: VmStopped guest_id=1`, `boot: guest slot 1 is off; 1 guest(s) still on`. Ubuntu stayed on: `boot: guests on=1` and `0:[0.0] 1:[0.1]`.
+
+COM2 also printed `boot: B13-D20 win e1000e sw_rst n=2` through `n=7` after the first bring-up (`n=0` / `n=1`). Those are hypervisor `CTRL.RST` breadcrumbs. Windows kept running after them. COM2 does not print the Windows event log, so it does not prove or disprove `NDIS 10400`.
+
+COM2 does not print the Windows IPv4 address, RSS `Get-NetAdapterRss`, `KB4052623`, `HTTP/2 200`, peer ping, or RDP. Those stay operator-side.
+
 ## Guest and boot path
 
-Unmodified **Windows Server 2022 Standard Evaluation** (`Build 20348.fe_release.210507-1500`), 2 vCPUs (`1.0` / `1.1` on host cores `0` / `3`), installed and booted from GPT NVMe through **RayNu-F 2.0** (`\EFI\BOOT\BOOTX64.EFI`). Zero OVMF. Zero driver slipstreaming. Inbox `stornvme.sys` and inbox `e1i68x64.sys` (Intel 82574L).
+Unmodified **Windows Server 2022 Standard Evaluation** (`Build 20348.fe_release.210507-1500`), 2 vCPUs (`1.0` / `1.1` on host cores `0` / `3`), installed and booted from GPT NVMe through **RayNu-F 2.0** (`\EFI\BOOT\BOOTX64.EFI`). Zero OVMF. Zero driver slipstreaming. Inbox `stornvme.sys` and inbox `e1i68x64.sys` (Intel 82574L). The Windows build string is operator-side; COM2 shows RayNu-F 2.0, GPT NVMe, and `\EFI\BOOT\BOOTX64.EFI`.
 
 ## VMX acceleration and X-Ray
 
@@ -33,6 +51,8 @@ Unmodified **Windows Server 2022 Standard Evaluation** (`Build 20348.fe_release.
 COM2 X-Ray settled to `cr8=238 / 10s` (down from `1.7M`), `msr=0`, `e1000e=43–113 / 10s`, `held=0`, `rdrop=0`, `ept=0`, `kicks=136293/136293 recalls=0`.
 
 ## Networking, RSS, updates, and RDP
+
+Operator-side, not printed on COM2:
 
 2-queue RSS enabled: `Enabled : True`, `NumberOfReceiveQueues : 2`, `0:0/0 0:1/0`.
 
@@ -48,9 +68,11 @@ Peer ping Windows (`10.99.99.204` / `10.99.99.138`) to Ubuntu (`10.99.99.200`): 
 
 Native-resolution macOS Windows App RDP session over WireGuard to `10.99.99.204:3389` (TLS + CredSSP NLA).
 
+COM2-side LAN: e1000e RX/TX, X-Ray `tx`/`rx` moving, `held=0`, `rdrop=0`, Queue 1 `rdt1=255` after `sw_rst n=5`. COM2 `wall_ms=3538528` covers 58 min 58.5 s of the Windows guest.
+
 ## Concurrent Linux regression
 
-2-vCPU Ubuntu 26.04 LTS (`raynusrv2`, slot 0, `10.99.99.200`, vCPUs `0.0` / `0.1` on host cores `1` / `2`) ran on the same R640 boot with zero regressions.
+2-vCPU Ubuntu 26.04 LTS (`raynusrv2`, slot 0, `10.99.99.200`, vCPUs `0.0` / `0.1` on host cores `1` / `2`) ran on the same R640 boot. COM2: `raynusrv2 login:`, `guests on=2`, then after Windows `B4 power off` `guest slot 1 is off; 1 guest(s) still on`.
 
 ## What this close does not do
 
