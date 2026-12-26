@@ -2042,15 +2042,7 @@ unsafe fn core0_service_parked_control(unit: usize) {
         raynu_f_stop("spa-stop");
     }
     if guest_sched::start_waiting() {
-        crate::arch::host_smp::acquire_guest(park_s);
-        slot::set_current(park_s);
-        slot::set_current_vcpu(park_v);
-        let vmcs = slot_vmcs();
-        if vmcs != 0 {
-            let _ = ops::vmptrld(vmcs);
-        }
-        crate::arch::host_smp::offload_for_start(unit);
-        crate::arch::host_smp::release_guest(park_s);
+        core0_reload_and_offload(unit, true);
         guest_sched::start_pending_from_idle();
         slot::set_current(park_s);
         slot::set_current_vcpu(park_v);
@@ -2104,6 +2096,9 @@ unsafe fn core0_service_parked_control(unit: usize) {
 /// exists. `for_start` counts the guest core 0 is about to build.
 #[cfg(target_os = "uefi")]
 unsafe fn core0_reload_and_offload(unit: usize, for_start: bool) {
+    if crate::arch::host_smp::assigned(unit) != 0 {
+        return;
+    }
     let park_s = slot::unit_slot(unit);
     let park_v = slot::unit_vcpu(unit);
     crate::arch::host_smp::acquire_guest(park_s);

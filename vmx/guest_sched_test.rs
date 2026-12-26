@@ -1110,9 +1110,18 @@ fn p1a_core0_halt_pause_audit_fixes() {
         .find("acquire_guest(s)")
         .expect("lock after adopt");
     assert!(acquire > 0, "home_unit_for runs before GuestLock");
-    let offload = service.find("offload_for_start(unit)").expect("offload start");
+    let offload = service
+        .find("core0_reload_and_offload(unit, true)")
+        .expect("offload start");
     let start = service.find("start_pending_from_idle()").expect("start");
     assert!(offload < start);
+    let helper = launch
+        .split("unsafe fn core0_reload_and_offload")
+        .nth(1)
+        .expect("reload helper");
+    let assigned = helper.find("assigned(unit) != 0").expect("already offloaded");
+    let load = helper.find("ops::vmptrld").expect("reload vmcs");
+    assert!(assigned < load, "do not VMPTRLD a unit already on an AP");
     assert!(service.contains("assigned(unit) != 0"));
     let units = service.find("for u in 0..slot::MAX_UNITS").expect("core0 units");
     let reclaim = service[units..]
