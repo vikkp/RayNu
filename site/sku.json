@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 76,
+      "lived": 77,
       "in flight": 0,
-      "planned": 58,
+      "planned": 57,
       "total": 134
     }
   },
@@ -262,10 +262,10 @@
         {
           "id": "B13",
           "capability": "Windows guests (UEFI + virtio drivers)",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-026 / ADR-016",
-          "note": "RayNu-F 2.0 (ADR-026): unmodified Windows and enterprise guests boot only through RayNu-F. No OVMF and no parallel firmware. Inbox NVMe on the C4 datastore; virtio-win stays optional. Proposed. Not built. Wave 12. Not S1",
+          "note": "Iron PR #506, regular merge `0aebbe57dbe6f20718ca0c7b36cdd55f6c0f5120`. Flashed source `07774c0a6c71515b5cc12106692c453d430e5274`. SPA stamp `c7880e2009c1` / CI run `51876647931`. Unsigned SHA-256 `e6327bbe4d94865c8379e3bc6b6526f54963748590608eef0d37aad2268a45fb`. Signed stick SHA-256 `213683c0c2e75748da3ba36513086fe87d53639a6ba4988d148d0369f1feb1cf`, `sbverify` OK. Unmodified Windows Server 2022 Standard Evaluation (`Build 20348.fe_release.210507-1500`), 2 vCPUs, GPT NVMe via RayNu-F 2.0, inbox `stornvme.sys` and `e1i68x64.sys`. 2-queue RSS. Static `10.99.99.204/24`. 45+ minutes, 0 `NDIS 10400` resets, 0 NCSI `CapabilityReset` flips. Windows Update `KB4052623` installed. `curl.exe` to `https://github.com` `HTTP/2 200`. Peer ping to Ubuntu `10.99.99.200` `0%` loss. RDP to `10.99.99.204:3389`. Ubuntu `raynusrv2` stayed live on the same boot. Evidence `docs/evidence/r640/2026-12-25-c7880e20-wave-12-b13-windows-guests-ok.md`. Wave 12 stays open. `B11`, `B12`, `B14`–`B18` stay planned. S1 stays 68 of 68. Final is 77 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,9 +367,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 14,
+          "lived": 15,
           "in flight": 0,
-          "planned": 9,
+          "planned": 8,
           "total": 23
         }
       }
@@ -1750,11 +1750,11 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). Wave 12 stays open. `B11`–`B18` stay planned. Windows is the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). Wave 12 stays open. `B11`, `B12`, `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 1,
+        "lived": 2,
         "in flight": 0,
-        "planned": 8,
+        "planned": 7,
         "total": 9
       },
       "closed": false
@@ -1917,12 +1917,6 @@
   ],
   "current_wave": "12",
   "next_up": [
-    {
-      "id": "B13",
-      "capability": "Windows guests (UEFI + virtio drivers)",
-      "status": "planned",
-      "role": "iron thread"
-    },
     {
       "id": "B11",
       "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",

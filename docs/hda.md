@@ -1,8 +1,8 @@
 ---
 hda_version: 1
-last_updated: 2026-12-19
-last_commit: 3bfd5b5f195e4b98a4f4e59b7a17ccd813809896
-last_commit_short: 3bfd5b5f
+last_updated: 2026-12-25
+last_commit: 0aebbe57dbe6f20718ca0c7b36cdd55f6c0f5120
+last_commit_short: 0aebbe57
 updated_by: cursor
 mount_everest_target: "CLOSED on iron 2026-09-11: Ship EFI on real R640 + network vSphere-like UI + deploy Linux ISO (M7 Mount Everest). Next: M8 operator hardening (ADR-018)."
 months_to_everest: 0.0
@@ -355,10 +355,10 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 | Field | Value |
 |-------|-------|
-| Commit | iron `c4e747b217ee` / run `50554603594`; merge `3bfd5b5f` |
-| Summary | **B10 lived** 2026-12-19 on R640 iron. Gates 1–2 on `3def7241c203` / run `50550886471` (source `fe87b010`). Gates 3–4 on `d0885b9ed1f3` / run `50554603594` (source `c4e747b2`). `current_clocksource=tsc`. `lock_wait_max_us=14376`. Audit `chain_ok=true` `lifecycle=10`. Evidence `docs/evidence/r640/2026-12-19-d0885b9e-wave-12-b10-pause-resume-ok.md`. PR #476, merge `3bfd5b5f`. Wave 12 stays open. `B11`–`B18` stay planned. S1 stays 68 of 68. Final catalog 76 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
+| Commit | iron `07774c0a6c71` / run `51876647931`; merge `0aebbe57` |
+| Summary | **B13 lived** 2026-12-25 on R640 iron. Source `07774c0a`. SPA stamp `c7880e2009c1` / run `51876647931`. Unsigned SHA-256 `e6327bbe4d94865c8379e3bc6b6526f54963748590608eef0d37aad2268a45fb`. Signed stick SHA-256 `213683c0c2e75748da3ba36513086fe87d53639a6ba4988d148d0369f1feb1cf`. Unmodified Windows Server 2022 on GPT NVMe via RayNu-F 2.0. 2-queue RSS. `10.99.99.204`. 45+ minutes, 0 `NDIS 10400`, 0 NCSI flips. `KB4052623` installed. RDP `:3389`. Ubuntu `raynusrv2` stayed live. Evidence `docs/evidence/r640/2026-12-25-c7880e20-wave-12-b13-windows-guests-ok.md`. PR #506, merge `0aebbe57`. Wave 12 stays open. `B11`, `B12`, `B14`–`B18` stay planned. S1 stays 68 of 68. Final catalog 77 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | Wave 12 B10 iron gates 1–4. No doorbell. No format of UBUNTU0. |
+| Gates touched | Wave 12 B13 iron thread. No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. |
 
 ## Blockers & risks (Everest-relevant)
@@ -385,6 +385,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 
 ## HDA changelog
 
+| 2026-12-25 | wave-12-b13-lived | 0.0 | 99 | **B13 lived on iron.** Source `07774c0a`. SPA stamp `c7880e2009c1` / run `51876647931`. Unsigned SHA-256 `e6327bbe4d94865c8379e3bc6b6526f54963748590608eef0d37aad2268a45fb`. Signed stick SHA-256 `213683c0c2e75748da3ba36513086fe87d53639a6ba4988d148d0369f1feb1cf`. Unmodified Windows Server 2022, RayNu-F 2.0, inbox NVMe and e1000e, 2-queue RSS, `10.99.99.204`. 45+ minutes, 0 `NDIS 10400`, 0 NCSI flips. `KB4052623` installed. `HTTP/2 200`. RDP `:3389`. Ubuntu `raynusrv2` stayed live. Evidence `docs/evidence/r640/2026-12-25-c7880e20-wave-12-b13-windows-guests-ok.md`. PR #506, merge `0aebbe57`. Wave 12 stays open. `B11`, `B12`, `B14`–`B18` stay planned. S1 stays 68 of 68. Final 77 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-12-b10-lived | 0.0 | 99 | **B10 lived on iron.** Gates 1–2 on `3def7241c203` / run `50550886471` (source `fe87b010`). Gates 3–4 on `d0885b9ed1f3` / run `50554603594` (source `c4e747b2`). Unsigned SHA-256 `8ecd3fd4a8468576d5e80e9e2c38aac75ba316fa1580fe80236b998cc8cc1419`. Signed stick SHA-256 `f870ca31f87fdf1ee871f3b1b52b6271f353d9a86a3e219bf0e7fa3062ae8e6c`. `current_clocksource=tsc`. `lock_wait_max_us=14376`. Audit `chain_ok=true` `lifecycle=10`. Evidence `docs/evidence/r640/2026-12-19-d0885b9e-wave-12-b10-pause-resume-ok.md`. PR #476, merge `3bfd5b5f`. Wave 12 stays open. `B11`–`B18` stay planned. S1 stays 68 of 68. Final 76 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-19 | wave-11-closed | 0.0 | 99 | **Wave 11 closed (2/2 lived: `D12`, `D13`).** Gates 1–2 on `c7c216068726` / run `50048516638` (source `cf196f3cfe88`). Gates 3–4 on `4f6aeb73cf27` / run `50490071047` (source `9cc32936dc03`). Gate 2 was not re-run after the `Single`-only delta. Evidence `docs/evidence/r640/2026-12-19-9cc32936-wave-11-d12-d13-port-roles-ok.md`. PR #472, merge `25a1f3ed`. Wave 12 is current. S1 stays 68 of 68. Final 75 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. No new tag. Scores held. Months **0.0 held**. Overall **99 held**. |
 | 2026-12-16 | wave-10-closed | 0.0 | 99 | **Wave 10 closed (5/5 lived: `B23`, `B22`, `I2`, `I3`, `I4`).** `I4` lived on host-only Kani, pin `0.67.0`, PR #470, 19 harnesses, unsafe census 20/20, marker `RAYNU-V-M3-KANI-OK`. Current wave advanced to Wave 11 (`D12`, `D13`). `D12` and `D13` stay planned. GitHub Latest and the rollback stay `v0.1.9-wave9-closed`. No new tag. Not an R640 flash. Scores held. Months **0.0 held**. Overall **99 held**. |
@@ -1355,7 +1356,7 @@ Mount Everest:  CLOSED on iron 2026-09-11 (`f72b4276` / `34552377351`)
 Loop:          Ship EFI → R640 → UI → Linux ISO  (M7 / ADR-009)
 COM2:          HTTP-OK 10.99.99.145:8443 → SPA Start RayNu-F → ISO-INSTALL-OK → DISK-BOOT-OK → login:
 Months left:   0.0  (ETA 2026-09; overall 99% — not 100%)
-Next move:     GitHub Latest is v0.1.9-wave9-closed. Attached EFI ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. A rebuild of the tag commit does not stamp ef68e1c6094e. S1 is 68/68. B22 lived on cebb42413cdc, B23 lived on b782dca9a1bd, I2 lived on host-only Verus (PR #468, 242 verified, 0 errors), Wave 10 closed 2026-12-16 (5/5 lived: B23, B22, I2, I3, I4). I4 lived on host-only Kani (PR #470, 19 harnesses, unsafe census 20/20, RAYNU-V-M3-KANI-OK). Wave 11 closed 2026-12-19 (D12 and D13 lived). B10 lived 2026-12-19 on PR #476. Current wave is Wave 12. Previous rollback v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md.
+Next move:     GitHub Latest is v0.1.9-wave9-closed. Attached EFI ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. A rebuild of the tag commit does not stamp ef68e1c6094e. S1 is 68/68. B22 lived on cebb42413cdc, B23 lived on b782dca9a1bd, I2 lived on host-only Verus (PR #468, 242 verified, 0 errors), Wave 10 closed 2026-12-16 (5/5 lived: B23, B22, I2, I3, I4). I4 lived on host-only Kani (PR #470, 19 harnesses, unsafe census 20/20, RAYNU-V-M3-KANI-OK). Wave 11 closed 2026-12-19 (D12 and D13 lived). B10 lived 2026-12-19 on PR #476. B13 lived 2026-12-25 on PR #506. Current wave is Wave 12. Previous rollback v0.1.8-wave8-closed. Standing SPA is 10.99.99.201. iDRAC is 10.99.99.24. Do not format UBUNTU0. No doorbell. See docs/evidence/r640/2026-12-15-cebb4241-b22-guest-lock-ok.md.
 Rollback:      GitHub Latest v0.1.9-wave9-closed. EFI sha=ef68e1c6094e / run 48376799739 / SHA256 4f90eb39b6d446a0f7d0b063a92352f41637718b08cfa76ba133e07b6229eabd. Previous v0.1.8-wave8-closed, stick 3eb66d164c5e / run 47646315215 / CI artifact SHA256 dbcd3459eee00576321417e41470602f74fbcc4966beeeaf2a6ca66c8b7281bd. Older v0.1.7-wave7-closed, stick 4a5e0013e7ee / run 47597904659 / CI artifact SHA256 a813ec1e175e15625f40176b53bc3d459325ec34ec5b721d48a014a9e7678646. Older v0.1.7-b6, stick 4f581a4dcd93 / run 44174137515. Older v0.1.6-wave6-closed, stick 4e327820e039 / run 42384654720 / signed SHA256 1101880eb670530ee3e23a5499cc9b0a2ac5579954c755dbe455fa9aa2b1995a. Older M8.9 pin: v0.1.0-m8-9-lan → CI 40603110937 / COM2 sha=0d865c7fcb0a / EFI SHA256 df6fc3465cecf1eaf058d5c8e675501827c16eb55e7b2c9758bc5e68326ad91b
 Older M8.8:    v0.1.0-m8-8-ubuntu → CI 38454398693 / COM2 sha=c3a70e623aec / EFI SHA256 08ef31ba87136577102ac378d8e0a512327994e8794c41c64444f5be5f8812c4
 Older SPA:     v0.1.0-m8-perc-spa → CI 36362775808 / COM2 sha=8ad2ac89125e / EFI SHA256 6d5dc7cbe088182b6dcd7896717f1cb204ba2e3604f477404ef0b809349c6849
