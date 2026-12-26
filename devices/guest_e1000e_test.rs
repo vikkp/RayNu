@@ -95,7 +95,8 @@ fn linux_default_hides_e1000e() {
     assert!(!pci_selects(cfg_addr(0)));
     assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF);
     crate::devices::guest_platform::reset();
-    let ecam = crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_E1000E_PCI_DEV) << 15);
+    let ecam =
+        crate::devices::guest_platform::ECAM_BASE_GPA + (u64::from(GUEST_E1000E_PCI_DEV) << 15);
     assert_eq!(crate::devices::guest_platform::ecam_read(ecam, 2), 0xFFFF);
     assert!(!covers(GUEST_E1000E_BAR0_DEFAULT));
     assert!(!is_e1000e_bar_2m_gpa(GUEST_E1000E_BAR0_DEFAULT));
@@ -181,7 +182,10 @@ fn pcie_bars_eeprom_phy_and_status() {
 
 fn program_rx(g: &mut Guest, ring: u64, buf: u64, n: u32) {
     for i in 0..n {
-        g.put(ring + u64::from(i) * 16, &(buf + u64::from(i) * 2048).to_le_bytes());
+        g.put(
+            ring + u64::from(i) * 16,
+            &(buf + u64::from(i) * 2048).to_le_bytes(),
+        );
     }
     mmio_w(0x2800, ring as u32);
     mmio_w(0x2804, (ring >> 32) as u32);
@@ -253,7 +257,10 @@ fn rx_legacy_extended_filters_and_above_4g() {
     assert!(deliver_rx(&uni, &t));
     let wb = g.get(ring + 7 * 16, 16);
     assert_eq!(u32::from_le_bytes(wb[8..12].try_into().unwrap()), 0x03);
-    assert_eq!(u16::from_le_bytes(wb[12..14].try_into().unwrap()), uni.len() as u16);
+    assert_eq!(
+        u16::from_le_bytes(wb[12..14].try_into().unwrap()),
+        uni.len() as u16
+    );
     assert_eq!(rdh(), 0);
 
     mmio_w(0x5008, 1 << 15);
@@ -264,7 +271,10 @@ fn rx_legacy_extended_filters_and_above_4g() {
     assert!(deliver_rx(&uni, &t));
     let wb = g.get(ring, 16);
     assert_eq!(u32::from_le_bytes(wb[8..12].try_into().unwrap()), 0x03);
-    assert_eq!(u16::from_le_bytes(wb[12..14].try_into().unwrap()), uni.len() as u16);
+    assert_eq!(
+        u16::from_le_bytes(wb[12..14].try_into().unwrap()),
+        uni.len() as u16
+    );
     reset();
 }
 
@@ -505,7 +515,6 @@ fn pseudo_sum(pkt: &[u8], src: usize, dst: usize, proto: u8, len: u16) -> u16 {
     fold_sum(&p)
 }
 
-
 #[test]
 fn interrupts_msix_intx_and_bridge() {
     setup();
@@ -517,7 +526,10 @@ fn interrupts_msix_intx_and_bridge() {
     crate::devices::guest_irq::pic_io(0x21, false, 1, 0xDF);
     mmio_w(0x00D0, ICR_LSC);
     mmio_w(0x00C8, ICR_LSC);
-    assert_ne!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_ne!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     let irq = crate::devices::guest_irq::pic_take_for_test();
     assert_eq!(irq, Some(0x35));
     assert_ne!(
@@ -526,14 +538,23 @@ fn interrupts_msix_intx_and_bridge() {
         "level INTx stays asserted"
     );
     let _ = mmio_r(0x00C0);
-    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     mmio_w(0x00C8, ICR_LSC);
     mmio_w(0x00D8, ICR_LSC);
-    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     mmio_w(0x00D0, ICR_LSC);
     mmio_w(0x00C8, ICR_LSC);
     cfg_write(0x04, 2, 0x0406);
-    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     cfg_write(0x04, 2, 0x0006);
 
     mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_OTHER);
@@ -547,9 +568,15 @@ fn interrupts_msix_intx_and_bridge() {
 
     mmio_w(0x00D0, ICR_LSC);
     mmio_w(0x00C8, ICR_LSC);
-    assert_ne!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_ne!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     mmio_w(0x0000, 1 << 26);
-    assert_eq!(crate::devices::guest_irq::pic_snap().master.irr & (1 << 5), 0);
+    assert_eq!(
+        crate::devices::guest_irq::pic_snap().master.irr & (1 << 5),
+        0
+    );
     cfg_write(0x04, 2, 0x0006);
     mmio_w(0x0400, 2);
 
@@ -588,7 +615,9 @@ fn interrupts_msix_intx_and_bridge() {
     mmio_w(0x00D0, ICR_RXQ0 | ICR_TXQ0 | ICR_RXT0 | ICR_TXDW);
     mmio_w(0x00C8, ICR_RXQ0 | ICR_RXT0);
     assert!(!crate::devices::lapic_virt::has_irr_vec(0x41), "vCPU 0");
-    assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert!(slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
     assert_eq!(icr() & ICR_RXQ0, 0);
     assert_eq!(icr() & ICR_RXT0, 0);
     mmio_w(0x00C8, ICR_TXQ0 | ICR_TXDW);
@@ -604,7 +633,9 @@ fn interrupts_msix_intx_and_bridge() {
     mmio_w(0x00D8, ICR_LSC);
     mmio_w(0x00C0, ICR_TXQ0);
     assert!(!crate::devices::lapic_virt::has_irr_vec(0x42));
-    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert!(!slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
 
     crate::devices::lapic_virt::reset();
     mmio_write(bar3() + 28, 4, 1);
@@ -612,15 +643,21 @@ fn interrupts_msix_intx_and_bridge() {
     assert!(!crate::devices::lapic_virt::has_irr_vec(0x41));
     assert_eq!(pba() & 0x2, 0x2);
     mmio_write(bar3() + 24, 8, 0x41);
-    assert!(slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert!(slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
 
     crate::devices::lapic_virt::reset();
     slot::with_vcpu(slot, 1, crate::devices::lapic_virt::reset);
-    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert!(!slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
     let _ = mmio_r(0x00C0);
     mmio_write(bar3() + 16, 8, 0x0001_0000_FEE0_0000);
     mmio_w(0x00C8, ICR_RXQ0);
-    assert!(!slot::with_vcpu(slot, 1, || crate::devices::lapic_virt::has_irr_vec(0x41)));
+    assert!(!slot::with_vcpu(slot, 1, || {
+        crate::devices::lapic_virt::has_irr_vec(0x41)
+    }));
 
     slot::set_on(0, true);
     let macs = crate::devices::guest_virtio_net::active_guest_macs();
@@ -1036,16 +1073,7 @@ fn b13d18_ipv4_tso_splits_3000_byte_payload() {
         1460,
     );
     put_adv(&mut g, ring, 1, a, 1000, false, true, 0);
-    put_adv(
-        &mut g,
-        ring,
-        2,
-        b,
-        (pkt.len() - 1000) as u32,
-        true,
-        true,
-        0,
-    );
+    put_adv(&mut g, ring, 2, b, (pkt.len() - 1000) as u32, true, true, 0);
     mmio_w(0x3818, 3);
     let t = g.translate();
     assert_eq!(drain_tx(t), DrainOutcome::Done);
@@ -1103,16 +1131,7 @@ fn b13d18_ipv4_tso_splits_3000_byte_payload() {
         1460,
     );
     put_adv(&mut g, ring, 1, a, 1000, false, true, 0);
-    put_adv(
-        &mut g,
-        ring,
-        2,
-        b,
-        (pkt.len() - 1000) as u32,
-        true,
-        true,
-        0,
-    );
+    put_adv(&mut g, ring, 2, b, (pkt.len() - 1000) as u32, true, true, 0);
     mmio_w(0x3818, 3);
     let t = g.translate();
     assert_eq!(drain_tx(t), DrainOutcome::Done);
@@ -1404,7 +1423,7 @@ fn b13d20_tx_drain_over_64_and_tdwbal_writeback() {
 
     let src = include_str!("guest_e1000e.rs");
     let eop = src
-        .rfind("(eval_irq(e), e.tdh, e.tdwbal, e.tdwbah)")
+        .rfind("(eval_irq(e), e.txq[q].tdh, e.txq[q].tdwbal, e.txq[q].tdwbah)")
         .expect("eop snap");
     let eop_body = &src[eop..eop + 180];
     let wb_at = eop_body.find("tdwba_writeback").expect("eop writeback");
@@ -1450,16 +1469,7 @@ fn tso_ipv4_3000(g: &mut Guest, ring: u64) {
         1460,
     );
     put_adv(g, ring, 1, a, 1000, false, true, 0);
-    put_adv(
-        g,
-        ring,
-        2,
-        b,
-        (pkt.len() - 1000) as u32,
-        true,
-        true,
-        0,
-    );
+    put_adv(g, ring, 2, b, (pkt.len() - 1000) as u32, true, true, 0);
 }
 
 #[test]
@@ -1533,5 +1543,308 @@ fn b13d18_tso_tx_hold_permanent_bails_out() {
     assert_eq!(tx, 0);
     assert_eq!(segs, 3);
     assert_eq!(held, 3);
+    reset();
+}
+
+fn program_txq1(ring: u64, n: u32) {
+    mmio_w(0x3900, ring as u32);
+    mmio_w(0x3904, (ring >> 32) as u32);
+    mmio_w(0x3908, n * 16);
+    mmio_w(0x3910, 0);
+    mmio_w(0x0400, 2 | (1 << 3));
+}
+
+fn program_rxq1(g: &mut Guest, ring: u64, buf: u64, n: u32) {
+    for i in 0..n {
+        g.put(
+            ring + u64::from(i) * 16,
+            &(buf + u64::from(i) * 2048).to_le_bytes(),
+        );
+    }
+    mmio_w(0x2900, ring as u32);
+    mmio_w(0x2904, (ring >> 32) as u32);
+    mmio_w(0x2908, n * 16);
+    mmio_w(0x2910, 0);
+    mmio_w(0x2918, n - 1);
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 4) | (1 << 26));
+}
+
+#[test]
+fn b13d21_txq1_drains_fires_txq1_msix_and_writes_back_tdwbal1() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(1, 0x51);
+    msix_vec(2, 0x52);
+    // TXQ0 IVAR bits 10:8 = 1, enable bit 11. TXQ1 bits 14:12 = 2, enable bit 15.
+    mmio_w(0x00E4, (1 << 11) | (1 << 8) | (1 << 15) | (2 << 12));
+    mmio_w(0x00D0, ICR_TXQ0 | ICR_TXQ1 | ICR_TXDW);
+
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring0 = g.base + 0x1000;
+    let ring1 = g.base + 0x2000;
+    let a0 = g.base + 0x4000;
+    let a1 = g.base + 0x5000;
+    let b1 = g.base + 0x6000;
+    let wb1 = g.base + 0x8000;
+    program_tx(ring0, 8);
+    program_txq1(ring1, 8);
+    g.put(a0, &[0xA0; 30]);
+    g.put(a1, &[0xB1; 20]);
+    g.put(b1, &[0xC2; 22]);
+    // Partial TXQ0 assembly must not leak into TXQ1.
+    put_legacy(&mut g, ring0, 0, a0, 30, 0x08, 0, 0);
+    put_legacy(&mut g, ring1, 0, a1, 20, 0x08, 0, 0);
+    put_legacy(&mut g, ring1, 1, b1, 22, 0x09, 0, 0);
+    mmio_w(0x3938, (wb1 as u32) | 1);
+    mmio_w(0x393C, (wb1 >> 32) as u32);
+    assert!(mmio_w(0x3818, 1));
+    assert!(mmio_w(0x3918, 2));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(tdh(), 1);
+    assert_eq!(mmio_r(0x3910), 2);
+    let frame = tx_capture();
+    assert_eq!(frame.len(), 60);
+    assert_eq!(&frame[..20], &[0xB1; 20]);
+    assert_eq!(&frame[20..42], &[0xC2; 22]);
+    assert_eq!(&frame[42..], &[0; 18]);
+    assert_eq!(g.get(ring1 + 16 + 12, 1), vec![0x01]);
+    assert_eq!(g.get(wb1, 4), 2u32.to_le_bytes());
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert_ne!(icr() & (ICR_TXDW | ICR_TXQ1), 0);
+    assert_eq!(icr() & ICR_TXQ0, 0);
+
+    crate::devices::lapic_virt::reset();
+    tx_capture_reset();
+    put_legacy(&mut g, ring0, 1, a0, 30, 0x09, 0, 0);
+    assert!(mmio_w(0x3818, 2));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert_eq!(tdh(), 2);
+    let frame0 = tx_capture();
+    assert_eq!(frame0.len(), 60);
+    assert_eq!(&frame0[..], &[0xA0; 60]);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert_ne!(icr() & ICR_TXQ0, 0);
+
+    // TDWBAL1 enable with GPA 0 must not write guest address 0.
+    let mut g0 = Guest::new(0, 0x40000);
+    let ring1z = 0x2000u64;
+    let payload = 0x5000u64;
+    program_txq1(ring1z, 8);
+    g0.put(payload, &[0x5A; 60]);
+    put_legacy(&mut g0, ring1z, 0, payload, 60, 0x09, 0, 0);
+    g0.put(0, &0xA5A5_A5A5u32.to_le_bytes());
+    mmio_w(0x3938, 1);
+    mmio_w(0x393C, 0);
+    mmio_w(0x3910, 0);
+    assert!(mmio_w(0x3918, 1));
+    let t0 = g0.translate();
+    assert_eq!(drain_tx(t0), DrainOutcome::Done);
+    assert_eq!(mmio_r(0x3910), 1);
+    assert_eq!(g0.get(0, 4), 0xA5A5_A5A5u32.to_le_bytes());
+
+    let src = include_str!("guest_e1000e.rs");
+    let eop = src
+        .rfind("(eval_irq(e), e.txq[q].tdh, e.txq[q].tdwbal, e.txq[q].tdwbah)")
+        .expect("eop snap");
+    let eop_body = &src[eop..eop + 180];
+    let wb_at = eop_body.find("tdwba_writeback").expect("eop writeback");
+    let irq_at = eop_body.find("apply_irq(irq)").expect("eop irq");
+    assert!(wb_at < irq_at, "TDH write-back lands before TX MSI-X");
+    reset();
+}
+
+#[test]
+fn b13d21_rxq1_and_rss_regs_rw_and_fallback_delivery() {
+    setup();
+    bring_up();
+    mmio_w(0x2900, 0x1111_0000);
+    mmio_w(0x2904, 0x1);
+    mmio_w(0x2908, 0x8F);
+    mmio_w(0x2910, 3);
+    mmio_w(0x2918, 7);
+    mmio_w(0x2920, 0x20);
+    mmio_w(0x2928, 0x0200_0000);
+    mmio_w(0x292C, 0x10);
+    assert_eq!(mmio_r(0x2900), 0x1111_0000);
+    assert_eq!(mmio_r(0x2904), 0x1);
+    assert_eq!(mmio_r(0x2908), 0x80);
+    assert_eq!(mmio_r(0x2910), 3);
+    assert_eq!(mmio_r(0x2918), 7);
+    assert_eq!(mmio_r(0x2920), 0x20);
+    assert_eq!(mmio_r(0x2928), 0x0200_0000);
+    assert_eq!(mmio_r(0x292C), 0x10);
+    mmio_w(0x3908, 0x9F);
+    assert_eq!(mmio_r(0x3908), 0x80);
+    mmio_w(0x5818, 0x3);
+    mmio_w(0x5C00, 0x0101_0101);
+    mmio_w(0x5C7C, 0x0202_0202);
+    mmio_w(0x5C80, 0x1111_1111);
+    mmio_w(0x5CA4, 0x2222_2222);
+    assert_eq!(mmio_r(0x5818), 0x3);
+    assert_eq!(mmio_r(0x5C00), 0x0101_0101);
+    assert_eq!(mmio_r(0x5C7C), 0x0202_0202);
+    assert_eq!(mmio_r(0x5C80), 0x1111_1111);
+    assert_eq!(mmio_r(0x5CA4), 0x2222_2222);
+
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(mmio_r(0x2900), 0);
+    assert_eq!(mmio_r(0x2908), 0);
+    assert_eq!(mmio_r(0x2910), 0);
+    assert_eq!(mmio_r(0x3900), 0);
+    assert_eq!(mmio_r(0x3908), 0);
+    assert_eq!(mmio_r(0x5818), 0);
+    assert_eq!(mmio_r(0x5C00), 0);
+    assert_eq!(mmio_r(0x5C7C), 0);
+    assert_eq!(mmio_r(0x5C80), 0);
+    assert_eq!(mmio_r(0x5CA4), 0);
+
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let ring = g.base + 0x1000;
+    let buf = g.base + 0x4000;
+    program_rxq1(&mut g, ring, buf, 8);
+    let mac = mac0();
+    let mut uni = [0u8; 64];
+    uni[..6].copy_from_slice(&mac);
+    uni[6..12].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&uni, &t));
+    }
+    assert_eq!(g.get(buf, 64), uni);
+    assert_eq!(mmio_r(0x2910), 1);
+    assert_eq!(rdh(), 0);
+    assert_ne!(icr() & (ICR_RXT0 | ICR_RXQ1), 0);
+    assert_eq!(icr() & ICR_RXQ0, 0);
+
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 10) | (1 << 26));
+    mmio_w(0x2910, 0);
+    mmio_w(0x2918, 7);
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&uni, &t));
+    }
+    let wb = g.get(ring, 16);
+    assert_eq!(&wb[0..4], &[0, 0, 0, 0]);
+    assert_eq!(u32::from_le_bytes(wb[8..12].try_into().unwrap()), 0x03);
+    reset();
+}
+
+#[test]
+fn b13d21_flow_ctrl_and_stats_clean() {
+    setup();
+    bring_up();
+    crate::devices::guest_hyperv::enable();
+    crate::devices::guest_hyperv::note_post_ebs();
+    mmio_w(0x0028, 0x00C2_8001);
+    mmio_w(0x002C, 0x0100);
+    mmio_w(0x0030, 0x8808);
+    mmio_w(0x0170, 0x100);
+    mmio_w(0x2160, 0x8000);
+    mmio_w(0x2168, 0xC000);
+    assert_eq!(mmio_r(0x0028), 0x00C2_8001);
+    assert_eq!(mmio_r(0x002C), 0x0100);
+    assert_eq!(mmio_r(0x0030), 0x8808);
+    assert_eq!(mmio_r(0x0170), 0x100);
+    assert_eq!(mmio_r(0x2160), 0x8000);
+    assert_eq!(mmio_r(0x2168), 0xC000);
+    for off in (0x4000..=0x40FC).step_by(4) {
+        mmio_w(off, 0xFFFF_FFFF);
+        let _ = mmio_r(off);
+    }
+    assert_eq!(mmio_r(0x4074), 0);
+    assert_eq!(bar0_unk_n(), 0);
+
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(mmio_r(0x0028), 0);
+    assert_eq!(mmio_r(0x002C), 0);
+    assert_eq!(mmio_r(0x0030), 0);
+    assert_eq!(mmio_r(0x0170), 0);
+    assert_eq!(mmio_r(0x2160), 0);
+    assert_eq!(mmio_r(0x2168), 0);
+    crate::devices::guest_hyperv::reset();
+    reset();
+}
+
+#[test]
+fn b13d21_q1_msix_eiame_preserves_q0_and_rx_falls_back() {
+    setup();
+    bring_up();
+    tx_capture_reset();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(0, 0x50);
+    msix_vec(1, 0x51);
+    msix_vec(2, 0x52);
+    msix_vec(3, 0x53);
+    // RXQ0 vec 0, TXQ0 vec 1, TXQ1 vec 2, RXQ1 vec 3.
+    mmio_w(
+        0x00E4,
+        (1 << 3) | (1 << 11) | (1 << 8) | (1 << 15) | (2 << 12) | (1 << 7) | (3 << 4),
+    );
+    mmio_w(0x0018, CTRL_EXT_EIAME);
+    mmio_w(0x00DC, ICR_RXQ0 | ICR_RXQ1 | ICR_TXQ0 | ICR_TXQ1);
+    let ims = ICR_RXQ0 | ICR_RXQ1 | ICR_TXQ0 | ICR_TXQ1 | ICR_RXT0 | ICR_TXDW;
+    mmio_w(0x00D0, ims);
+
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring1 = g.base + 0x2000;
+    let payload = g.base + 0x5000;
+    program_txq1(ring1, 8);
+    g.put(payload, &[0x5A; 60]);
+    put_legacy(&mut g, ring1, 0, payload, 60, 0x09, 0, 0);
+    assert!(mmio_w(0x3918, 1));
+    let t = g.translate();
+    assert_eq!(drain_tx(t), DrainOutcome::Done);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x50));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x53));
+    let ims_after_tx = mmio_r(0x00D0);
+    assert_eq!(ims_after_tx & ICR_TXQ1, 0);
+    assert_ne!(ims_after_tx & ICR_TXQ0, 0);
+    assert_ne!(ims_after_tx & ICR_RXQ0, 0);
+    assert_ne!(ims_after_tx & ICR_RXQ1, 0);
+    assert_ne!(ims_after_tx & ICR_TXDW, 0);
+    assert_ne!(ims_after_tx & ICR_RXT0, 0);
+
+    crate::devices::lapic_virt::reset();
+    mmio_w(0x00D0, ims);
+    let ring0 = g.base + 0x1000;
+    let buf0 = g.base + 0x8000;
+    let rx1 = g.base + 0x3000;
+    let buf1 = g.base + 0xC000;
+    program_rx(&mut g, ring0, buf0, 8);
+    program_rxq1(&mut g, rx1, buf1, 8);
+    mmio_w(0x2810, 7);
+    mmio_w(0x2818, 7);
+    let mac = mac0();
+    let mut uni = [0u8; 64];
+    uni[..6].copy_from_slice(&mac);
+    uni[6..12].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+    let dropped_before = stats_snapshot().4;
+    {
+        let t = g.translate();
+        assert!(deliver_rx(&uni, &t));
+    }
+    assert_eq!(stats_snapshot().4, dropped_before);
+    assert_eq!(g.get(buf1, 64), uni);
+    assert_eq!(g.get(buf0, 1), vec![0]);
+    assert_eq!(mmio_r(0x2910), 1);
+    assert_eq!(rdh(), 7);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x53));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x50));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x51));
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0x52));
+    let ims_after_rx = mmio_r(0x00D0);
+    assert_eq!(ims_after_rx & ICR_RXQ1, 0);
+    assert_ne!(ims_after_rx & ICR_RXQ0, 0);
+    assert_ne!(ims_after_rx & ICR_TXQ0, 0);
+    assert_ne!(ims_after_rx & ICR_TXQ1, 0);
+    assert_ne!(ims_after_rx & ICR_RXT0, 0);
+    assert_ne!(ims_after_rx & ICR_TXDW, 0);
     reset();
 }
