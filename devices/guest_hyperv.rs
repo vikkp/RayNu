@@ -90,7 +90,7 @@ enum SimpWrite {
     Unmapped,
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "uefi")))]
 static FORCE_SIMP_OCCUPIED: AtomicBool = AtomicBool::new(false);
 
 pub const HV_MSR_GUEST_OS_ID: u32 = 0x4000_0000;
@@ -696,9 +696,16 @@ fn try_write_simp_timer_expired(
     #[cfg(not(target_os = "uefi"))]
     {
         let _ = (gpa, i, expire, now_ref);
-        if FORCE_SIMP_OCCUPIED.load(Ordering::Acquire) {
-            SimpWrite::Occupied
-        } else {
+        #[cfg(test)]
+        {
+            if FORCE_SIMP_OCCUPIED.load(Ordering::Acquire) {
+                SimpWrite::Occupied
+            } else {
+                SimpWrite::Written
+            }
+        }
+        #[cfg(not(test))]
+        {
             SimpWrite::Written
         }
     }
@@ -720,6 +727,9 @@ fn deliver_message_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, n
         return false;
     }
     let sint = ((cfg >> 16) & 0xF) as usize;
+    if sint == 0 {
+        return false;
+    }
     let sint_msr = SINT.at(s, v)[sint].load(Ordering::Acquire);
     if sint_msr & HV_SINT_MASKED != 0 {
         return false;
@@ -731,6 +741,7 @@ fn deliver_message_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, n
     }
     match try_write_simp_timer_expired(s, v, i, sint, expire, now_ref) {
         SimpWrite::Written => {
+            STIMER_PENDING_EXPIRE.at(s, v)[i].store(0, Ordering::Release);
             latch_sint_irq(s, v, sint_msr);
             true
         }
@@ -838,7 +849,7 @@ pub fn stimer_pending_expire(i: usize) -> u64 {
 }
 
 /// Test helper: force the next host SIMP write to report an occupied slot.
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "uefi")))]
 pub fn force_simp_occupied_for_test(on: bool) {
     FORCE_SIMP_OCCUPIED.store(on, Ordering::Release);
 }
