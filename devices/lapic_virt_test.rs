@@ -759,3 +759,42 @@ fn apicv_virt_apic_is_irr_isr_tpr_source() {
     set_apicv(s, v, false);
     reset();
 }
+
+#[test]
+fn apicv_seed_keeps_live_tpr_ppr_and_drains_irr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_tpr_shadow(s, v, true);
+    set_tpr(0x40);
+    latch_irr(0x51);
+    latch_irr(0x62);
+    set_apicv(s, v, true);
+    assert_eq!(vapic_read_reg(0x80) & 0xFF, 0x40);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x40, "PPR follows live TPR shadow");
+    assert!(has_irr_vec(0x51));
+    assert!(has_irr_vec(0x62));
+    assert_eq!(highest_irr_vec(), Some(0x62));
+    assert_eq!(guest_intr_status_seed(s, v) & 0xFF, 0x62);
+    set_apicv(s, v, false);
+    set_tpr_shadow(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_write_reg_does_not_nonatomic_store_irr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    latch_irr(0x51);
+    let before = vapic_read_reg(0x220);
+    assert_ne!(before & (1u32 << (0x51 - 64)), 0);
+    assert!(mmio_access(APIC_GPA + 0x200, true, 0).is_some());
+    assert_eq!(vapic_read_reg(0x220), before);
+    assert!(has_irr_vec(0x51));
+    set_apicv(s, v, false);
+    reset();
+}

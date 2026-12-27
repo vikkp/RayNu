@@ -1296,9 +1296,7 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
         // decides who enters (ADR-022). A guest that halted with nothing
         // to deliver gives the CPU up at once.
         let mut idle_info = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0);
-        if crate::devices::lapic_virt::apicv_active()
-            && crate::devices::lapic_virt::has_deliverable_irr()
-        {
+        if vid_irq_deliverable_now() {
             idle_info |= 1 << 31;
         }
         guest_sched::resume(guest_sched::guest_idle(

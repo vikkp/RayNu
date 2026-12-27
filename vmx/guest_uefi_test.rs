@@ -5207,10 +5207,17 @@ fn p1c_apicv_capability_and_windows_only() {
 
     let ept = include_str!("guest_uefi/ept_map.rs");
     let map = ept
-        .split("unsafe fn ept_set_xapic_apic_access_map")
+        .split("unsafe fn ept_set_xapic_apic_access_map_for")
         .nth(1)
-        .expect("apic access map");
-    assert!(map.contains("admit_hpa(lapic, 4096)"));
+        .expect("apic access map")
+        .split("unsafe fn ept_install_ioapic_trap")
+        .next()
+        .expect("map body");
+    assert!(map.contains("admit_hpa_for_slot(s, lapic, 4096)"));
+    assert!(map.contains("XAPIC_PT_HPA.of(s)"));
+    assert!(map.contains("APIC_ACCESS_HPA.of(s)"));
+    assert!(map.contains("APIC_ACCESS_ADMITTED.of(s)"));
+    assert!(!map.contains("slot::current()"));
     assert!(ept.contains("XAPIC_PT_HPA"));
     assert!(ept.contains("APIC_ACCESS_HPA"));
 
@@ -5218,6 +5225,10 @@ fn p1c_apicv_capability_and_windows_only() {
     assert!(launch.contains("apicv="));
     assert!(launch.contains("win_enable_apicv_secondary"));
     assert!(launch.contains("set_apicv(s, v, true)"));
+    assert!(launch.contains("ept_set_xapic_apic_access_map_for(s, true)"));
+    assert!(launch.contains("ept_set_xapic_apic_access_map_for(s, false)"));
+    assert!(launch.contains("guest_intr_status_seed(s, v)"));
+    assert!(launch.contains("vid_irq_deliverable_now()"));
     let linux = launch
         .split("Same wanted bits as E4, plus CR8 load/store exiting")
         .nth(1)
@@ -5227,15 +5238,28 @@ fn p1c_apicv_capability_and_windows_only() {
     assert!(!linux_body.contains("SECONDARY_VIRTUAL_INTR_DELIVERY"));
 
     let inject = include_str!("guest_uefi/inject.rs");
+    assert!(inject.contains("fn vid_irq_deliverable_now()"));
+    assert!(inject.contains("GUEST_RFLAGS"));
+    assert!(inject.contains("GUEST_INTERRUPTIBILITY_STATE"));
+    let drop = inject
+        .split("impl Drop for SyncTpr")
+        .nth(1)
+        .expect("sync tpr drop");
+    let drop_body = drop.split("let mut sync").next().expect("drop body");
+    assert!(drop_body.contains("apicv_active()"));
+    assert!(drop_body.contains("tpr_shadow_active()"));
     let vid = inject
-        .split("if crate::devices::lapic_virt::apicv_active()")
+        .split("crate::devices::guest_uart::reassert_irq();")
         .nth(1)
         .expect("vid");
     let vid_body = vid.split("Firmware PIC before leftover").next().expect("vid body");
     assert!(vid_body.contains("GUEST_INTR_STATUS"));
     assert!(vid_body.contains("sync_apicv_eoi_bitmap"));
+    assert!(vid_body.contains("vid_irq_deliverable_now()"));
     assert!(!vid_body.contains("VM_ENTRY_INTERRUPTION_INFO"));
     assert!(inject.contains("nmi_pending()"));
+    let home = include_str!("guest_uefi/home.rs");
+    assert!(home.contains("vid_irq_deliverable_now()"));
 }
 
 #[test]

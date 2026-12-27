@@ -9,7 +9,9 @@ pub(super) unsafe fn try_inject_guest_irq() {
     }
     impl Drop for SyncTpr {
         fn drop(&mut self) {
-            if !crate::devices::lapic_virt::tpr_shadow_active() {
+            if !crate::devices::lapic_virt::tpr_shadow_active()
+                || crate::devices::lapic_virt::apicv_active()
+            {
                 return;
             }
             let thr = if self.injected {
@@ -87,9 +89,7 @@ pub(super) unsafe fn try_inject_guest_irq() {
             let _ = ops::vmwrite(GUEST_INTR_STATUS, (gis & 0xFF00) | u64::from(rvi));
         }
         let _ = set_guest_uefi_interrupt_window(false);
-        if rvi != 0
-            && (u32::from(rvi) & 0xF0) > (crate::devices::lapic_virt::ppr() & 0xF0)
-        {
+        if vid_irq_deliverable_now() {
             let _ = ops::vmwrite(GUEST_ACTIVITY_STATE, 0);
             sync.injected = true;
         }
@@ -389,6 +389,16 @@ pub(super) unsafe fn try_inject_guest_irq() {
         INJECT_SKIP[INJECT_SKIP_PREP].fetch_add(1, Ordering::AcqRel);
         let _ = set_guest_uefi_interrupt_window(true);
     }
+}
+
+/// True when VID can deliver a pending IRQ on this VM-entry: APICv is on,
+/// IRR beats PPR, `RFLAGS.IF` is 1, and STI/MOV-SS blocking is clear.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn vid_irq_deliverable_now() -> bool {
+    crate::devices::lapic_virt::apicv_active()
+        && crate::devices::lapic_virt::has_deliverable_irr()
+        && (ops::vmread(GUEST_RFLAGS).unwrap_or(0) & (1 << 9)) != 0
+        && (ops::vmread(GUEST_INTERRUPTIBILITY_STATE).unwrap_or(0) & 0x3) == 0
 }
 
 #[cfg(target_os = "uefi")]

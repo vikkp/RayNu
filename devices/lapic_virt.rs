@@ -700,10 +700,30 @@ pub fn set_apicv(slot: usize, vcpu: usize, on: bool) {
     if !on && APICV_ON.at(slot, vcpu).load(Ordering::Acquire) {
         copy_vapic_to_software(slot, vcpu);
     }
+    if on {
+        seed_vapic_page(slot, vcpu);
+    }
     APICV_ON.at(slot, vcpu).store(on, Ordering::Release);
     APICV_EOI_GEN.at(slot, vcpu).store(u64::MAX, Ordering::Release);
     if on {
-        seed_vapic_page(slot, vcpu);
+        drain_software_irr_into_vapic(slot, vcpu);
+    }
+}
+
+/// `(SVI << 8) | RVI` from this vCPU's live ISR/IRR after APICv seed.
+pub fn guest_intr_status_seed(slot: usize, vcpu: usize) -> u16 {
+    let svi = isr_highest(slot, vcpu).unwrap_or(0);
+    let rvi = irr_highest(slot, vcpu).unwrap_or(0);
+    (u16::from(svi) << 8) | u16::from(rvi)
+}
+
+fn drain_software_irr_into_vapic(slot: usize, vcpu: usize) {
+    for i in 0..8 {
+        let irr = APIC_IRR.at(slot, vcpu)[i].swap(0, Ordering::AcqRel);
+        if irr != 0 {
+            vapic_atomic_word(slot, vcpu, 0x200 + (i as u32) * 0x10)
+                .fetch_or(irr, Ordering::Release);
+        }
     }
 }
 
@@ -911,20 +931,23 @@ fn seed_vapic_page(slot: usize, vcpu: usize) {
         );
         vapic_store(slot, vcpu, REG_DIVIDE, *APIC_DIVIDE.p_at(slot, vcpu));
         for i in 0..8 {
-            let irr = APIC_IRR.at(slot, vcpu)[i].load(Ordering::Acquire);
-            vapic_atomic_word(slot, vcpu, 0x200 + (i as u32) * 0x10).store(irr, Ordering::Release);
+            vapic_atomic_word(slot, vcpu, 0x200 + (i as u32) * 0x10).store(0, Ordering::Release);
+        }
+        drain_software_irr_into_vapic(slot, vcpu);
+        for i in 0..8 {
             vapic_store(slot, vcpu, 0x100 + (i as u32) * 0x10, (*APIC_ISR.p_at(slot, vcpu))[i]);
         }
-        vapic_store(slot, vcpu, REG_PPR, processor_priority_software(slot, vcpu));
+        vapic_store(slot, vcpu, REG_PPR, processor_priority_software(slot, vcpu, tpr));
     }
     vapic_sync_tmr(slot, vcpu, crate::devices::guest_irq::ioapic_level_eoi_bitmap());
     slot::with_vcpu(slot, vcpu, vapic_refresh_cur_count);
 }
 
-fn processor_priority_software(slot: usize, vcpu: usize) -> u32 {
-    // SAFETY: seed path; software ISR/TPR of this vCPU.
+fn processor_priority_software(slot: usize, vcpu: usize, tpr: u32) -> u32 {
+    // SAFETY: seed path; software ISR of this vCPU. `tpr` is the live
+    // TPR-shadow value when that control is already armed.
     unsafe {
-        let tpr = (*APIC_TPR.p_at(slot, vcpu)) & 0xFF;
+        let tpr = tpr & 0xFF;
         let isr = match highest_bit(APIC_ISR.p_at(slot, vcpu).cast_const()) {
             Some(v) => (v as u32) & 0xF0,
             None => 0,
@@ -1275,6 +1298,21 @@ fn start_countdown(val: u32) {
     }
 }
 
+fn vapic_software_mirror_ok(reg: u32) -> bool {
+    let reg = reg & 0xFF0;
+    if matches!(
+        reg,
+        REG_EOI | REG_TPR | REG_PPR | REG_ID | REG_VERSION | REG_CUR_COUNT
+    ) {
+        return false;
+    }
+    // ISR / TMR / IRR are hardware-owned while APICv is on.
+    if (0x100..0x280).contains(&reg) {
+        return false;
+    }
+    true
+}
+
 fn write_reg(reg: u32, val: u32) {
     // SAFETY: single-threaded VMEXIT path.
     unsafe {
@@ -1307,7 +1345,7 @@ fn write_reg(reg: u32, val: u32) {
                 // ISR/IRR are read-only; ignore guest stores.
             }
         }
-        if apicv_active() && reg != REG_EOI && reg != REG_TPR {
+        if apicv_active() && vapic_software_mirror_ok(reg) {
             vapic_store(slot::current(), slot::current_vcpu(), reg & 0xFF0, read_reg(reg));
         }
     }
