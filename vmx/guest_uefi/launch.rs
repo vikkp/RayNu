@@ -1831,10 +1831,13 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let hz = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000);
     let slice = hz / 5_000;
     let start = cpu::rdtsc();
-    let deadline = crate::devices::lapic_virt::next_deadline_tsc();
-    let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
     let s = slot::unit_slot(unit);
     let v = slot::unit_vcpu(unit);
+    let deadline = min_deadline(
+        crate::devices::lapic_virt::next_deadline_tsc(),
+        crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start),
+    );
+    let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
             || crate::mgmt::guest_pause::frozen(s)
@@ -1882,8 +1885,11 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
     }
     let park_start = cpu::rdtsc();
     loop {
-        let deadline = crate::devices::lapic_virt::next_deadline_tsc();
         let start = cpu::rdtsc();
+        let deadline = min_deadline(
+            crate::devices::lapic_virt::next_deadline_tsc_at(s, v),
+            crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start),
+        );
         let mut last_pace = start;
         loop {
             let now = cpu::rdtsc();
@@ -1918,6 +1924,7 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
         b4_service();
         crate::devices::guest_virtio_net::poll_rx(guest_uefi_gpa_to_hpa);
         let _ = crate::devices::lapic_virt::poll_timer_expiry();
+        let _ = crate::devices::guest_hyperv::poll_stimer_expiry();
         crate::devices::guest_platform::poll_hpet_timers();
         if crate::devices::guest_platform::poll_rtc_timer() {
             b13d9_note_win_rtc_irq();

@@ -1881,6 +1881,11 @@ pub fn hpet_base_tsc() -> u64 {
     HPET_BASE_TSC.load(Ordering::Acquire)
 }
 
+/// Slot-named HPET / Hyper-V time-ref base. Read-only; does not use `slot::current()`.
+pub fn hpet_base_tsc_of(slot: usize) -> u64 {
+    HPET_BASE_TSC.of(slot).load(Ordering::Acquire)
+}
+
 /// Arm [`HPET_BASE_TSC`] once when a live counter is first read.
 pub fn arm_hpet_base(now: u64) {
     if HPET_BASE_TSC.load(Ordering::Acquire) == 0 {

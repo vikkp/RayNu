@@ -730,7 +730,36 @@ pub(super) unsafe fn handle_wrmsr() -> bool {
                 Err(()) => return skip_cpuid_msr(),
             }
         }
+        if crate::devices::guest_hyperv::is_synic_page_msr(msr) {
+            match crate::devices::guest_hyperv::synic_page_write_plan(msr, v) {
+                Ok(None) => return skip_cpuid_msr(),
+                Ok(Some(gpa)) => {
+                    let flash = guest_uefi_flash_off(gpa).is_some();
+                    let wrote = if !flash {
+                        match (
+                            guest_uefi_gpa_to_hpa(gpa),
+                            guest_uefi_gpa_to_hpa(gpa.wrapping_add(4095)),
+                        ) {
+                            (Some(hpa), Some(_)) => {
+                                // SAFETY: GPA is writable guest RAM, not flash.
+                                unsafe {
+                                    core::ptr::write_bytes(hpa as *mut u8, 0, 4096);
+                                }
+                                true
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        false
+                    };
+                    crate::devices::guest_hyperv::synic_page_commit(msr, v, wrote);
+                    return skip_cpuid_msr();
+                }
+                Err(()) => return skip_cpuid_msr(),
+            }
+        }
         if crate::devices::guest_hyperv::wrmsr_simple(msr, v).is_some() {
+            b13d6_note_win_stimer(msr);
             return skip_cpuid_msr();
         }
     }

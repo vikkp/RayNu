@@ -1042,21 +1042,27 @@ pub fn relatch_if_idle(now: u64) -> bool {
 
 /// TSC deadline of the running, unmasked local-APIC timer.
 pub fn next_deadline_tsc() -> Option<u64> {
-    // SAFETY: VMEXIT / host-test path. The deadline word is this vCPU's.
-    // KANI-TARGET: LAPIC timer deadline read (outside Proven Core).
-    unsafe {
-        if !TIMER_RUNNING.load(Ordering::Acquire) || APIC_INIT_COUNT.load(Ordering::Acquire) == 0 {
-            return None;
-        }
-        if (APIC_LVT_TIMER.load(Ordering::Acquire) & LVT_MASKED) != 0 {
-            return None;
-        }
-        let d = TIMER_DEADLINE_TSC.load(Ordering::Acquire);
-        if d == 0 {
-            None
-        } else {
-            Some(d)
-        }
+    next_deadline_tsc_at(slot::current(), slot::current_vcpu())
+}
+
+/// Slot- and vCPU-named LAPIC deadline. Safe with `GuestLock` dropped.
+pub fn next_deadline_tsc_at(s: usize, v: usize) -> Option<u64> {
+    if s >= slot::MAX_GUESTS || v >= slot::MAX_VCPUS {
+        return None;
+    }
+    if !TIMER_RUNNING.at(s, v).load(Ordering::Acquire)
+        || APIC_INIT_COUNT.at(s, v).load(Ordering::Acquire) == 0
+    {
+        return None;
+    }
+    if (APIC_LVT_TIMER.at(s, v).load(Ordering::Acquire) & LVT_MASKED) != 0 {
+        return None;
+    }
+    let d = TIMER_DEADLINE_TSC.at(s, v).load(Ordering::Acquire);
+    if d == 0 {
+        None
+    } else {
+        Some(d)
     }
 }
 

@@ -162,6 +162,12 @@ pub(super) unsafe fn clamp_firmware_preempt() {
 /// so a core that does not hold this slot's lock can ask it.
 pub(super) fn guest_irq_waiting_ro(now: u64) -> bool {
     if crate::devices::lapic_virt::next_deadline_tsc().is_some_and(|d| now >= d)
+        || crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(
+            slot::current(),
+            slot::current_vcpu(),
+            now,
+        )
+        .is_some_and(|d| now >= d)
         || crate::devices::lapic_virt::has_pending_irr()
         || crate::devices::lapic_virt::nmi_pending()
         || crate::devices::guest_irq::has_deliverable()
@@ -181,6 +187,16 @@ pub(super) fn guest_irq_waiting_ro(now: u64) -> bool {
 /// is off the CPU.
 pub(super) fn guest_irq_waiting(now: u64) -> bool {
     let _ = crate::devices::lapic_virt::poll_timer_expiry();
+    let _ = crate::devices::guest_hyperv::poll_stimer_expiry();
+    if crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(
+        slot::current(),
+        slot::current_vcpu(),
+        now,
+    )
+    .is_some_and(|d| now >= d)
+    {
+        return true;
+    }
     if crate::devices::lapic_virt::has_pending_irr()
         || crate::devices::lapic_virt::nmi_pending()
     {
