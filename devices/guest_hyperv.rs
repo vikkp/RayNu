@@ -206,7 +206,8 @@ pub fn apply_cpuid(leaf: u32, mut r: CpuidRegs) -> CpuidRegs {
             r.edx = (1 << 8) | (1 << 19);
         }
         0x4000_0004 => {
-            r.eax = 1 << 5;
+            // RecommendRelaxedTiming | DeprecatingAutoEoi. Bit 3 RecommendApicRegisters stays 0.
+            r.eax = (1 << 5) | (1 << 9);
             r.ebx = 0xFFFF_FFFF;
             r.ecx = 0;
             r.edx = 0;
@@ -420,6 +421,8 @@ fn apply_stimer_config_rules(mut cfg: u64) -> u64 {
         if sint == 0 {
             cfg &= !STIMER_ENABLE;
         }
+    } else if ((cfg >> 4) & 0xFF) < 16 {
+        cfg &= !STIMER_ENABLE;
     }
     cfg
 }
@@ -559,7 +562,10 @@ fn deadline_from_expire(now: u64, now_ref: u64, expire: u64, hz: u64) -> u64 {
         return now;
     }
     let rem = u128::from(expire - now_ref);
-    let rem_tsc = rem.saturating_mul(u128::from(hz)).div_ceil(TIME_REF_HZ) as u64;
+    let rem_tsc = rem
+        .saturating_mul(u128::from(hz))
+        .div_ceil(TIME_REF_HZ)
+        .min(u128::from(u64::MAX)) as u64;
     now.saturating_add(rem_tsc)
 }
 
@@ -620,8 +626,15 @@ fn try_write_simp_timer_expired(
         unsafe {
             let mut slot = [0u8; 40];
             core::ptr::copy_nonoverlapping(hpa as *const u8, slot.as_mut_ptr(), 40);
-            let _ = format_stimer_expired_slot(&mut slot, i as u32, expire, now_ref);
-            core::ptr::copy_nonoverlapping(slot.as_ptr(), hpa as *mut u8, 40);
+            if format_stimer_expired_slot(&mut slot, i as u32, expire, now_ref) {
+                // Payload and header tail first. MessageType last so a guest
+                // poll never observes a half-written message.
+                core::ptr::copy_nonoverlapping(slot.as_ptr().add(4), (hpa as *mut u8).add(4), 36);
+                core::sync::atomic::fence(Ordering::Release);
+                core::ptr::write_unaligned(hpa as *mut u32, HV_MESSAGE_TYPE_TIMER_EXPIRED);
+            } else {
+                core::ptr::write_unaligned((hpa as *mut u8).add(5), slot[5]);
+            }
         }
     }
     #[cfg(not(target_os = "uefi"))]
@@ -640,6 +653,9 @@ fn deliver_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, now_ref: 
         return;
     }
     if SCONTROL.at(s, v).load(Ordering::Acquire) & 1 == 0 {
+        return;
+    }
+    if SIMP.at(s, v).load(Ordering::Acquire) & 1 == 0 {
         return;
     }
     let sint = ((cfg >> 16) & 0xF) as usize;

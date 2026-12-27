@@ -54,7 +54,8 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
     assert!(rdmsr(HV_MSR_APIC_ASSIST_PAGE).is_none());
     assert!(wrmsr_simple(HV_MSR_APIC_ASSIST_PAGE, 1).is_none());
     let hv4 = apply_cpuid(0x4000_0004, zero());
-    assert_eq!(hv4.eax, 1 << 5);
+    assert_eq!(hv4.eax, (1 << 5) | (1 << 9));
+    assert_eq!(hv4.eax & (1 << 3), 0, "RecommendApicRegisters stays clear");
     assert_eq!(hv4.ebx, 0xFFFF_FFFF);
     let hv5 = apply_cpuid(0x4000_0005, zero());
     assert_eq!(hv5.eax, slot::MAX_VCPUS as u32);
@@ -421,4 +422,47 @@ fn time_ref_count_ro_clamps_to_last_published_count() {
     let early = time_ref_count_ro(0, base.saturating_sub(1), base, hz);
     assert_eq!(early, published);
     reset();
+}
+
+#[test]
+fn stimer_deadline_saturates_instead_of_wrapping() {
+    reset();
+    enable();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    crate::devices::guest_platform::reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    let base = 1u64;
+    crate::devices::guest_platform::arm_hpet_base(base);
+    let now = base + 3;
+    for expire in [i64::MAX as u64, u64::MAX] {
+        wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xD0));
+        wrmsr_simple(HV_MSR_STIMER0_COUNT, expire);
+        clear_last_time_ref_for_test();
+        let deadline = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
+        assert_eq!(deadline, u64::MAX, "far expiry saturates to u64::MAX");
+        assert!(
+            deadline >= now.saturating_add(hz),
+            "saturated deadline must not wrap below now + hz"
+        );
+    }
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_direct_invalid_vector_does_not_arm() {
+    reset();
+    enable();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    arm_clock(2_100_000_000);
+    let cfg = (1 << 0) | (1 << 3) | (15u64 << 4) | (1 << 12);
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, cfg);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 1);
+    assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0);
+    assert!(next_stimer_deadline_tsc_for(0, 0, crate::arch::cpu::rdtsc()).is_none());
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }
