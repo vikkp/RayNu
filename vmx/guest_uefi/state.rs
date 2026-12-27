@@ -504,10 +504,11 @@ pub(super) static WRMSR_SEEN: PerGuest<[AtomicU32; 16]> = per_guest!([const { At
 pub(super) static WRMSR_SEEN_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 #[cfg(target_os = "uefi")]
 pub(super) static LAST_GUEST_MSR: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
-/// B13-D6: first four unique Hyper-V WRMSRs after Windows EBS.
-pub(super) static B13D6_HV_WRMSR: PerGuest<[AtomicU32; 4]> =
-    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 4]);
+/// B13-D6: first eight unique Hyper-V WRMSRs after Windows EBS.
+pub(super) static B13D6_HV_WRMSR: PerGuest<[AtomicU32; 8]> =
+    per_guest!([const { AtomicU32::new(0xFFFF_FFFF) }; 8]);
 pub(super) static B13D6_HV_WRMSR_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+pub(super) static B13D6_HIT_STIMER: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 pub(super) static B13D6_HIT_ECAM: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 pub(super) static B13D6_HIT_HPET: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 pub(super) static B13D6_HIT_XAPIC: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));

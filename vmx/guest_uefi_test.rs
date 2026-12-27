@@ -4091,7 +4091,10 @@ fn lapic_deadline_clamps_preemption_and_wakes_a_halt_with_one_tick() {
     );
     let g = super::GUEST_UEFI_SRC;
     let halt = g.find("pub unsafe fn ap_halt_pause(").expect("halt");
-    let body = &g[halt..halt + 1400];
+    let body = g[halt..]
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .expect("core0 follows ap halt");
     assert!(body.contains("next_deadline_tsc()"));
     assert!(body.contains("remote_recall_and_park(true)"));
     assert!(body.contains("LAPIC_WAKE_PACE.store(true"));
@@ -4728,7 +4731,11 @@ fn b13d10_wake_clear_and_halt_take_wake() {
     assert!(body.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
     let g = super::GUEST_UEFI_SRC;
     let halt_at = g.find("fn ap_halt_pause(").expect("halt");
-    assert!(g[halt_at..halt_at + 800].contains("remote_recall_and_park(true)"));
+    let halt_body = g[halt_at..]
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .expect("core0 follows ap halt");
+    assert!(halt_body.contains("remote_recall_and_park(true)"));
 }
 
 #[test]
@@ -5181,4 +5188,75 @@ fn stop_log_buf_formats_and_saturates() {
     assert_eq!(log.len(), 4096);
     log.push_dec(u64::MAX);
     assert_eq!(log.len(), 4096);
+}
+
+#[test]
+fn p1b_stimer_poll_and_deadline_are_wired() {
+    let inject = include_str!("guest_uefi/inject.rs");
+    let smp = include_str!("guest_uefi/smp.rs");
+    let launch = include_str!("guest_uefi/launch.rs");
+    let slotm = include_str!("guest_uefi/slot_machine.rs");
+    let boot = include_str!("guest_uefi/raynu_f_boot.rs");
+    let uart = include_str!("guest_uefi/uart_msr.rs");
+    assert!(inject.contains("poll_stimer_expiry()"));
+    assert!(smp.contains("poll_stimer_expiry()"));
+    assert!(smp.contains("next_stimer_deadline_tsc_for"));
+    assert!(launch.contains("poll_stimer_expiry()"));
+    assert!(launch.contains("next_stimer_deadline_tsc_for"));
+    assert!(launch.contains("next_deadline_tsc_at(s, v)"));
+    assert!(slotm.contains("poll_stimer_expiry()"));
+    assert!(slotm.contains("next_stimer_deadline_tsc_for"));
+    assert!(boot.contains("boot: B13-D6 win hit stimer idx="));
+    assert!(boot.contains("n >= 8"));
+    assert!(uart.contains("synic_page_write_plan"));
+    assert!(uart.contains("synic_page_commit"));
+    let clamp = smp
+        .split("fn lapic_clamp_arm(")
+        .nth(1)
+        .unwrap()
+        .split("fn arm_preempt_on_resume")
+        .next()
+        .unwrap();
+    assert!(
+        clamp.contains("live || stimer.is_some()"),
+        "STIMER deadline must clamp even when linux_clock_live is false"
+    );
+    let ap = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .unwrap()
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .unwrap();
+    assert!(ap.contains("let lapic_deadline"));
+    assert!(ap.contains("min_deadline(lapic_deadline, stimer_deadline)"));
+    assert!(ap.contains("lapic_deadline.is_some_and"));
+    let ap_pace = ap.find("LAPIC_WAKE_PACE.store(true").expect("ap pace");
+    assert!(ap[..ap_pace].contains("lapic_deadline.is_some_and"));
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .unwrap()
+        .split("/// Host control while")
+        .next()
+        .unwrap();
+    assert!(core0.contains("let lapic_deadline"));
+    assert!(core0.contains("min_deadline(lapic_deadline, stimer_deadline)"));
+    assert!(core0.contains("lapic_deadline.is_some_and"));
+    let note = boot
+        .split("fn b13d6_note_win_stimer")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d9_note_win_rtc_irq")
+        .next()
+        .unwrap();
+    assert!(note.contains("cfg & 1 == 0 || cnt == 0"));
+    let reset = boot
+        .split("fn b13d6_reset_breadcrumbs()")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d6_win_post_ebs()")
+        .next()
+        .unwrap();
+    assert!(reset.contains("B13D6_HIT_STIMER"));
 }

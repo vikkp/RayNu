@@ -44,11 +44,18 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
     let hv2 = apply_cpuid(0x4000_0002, zero());
     assert_eq!(hv2.eax | hv2.ebx | hv2.ecx | hv2.edx, 0);
     let hv3 = apply_cpuid(0x4000_0003, zero());
-    assert_eq!(hv3.eax, 0x0000_0A62);
+    assert_eq!(hv3.eax, 0x0000_0A6E);
+    assert_ne!(hv3.eax & (1 << 2), 0, "AccessSynicRegs");
+    assert_ne!(hv3.eax & (1 << 3), 0, "AccessSyntheticTimerRegs");
+    assert_eq!(hv3.eax & (1 << 4), 0, "AccessApicRegs stays clear");
     assert_ne!(hv3.eax & (1 << 9), 0);
-    assert_eq!(hv3.edx, 1 << 8);
+    assert_eq!(hv3.edx, 0x0008_0100);
+    assert_ne!(hv3.edx & (1 << 19), 0, "DirectSyntheticTimers");
+    assert!(rdmsr(HV_MSR_APIC_ASSIST_PAGE).is_none());
+    assert!(wrmsr_simple(HV_MSR_APIC_ASSIST_PAGE, 1).is_none());
     let hv4 = apply_cpuid(0x4000_0004, zero());
-    assert_eq!(hv4.eax, 1 << 5);
+    assert_eq!(hv4.eax, (1 << 5) | (1 << 9));
+    assert_eq!(hv4.eax & (1 << 3), 0, "RecommendApicRegisters stays clear");
     assert_eq!(hv4.ebx, 0xFFFF_FFFF);
     let hv5 = apply_cpuid(0x4000_0005, zero());
     assert_eq!(hv5.eax, slot::MAX_VCPUS as u32);
@@ -162,4 +169,373 @@ fn time_ref_is_monotonic_when_hpet_base_is_zero() {
     let b = time_ref_count_at(1_000_010, 0, 1_000_000_000);
     assert!(b >= a);
     reset();
+}
+
+fn arm_clock(hz: u64) {
+    crate::devices::guest_platform::reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    let now = crate::arch::cpu::rdtsc();
+    crate::devices::guest_platform::arm_hpet_base(now.saturating_sub(hz));
+}
+
+fn direct_cfg(vec: u8) -> u64 {
+    (1 << 0) | (1 << 3) | (u64::from(vec) << 4) | (1 << 12)
+}
+
+#[test]
+fn linux_disabled_synic_stimer_is_noop() {
+    reset();
+    crate::devices::lapic_virt::reset();
+    assert!(!enabled());
+    assert!(rdmsr(HV_MSR_SCONTROL).is_none());
+    assert!(rdmsr(HV_MSR_SINT0).is_none());
+    assert!(rdmsr(HV_MSR_STIMER0_CONFIG).is_none());
+    assert!(wrmsr_simple(HV_MSR_SCONTROL, 1).is_none());
+    assert!(wrmsr_simple(HV_MSR_STIMER0_COUNT, 1).is_none());
+    assert!(!poll_stimer_expiry());
+    assert!(next_stimer_deadline_tsc_for(0, 0, crate::arch::cpu::rdtsc()).is_none());
+    let leaf1 = apply_cpuid(1, zero());
+    assert_eq!(leaf1.ecx & (1 << 31), 0);
+    let scan = apply_cpuid(0x4000_0000, zero());
+    assert_eq!(scan.eax | scan.ebx | scan.ecx | scan.edx, 0);
+}
+
+#[test]
+fn synic_sint_reset_sversion_and_page_plan() {
+    reset();
+    enable();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    assert_eq!(rdmsr(HV_MSR_SVERSION), Some(1));
+    assert_eq!(wrmsr_simple(HV_MSR_SVERSION, 99), Some(true));
+    assert_eq!(rdmsr(HV_MSR_SVERSION), Some(1));
+    assert_eq!(rdmsr(HV_MSR_EOM), Some(0));
+    assert_eq!(wrmsr_simple(HV_MSR_EOM, 1), Some(true));
+    assert_eq!(rdmsr(HV_MSR_EOM), Some(0));
+    for i in 0..16u32 {
+        assert_eq!(rdmsr(HV_MSR_SINT0 + i), Some(HV_SINT_MASKED));
+    }
+    assert_eq!(synic_page_write_plan(HV_MSR_SIEFP, 0x5001), Ok(Some(0x5000)));
+    synic_page_commit(HV_MSR_SIEFP, 0x5001, true);
+    assert_eq!(rdmsr(HV_MSR_SIEFP), Some(0x5001));
+    assert_eq!(synic_page_write_plan(HV_MSR_SIMP, 0x6001), Ok(Some(0x6000)));
+    synic_page_commit(HV_MSR_SIMP, 0x6001, false);
+    assert_eq!(rdmsr(HV_MSR_SIMP), Some(0x6000), "invalid GPA clears Enable");
+    assert_eq!(synic_page_write_plan(HV_MSR_SIEFP, 0x7000), Ok(None));
+    assert_eq!(rdmsr(HV_MSR_SIEFP), Some(0x7000));
+    reset();
+}
+
+#[test]
+fn stimer_direct_autoenable_oneshot_cancel_and_modes() {
+    reset();
+    enable();
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    let hz = 2_100_000_000u64;
+    arm_clock(hz);
+
+    let cfg = direct_cfg(0xB0) & !1; // AutoEnable, Direct, vec 0xB0, Enable clear
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_CONFIG, cfg), Some(true));
+    assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0);
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_COUNT, 1), Some(true));
+    assert_ne!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0, "AutoEnable sets Enable");
+    assert!(stimer_next_expire(0) != 0);
+    assert!(poll_stimer_expiry(), "one-shot COUNT=1 is already due");
+    assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0, "one-shot auto-disable");
+    assert_eq!(rdmsr(HV_MSR_STIMER0_COUNT), Some(0));
+    assert_eq!(stimer_next_expire(0), 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xB0));
+
+    crate::devices::lapic_virt::reset();
+    let armed = direct_cfg(0xB1);
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, armed);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 50);
+    assert!(stimer_next_expire(0) != 0);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 0);
+    assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0, "COUNT=0 cancels");
+    assert_eq!(stimer_next_expire(0), 0);
+
+    // Direct Mode ignores SINTx == 0.
+    crate::devices::lapic_virt::reset();
+    let direct_sint0 = (1 << 0) | (0xB2 << 4) | (1 << 12); // SINTx field 0
+    wrmsr_simple(HV_MSR_STIMER1_CONFIG, direct_sint0);
+    wrmsr_simple(HV_MSR_STIMER1_CONFIG + 1, 1);
+    assert_ne!(rdmsr(HV_MSR_STIMER1_CONFIG).unwrap() & 1, 0);
+    assert!(poll_stimer_expiry());
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xB2));
+
+    // Message Mode with SINTx == 0 forces Enable off.
+    let msg_sint0 = 1 << 0;
+    wrmsr_simple(HV_MSR_STIMER2_CONFIG, msg_sint0);
+    assert_eq!(rdmsr(HV_MSR_STIMER2_CONFIG).unwrap() & 1, 0);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+const HV_MSR_STIMER1_CONFIG: u32 = 0x4000_00B2;
+const HV_MSR_STIMER2_CONFIG: u32 = 0x4000_00B4;
+
+#[test]
+fn stimer_periodic_catchup_div_ceil_pause_shift_vcpu_and_reset() {
+    reset();
+    enable();
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    let hz = 2_100_000_000u64;
+    arm_clock(hz);
+
+    let periodic = direct_cfg(0xC0) | (1 << 1);
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, periodic);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 1_000);
+    let first = stimer_next_expire(0);
+    assert!(first != 0);
+    stimer_force_next_for_test(0, first.saturating_sub(50_000));
+    assert!(poll_stimer_expiry());
+    let now_ref = time_ref_count_at(
+        crate::arch::cpu::rdtsc(),
+        crate::devices::guest_platform::hpet_base_tsc(),
+        hz,
+    );
+    let next = stimer_next_expire(0);
+    assert!(next > now_ref, "periodic catch-up lands strictly after now");
+    assert!(next - now_ref <= 1_000, "O(1) catch-up does not emit a tick storm");
+    assert_ne!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0);
+
+    // div_ceil: remaining 1 time-ref tick at hz=3 must wake 1 TSC later, not now.
+    reset();
+    enable();
+    crate::devices::guest_platform::reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(3);
+    crate::devices::guest_platform::arm_hpet_base(1);
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    // base=1, now=4 => delta=3, now_ref = 3*10_000_000/3 = 10_000_000
+    let now = 4u64;
+    let now_ref = 10_000_000u64;
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xC1));
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, now_ref + 1);
+    clear_last_time_ref_for_test();
+    let deadline = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
+    assert_eq!(deadline, now + 1, "div_ceil must not wake one TSC early");
+
+    // Pause shifts HPET base and `now` together; remaining TSC stays put.
+    reset();
+    enable();
+    crate::devices::guest_platform::reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    let base = 1_000_000u64;
+    crate::devices::guest_platform::arm_hpet_base(base);
+    let now = base + hz; // 1 s => now_ref = 10_000_000
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xC2));
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 10_000_000 + 10_000);
+    clear_last_time_ref_for_test();
+    let d0 = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
+    let delta = 50_000u64;
+    crate::devices::guest_platform::reset();
+    crate::devices::guest_platform::arm_hpet_base(base + delta);
+    clear_last_time_ref_for_test();
+    let d1 = next_stimer_deadline_tsc_for(0, 0, now + delta).expect("armed");
+    assert_eq!(d1, d0 + delta, "pause-shifted base keeps the same remaining TSC");
+
+    // Per-vCPU isolation.
+    reset();
+    enable();
+    arm_clock(hz);
+    slot::with_vcpu(0, 0, || {
+        wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xC3));
+        wrmsr_simple(HV_MSR_STIMER0_COUNT, 10);
+    });
+    slot::with_vcpu(0, 1, || {
+        assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG), Some(0));
+        assert!(next_stimer_deadline_tsc_for(0, 1, crate::arch::cpu::rdtsc()).is_none());
+    });
+    assert!(next_stimer_deadline_tsc_for(0, 0, crate::arch::cpu::rdtsc()).is_some());
+
+    slot::with_vcpu(0, 1, || {
+        wrmsr_simple(HV_MSR_SCONTROL, 1);
+        wrmsr_simple(HV_MSR_STIMER3_COUNT, 7);
+    });
+    reset_runtime();
+    assert!(enabled());
+    for v in 0..slot::MAX_VCPUS {
+        slot::with_vcpu(0, v, || {
+            assert_eq!(rdmsr(HV_MSR_SCONTROL), Some(0));
+            assert_eq!(rdmsr(HV_MSR_SIEFP), Some(0));
+            assert_eq!(rdmsr(HV_MSR_SIMP), Some(0));
+            assert_eq!(rdmsr(HV_MSR_SINT0), Some(HV_SINT_MASKED));
+            for i in 0..4u32 {
+                assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG + i * 2), Some(0));
+                assert_eq!(rdmsr(HV_MSR_STIMER0_COUNT + i * 2), Some(0));
+                assert_eq!(stimer_next_expire(i as usize), 0);
+            }
+        });
+    }
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_payload_layout_and_pending_flag() {
+    let mut slot = [0u8; 40];
+    assert!(format_stimer_expired_slot(&mut slot, 2, 0x1111, 0x2222));
+    assert_eq!(
+        u32::from_le_bytes(slot[0..4].try_into().unwrap()),
+        HV_MESSAGE_TYPE_TIMER_EXPIRED
+    );
+    assert_eq!(slot[4], 24, "PayloadSize is 24 bytes");
+    assert_eq!(slot[5], 0);
+    assert_eq!(u16::from_le_bytes(slot[6..8].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(slot[8..16].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(slot[16..20].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(slot[20..24].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(slot[24..32].try_into().unwrap()), 0x1111);
+    assert_eq!(u64::from_le_bytes(slot[32..40].try_into().unwrap()), 0x2222);
+
+    assert!(!format_stimer_expired_slot(&mut slot, 3, 9, 8));
+    assert_eq!(slot[5] & 1, 1, "occupied slot sets MessagePending");
+    assert_eq!(
+        u32::from_le_bytes(slot[16..20].try_into().unwrap()),
+        2,
+        "occupied slot is not overwritten"
+    );
+}
+
+#[test]
+fn time_ref_count_ro_clamps_to_last_published_count() {
+    reset();
+    enable();
+    slot::set_current(0);
+    crate::devices::guest_platform::reset();
+    let hz = 1_000_000_000u64;
+    let base = 100u64;
+    crate::devices::guest_platform::arm_hpet_base(base);
+    let published = time_ref_count_at(base + hz, base, hz);
+    assert!(published >= 10_000_000);
+    let lagged = time_ref_count_ro(0, base + hz / 2, base, hz);
+    assert_eq!(
+        lagged, published,
+        "read-only deadline math must not lag LAST_TIME_REF"
+    );
+    let early = time_ref_count_ro(0, base.saturating_sub(1), base, hz);
+    assert_eq!(early, published);
+    reset();
+}
+
+#[test]
+fn stimer_deadline_saturates_instead_of_wrapping() {
+    reset();
+    enable();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    crate::devices::guest_platform::reset();
+    let hz = 2_100_000_000u64;
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(hz);
+    let base = 1u64;
+    crate::devices::guest_platform::arm_hpet_base(base);
+    let now = base + 3;
+    for expire in [i64::MAX as u64, u64::MAX] {
+        wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xD0));
+        wrmsr_simple(HV_MSR_STIMER0_COUNT, expire);
+        clear_last_time_ref_for_test();
+        let deadline = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
+        assert_eq!(deadline, u64::MAX, "far expiry saturates to u64::MAX");
+        assert!(
+            deadline >= now.saturating_add(hz),
+            "saturated deadline must not wrap below now + hz"
+        );
+    }
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_direct_invalid_vector_does_not_arm() {
+    reset();
+    enable();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    arm_clock(2_100_000_000);
+    let cfg = (1 << 0) | (1 << 3) | (15u64 << 4) | (1 << 12);
+    wrmsr_simple(HV_MSR_STIMER0_CONFIG, cfg);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 1);
+    assert_eq!(rdmsr(HV_MSR_STIMER0_CONFIG).unwrap() & 1, 0);
+    assert!(next_stimer_deadline_tsc_for(0, 0, crate::arch::cpu::rdtsc()).is_none());
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+fn arm_windows_message_stimer(sint3: u64, simp: u64) {
+    reset();
+    enable();
+    force_simp_occupied_for_test(false);
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    arm_clock(2_100_000_000);
+    assert_eq!(rdmsr(HV_MSR_SCONTROL), Some(0));
+    assert_eq!(wrmsr_simple(HV_MSR_SIMP, simp), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_SINT0 + 3, sint3), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_CONFIG, 0x3000a), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_COUNT, 1), Some(true));
+    stimer_force_next_for_test(0, 1);
+}
+
+#[test]
+fn stimer_message_mode_delivers_without_scontrol() {
+    arm_windows_message_stimer(0xd1, 0x16001);
+    assert!(poll_stimer_expiry());
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_mode_polling_sint_skips_irr() {
+    arm_windows_message_stimer(0xd1 | HV_SINT_POLLING, 0x16001);
+    assert!(poll_stimer_expiry());
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_mode_disabled_simp_skips_irr() {
+    arm_windows_message_stimer(0xd1, 0);
+    assert!(poll_stimer_expiry());
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_eom_clears_pending_and_reset_clears_pending() {
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    force_simp_occupied_for_test(false);
+    assert_eq!(wrmsr_simple(HV_MSR_EOM, 0), Some(true));
+    assert_eq!(stimer_pending_expire(0), 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xd1));
+
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 0);
+    assert_eq!(stimer_pending_expire(0), 0);
+
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    reset_runtime();
+    assert_eq!(stimer_pending_expire(0), 0);
+    force_simp_occupied_for_test(false);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }

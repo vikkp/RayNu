@@ -408,18 +408,42 @@ pub fn guest_uefi_hpet_uart_tsc_step(tsc_delta: u64) -> u64 {
     crate::devices::guest_platform::hpet_ticks_from_tsc_delta(tsc_delta)
 }
 
+/// Earlier of two optional TSC deadlines.
+pub(super) fn min_deadline(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
 /// Apply a local-APIC deadline to a preemption count (ADR-025).
 /// A halt that woke on the timer asks for one paced tick.
+/// ADR-028 P1-B also clamps to the earliest Hyper-V STIMER deadline.
 #[cfg(target_os = "uefi")]
 pub(super) fn lapic_clamp_arm(value: u32, paced: bool, shift: u32) -> (u32, bool) {
     let wake = LAPIC_WAKE_PACE.swap(false, Ordering::AcqRel);
     let live = crate::devices::guest_platform::linux_clock_live();
-    let deadline = if live || wake {
-        crate::devices::lapic_virt::next_deadline_tsc()
+    let now = cpu::rdtsc();
+    let stimer = crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(
+        slot::current(),
+        slot::current_vcpu(),
+        now,
+    );
+    let deadline = if live || wake || stimer.is_some() {
+        min_deadline(
+            if live || wake {
+                crate::devices::lapic_virt::next_deadline_tsc()
+            } else {
+                None
+            },
+            stimer,
+        )
     } else {
         None
     };
-    guest_uefi_lapic_preempt_clamp(value, paced, cpu::rdtsc(), deadline, shift, wake, live)
+    guest_uefi_lapic_preempt_clamp(value, paced, now, deadline, shift, wake, live || stimer.is_some())
 }
 
 /// Re-arm the VMX preemption timer for the next resume.
@@ -575,6 +599,7 @@ pub(super) fn tick_hpet_on_exit(basic: u32, gpa: u64, qual: u64) {
         if crate::devices::guest_platform::poll_rtc_timer() {
             b13d9_note_win_rtc_irq();
         }
+        let _ = crate::devices::guest_hyperv::poll_stimer_expiry();
         if linux_up {
             let _ = crate::devices::lapic_virt::relatch_if_idle(cpu::rdtsc());
         }

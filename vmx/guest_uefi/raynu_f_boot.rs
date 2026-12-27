@@ -1259,6 +1259,7 @@ pub(super) fn b13d6_reset_breadcrumbs() {
     B13D6_HIT_NVME.store(false, Ordering::Release);
     B13D6_HIT_E1000E.store(false, Ordering::Release);
     B13D6_HIT_AP.store(false, Ordering::Release);
+    B13D6_HIT_STIMER.store(false, Ordering::Release);
     LAST_POST_EBS_RT_ID.store(0, Ordering::Release);
     LAST_POST_EBS_RT_STATUS.store(0, Ordering::Release);
     B13D7_RT_N.store(0, Ordering::Release);
@@ -1338,14 +1339,14 @@ pub(super) fn b13d6_win_post_ebs() -> bool {
     crate::devices::guest_hyperv::enabled() && RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
 }
 
-/// First four unique Hyper-V WRMSRs after Windows EBS. Silent for Linux.
+/// First eight unique Hyper-V WRMSRs after Windows EBS. Silent for Linux.
 #[cfg(target_os = "uefi")]
 pub(super) fn b13d6_note_win_hv_wrmsr(msr: u32, val: u64) {
     if !b13d6_win_post_ebs() || !(0x4000_0000..=0x4000_00FF).contains(&msr) {
         return;
     }
     let n = B13D6_HV_WRMSR_N.load(Ordering::Acquire);
-    if n >= 4 {
+    if n >= 8 {
         return;
     }
     for i in 0..n as usize {
@@ -1359,6 +1360,33 @@ pub(super) fn b13d6_note_win_hv_wrmsr(msr: u32, val: u64) {
     write_hex_nowait(u64::from(msr));
     serial::write_str_nowait(" val=0x");
     write_hex_nowait(val);
+    serial::write_byte_nowait(b'\n');
+}
+
+/// First Windows STIMER arm after EBS. Silent for Linux.
+#[cfg(target_os = "uefi")]
+pub(super) fn b13d6_note_win_stimer(msr: u32) {
+    if !b13d6_win_post_ebs() {
+        return;
+    }
+    if !(0x4000_00B0..=0x4000_00B7).contains(&msr) {
+        return;
+    }
+    let idx = ((msr - 0x4000_00B0) / 2) as usize;
+    let cfg = crate::devices::guest_hyperv::rdmsr(0x4000_00B0 + (idx as u32) * 2).unwrap_or(0);
+    let cnt = crate::devices::guest_hyperv::rdmsr(0x4000_00B1 + (idx as u32) * 2).unwrap_or(0);
+    if cfg & 1 == 0 || cnt == 0 {
+        return;
+    }
+    if B13D6_HIT_STIMER.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    serial::write_str_nowait("boot: B13-D6 win hit stimer idx=");
+    write_dec_nowait(idx as u64);
+    serial::write_str_nowait(" cfg=0x");
+    write_hex_nowait(cfg);
+    serial::write_str_nowait(" cnt=0x");
+    write_hex_nowait(cnt);
     serial::write_byte_nowait(b'\n');
 }
 

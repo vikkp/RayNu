@@ -571,7 +571,11 @@ fn recall_saves_once_and_a_remote_vcpu0_takes_stop() {
     assert!(body.contains("save_context_before_clear"));
     assert!(save < clear, "context is saved before VMCLEAR");
     let halt = g.find("fn ap_halt_pause(").expect("halt");
-    assert!(g[halt..halt + 800].contains("remote_recall_and_park(true)"));
+    let halt_body = g[halt..]
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .expect("core0 follows ap halt");
+    assert!(halt_body.contains("remote_recall_and_park(true)"));
     let exit = g.find("fn guest_uefi_vmexit(").expect("exit");
     assert!(g[exit..exit + 1500].contains("remote_recall_and_park(false)"));
     let smp = include_str!("../arch/host_smp.rs");

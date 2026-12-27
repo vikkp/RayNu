@@ -67,6 +67,7 @@ pub(super) unsafe fn try_inject_guest_irq() {
     if crate::devices::guest_platform::poll_rtc_timer() {
         b13d9_note_win_rtc_irq();
     }
+    let _ = crate::devices::guest_hyperv::poll_stimer_expiry();
     // Paced. Unpaced poll_host_rx() on this resume is per-exit COM2 inb
     // (iron b5e290be chassis off). RayNu-F already uses the paced wrapper.
     crate::devices::guest_uart::poll_host_rx_paced();
