@@ -98,6 +98,11 @@ pub static GUEST_ENTER_TSC: [AtomicU64; crate::guest::slot::MAX_GUESTS] =
 pub static CORE_HELD_SLOT: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(NO_SLOT) }; MAX_CORES];
 static HOLD_MAX: AtomicU64 = AtomicU64::new(0);
 static WAIT_MAX: AtomicU64 = AtomicU64::new(0);
+static STEADY_WAIT_MAX: AtomicU64 = AtomicU64::new(0);
+static LIFE_WAIT_MAX: AtomicU64 = AtomicU64::new(0);
+/// Nested lifecycle windows per slot. A wait while this is nonzero is not steady.
+static LIFECYCLE_DEPTH: [AtomicU8; crate::guest::slot::MAX_GUESTS] =
+    [const { AtomicU8::new(0) }; crate::guest::slot::MAX_GUESTS];
 /// Exit reason and RIP last seen on each core. The wait snapshot is the
 /// holder at the moment `lock_wait_max` grew.
 static LAST_REASON: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(0) }; MAX_CORES];
@@ -591,6 +596,13 @@ pub fn release_slot_units(slot: usize) {
 /// Same as [`release_slot_units`], with queue lengths taken before any
 /// recall moved those units back to core 0.
 pub fn release_slot_units_with_before(slot: usize, before: &[u8; MAX_CORES]) {
+    clear_slot_units(slot);
+    rebalance_after_release(before);
+}
+
+/// Clear `ASSIGNED`, `HOME`, `vcpu_up`, and `slot_vcpu` for `slot`.
+/// Does not rebalance. The caller recalls first.
+pub fn clear_slot_units(slot: usize) {
     use crate::guest::slot;
     for v in 0..slot::MAX_VCPUS {
         let u = slot::unit(slot, v);
@@ -599,7 +611,6 @@ pub fn release_slot_units_with_before(slot: usize, before: &[u8; MAX_CORES]) {
         slot::set_vcpu_up(slot, v, false);
     }
     slot::set_slot_vcpu(slot, 0);
-    rebalance_after_release(before);
 }
 
 /// Queue lengths by core. Only a launched vCPU counts. An off unit stays
@@ -647,7 +658,7 @@ pub fn pick_rebalance(counts: &[u8], vacated: usize, watchdog: Option<usize>) ->
     donor
 }
 
-fn rebalance_after_release(before: &[u8; MAX_CORES]) {
+pub fn rebalance_after_release(before: &[u8; MAX_CORES]) {
     if this_core() != 0 {
         return;
     }
@@ -668,6 +679,7 @@ fn rebalance_after_release(before: &[u8; MAX_CORES]) {
         let Some(unit) = live_donor_unit(donor) else {
             continue;
         };
+        let _life = LifecycleGuard::enter(crate::guest::slot::unit_slot(unit));
         #[cfg(target_os = "uefi")]
         unsafe {
             recall_unit(unit);
@@ -945,6 +957,7 @@ pub unsafe fn recall_unit(unit: usize) {
     if this_core() != 0 || unit >= MAX_CORES {
         return;
     }
+    let _life = LifecycleGuard::enter(crate::guest::slot::unit_slot(unit));
     let home = home_of(unit);
     if home != 0 && home != NO_CORE as usize {
         request_recall(home);
@@ -1002,6 +1015,7 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     {
         return;
     }
+    let _life = LifecycleGuard::enter(s);
     let eligible_bsp = crate::vmx::guest_uefi::bsp_past_firmware(s)
         && !home_req_pending(s)
         && !crate::devices::lapic_virt::ap_request_pending_on(s);
@@ -1052,6 +1066,7 @@ pub unsafe fn home_unit_for(slot_n: usize) -> usize {
     if slot_n >= slot::MAX_GUESTS {
         return 0;
     }
+    let _life = LifecycleGuard::enter(slot_n);
     let mut assigned = [0u8; slot::MAX_VCPUS];
     for v in 0..slot::MAX_VCPUS {
         assigned[v] = self::assigned(slot::unit(slot_n, v)) as u8;
@@ -1317,7 +1332,84 @@ pub fn sample_wait(waiter: u8, prev: u8, reason: u8, rip: u64) -> (u8, u8, u8, u
     }
 }
 
+/// Steady-state waits are post-firmware and outside a lifecycle window.
+pub fn is_steady_wait(past_firmware: bool, lifecycle: bool) -> bool {
+    past_firmware && !lifecycle
+}
+
+pub fn enter_lifecycle(slot: usize) {
+    if slot < crate::guest::slot::MAX_GUESTS {
+        let _ = LIFECYCLE_DEPTH[slot].fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| {
+            Some(d.saturating_add(1))
+        });
+    }
+}
+
+pub fn exit_lifecycle(slot: usize) {
+    if slot < crate::guest::slot::MAX_GUESTS {
+        let _ = LIFECYCLE_DEPTH[slot].fetch_update(Ordering::AcqRel, Ordering::Acquire, |d| {
+            Some(d.saturating_sub(1))
+        });
+    }
+}
+
+pub fn clear_lifecycle(slot: usize) {
+    if slot < crate::guest::slot::MAX_GUESTS {
+        LIFECYCLE_DEPTH[slot].store(0, Ordering::Release);
+    }
+}
+
+pub fn in_lifecycle(slot: usize) -> bool {
+    slot < crate::guest::slot::MAX_GUESTS && LIFECYCLE_DEPTH[slot].load(Ordering::Acquire) != 0
+}
+
+/// RAII lifecycle window for a transition that returns.
+pub struct LifecycleGuard {
+    slot: usize,
+}
+
+impl LifecycleGuard {
+    pub fn enter(slot: usize) -> Self {
+        enter_lifecycle(slot);
+        Self { slot }
+    }
+}
+
+impl Drop for LifecycleGuard {
+    fn drop(&mut self) {
+        exit_lifecycle(self.slot);
+    }
+}
+
+fn bump_wait_max(cell: &AtomicU64, wait: u64) {
+    let mut cur = cell.load(Ordering::Acquire);
+    while wait > cur {
+        match cell.compare_exchange(cur, wait, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(v) => cur = v,
+        }
+    }
+}
+
+fn bsp_past_firmware_for_wait(slot: usize) -> bool {
+    #[cfg(target_os = "uefi")]
+    {
+        crate::vmx::guest_uefi::bsp_past_firmware(slot)
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = slot;
+        false
+    }
+}
+
 fn note_wait(slot: usize, wait: u64) {
+    let past = bsp_past_firmware_for_wait(slot);
+    if is_steady_wait(past, in_lifecycle(slot)) {
+        bump_wait_max(&STEADY_WAIT_MAX, wait);
+    } else {
+        bump_wait_max(&LIFE_WAIT_MAX, wait);
+    }
     let mut cur = WAIT_MAX.load(Ordering::Acquire);
     while wait > cur {
         match WAIT_MAX.compare_exchange(cur, wait, Ordering::AcqRel, Ordering::Acquire) {
@@ -1342,6 +1434,14 @@ fn note_wait(slot: usize, wait: u64) {
             Err(v) => cur = v,
         }
     }
+}
+
+pub fn steady_wait_max_ticks() -> u64 {
+    STEADY_WAIT_MAX.load(Ordering::Acquire)
+}
+
+pub fn life_wait_max_ticks() -> u64 {
+    LIFE_WAIT_MAX.load(Ordering::Acquire)
 }
 
 pub fn wait_core() -> u8 {
@@ -1519,6 +1619,10 @@ pub fn maybe_core_line(now: u64, period: u64) {
     write_dec_local(kicks_taken());
     crate::boot::serial::write_str_nowait(" recalls=");
     write_dec_local(recalls());
+    crate::boot::serial::write_str_nowait(" steady_wait_max_us=");
+    write_dec_local(steady_wait_max_ticks() / us);
+    crate::boot::serial::write_str_nowait(" life_wait_max_us=");
+    write_dec_local(life_wait_max_ticks() / us);
     crate::boot::serial::write_line_nowait("");
 }
 

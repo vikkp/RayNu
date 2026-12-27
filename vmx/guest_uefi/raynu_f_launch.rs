@@ -683,6 +683,7 @@ pub(super) unsafe fn raynu_f_reset_relaunch(_src: crate::devices::guest_platform
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(true);
     }
+    crate::arch::host_smp::enter_lifecycle(slot::current());
     smp_collapse();
     let relaunch_slot = slot::current();
     b13d19_disarm_slot(relaunch_slot);

@@ -18,6 +18,33 @@ fn max_cores_matches_units() {
 }
 
 #[test]
+fn steady_wait_requires_firmware_done_and_no_lifecycle() {
+    assert!(is_steady_wait(true, false));
+    assert!(!is_steady_wait(false, false));
+    assert!(!is_steady_wait(true, true));
+    assert!(!is_steady_wait(false, true));
+}
+
+#[test]
+fn lifecycle_depth_enter_exit_and_clear() {
+    clear_lifecycle(2);
+    assert!(!in_lifecycle(2));
+    enter_lifecycle(2);
+    assert!(in_lifecycle(2));
+    {
+        let _guard = LifecycleGuard::enter(2);
+        assert!(in_lifecycle(2));
+    }
+    assert!(in_lifecycle(2));
+    exit_lifecycle(2);
+    assert!(!in_lifecycle(2));
+    enter_lifecycle(2);
+    enter_lifecycle(2);
+    clear_lifecycle(2);
+    assert!(!in_lifecycle(2));
+}
+
+#[test]
 fn single_core_exit_slot_follows_the_current_guest() {
     use crate::guest::slot;
     let prev = slot::current();

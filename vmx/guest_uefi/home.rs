@@ -137,6 +137,7 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
     if !crate::mgmt::guest_pause::pause_pending(s) {
         return;
     }
+    let _life = crate::arch::host_smp::LifecycleGuard::enter(s);
     slot::set_current(s);
     if !already_saved && slot::current() == s {
         let u = slot::unit(s, slot::current_vcpu());
@@ -194,6 +195,7 @@ pub(super) unsafe fn resume_paused_slot(s: usize) -> bool {
     if !crate::mgmt::guest_pause::is_paused(s) || !crate::mgmt::guest_pause::take_resume(s) {
         return false;
     }
+    let _life = crate::arch::host_smp::LifecycleGuard::enter(s);
     slot::set_current(s);
     let resume_tsc = cpu::rdtsc();
     let delta = crate::mgmt::guest_pause::complete_resume(s, resume_tsc);

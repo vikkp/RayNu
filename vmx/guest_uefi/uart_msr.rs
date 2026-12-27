@@ -793,14 +793,16 @@ pub(super) unsafe fn leave_to_e4() -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
+    let s = slot::current();
+    crate::arch::host_smp::enter_lifecycle(s);
+    smp_collapse();
+    b13d19_disarm_slot(s);
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
     crate::devices::guest_nvme::reset();
     crate::devices::guest_hyperv::reset();
     crate::devices::guest_e1000e::reset();
-    b23_drop_slot(slot::current());
-    smp_collapse();
-    b13d19_disarm_slot(slot::current());
+    b23_drop_slot(s);
     // The guest in the current slot is done. While another guest is on,
     // the CPU goes to it and this does not return (ADR-022).
     if !guest_sched::on_guest_left() {

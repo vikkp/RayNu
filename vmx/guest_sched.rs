@@ -682,6 +682,11 @@ mod hw {
 
     fn recall_and_release(slot_n: usize) {
         let before = crate::arch::host_smp::queue_counts();
+        recall_slot_cores(slot_n);
+        crate::arch::host_smp::release_slot_units_with_before(slot_n, &before);
+    }
+
+    fn recall_slot_cores(slot_n: usize) {
         let mut homes = [0usize; slot::MAX_VCPUS];
         let mut n = 0usize;
         for v in 0..slot::MAX_VCPUS {
@@ -702,7 +707,6 @@ mod hw {
                 });
             }
         }
-        crate::arch::host_smp::release_slot_units_with_before(slot_n, &before);
     }
 
     fn select_home_vcpu(slot_n: usize) -> usize {
@@ -955,6 +959,7 @@ mod hw {
             return None;
         }
         let s = slot::current();
+        crate::arch::host_smp::enter_lifecycle(s);
         crate::mgmt::guest_pause::reset_on_start(s);
         let lab = LAB_START.load(Ordering::Acquire) == s + 1;
         if lab {
@@ -973,11 +978,13 @@ mod hw {
                 "boot: guest slot refused: the CPU's XSAVE image is larger than a slot holds (ADR-022)",
             );
             crate::mgmt::perc_boot_choice::note_guest_off();
+            crate::arch::host_smp::clear_lifecycle(s);
             return None;
         }
         if let Some(block) = crate::arch::host_smp::slot_launch_block(s) {
             crate::arch::host_smp::report_launch_refused(s, block);
             crate::mgmt::perc_boot_choice::note_guest_off();
+            crate::arch::host_smp::clear_lifecycle(s);
             return None;
         }
         if !super::super::slot_built() {
@@ -987,6 +994,7 @@ mod hw {
                 serial::write_str(" not built: ");
                 serial::write_line(why);
                 crate::mgmt::perc_boot_choice::note_guest_off();
+                crate::arch::host_smp::clear_lifecycle(s);
                 return None;
             }
         }
@@ -1414,6 +1422,7 @@ mod hw {
     /// The launch path is about to enter the current slot's guest.
     pub fn mark_running() {
         let cur = slot::current();
+        crate::arch::host_smp::clear_lifecycle(cur);
         LAUNCHING.store(false, Ordering::Release);
         slot::set_on(cur, true);
         let owner = slot::console_owner();
@@ -1443,12 +1452,14 @@ mod hw {
             return true;
         }
         let cur = slot::current();
-        serial::side_break();
         let was_on = slot::is_on(cur);
         let failed_launch = LAUNCHING.swap(false, Ordering::AcqRel);
         // Recall every core that still holds this slot, then drop the
-        // unit words. set_on(false) is the on-bit only.
-        recall_and_release(cur);
+        // unit words. set_on(false) is the on-bit only. Rebalance and the
+        // COM2 stop flush run after GuestLock[cur] is released.
+        let before = crate::arch::host_smp::queue_counts();
+        recall_slot_cores(cur);
+        crate::arch::host_smp::clear_slot_units(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();
@@ -1458,6 +1469,11 @@ mod hw {
         if crate::arch::host_smp::held_slot(crate::arch::host_smp::this_core()) == Some(cur) {
             crate::arch::host_smp::release_guest(cur);
         }
+        crate::arch::host_smp::clear_lifecycle(cur);
+        crate::arch::host_smp::rebalance_after_release(&before);
+        serial::side_break();
+        // SAFETY: core 0, GuestLock[cur] released. Staged stop lines only.
+        unsafe { super::super::emit_pending_stop_summary() };
         if !was_on && !failed_launch && slot::first_on_except(cur).is_none() {
             return true;
         }

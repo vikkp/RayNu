@@ -821,8 +821,27 @@ pub const GUEST_TX_FLUSH_SPINS: u32 = 2_000_000;
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn flush_guest_tx() -> usize {
-    let _serial = SerialGuard::lock();
-    flush_guest_tx_locked()
+    let mut n = 0usize;
+    let mut spins = 0u32;
+    loop {
+        let (moved, empty) = {
+            let _serial = SerialGuard::lock();
+            let moved = drain_guest_tx_locked(GUEST_TX_CAP);
+            (moved, guest_tx_len_locked() == 0)
+        };
+        n += moved;
+        if empty {
+            break;
+        }
+        if moved == 0 {
+            spins += 1;
+            if spins >= GUEST_TX_FLUSH_SPINS {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    n
 }
 
 fn flush_guest_tx_locked() -> usize {
@@ -885,6 +904,10 @@ fn init_port(base: u16) -> u8 {
 /// `ogtFixune` / cmdline fragments). `ISO-INSTALL-OK` must use
 /// [`write_line_nowait`]. linux earlycon hush HV. Not `ISO-INSTALL-OK`.
 pub fn write_byte(byte: u8) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        crate::vmx::guest_uefi::stop_log_byte(byte);
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_byte_locked(byte);
 }
@@ -923,6 +946,10 @@ fn write_byte_locked(byte: u8) {
 /// fragments) while HV `write_byte` ticks held THRE. Guest UART TX ring
 /// drain retries on later exits. Not `ISO-INSTALL-OK`.
 pub fn write_byte_nowait(byte: u8) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        crate::vmx::guest_uefi::stop_log_byte(byte);
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_byte_nowait_locked(byte);
 }
@@ -1060,6 +1087,12 @@ unsafe fn write_raw_port(base: u16, byte: u8, live: bool) {
 
 /// Write a UTF-8 string (bytes as-is) to diagnostic UARTs.
 pub fn write_str(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_locked(s);
 }
@@ -1072,6 +1105,13 @@ fn write_str_locked(s: &str) {
 
 /// Write a string plus newline.
 pub fn write_line(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        crate::vmx::guest_uefi::stop_log_byte(b'\n');
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_line_locked(s);
 }
@@ -1084,6 +1124,12 @@ fn write_line_locked(s: &str) {
 /// Guest-visible string during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). linux unhandled nowait stop.
 pub fn write_str_nowait(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_nowait_locked(s);
 }
@@ -1097,6 +1143,13 @@ fn write_str_nowait_locked(s: &str) {
 /// Guest-visible line during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). Used for `RAYNU-V-M7-ISO-INSTALL-OK`.
 pub fn write_line_nowait(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        crate::vmx::guest_uefi::stop_log_byte(b'\n');
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_nowait_locked(s);
     write_byte_nowait_locked(b'\n');
@@ -1510,6 +1563,32 @@ mod serial_test {
         let s = include_str!("serial.rs");
         assert!(s.contains("guest UART TX flush"));
         assert!(s.contains("pub fn flush_guest_tx"));
+        let flush = s
+            .split("pub fn flush_guest_tx()")
+            .nth(1)
+            .expect("flush")
+            .split("fn flush_guest_tx_locked")
+            .next()
+            .expect("flush end");
+        let lock = flush.find("SerialGuard::lock()").expect("lock");
+        let spin = flush.find("spin_loop()").expect("spin");
+        assert!(lock < spin, "SerialGuard is dropped before the THRE spin");
+        let locked = s
+            .split("fn write_str_locked")
+            .nth(1)
+            .expect("write_str_locked")
+            .split("pub fn write_line")
+            .next()
+            .expect("locked end");
+        assert!(!locked.contains("stop_log_staging"));
+        let nowait = s
+            .split("fn write_str_nowait_locked")
+            .nth(1)
+            .expect("write_str_nowait_locked")
+            .split("pub fn write_line_nowait")
+            .next()
+            .expect("nowait end");
+        assert!(!nowait.contains("stop_log_staging"));
         set_linux_earlycon_share(false);
         serial_log_clear();
         guest_tx_clear();

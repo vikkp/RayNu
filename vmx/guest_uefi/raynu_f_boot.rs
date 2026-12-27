@@ -1176,9 +1176,13 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     if crate::arch::host_smp::this_core() != 0 {
         hand_back_to_core0(false);
     }
-    crate::mgmt::fb_console::clear_fb(slot::current());
+    let s = slot::current();
+    crate::arch::host_smp::enter_lifecycle(s);
+    // Recall sibling APs while devices are still intact. No UART I/O.
+    smp_collapse();
+    crate::mgmt::fb_console::clear_fb(s);
     RAYNU_F_MODE.store(false, Ordering::Release);
-    note_firmware_phase(slot::current(), false);
+    note_firmware_phase(s, false);
     crate::mgmt::guest_stop::note_raynu_f(
         why,
         ops::vmread(EXIT_REASON).unwrap_or(0) as u32,
@@ -1187,52 +1191,53 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
         u64::from(RAYNU_F_EXIT_CAP),
         ops::vmread(VM_EXIT_INTR_INFO).unwrap_or(0),
     );
-    serial::write_str("boot: RayNu-F stop ");
-    serial::write_str(why);
-    serial::write_str(" exits=");
-    write_dec(u64::from(RAYNU_F_EXITS.load(Ordering::Acquire)));
-    serial::write_str(" wall_ms=");
-    write_dec(raynu_f_wall_elapsed_ms(
+    // Format the stop summary into the Core-0 buffer. Host serial is staged
+    // and does not touch COM2 while GuestLock[s] is held.
+    stop_log_begin();
+    stop_log_push_str("boot: RayNu-F stop ");
+    stop_log_push_str(why);
+    stop_log_push_str(" exits=");
+    stop_log_push_dec(u64::from(RAYNU_F_EXITS.load(Ordering::Acquire)));
+    stop_log_push_str(" wall_ms=");
+    stop_log_push_dec(raynu_f_wall_elapsed_ms(
         RAYNU_F_LAUNCH_TSC.load(Ordering::Acquire),
         cpu::rdtsc(),
         crate::boot::raynu_f_flag::tsc_hz(),
     ));
-    serial::write_str(" svc=");
-    write_dec(u64::from(RAYNU_F_CALLS.load(Ordering::Acquire)));
-    serial::write_str(" svc_err=");
-    write_dec(u64::from(RAYNU_F_SVC_ERRS.load(Ordering::Acquire)));
-    serial::write_str(" conout_ok=");
-    write_dec(u64::from(RAYNU_F_CONOUT_LOGGED.load(Ordering::Acquire)));
+    stop_log_push_str(" svc=");
+    stop_log_push_dec(u64::from(RAYNU_F_CALLS.load(Ordering::Acquire)));
+    stop_log_push_str(" svc_err=");
+    stop_log_push_dec(u64::from(RAYNU_F_SVC_ERRS.load(Ordering::Acquire)));
+    stop_log_push_str(" conout_ok=");
+    stop_log_push_dec(u64::from(RAYNU_F_CONOUT_LOGGED.load(Ordering::Acquire)));
     // SAFETY: BSP-only firmware state; the guest is stopped (see decl).
     // KANI-TARGET: RayNu-F stop summary read (outside Proven Core).
     let st = unsafe { &*RAYNU_F_STATE.p().cast_const() };
-    serial::write_str(" blk_rd=");
-    write_dec(u64::from(st.block_reads));
-    serial::write_str(" blk_wr=");
-    write_dec(u64::from(st.block_writes));
-    serial::write_str(" allocs=");
-    write_dec(u64::from(st.pool.allocs));
-    serial::write_str(" free_pages=");
-    write_dec(st.pool.free_pages() as u64);
-    serial::write_line(" (F2b; not ISO-INSTALL-OK)");
+    stop_log_push_str(" blk_rd=");
+    stop_log_push_dec(u64::from(st.block_reads));
+    stop_log_push_str(" blk_wr=");
+    stop_log_push_dec(u64::from(st.block_writes));
+    stop_log_push_str(" allocs=");
+    stop_log_push_dec(u64::from(st.pool.allocs));
+    stop_log_push_str(" free_pages=");
+    stop_log_push_dec(st.pool.free_pages() as u64);
+    stop_log_push_line(" (F2b; not ISO-INSTALL-OK)");
     let (tx, rx, sent, held) = crate::devices::guest_virtio_net::net_counts();
-    serial::write_str("boot: M8.9 net tx=");
-    write_dec(u64::from(tx));
-    serial::write_str(" rx=");
-    write_dec(u64::from(rx));
-    serial::write_str(" sent=");
-    write_dec(u64::from(sent));
-    serial::write_str(" held=");
-    write_dec(u64::from(held));
-    serial::write_line(" (not ISO-INSTALL-OK)");
+    stop_log_push_str("boot: M8.9 net tx=");
+    stop_log_push_dec(u64::from(tx));
+    stop_log_push_str(" rx=");
+    stop_log_push_dec(u64::from(rx));
+    stop_log_push_str(" sent=");
+    stop_log_push_dec(u64::from(sent));
+    stop_log_push_str(" held=");
+    stop_log_push_dec(u64::from(held));
+    stop_log_push_line(" (not ISO-INSTALL-OK)");
     net_trace_on_stop();
     if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire) {
         raynu_f_post_ebs_stop_summary();
     }
-    // The trace goes through the guest UART ring and no VM exit drains it
-    // once the guest is off — iron `99f003c1` printed `post-tx stop ms=1`
-    // and lost the rest of the line.
-    let _ = serial::flush_guest_tx();
+    stop_log_end();
+    b13d19_disarm_slot(s);
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
     crate::devices::guest_nvme::reset();
