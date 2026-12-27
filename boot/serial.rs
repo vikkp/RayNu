@@ -885,6 +885,10 @@ fn init_port(base: u16) -> u8 {
 /// `ogtFixune` / cmdline fragments). `ISO-INSTALL-OK` must use
 /// [`write_line_nowait`]. linux earlycon hush HV. Not `ISO-INSTALL-OK`.
 pub fn write_byte(byte: u8) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        crate::vmx::guest_uefi::stop_log_byte(byte);
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_byte_locked(byte);
 }
@@ -923,6 +927,10 @@ fn write_byte_locked(byte: u8) {
 /// fragments) while HV `write_byte` ticks held THRE. Guest UART TX ring
 /// drain retries on later exits. Not `ISO-INSTALL-OK`.
 pub fn write_byte_nowait(byte: u8) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        crate::vmx::guest_uefi::stop_log_byte(byte);
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_byte_nowait_locked(byte);
 }
@@ -1060,11 +1068,23 @@ unsafe fn write_raw_port(base: u16, byte: u8, live: bool) {
 
 /// Write a UTF-8 string (bytes as-is) to diagnostic UARTs.
 pub fn write_str(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_locked(s);
 }
 
 fn write_str_locked(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     for &b in s.as_bytes() {
         write_byte_locked(b);
     }
@@ -1072,6 +1092,13 @@ fn write_str_locked(s: &str) {
 
 /// Write a string plus newline.
 pub fn write_line(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        crate::vmx::guest_uefi::stop_log_byte(b'\n');
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_line_locked(s);
 }
@@ -1084,11 +1111,23 @@ fn write_line_locked(s: &str) {
 /// Guest-visible string during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). linux unhandled nowait stop.
 pub fn write_str_nowait(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_nowait_locked(s);
 }
 
 fn write_str_nowait_locked(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        return;
+    }
     for &b in s.as_bytes() {
         write_byte_nowait_locked(b);
     }
@@ -1097,6 +1136,13 @@ fn write_str_nowait_locked(s: &str) {
 /// Guest-visible line during Linux earlycon share (does not go through
 /// [`write_byte`], which hushes HV). Used for `RAYNU-V-M7-ISO-INSTALL-OK`.
 pub fn write_line_nowait(s: &str) {
+    if crate::vmx::guest_uefi::stop_log_staging() {
+        for &b in s.as_bytes() {
+            crate::vmx::guest_uefi::stop_log_byte(b);
+        }
+        crate::vmx::guest_uefi::stop_log_byte(b'\n');
+        return;
+    }
     let _serial = SerialGuard::lock();
     write_str_nowait_locked(s);
     write_byte_nowait_locked(b'\n');

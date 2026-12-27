@@ -2188,6 +2188,7 @@ pub unsafe fn yield_guest_until(wait_core: Option<usize>, done: impl FnMut() -> 
 /// register image and the current slot around the wait.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn recall_cores(homes: &[usize]) {
+    let _life = crate::arch::host_smp::LifecycleGuard::enter(slot::current());
     for &home in homes {
         if home == 0 || home == crate::arch::host_smp::this_core() {
             continue;

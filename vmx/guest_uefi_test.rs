@@ -3808,7 +3808,13 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
     assert!(exit.contains("note_linux_exit_kind(reason & 0xFFFF, pace_exit);"));
     assert!(exit.contains("net_trace_tick(reason & 0xFFFF, rip);"));
     let stop = src.split_once("unsafe fn raynu_f_stop(why: &str)").unwrap().1;
-    assert!(stop.split_once("leave_to_e4();").unwrap().0.contains("net_trace_on_stop();"));
+    let stop_head = stop.split_once("leave_to_e4();").unwrap().0;
+    assert!(stop_head.contains("net_trace_on_stop();"));
+    let collapse = stop_head.find("smp_collapse()").expect("collapse");
+    let reset = stop_head.find("guest_nvme::reset()").expect("reset");
+    assert!(collapse < reset, "collapse sibling APs before device reset");
+    assert!(!stop_head.contains("serial::write_"));
+    assert!(!stop_head.contains("serial::flush_guest_tx()"));
     assert!(stop
         .split_once("leave_to_e4();")
         .unwrap()
@@ -5073,10 +5079,12 @@ fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
     assert!(ap < inv && inv < leave);
     let uart = include_str!("guest_uefi/uart_msr.rs");
     let e4 = uart.find("unsafe fn leave_to_e4()").expect("leave_to_e4");
-    let e4_body = &uart[e4..e4 + 900];
+    let e4_end = (e4 + 1400).min(uart.len());
+    let e4_body = &uart[e4..e4_end];
     let collapse = e4_body.find("smp_collapse()").expect("collapse");
     let disarm = e4_body.find("b13d19_disarm_slot").expect("disarm");
-    assert!(collapse < disarm);
+    let reset = e4_body.find("guest_nvme::reset()").expect("reset");
+    assert!(collapse < disarm && disarm < reset);
     let exit = include_str!("guest_uefi/raynu_f_exit.rs");
     assert!(exit.contains("EXIT_REASON_TPR_BELOW_THRESHOLD"));
     let setup_fn = launch
@@ -5104,10 +5112,31 @@ fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
     let relaunch = raynu
         .find("unsafe fn raynu_f_reset_relaunch(")
         .expect("relaunch");
-    let relaunch_body = &raynu[relaunch..relaunch + 400];
+    let relaunch_body = &raynu[relaunch..relaunch + 520];
     let collapse_r = relaunch_body.find("smp_collapse()").expect("relaunch collapse");
     let disarm_r = relaunch_body
         .find("b13d19_disarm_slot(relaunch_slot)")
         .expect("relaunch disarm");
     assert!(collapse_r < disarm_r);
+}
+
+#[test]
+fn stop_log_buf_formats_and_saturates() {
+    use super::smp::StopLogBuf;
+    let mut log = StopLogBuf::new();
+    log.push_str("boot: ");
+    log.push_dec(42);
+    log.push_byte(b' ');
+    log.push_hex(0x2a);
+    log.push_line(" ok");
+    assert_eq!(log.as_bytes(), b"boot: 42 2a ok\n");
+    log.clear();
+    for _ in 0..5000 {
+        log.push_byte(b'x');
+    }
+    assert_eq!(log.len(), 4096);
+    log.push_str("tail");
+    assert_eq!(log.len(), 4096);
+    log.push_dec(u64::MAX);
+    assert_eq!(log.len(), 4096);
 }

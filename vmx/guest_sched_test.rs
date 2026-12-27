@@ -351,9 +351,14 @@ fn turning_a_slot_off_clears_its_units_before_the_on_bit() {
     let s = include_str!("guest_sched.rs");
     let left = s.find("fn on_guest_left()").expect("left");
     let body = &s[left..s.len()];
-    let recall = body.find("recall_and_release(cur)").expect("recall");
+    let recall = body.find("clear_slot_units(cur)").expect("clear units");
     let off = body.find("set_on(cur, false)").expect("off");
     assert!(recall < off, "recall and clear before the on-bit drops");
+    let release = body.find("release_guest(cur)").expect("release");
+    let rebalance = body.find("rebalance_after_release(&before)").expect("rebalance");
+    let side = body.find("serial::side_break()").expect("side");
+    let emit = body.find("emit_pending_stop_summary()").expect("emit");
+    assert!(release < rebalance && rebalance < side && side < emit);
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let reset = g.find("fn raynu_f_reset_relaunch(").expect("reset");
     let reset_body = &g[reset..reset + 2500];
