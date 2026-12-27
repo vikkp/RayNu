@@ -26,6 +26,8 @@ static REF_TSC_MSR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
 /// TLFS reset: bit 16 `Masked = 1`.
 pub const HV_SINT_MASKED: u64 = 0x0001_0000;
+/// TLFS `HV_SINT_POLLING`: message is queued, no interrupt is requested.
+pub const HV_SINT_POLLING: u64 = 1 << 18;
 const STIMER_ENABLE: u64 = 1 << 0;
 const STIMER_PERIODIC: u64 = 1 << 1;
 const STIMER_AUTO_ENABLE: u64 = 1 << 3;
@@ -74,6 +76,22 @@ static STIMER_NEXT: PerVcpu<[AtomicU64; 4]> = per_vcpu!([
     const { AtomicU64::new(0) },
     const { AtomicU64::new(0) },
 ]);
+static STIMER_PENDING_EXPIRE: PerVcpu<[AtomicU64; 4]> = per_vcpu!([
+    const { AtomicU64::new(0) },
+    const { AtomicU64::new(0) },
+    const { AtomicU64::new(0) },
+    const { AtomicU64::new(0) },
+]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SimpWrite {
+    Written,
+    Occupied,
+    Unmapped,
+}
+
+#[cfg(test)]
+static FORCE_SIMP_OCCUPIED: AtomicBool = AtomicBool::new(false);
 
 pub const HV_MSR_GUEST_OS_ID: u32 = 0x4000_0000;
 pub const HV_MSR_HYPERCALL: u32 = 0x4000_0001;
@@ -142,6 +160,7 @@ fn reset_synic_stimer_slot(s: usize) {
             STIMER_CONFIG.at(s, v)[i].store(0, Ordering::Release);
             STIMER_COUNT.at(s, v)[i].store(0, Ordering::Release);
             STIMER_NEXT.at(s, v)[i].store(0, Ordering::Release);
+            STIMER_PENDING_EXPIRE.at(s, v)[i].store(0, Ordering::Release);
         }
     }
 }
@@ -381,6 +400,9 @@ pub fn synic_page_write_plan(msr: u32, val: u64) -> Result<Option<u64>, ()> {
     };
     if val & 1 == 0 {
         cell.store(val, Ordering::Release);
+        if msr == HV_MSR_SIMP {
+            clear_stimer_pending_vcpu(slot::current(), slot::current_vcpu());
+        }
         return Ok(None);
     }
     Ok(Some(val & !0xFFF))
@@ -394,7 +416,20 @@ pub fn synic_page_commit(msr: u32, val: u64, wrote: bool) {
         cell.store(val, Ordering::Release);
     } else {
         cell.store(val & !1, Ordering::Release);
+        if msr == HV_MSR_SIMP {
+            clear_stimer_pending_vcpu(slot::current(), slot::current_vcpu());
+        }
     }
+}
+
+fn clear_stimer_pending_vcpu(s: usize, v: usize) {
+    for i in 0..4 {
+        STIMER_PENDING_EXPIRE.at(s, v)[i].store(0, Ordering::Release);
+    }
+}
+
+fn clear_stimer_pending(s: usize, v: usize, i: usize) {
+    STIMER_PENDING_EXPIRE.at(s, v)[i].store(0, Ordering::Release);
 }
 
 fn sint_index(msr: u32) -> Option<usize> {
@@ -445,6 +480,9 @@ fn write_stimer_config(i: usize, val: u64) {
     let v = slot::current_vcpu();
     let cfg = apply_stimer_config_rules(val);
     STIMER_CONFIG.at(s, v)[i].store(cfg, Ordering::Release);
+    if cfg & STIMER_ENABLE == 0 {
+        clear_stimer_pending(s, v, i);
+    }
     let count = STIMER_COUNT.at(s, v)[i].load(Ordering::Acquire);
     arm_stimer(s, v, i, cfg, count, now_ref_mut());
 }
@@ -457,6 +495,7 @@ fn write_stimer_count(i: usize, val: u64) {
         let cfg = STIMER_CONFIG.at(s, v)[i].load(Ordering::Acquire) & !STIMER_ENABLE;
         STIMER_CONFIG.at(s, v)[i].store(cfg, Ordering::Release);
         STIMER_NEXT.at(s, v)[i].store(0, Ordering::Release);
+        clear_stimer_pending(s, v, i);
         return;
     }
     let mut cfg = STIMER_CONFIG.at(s, v)[i].load(Ordering::Acquire);
@@ -527,13 +566,28 @@ pub fn wrmsr_simple(msr: u32, val: u64) -> Option<bool> {
             SCONTROL.store(val, Ordering::Release);
             Some(true)
         }
-        HV_MSR_SVERSION | HV_MSR_EOM => Some(true),
+        HV_MSR_SVERSION => Some(true),
+        HV_MSR_EOM => {
+            redeliver_pending_stimers();
+            Some(true)
+        }
         HV_MSR_SIEFP | HV_MSR_SIMP => {
             if val & 1 == 0 {
                 synic_page_cell(msr)?.store(val, Ordering::Release);
+                if msr == HV_MSR_SIMP {
+                    clear_stimer_pending_vcpu(slot::current(), slot::current_vcpu());
+                }
                 Some(true)
             } else {
-                None
+                #[cfg(not(target_os = "uefi"))]
+                {
+                    synic_page_cell(msr)?.store(val, Ordering::Release);
+                    return Some(true);
+                }
+                #[cfg(target_os = "uefi")]
+                {
+                    None
+                }
             }
         }
         _ => {
@@ -610,16 +664,16 @@ fn try_write_simp_timer_expired(
     sint: usize,
     expire: u64,
     now_ref: u64,
-) {
+) -> SimpWrite {
     let simp = SIMP.at(s, v).load(Ordering::Acquire);
     if simp & 1 == 0 {
-        return;
+        return SimpWrite::Unmapped;
     }
     let gpa = (simp & !0xFFF).wrapping_add((sint as u64).saturating_mul(SIMP_SLOT_BYTES));
     #[cfg(target_os = "uefi")]
     {
         let Some(hpa) = crate::vmx::guest_uefi::guest_uefi_gpa_to_hpa(gpa) else {
-            return;
+            return SimpWrite::Unmapped;
         };
         // SAFETY: SIMP enable already required a writable 4 KiB guest RAM page.
         // Each SINT slot is 256 B inside that page. Outside Proven Core.
@@ -632,14 +686,59 @@ fn try_write_simp_timer_expired(
                 core::ptr::copy_nonoverlapping(slot.as_ptr().add(4), (hpa as *mut u8).add(4), 36);
                 core::sync::atomic::fence(Ordering::Release);
                 core::ptr::write_unaligned(hpa as *mut u32, HV_MESSAGE_TYPE_TIMER_EXPIRED);
+                SimpWrite::Written
             } else {
                 core::ptr::write_unaligned((hpa as *mut u8).add(5), slot[5]);
+                SimpWrite::Occupied
             }
         }
     }
     #[cfg(not(target_os = "uefi"))]
     {
         let _ = (gpa, i, expire, now_ref);
+        if FORCE_SIMP_OCCUPIED.load(Ordering::Acquire) {
+            SimpWrite::Occupied
+        } else {
+            SimpWrite::Written
+        }
+    }
+}
+
+fn latch_sint_irq(s: usize, v: usize, sint_msr: u64) {
+    if sint_msr & HV_SINT_POLLING != 0 {
+        return;
+    }
+    let vec = (sint_msr & 0xFF) as u8;
+    if vec >= 16 {
+        crate::devices::lapic_virt::latch_irr(vec);
+        slot::wake_vcpu(s, v);
+    }
+}
+
+fn deliver_message_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, now_ref: u64) -> bool {
+    if SIMP.at(s, v).load(Ordering::Acquire) & 1 == 0 {
+        return false;
+    }
+    let sint = ((cfg >> 16) & 0xF) as usize;
+    let sint_msr = SINT.at(s, v)[sint].load(Ordering::Acquire);
+    if sint_msr & HV_SINT_MASKED != 0 {
+        return false;
+    }
+    let polling = sint_msr & HV_SINT_POLLING != 0;
+    let vec = (sint_msr & 0xFF) as u8;
+    if !polling && vec < 16 {
+        return false;
+    }
+    match try_write_simp_timer_expired(s, v, i, sint, expire, now_ref) {
+        SimpWrite::Written => {
+            latch_sint_irq(s, v, sint_msr);
+            true
+        }
+        SimpWrite::Occupied => {
+            STIMER_PENDING_EXPIRE.at(s, v)[i].store(expire.max(1), Ordering::Release);
+            false
+        }
+        SimpWrite::Unmapped => false,
     }
 }
 
@@ -652,24 +751,27 @@ fn deliver_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, now_ref: 
         }
         return;
     }
-    if SCONTROL.at(s, v).load(Ordering::Acquire) & 1 == 0 {
-        return;
+    // Early Windows HAL arms SIMP + SINTx + STIMER before SCONTROL.Enable.
+    let _ = deliver_message_stimer(s, v, i, cfg, expire, now_ref);
+}
+
+fn redeliver_pending_stimers() {
+    let s = slot::current();
+    let v = slot::current_vcpu();
+    let now_ref = now_ref_mut();
+    for i in 0..4 {
+        let expire = STIMER_PENDING_EXPIRE.at(s, v)[i].load(Ordering::Acquire);
+        if expire == 0 {
+            continue;
+        }
+        let cfg = STIMER_CONFIG.at(s, v)[i].load(Ordering::Acquire);
+        if cfg & STIMER_DIRECT != 0 {
+            continue;
+        }
+        if deliver_message_stimer(s, v, i, cfg, expire, now_ref) {
+            STIMER_PENDING_EXPIRE.at(s, v)[i].store(0, Ordering::Release);
+        }
     }
-    if SIMP.at(s, v).load(Ordering::Acquire) & 1 == 0 {
-        return;
-    }
-    let sint = ((cfg >> 16) & 0xF) as usize;
-    let sint_msr = SINT.at(s, v)[sint].load(Ordering::Acquire);
-    if sint_msr & HV_SINT_MASKED != 0 {
-        return;
-    }
-    let vec = (sint_msr & 0xFF) as u8;
-    if vec < 16 {
-        return;
-    }
-    try_write_simp_timer_expired(s, v, i, sint, expire, now_ref);
-    crate::devices::lapic_virt::latch_irr(vec);
-    slot::wake_vcpu(s, v);
 }
 
 /// Fire due synthetic timers on the current vCPU. `false` when Hyper-V is off.
@@ -727,6 +829,18 @@ pub fn stimer_force_next_for_test(i: usize, expire: u64) {
 #[cfg(test)]
 pub fn clear_last_time_ref_for_test() {
     LAST_TIME_REF.store(0, Ordering::Release);
+}
+
+/// Test helper: pending Message Mode expiry waiting for EOM.
+#[cfg(test)]
+pub fn stimer_pending_expire(i: usize) -> u64 {
+    STIMER_PENDING_EXPIRE[i].load(Ordering::Acquire)
+}
+
+/// Test helper: force the next host SIMP write to report an occupied slot.
+#[cfg(test)]
+pub fn force_simp_occupied_for_test(on: bool) {
+    FORCE_SIMP_OCCUPIED.store(on, Ordering::Release);
 }
 
 #[cfg(test)]

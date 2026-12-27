@@ -466,3 +466,76 @@ fn stimer_direct_invalid_vector_does_not_arm() {
     reset();
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }
+
+fn arm_windows_message_stimer(sint3: u64, simp: u64) {
+    reset();
+    enable();
+    force_simp_occupied_for_test(false);
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    arm_clock(2_100_000_000);
+    assert_eq!(rdmsr(HV_MSR_SCONTROL), Some(0));
+    assert_eq!(wrmsr_simple(HV_MSR_SIMP, simp), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_SINT0 + 3, sint3), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_CONFIG, 0x3000a), Some(true));
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_COUNT, 1), Some(true));
+    stimer_force_next_for_test(0, 1);
+}
+
+#[test]
+fn stimer_message_mode_delivers_without_scontrol() {
+    arm_windows_message_stimer(0xd1, 0x16001);
+    assert!(poll_stimer_expiry());
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_mode_polling_sint_skips_irr() {
+    arm_windows_message_stimer(0xd1 | HV_SINT_POLLING, 0x16001);
+    assert!(poll_stimer_expiry());
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_mode_disabled_simp_skips_irr() {
+    arm_windows_message_stimer(0xd1, 0);
+    assert!(poll_stimer_expiry());
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_eom_clears_pending_and_reset_clears_pending() {
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    assert!(!crate::devices::lapic_virt::has_irr_vec(0xd1));
+    force_simp_occupied_for_test(false);
+    assert_eq!(wrmsr_simple(HV_MSR_EOM, 0), Some(true));
+    assert_eq!(stimer_pending_expire(0), 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0xd1));
+
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    wrmsr_simple(HV_MSR_STIMER0_COUNT, 0);
+    assert_eq!(stimer_pending_expire(0), 0);
+
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    reset_runtime();
+    assert_eq!(stimer_pending_expire(0), 0);
+    force_simp_occupied_for_test(false);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
