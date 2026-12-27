@@ -889,3 +889,48 @@ fn apicv_write_restores_read_only_apic_id() {
     set_apicv(s, v, false);
     reset();
 }
+
+#[test]
+fn apicv_icr_low_uses_zero_exit_vapic_icr_high_for_init_sipi() {
+    let _guard = lock();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_current_vcpu(0);
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    reset();
+    crate::guest::slot::with_vcpu(slot, 1, reset);
+    set_apicv(slot, 0, true);
+    set_apicv(slot, 1, true);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+
+    // Skylake-SP virtualizes ICR_HIGH with no VM-exit. Hardware stores the
+    // destination in VIRT_APIC; the software copy stays 0.
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_4500);
+    assert!(
+        take_ap_init(1),
+        "INIT must target APIC ID 1 from VIRT_APIC ICR_HIGH"
+    );
+
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_4610);
+    assert_eq!(take_ap_sipi(1), Some(0x10), "SIPI must target APIC ID 1");
+
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_402F);
+    assert!(
+        crate::guest::slot::with_vcpu(slot, 1, || has_irr_vec(0x2F)),
+        "fixed IPI must land in vCPU 1 VIRT_APIC IRR"
+    );
+    assert!(
+        !has_irr_vec(0x2F),
+        "fixed IPI to APIC ID 1 must not land on vCPU 0"
+    );
+
+    set_apicv(slot, 0, false);
+    set_apicv(slot, 1, false);
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    crate::guest::slot::set_current_vcpu(0);
+    reset();
+}

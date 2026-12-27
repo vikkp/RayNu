@@ -429,7 +429,11 @@ pub fn dest_mask(dest: u8, logical: bool) -> u8 {
     for v in 0..n {
         // SAFETY: VMEXIT or host-test path; read of this slot's LAPIC bank.
         // KANI-TARGET: virtual LAPIC destination read (outside Proven Core).
-        let (ldr, dfr) = unsafe { (*APIC_LDR.p_at(s, v), *APIC_DFR.p_at(s, v)) };
+        let (ldr, dfr) = if apicv_active_for(s, v) {
+            (vapic_load(s, v, REG_LDR), vapic_load(s, v, REG_DFR))
+        } else {
+            unsafe { (*APIC_LDR.p_at(s, v), *APIC_DFR.p_at(s, v)) }
+        };
         if dest_hit(dest, logical, v as u8, ldr, dfr) {
             mask |= 1u8 << v;
         }
@@ -465,6 +469,17 @@ fn post_remote(s: usize, v: usize, vector: u8, ipi: bool) {
     slot::wake_vcpu(s, v);
 }
 
+/// Live ICR high. APICv virtualizes `ICR_HIGH` (`0x310`) into `VIRT_APIC`
+/// with no VM-exit, so the software copy stays stale until `ICR_LOW`.
+fn icr_high_live() -> u32 {
+    if apicv_active() {
+        vapic_read_reg(REG_ICR_HIGH)
+    } else {
+        // SAFETY: VMEXIT / host-test path.
+        unsafe { *APIC_ICR_HIGH.p() }
+    }
+}
+
 fn accept_icr_low(val: u32) {
     if slot::vcpus() == 1 {
         accept_icr_low_uniprocessor(val);
@@ -474,7 +489,7 @@ fn accept_icr_low(val: u32) {
     let s = slot::current();
     // SAFETY: VMEXIT path; ICR high was stored by the preceding write.
     // KANI-TARGET: virtual LAPIC ICR high read (outside Proven Core).
-    let high = unsafe { *APIC_ICR_HIGH.p() };
+    let high = icr_high_live();
     let all = ((1u16 << slot::vcpus()) - 1) as u8;
     let mut mask = match (val >> 18) & 3 {
         1 => 1u8 << me,
@@ -553,7 +568,7 @@ fn accept_icr_low_uniprocessor(val: u32) {
     // SAFETY: VMEXIT path; ICR high was stored by the preceding write.
     // KANI-TARGET: virtual LAPIC uniprocessor ICR (outside Proven Core).
     let to_self = unsafe {
-        let dest = (*APIC_ICR_HIGH.p()) >> 24;
+        let dest = icr_high_live() >> 24;
         let apic_id = (*APIC_ID.p()) >> 24;
         shorthand == 0b01 || shorthand == 0b10 || (shorthand == 0 && dest == apic_id)
     };
@@ -802,6 +817,11 @@ pub fn handle_apicv_write(offset: u32, val: u32) {
             }
         }
         REG_ICR_LOW => {
+            // SAFETY: VMEXIT path. ICR_HIGH is a zero-exit virtualized
+            // write; copy the live VIRT_APIC destination before decode.
+            unsafe {
+                *APIC_ICR_HIGH.p() = vapic_read_reg(REG_ICR_HIGH);
+            }
             accept_icr_low(val);
             let cur = vapic_read_reg(REG_ICR_LOW);
             vapic_write_reg(REG_ICR_LOW, cur & !(1 << 12));
@@ -1293,7 +1313,7 @@ fn read_reg(reg: u32) -> u32 {
             REG_INIT_COUNT => APIC_INIT_COUNT.load(Ordering::Acquire),
             REG_CUR_COUNT => current_count_raw(),
             REG_DIVIDE => (*APIC_DIVIDE.p()),
-            REG_ICR_HIGH => (*APIC_ICR_HIGH.p()),
+            REG_ICR_HIGH => icr_high_live(),
             REG_LDR => {
                 if slot::vcpus() > 1 {
                     *APIC_LDR.p()
@@ -1841,7 +1861,11 @@ pub fn diag_snap() -> (u32, u32, u32, u32, u32, u32) {
             }
         }
         (
-            *APIC_SVR.p(),
+            if apicv_active() {
+                vapic_read_reg(REG_SVR)
+            } else {
+                *APIC_SVR.p()
+            },
             APIC_LVT_TIMER.load(Ordering::Acquire),
             tpr(),
             APIC_INIT_COUNT.load(Ordering::Acquire),
@@ -1873,14 +1897,27 @@ pub fn diag_snap_vcpu(slot_n: usize, vcpu: usize) -> LapicDiag {
                 isr[i] = isr_word_load(slot_n, vcpu, i);
                 irr_words[i] = irr_word_load(slot_n, vcpu, i);
             }
+            let apicv = apicv_active_for(slot_n, vcpu);
             LapicDiag {
-                svr: *APIC_SVR.p(),
+                svr: if apicv {
+                    vapic_load(slot_n, vcpu, REG_SVR)
+                } else {
+                    *APIC_SVR.p()
+                },
                 lvt_timer: APIC_LVT_TIMER.load(Ordering::Acquire),
                 tpr: tpr(),
                 isr_hi: highest_vec_in_words(isr),
                 irr_hi: highest_vec_in_words(irr_words),
-                ldr: *APIC_LDR.p(),
-                dfr: *APIC_DFR.p(),
+                ldr: if apicv {
+                    vapic_load(slot_n, vcpu, REG_LDR)
+                } else {
+                    *APIC_LDR.p()
+                },
+                dfr: if apicv {
+                    vapic_load(slot_n, vcpu, REG_DFR)
+                } else {
+                    *APIC_DFR.p()
+                },
                 init_count: APIC_INIT_COUNT.load(Ordering::Acquire),
                 cur_count: current_count_raw(),
             }
