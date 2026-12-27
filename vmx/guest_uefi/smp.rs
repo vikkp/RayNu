@@ -443,7 +443,7 @@ pub(super) fn lapic_clamp_arm(value: u32, paced: bool, shift: u32) -> (u32, bool
     } else {
         None
     };
-    guest_uefi_lapic_preempt_clamp(value, paced, now, deadline, shift, wake, live)
+    guest_uefi_lapic_preempt_clamp(value, paced, now, deadline, shift, wake, live || stimer.is_some())
 }
 
 /// Re-arm the VMX preemption timer for the next resume.

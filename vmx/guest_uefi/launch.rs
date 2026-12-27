@@ -1833,10 +1833,9 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     let start = cpu::rdtsc();
     let s = slot::unit_slot(unit);
     let v = slot::unit_vcpu(unit);
-    let deadline = min_deadline(
-        crate::devices::lapic_virt::next_deadline_tsc(),
-        crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start),
-    );
+    let lapic_deadline = crate::devices::lapic_virt::next_deadline_tsc();
+    let stimer_deadline = crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start);
+    let deadline = min_deadline(lapic_deadline, stimer_deadline);
     let pause = !crate::arch::host_smp::mwait_allowed(true, deadline);
     yield_guest_until(None, || {
         crate::arch::host_smp::recall_waiting(core)
@@ -1853,7 +1852,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
         crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
         remote_recall_and_park(true);
     }
-    if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
+    if lapic_deadline.is_some_and(|d| cpu::rdtsc() >= d) {
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
     }
     crate::sched::vcpu::live_halt(slot::unit_slot(unit), slot::unit_vcpu(unit));
@@ -1886,10 +1885,10 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
     let park_start = cpu::rdtsc();
     loop {
         let start = cpu::rdtsc();
-        let deadline = min_deadline(
-            crate::devices::lapic_virt::next_deadline_tsc_at(s, v),
-            crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start),
-        );
+        let lapic_deadline = crate::devices::lapic_virt::next_deadline_tsc_at(s, v);
+        let stimer_deadline =
+            crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, start);
+        let deadline = min_deadline(lapic_deadline, stimer_deadline);
         let mut last_pace = start;
         loop {
             let now = cpu::rdtsc();
@@ -1929,7 +1928,7 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
         if crate::devices::guest_platform::poll_rtc_timer() {
             b13d9_note_win_rtc_irq();
         }
-        if deadline.is_some_and(|d| cpu::rdtsc() >= d) {
+        if lapic_deadline.is_some_and(|d| cpu::rdtsc() >= d) {
             LAPIC_WAKE_PACE.store(true, Ordering::Release);
         }
         try_inject_guest_irq();

@@ -316,6 +316,7 @@ fn stimer_periodic_catchup_div_ceil_pause_shift_vcpu_and_reset() {
     let now_ref = 10_000_000u64;
     wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xC1));
     wrmsr_simple(HV_MSR_STIMER0_COUNT, now_ref + 1);
+    clear_last_time_ref_for_test();
     let deadline = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
     assert_eq!(deadline, now + 1, "div_ceil must not wake one TSC early");
 
@@ -329,10 +330,12 @@ fn stimer_periodic_catchup_div_ceil_pause_shift_vcpu_and_reset() {
     let now = base + hz; // 1 s => now_ref = 10_000_000
     wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct_cfg(0xC2));
     wrmsr_simple(HV_MSR_STIMER0_COUNT, 10_000_000 + 10_000);
+    clear_last_time_ref_for_test();
     let d0 = next_stimer_deadline_tsc_for(0, 0, now).expect("armed");
     let delta = 50_000u64;
     crate::devices::guest_platform::reset();
     crate::devices::guest_platform::arm_hpet_base(base + delta);
+    clear_last_time_ref_for_test();
     let d1 = next_stimer_deadline_tsc_for(0, 0, now + delta).expect("armed");
     assert_eq!(d1, d0 + delta, "pause-shifted base keeps the same remaining TSC");
 
@@ -371,4 +374,51 @@ fn stimer_periodic_catchup_div_ceil_pause_shift_vcpu_and_reset() {
     }
     reset();
     crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
+}
+
+#[test]
+fn stimer_message_payload_layout_and_pending_flag() {
+    let mut slot = [0u8; 40];
+    assert!(format_stimer_expired_slot(&mut slot, 2, 0x1111, 0x2222));
+    assert_eq!(
+        u32::from_le_bytes(slot[0..4].try_into().unwrap()),
+        HV_MESSAGE_TYPE_TIMER_EXPIRED
+    );
+    assert_eq!(slot[4], 24, "PayloadSize is 24 bytes");
+    assert_eq!(slot[5], 0);
+    assert_eq!(u16::from_le_bytes(slot[6..8].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(slot[8..16].try_into().unwrap()), 0);
+    assert_eq!(u32::from_le_bytes(slot[16..20].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(slot[20..24].try_into().unwrap()), 0);
+    assert_eq!(u64::from_le_bytes(slot[24..32].try_into().unwrap()), 0x1111);
+    assert_eq!(u64::from_le_bytes(slot[32..40].try_into().unwrap()), 0x2222);
+
+    assert!(!format_stimer_expired_slot(&mut slot, 3, 9, 8));
+    assert_eq!(slot[5] & 1, 1, "occupied slot sets MessagePending");
+    assert_eq!(
+        u32::from_le_bytes(slot[16..20].try_into().unwrap()),
+        2,
+        "occupied slot is not overwritten"
+    );
+}
+
+#[test]
+fn time_ref_count_ro_clamps_to_last_published_count() {
+    reset();
+    enable();
+    slot::set_current(0);
+    crate::devices::guest_platform::reset();
+    let hz = 1_000_000_000u64;
+    let base = 100u64;
+    crate::devices::guest_platform::arm_hpet_base(base);
+    let published = time_ref_count_at(base + hz, base, hz);
+    assert!(published >= 10_000_000);
+    let lagged = time_ref_count_ro(0, base + hz / 2, base, hz);
+    assert_eq!(
+        lagged, published,
+        "read-only deadline math must not lag LAST_TIME_REF"
+    );
+    let early = time_ref_count_ro(0, base.saturating_sub(1), base, hz);
+    assert_eq!(early, published);
+    reset();
 }

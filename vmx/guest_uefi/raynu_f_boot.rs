@@ -1374,13 +1374,13 @@ pub(super) fn b13d6_note_win_stimer(msr: u32) {
     }
     let idx = ((msr - 0x4000_00B0) / 2) as usize;
     let cfg = crate::devices::guest_hyperv::rdmsr(0x4000_00B0 + (idx as u32) * 2).unwrap_or(0);
-    if cfg & 1 == 0 {
+    let cnt = crate::devices::guest_hyperv::rdmsr(0x4000_00B1 + (idx as u32) * 2).unwrap_or(0);
+    if cfg & 1 == 0 || cnt == 0 {
         return;
     }
     if B13D6_HIT_STIMER.swap(true, Ordering::AcqRel) {
         return;
     }
-    let cnt = crate::devices::guest_hyperv::rdmsr(0x4000_00B1 + (idx as u32) * 2).unwrap_or(0);
     serial::write_str_nowait("boot: B13-D6 win hit stimer idx=");
     write_dec_nowait(idx as u64);
     serial::write_str_nowait(" cfg=0x");

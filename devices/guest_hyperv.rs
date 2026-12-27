@@ -243,13 +243,44 @@ pub fn time_ref_count_at(now: u64, base: u64, hz: u64) -> u64 {
     v
 }
 
-/// Read-only time-ref. Does not arm HPET and does not touch `LAST_TIME_REF`.
-fn time_ref_count_ro(now: u64, base: u64, hz: u64) -> u64 {
-    if hz == 0 || base == 0 || now < base {
-        return 0;
+/// Read-only time-ref. Does not arm HPET and does not store `LAST_TIME_REF`.
+/// Clamps to the last published count so a deadline never lags `time_ref_count_at`.
+fn time_ref_count_ro(s: usize, now: u64, base: u64, hz: u64) -> u64 {
+    let ticks = if hz == 0 || base == 0 || now < base {
+        0
+    } else {
+        let delta = now.wrapping_sub(base) as u128;
+        ((delta * TIME_REF_HZ) / u128::from(hz)) as u64
+    };
+    ticks.max(LAST_TIME_REF.of(s).load(Ordering::Acquire))
+}
+
+/// Format one SIMP slot as `HV_MESSAGE_HEADER` + `HV_TIMER_MESSAGE_PAYLOAD`.
+/// Returns `false` when the slot was occupied (`MessagePending` is set).
+pub fn format_stimer_expired_slot(
+    slot: &mut [u8],
+    timer_index: u32,
+    expire: u64,
+    now_ref: u64,
+) -> bool {
+    if slot.len() < 40 {
+        return false;
     }
-    let delta = now.wrapping_sub(base) as u128;
-    ((delta * TIME_REF_HZ) / u128::from(hz)) as u64
+    let msg_type = u32::from_le_bytes(slot[0..4].try_into().unwrap_or([0; 4]));
+    if msg_type != 0 {
+        slot[5] |= 1;
+        return false;
+    }
+    slot[0..4].copy_from_slice(&HV_MESSAGE_TYPE_TIMER_EXPIRED.to_le_bytes());
+    slot[4] = 24;
+    slot[5] = 0;
+    slot[6..8].copy_from_slice(&0u16.to_le_bytes());
+    slot[8..16].copy_from_slice(&0u64.to_le_bytes());
+    slot[16..20].copy_from_slice(&timer_index.to_le_bytes());
+    slot[20..24].copy_from_slice(&0u32.to_le_bytes());
+    slot[24..32].copy_from_slice(&expire.to_le_bytes());
+    slot[32..40].copy_from_slice(&now_ref.to_le_bytes());
+    true
 }
 
 fn now_ref_mut() -> u64 {
@@ -546,7 +577,7 @@ pub fn next_stimer_deadline_tsc_for(s: usize, v: usize, now: u64) -> Option<u64>
     }
     let hz = tsc_hz();
     let base = crate::devices::guest_platform::hpet_base_tsc_of(s);
-    let now_ref = time_ref_count_ro(now, base, hz);
+    let now_ref = time_ref_count_ro(s, now, base, hz);
     let mut best: Option<u64> = None;
     for i in 0..4 {
         let cfg = STIMER_CONFIG.at(s, v)[i].load(Ordering::Acquire);
@@ -566,7 +597,14 @@ pub fn next_stimer_deadline_tsc_for(s: usize, v: usize, now: u64) -> Option<u64>
     best
 }
 
-fn try_write_simp_timer_expired(s: usize, v: usize, sint: usize, expire: u64, now_ref: u64) {
+fn try_write_simp_timer_expired(
+    s: usize,
+    v: usize,
+    i: usize,
+    sint: usize,
+    expire: u64,
+    now_ref: u64,
+) {
     let simp = SIMP.at(s, v).load(Ordering::Acquire);
     if simp & 1 == 0 {
         return;
@@ -580,26 +618,19 @@ fn try_write_simp_timer_expired(s: usize, v: usize, sint: usize, expire: u64, no
         // SAFETY: SIMP enable already required a writable 4 KiB guest RAM page.
         // Each SINT slot is 256 B inside that page. Outside Proven Core.
         unsafe {
-            let msg_type = core::ptr::read_unaligned(hpa as *const u32);
-            if msg_type != 0 {
-                return;
-            }
-            core::ptr::write_unaligned(hpa as *mut u32, HV_MESSAGE_TYPE_TIMER_EXPIRED);
-            core::ptr::write_unaligned((hpa as *mut u8).add(4), 16u8);
-            core::ptr::write_unaligned((hpa as *mut u8).add(5), 0u8);
-            let payload = hpa.wrapping_add(16);
-            core::ptr::write_unaligned(payload as *mut u32, 0);
-            core::ptr::write_unaligned((payload as *mut u64).add(1), expire);
-            core::ptr::write_unaligned((payload as *mut u64).add(2), now_ref);
+            let mut slot = [0u8; 40];
+            core::ptr::copy_nonoverlapping(hpa as *const u8, slot.as_mut_ptr(), 40);
+            let _ = format_stimer_expired_slot(&mut slot, i as u32, expire, now_ref);
+            core::ptr::copy_nonoverlapping(slot.as_ptr(), hpa as *mut u8, 40);
         }
     }
     #[cfg(not(target_os = "uefi"))]
     {
-        let _ = (gpa, expire, now_ref);
+        let _ = (gpa, i, expire, now_ref);
     }
 }
 
-fn deliver_stimer(s: usize, v: usize, cfg: u64, expire: u64, now_ref: u64) {
+fn deliver_stimer(s: usize, v: usize, i: usize, cfg: u64, expire: u64, now_ref: u64) {
     if cfg & STIMER_DIRECT != 0 {
         let vec = ((cfg >> 4) & 0xFF) as u8;
         if vec >= 16 {
@@ -620,9 +651,9 @@ fn deliver_stimer(s: usize, v: usize, cfg: u64, expire: u64, now_ref: u64) {
     if vec < 16 {
         return;
     }
+    try_write_simp_timer_expired(s, v, i, sint, expire, now_ref);
     crate::devices::lapic_virt::latch_irr(vec);
     slot::wake_vcpu(s, v);
-    try_write_simp_timer_expired(s, v, sint, expire, now_ref);
 }
 
 /// Fire due synthetic timers on the current vCPU. `false` when Hyper-V is off.
@@ -658,7 +689,7 @@ pub fn poll_stimer_expiry() -> bool {
             let next = expire.saturating_add(missed.saturating_mul(count));
             STIMER_NEXT.at(s, v)[i].store(next, Ordering::Release);
         }
-        deliver_stimer(s, v, cfg | STIMER_ENABLE, expire, now_ref);
+        deliver_stimer(s, v, i, cfg | STIMER_ENABLE, expire, now_ref);
         fired = true;
     }
     fired
@@ -674,6 +705,12 @@ pub fn stimer_next_expire(i: usize) -> u64 {
 #[cfg(test)]
 pub fn stimer_force_next_for_test(i: usize, expire: u64) {
     STIMER_NEXT[i].store(expire, Ordering::Release);
+}
+
+/// Test helper: drop the published time-ref so a synthetic `now` can be used.
+#[cfg(test)]
+pub fn clear_last_time_ref_for_test() {
+    LAST_TIME_REF.store(0, Ordering::Release);
 }
 
 #[cfg(test)]

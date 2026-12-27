@@ -5210,6 +5210,47 @@ fn p1b_stimer_poll_and_deadline_are_wired() {
     assert!(boot.contains("n >= 8"));
     assert!(uart.contains("synic_page_write_plan"));
     assert!(uart.contains("synic_page_commit"));
+    let clamp = smp
+        .split("fn lapic_clamp_arm(")
+        .nth(1)
+        .unwrap()
+        .split("fn arm_preempt_on_resume")
+        .next()
+        .unwrap();
+    assert!(
+        clamp.contains("live || stimer.is_some()"),
+        "STIMER deadline must clamp even when linux_clock_live is false"
+    );
+    let ap = launch
+        .split("pub unsafe fn ap_halt_pause")
+        .nth(1)
+        .unwrap()
+        .split("pub unsafe fn core0_halt_pause")
+        .next()
+        .unwrap();
+    assert!(ap.contains("let lapic_deadline"));
+    assert!(ap.contains("min_deadline(lapic_deadline, stimer_deadline)"));
+    assert!(ap.contains("lapic_deadline.is_some_and"));
+    let ap_pace = ap.find("LAPIC_WAKE_PACE.store(true").expect("ap pace");
+    assert!(ap[..ap_pace].contains("lapic_deadline.is_some_and"));
+    let core0 = launch
+        .split("pub unsafe fn core0_halt_pause")
+        .nth(1)
+        .unwrap()
+        .split("/// Host control while")
+        .next()
+        .unwrap();
+    assert!(core0.contains("let lapic_deadline"));
+    assert!(core0.contains("min_deadline(lapic_deadline, stimer_deadline)"));
+    assert!(core0.contains("lapic_deadline.is_some_and"));
+    let note = boot
+        .split("fn b13d6_note_win_stimer")
+        .nth(1)
+        .unwrap()
+        .split("fn b13d9_note_win_rtc_irq")
+        .next()
+        .unwrap();
+    assert!(note.contains("cfg & 1 == 0 || cnt == 0"));
     let reset = boot
         .split("fn b13d6_reset_breadcrumbs()")
         .nth(1)
