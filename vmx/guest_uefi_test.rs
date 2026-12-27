@@ -4673,7 +4673,10 @@ fn b13d10_wake_clear_and_halt_take_wake() {
         .split("pub(super) unsafe fn try_inject_guest_irq()")
         .nth(1)
         .unwrap();
-    assert!(body.contains("slot::current_vcpu() != 0"));
+    assert!(
+        !body.contains("slot::current_vcpu() != 0"),
+        "vCPU 0 must clear a sticky WAKE bit too (ADR-028 P1-A)"
+    );
     assert!(body.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
     let g = super::GUEST_UEFI_SRC;
     let halt_at = g.find("fn ap_halt_pause(").expect("halt");

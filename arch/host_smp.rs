@@ -191,6 +191,11 @@ pub fn home_req_pending(slot: usize) -> bool {
     slot < crate::guest::slot::MAX_GUESTS && HOME_REQ[slot].load(Ordering::Acquire) != REQ_NONE
 }
 
+/// True when any slot has a posted home request. Does not consume it.
+pub fn home_req_pending_any() -> bool {
+    (0..crate::guest::slot::MAX_GUESTS).any(home_req_pending)
+}
+
 /// Lowest slot with a request. Clears it. Core 0 switches to that slot
 /// before it stops or resets.
 pub fn take_home_req() -> Option<(usize, u8)> {

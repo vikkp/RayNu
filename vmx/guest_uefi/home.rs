@@ -110,7 +110,7 @@ pub fn find_runnable_unit_on_core0() -> Option<usize> {
 
 /// After a freeze, enter another runnable unit on core 0 or idle.
 #[cfg(target_os = "uefi")]
-unsafe fn enter_runnable_or_pause_idle() -> ! {
+pub(super) unsafe fn enter_runnable_or_pause_idle() -> ! {
     if let Some(u) = find_runnable_unit_on_core0() {
         let s = slot::unit_slot(u);
         if crate::arch::host_smp::held_slot(0) != Some(s) {
@@ -317,7 +317,7 @@ pub(super) unsafe fn resume_paused_slot(_s: usize) -> bool {
 }
 
 #[cfg(not(target_os = "uefi"))]
-unsafe fn enter_runnable_or_pause_idle() -> ! {
+pub(super) unsafe fn enter_runnable_or_pause_idle() -> ! {
     loop {
         core::hint::spin_loop();
     }

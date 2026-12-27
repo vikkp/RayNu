@@ -191,6 +191,13 @@ pub fn raynu_f_running() -> bool {
     RAYNU_F_MODE.load(Ordering::Acquire)
 }
 
+/// True after RayNu-F `ExitBootServices` on the current slot. The flag is
+/// the OS handoff for both Linux and Windows. Firmware (`RAYNU_F_MODE`)
+/// is still a separate bit.
+pub fn raynu_f_os_handoff() -> bool {
+    RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
+}
+
 /// Set for the whole firmware phase of one slot, including the work before
 /// `RAYNU_F_MODE` is stored. Any slot in that phase suppresses the stall pulse.
 pub(super) static FIRMWARE_PHASE: [AtomicBool; crate::guest::slot::MAX_GUESTS] =
