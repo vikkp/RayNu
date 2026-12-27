@@ -297,6 +297,9 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
     slot::with_vcpu(s, v, || {
         crate::devices::lapic_virt::reset();
         b13d19_ap_shadow_after_reset(s, v, primary);
+        if secondary & u64::from(SECONDARY_VIRTUAL_INTR_DELIVERY) != 0 {
+            crate::devices::lapic_virt::set_apicv(s, v, true);
+        }
         let reinject_clear = 0u32;
         REINJECT_INFO.store(reinject_clear, Ordering::Release);
         LINUX_EXC_INJECT.store(false, Ordering::Release);

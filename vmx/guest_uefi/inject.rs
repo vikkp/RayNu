@@ -72,6 +72,29 @@ pub(super) unsafe fn try_inject_guest_irq() {
     // (iron b5e290be chassis off). RayNu-F already uses the paced wrapper.
     crate::devices::guest_uart::poll_host_rx_paced();
     crate::devices::guest_uart::reassert_irq();
+    if crate::devices::lapic_virt::apicv_active() {
+        let _ = crate::devices::lapic_virt::poll_timer();
+        for _ in 0..4 {
+            let Some(vec) = crate::devices::guest_irq::take_ioapic_vector() else {
+                break;
+            };
+            crate::devices::lapic_virt::latch_irr(vec);
+        }
+        crate::devices::lapic_virt::sync_apicv_eoi_bitmap();
+        let rvi = crate::devices::lapic_virt::highest_irr_vec().unwrap_or(0);
+        let gis = ops::vmread(GUEST_INTR_STATUS).unwrap_or(0);
+        if (gis & 0xFF) as u8 != rvi {
+            let _ = ops::vmwrite(GUEST_INTR_STATUS, (gis & 0xFF00) | u64::from(rvi));
+        }
+        let _ = set_guest_uefi_interrupt_window(false);
+        if rvi != 0
+            && (u32::from(rvi) & 0xF0) > (crate::devices::lapic_virt::ppr() & 0xF0)
+        {
+            let _ = ops::vmwrite(GUEST_ACTIVITY_STATE, 0);
+            sync.injected = true;
+        }
+        return;
+    }
     // Firmware PIC before leftover IOAPIC pin 2 (BDS CpuSleep needs PIC IRQ 0).
     // Linux after MADT still prefers GSI 2 (iron `a525340`: PIC 0x20 into the
     // IOAPIC IDT at rest_init). firmware PIC before GSI 2.

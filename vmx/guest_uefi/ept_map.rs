@@ -206,6 +206,43 @@ pub(super) unsafe fn ept_install_xapic_4k(pt_hpa: u64, lapic_hpa: u64, trap: boo
     true
 }
 
+/// Record this slot's xAPIC PT and APIC-access page after the trap map.
+pub(super) fn note_xapic_pages(pt_hpa: u64, lapic_hpa: u64) {
+    XAPIC_PT_HPA.store(pt_hpa, Ordering::Release);
+    APIC_ACCESS_HPA.store(lapic_hpa, Ordering::Release);
+    APIC_ACCESS_ADMITTED.store(false, Ordering::Release);
+}
+
+/// Map or trap the per-guest APIC-access page at GPA `0xFEE0_0000`.
+///
+/// `enable == true` admits `lapic` once through [`admit_hpa`] and writes
+/// `xapic_pt[0]` R/W. `enable == false` restores the trap PTE. Never shares
+/// one APIC-access HPA across slots (`I3`).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ept_set_xapic_apic_access_map(enable: bool) -> Option<u64> {
+    let pt_hpa = XAPIC_PT_HPA.load(Ordering::Acquire);
+    let lapic = APIC_ACCESS_HPA.load(Ordering::Acquire);
+    if pt_hpa == 0 || lapic == 0 || (pt_hpa & 0xFFF) != 0 || (lapic & 0xFFF) != 0 {
+        return None;
+    }
+    let pt = pt_hpa as *mut u64;
+    if enable {
+        if !APIC_ACCESS_ADMITTED.load(Ordering::Acquire) {
+            if !admit_hpa(lapic, 4096) {
+                return None;
+            }
+            APIC_ACCESS_ADMITTED.store(true, Ordering::Release);
+        }
+        core::ptr::write_volatile(pt, crate::memory::ept_hw::ept_leaf_4k(lapic, 0));
+        crate::arch::host_smp::invept_everywhere();
+        Some(lapic)
+    } else {
+        core::ptr::write_volatile(pt, 0);
+        crate::arch::host_smp::invept_everywhere();
+        None
+    }
+}
+
 /// Split the HPET 2 MiB sink: 4 KiB[0] unmapped (IOAPIC trap), rest UC sink.
 ///
 /// INVARIANTS:

@@ -519,6 +519,7 @@ pub(super) unsafe fn build_slot_machine(lab: bool) -> Result<(), &'static str> {
     if !ept_install_xapic_4k(xapic_pt, lapic, true) {
         return Err("xAPIC 4K EPT map");
     }
+    note_xapic_pages(xapic_pt, lapic);
 
     let (Some(vmcs), Some(gdt), Some(tss), Some(io_a), Some(io_b), Some(msr_bmp)) = (
         slot_pool_page(),

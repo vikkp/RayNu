@@ -14,7 +14,7 @@
 
 use crate::guest::slot::PerGuest;
 use crate::per_guest;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// IOAPIC MMIO window (QEMU/ICH).
 pub const IOAPIC_GPA: u64 = 0xFEC0_0000;
@@ -139,6 +139,8 @@ unsafe impl Sync for GuestIrq {}
 
 static IRQ: PerGuest<GuestIrq> = per_guest!(GuestIrq(core::cell::UnsafeCell::new(IrqChip::empty())));
 static IRQ_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// Bumped when an IOAPIC RTE write changes the level-triggered vector bitmap.
+static IOAPIC_EOI_BITMAP_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
 fn with_irq<R>(f: impl FnOnce(&mut IrqChip) -> R) -> R {
     while IRQ_LOCK.swap(true, Ordering::Acquire) {
@@ -279,6 +281,7 @@ pub fn reset() {
     TAKE_IRQ0.store(0, Ordering::Release);
     TAKE_IRQ4.store(0, Ordering::Release);
     TAKE_IRQ11.store(0, Ordering::Release);
+    IOAPIC_EOI_BITMAP_GEN.store(0, Ordering::Release);
     PIT_RAISES.store(0, Ordering::Release);
     EOI_MASTER.store(0, Ordering::Release);
     EOI_SLAVE.store(0, Ordering::Release);
@@ -1253,7 +1256,40 @@ pub fn ioapic_read(off: u16) -> u32 {
 }
 
 pub fn ioapic_write(off: u16, val: u32) {
-    with_irq(|c| ioapic_write_locked(&mut c.ioapic, off, val));
+    with_irq(|c| {
+        let before = ioapic_level_eoi_bitmap_locked(&c.ioapic);
+        ioapic_write_locked(&mut c.ioapic, off, val);
+        let after = ioapic_level_eoi_bitmap_locked(&c.ioapic);
+        if before != after {
+            IOAPIC_EOI_BITMAP_GEN.fetch_add(1, Ordering::AcqRel);
+        }
+    });
+}
+
+/// Level-triggered IOAPIC vectors (`vec >= 16`) for the current slot.
+/// Masked level RTEs stay set so an in-flight IRQ still exits on EOI.
+pub fn ioapic_level_eoi_bitmap() -> [u64; 4] {
+    with_irq(|c| ioapic_level_eoi_bitmap_locked(&c.ioapic))
+}
+
+/// Generation of [`ioapic_level_eoi_bitmap`]. Reset with [`reset`].
+pub fn ioapic_eoi_bitmap_gen() -> u64 {
+    IOAPIC_EOI_BITMAP_GEN.load(Ordering::Acquire)
+}
+
+fn ioapic_level_eoi_bitmap_locked(io: &Ioapic) -> [u64; 4] {
+    let mut bits = [0u64; 4];
+    for pin in 0..IOAPIC_PINS {
+        let rte = io.redir[pin];
+        if rte & RTE_TRIG_LEVEL == 0 {
+            continue;
+        }
+        let vec = (rte & 0xFF) as usize;
+        if vec >= 16 {
+            bits[vec / 64] |= 1u64 << (vec % 64);
+        }
+    }
+    bits
 }
 
 fn ioapic_read_locked(io: &Ioapic, off: u16) -> u32 {

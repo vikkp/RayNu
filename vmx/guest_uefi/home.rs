@@ -1103,6 +1103,25 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
                 }
             }
             EXIT_REASON_EPT_VIOLATION => handle_ept(gpa, qual),
+            EXIT_REASON_APIC_WRITE => {
+                let offset = (qual & 0xFFF) as u32;
+                let val = crate::devices::lapic_virt::vapic_read_reg(offset);
+                crate::devices::lapic_virt::handle_apicv_write(offset, val);
+                true
+            }
+            EXIT_REASON_EOI_INDUCED => {
+                let vec = (qual & 0xFF) as u8;
+                crate::devices::lapic_virt::handle_apicv_eoi_induced(vec);
+                true
+            }
+            EXIT_REASON_APIC_ACCESS => {
+                let offset = qual & 0xFFF;
+                let is_write = ((qual >> 12) & 0xF) == 1;
+                handle_xapic_ept(
+                    crate::devices::lapic_virt::APIC_GPA + offset,
+                    if is_write { 2 } else { 0 },
+                )
+            }
             EXIT_REASON_CR_ACCESS => handle_cr(qual),
             EXIT_REASON_TPR_BELOW_THRESHOLD => true,
             EXIT_REASON_EXCEPTION_NMI => handle_exception_nmi(intr, rip, linear, qual),
@@ -1276,9 +1295,15 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
         // One guest on: a plain VMRESUME. More than one: the scheduler
         // decides who enters (ADR-022). A guest that halted with nothing
         // to deliver gives the CPU up at once.
+        let mut idle_info = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0);
+        if crate::devices::lapic_virt::apicv_active()
+            && crate::devices::lapic_virt::has_deliverable_irr()
+        {
+            idle_info |= 1 << 31;
+        }
         guest_sched::resume(guest_sched::guest_idle(
             (reason & 0xFFFF) == EXIT_REASON_HLT,
-            ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0),
+            idle_info,
         ));
     }
     if serial::linux_earlycon_share() {

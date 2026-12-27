@@ -1704,6 +1704,9 @@ pub(super) unsafe fn b13d18_note_win_exit(reason: u32, qual: u64, gpa: u64) {
             B13D18_XRAY_IO.fetch_add(1, Ordering::Relaxed);
             B13D18_XRAY_LAST_IO_PORT.store(io_port_from_qual(qual), Ordering::Relaxed);
         }
+        EXIT_REASON_APIC_WRITE | EXIT_REASON_EOI_INDUCED | EXIT_REASON_APIC_ACCESS => {
+            B13D18_XRAY_EPT_APIC.fetch_add(1, Ordering::Relaxed);
+        }
         EXIT_REASON_EPT_VIOLATION => {
             if (0xFEE0_0000..0xFEE0_1000).contains(&gpa) {
                 B13D18_XRAY_EPT_APIC.fetch_add(1, Ordering::Relaxed);

@@ -1,5 +1,5 @@
     use super::{
-    has_deliverable, ioapic_read, ioapic_write, is_hpet_split_2m_gpa, is_ioapic_gpa, kick_if_new, lower_ata,
+    has_deliverable, ioapic_eoi_bitmap_gen, ioapic_level_eoi_bitmap, ioapic_read, ioapic_write, is_hpet_split_2m_gpa, is_ioapic_gpa, kick_if_new, lower_ata,
     pic_has_deliverable, pic_io, prefer_pit_once, prefer_pit_until_driver_ok,     raise_ata, raise_gsi, raise_mouse, note_linux_dev_irq,
     raise_pit, raise_virtio, lower_virtio, reset, take_inject_vector, take_ioapic_ata_vector, take_ioapic_vector, take_pic_vector,
     pic_ocw2_eoi_bit, pic_ocw2_is_eoi,
@@ -1687,4 +1687,37 @@ fn ioapic_poke_target_wakes_vcpu0_of_another_slot() {
     reset();
     reset_cd();
     guest_platform::reset();
+}
+
+#[test]
+fn ioapic_level_eoi_bitmap_tracks_level_rtes() {
+    reset();
+    reset_cd();
+    guest_platform::reset();
+    assert_eq!(ioapic_level_eoi_bitmap(), [0; 4]);
+    let gen0 = ioapic_eoi_bitmap_gen();
+
+    // Edge RTE: vector 0x40 stays clear.
+    ioapic_write(0, 0x10 + 2 * 14);
+    ioapic_write(0x10, 0x40);
+    assert_eq!(ioapic_level_eoi_bitmap(), [0; 4]);
+    assert_eq!(ioapic_eoi_bitmap_gen(), gen0);
+
+    // Level RTE: bit 15 set, vector 0x51.
+    ioapic_write(0, 0x10 + 2 * 11);
+    ioapic_write(0x10, 0x51 | (1 << 15));
+    let bits = ioapic_level_eoi_bitmap();
+    assert_ne!(bits[0x51 / 64] & (1u64 << (0x51 % 64)), 0);
+    let gen1 = ioapic_eoi_bitmap_gen();
+    assert!(gen1 > gen0);
+
+    // Mask the same level RTE: the bit stays set.
+    ioapic_write(0, 0x10 + 2 * 11);
+    ioapic_write(0x10, 0x51 | (1 << 15) | (1 << 16));
+    let bits = ioapic_level_eoi_bitmap();
+    assert_ne!(bits[0x51 / 64] & (1u64 << (0x51 % 64)), 0);
+
+    reset();
+    assert_eq!(ioapic_eoi_bitmap_gen(), 0);
+    assert_eq!(ioapic_level_eoi_bitmap(), [0; 4]);
 }

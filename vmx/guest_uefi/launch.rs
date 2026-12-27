@@ -25,6 +25,27 @@ pub fn win_enable_tpr_shadow_primary(primary: u32, proc_msr: u64) -> Option<u32>
     )
 }
 
+/// Enable the three APICv secondary controls when TPR shadow and ack-on-exit
+/// already succeeded and `IA32_VMX_PROCBASED_CTLS2` allowed1 has every bit.
+pub fn win_enable_apicv_secondary(
+    secondary: u32,
+    proc2_msr: u64,
+    tpr_on: bool,
+    ack_on_exit: bool,
+) -> Option<u32> {
+    if !tpr_on || !ack_on_exit {
+        return None;
+    }
+    let allowed1 = (proc2_msr >> 32) as u32;
+    let need = crate::vmx::fields::SECONDARY_VIRTUALIZE_APIC_ACCESSES
+        | crate::vmx::fields::SECONDARY_APIC_REGISTER_VIRTUALIZATION
+        | crate::vmx::fields::SECONDARY_VIRTUAL_INTR_DELIVERY;
+    if allowed1 & need != need {
+        return None;
+    }
+    Some(secondary | need)
+}
+
 /// Enable VPID when secondary controls and INVVPID capabilities allow it.
 pub fn win_enable_vpid_secondary(secondary: u32, proc2_msr: u64, vpid_cap: u64) -> Option<u32> {
     let allowed1 = (proc2_msr >> 32) as u32;
@@ -80,6 +101,7 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
     let v = slot::current_vcpu();
     if !windows {
         crate::devices::lapic_virt::set_tpr_shadow(s, v, false);
+        crate::devices::lapic_virt::set_apicv(s, v, false);
         b13d19_restore_linux_controls();
         return;
     }
@@ -118,6 +140,29 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
         }
     }
     let msr_pass = b13d19_set_fsgs_passthrough(true);
+    let mut apicv_on = false;
+    let exit_ctls = ops::vmread(VM_EXIT_CONTROLS).unwrap_or(0) as u32;
+    let ack = exit_ctls & VM_EXIT_ACK_INTERRUPT_ON_EXIT != 0;
+    if let Some(next) = win_enable_apicv_secondary(secondary, proc2, tpr_on, ack) {
+        if let Some(access) = ept_set_xapic_apic_access_map(true) {
+            let bits = crate::devices::guest_irq::ioapic_level_eoi_bitmap();
+            if ops::vmwrite(APIC_ACCESS_ADDR, access).is_ok()
+                && ops::vmwrite(EOI_EXIT_BITMAP0, bits[0]).is_ok()
+                && ops::vmwrite(EOI_EXIT_BITMAP1, bits[1]).is_ok()
+                && ops::vmwrite(EOI_EXIT_BITMAP2, bits[2]).is_ok()
+                && ops::vmwrite(EOI_EXIT_BITMAP3, bits[3]).is_ok()
+                && ops::vmwrite(GUEST_INTR_STATUS, 0).is_ok()
+                && ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(next)).is_ok()
+            {
+                crate::devices::lapic_virt::set_apicv(s, v, true);
+                crate::devices::lapic_virt::vapic_sync_tmr(s, v, bits);
+                secondary = next;
+                apicv_on = true;
+            } else {
+                let _ = ept_set_xapic_apic_access_map(false);
+            }
+        }
+    }
     let _ = (primary, secondary);
     if v == 0 {
         serial::write_str("boot: B13-D19 win vmx tpr_shadow=");
@@ -126,6 +171,8 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
         write_dec(u64::from(vpid_n));
         serial::write_str(" msr_pass=");
         write_dec(u64::from(msr_pass));
+        serial::write_str(" apicv=");
+        write_dec(u64::from(apicv_on));
         serial::write_byte(b'\n');
     }
 }
@@ -147,12 +194,16 @@ unsafe fn b13d19_restore_linux_controls() {
         let _ = ops::vmwrite(PRIMARY_PROC_BASED_VM_EXEC_CONTROL, u64::from(next));
     }
     let secondary = ops::vmread(SECONDARY_VM_EXEC_CONTROL).unwrap_or(0) as u32;
-    if secondary & SECONDARY_ENABLE_VPID != 0 {
+    let apicv_bits = SECONDARY_VIRTUALIZE_APIC_ACCESSES
+        | SECONDARY_APIC_REGISTER_VIRTUALIZATION
+        | SECONDARY_VIRTUAL_INTR_DELIVERY;
+    if secondary & (SECONDARY_ENABLE_VPID | apicv_bits) != 0 {
         let _ = ops::vmwrite(
             SECONDARY_VM_EXEC_CONTROL,
-            u64::from(secondary & !SECONDARY_ENABLE_VPID),
+            u64::from(secondary & !(SECONDARY_ENABLE_VPID | apicv_bits)),
         );
     }
+    let _ = ept_set_xapic_apic_access_map(false);
     if B13D19_MSR_BITMAP_HPA.load(Ordering::Acquire) != 0 {
         b13d19_set_fsgs_passthrough(false);
     }
@@ -218,6 +269,20 @@ pub(super) unsafe fn b13d19_arm_ap_vmcs(s: usize, v: usize, primary: u64, second
         }
         invvpid_context(id);
     }
+    if secondary & u64::from(SECONDARY_VIRTUAL_INTR_DELIVERY) != 0 {
+        let access = APIC_ACCESS_HPA.of(s).load(Ordering::Acquire);
+        let bits = crate::devices::guest_irq::ioapic_level_eoi_bitmap();
+        if access == 0
+            || ops::vmwrite(APIC_ACCESS_ADDR, access).is_err()
+            || ops::vmwrite(EOI_EXIT_BITMAP0, bits[0]).is_err()
+            || ops::vmwrite(EOI_EXIT_BITMAP1, bits[1]).is_err()
+            || ops::vmwrite(EOI_EXIT_BITMAP2, bits[2]).is_err()
+            || ops::vmwrite(EOI_EXIT_BITMAP3, bits[3]).is_err()
+            || ops::vmwrite(GUEST_INTR_STATUS, 0).is_err()
+        {
+            return false;
+        }
+    }
     true
 }
 
@@ -226,8 +291,11 @@ pub(super) unsafe fn b13d19_arm_ap_vmcs(s: usize, v: usize, primary: u64, second
 pub(super) unsafe fn b13d19_disarm_slot(s: usize) {
     for v in 0..slot::MAX_VCPUS {
         crate::devices::lapic_virt::set_tpr_shadow(s, v, false);
+        crate::devices::lapic_virt::set_apicv(s, v, false);
         invvpid_context(win_vpid_for(s, v));
     }
+    let _ = ept_set_xapic_apic_access_map(false);
+    APIC_ACCESS_ADMITTED.of(s).store(false, Ordering::Release);
     let bmp = B13D19_MSR_BITMAP_HPA.of(s).swap(0, Ordering::AcqRel);
     if bmp != 0 && bmp & 0xFFF == 0 {
         for msr in [0xC000_0100u32, 0xC000_0101, 0xC000_0102] {
@@ -730,6 +798,7 @@ pub(super) unsafe fn launch_uefi(
             // counts. Iron `9a7cc63b` polled that idle timer, so `timeout`
             // never ran. Trap for the installed disk too.
             if ept_install_xapic_4k(pt, lapic, true) {
+                note_xapic_pages(pt, lapic);
                 serial::write_line(
                     "boot: guest-UEFI xAPIC 4K trap (Stage 46; not ISO-INSTALL-OK)",
                 );
@@ -1932,7 +2001,9 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
             LAPIC_WAKE_PACE.store(true, Ordering::Release);
         }
         try_inject_guest_irq();
-        let injected = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0) & (1 << 31) != 0;
+        let injected = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0) & (1 << 31) != 0
+            || (crate::devices::lapic_virt::apicv_active()
+                && crate::devices::lapic_virt::has_deliverable_irr());
         let primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
         let intr_window_armed = primary & CPU_BASED_INTERRUPT_WINDOW_EXITING != 0;
         let heartbeat_due = cpu::rdtsc().wrapping_sub(park_start) >= heartbeat;

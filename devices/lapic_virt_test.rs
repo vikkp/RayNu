@@ -699,3 +699,63 @@ fn latch_irr_msi_wakes_parked_vcpu0_when_uniprocessor() {
     let _ = slot::take_wake_vcpu(0, 0);
     reset();
 }
+
+#[test]
+fn apicv_virt_apic_is_irr_isr_tpr_source() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    assert!(apicv_active());
+    assert_eq!(vapic_read_reg(0x20), (v as u32) << 24);
+    assert_eq!(vapic_read_reg(0x30), XAPIC_VERSION);
+
+    latch_irr(0x40);
+    latch_irr(0x51);
+    assert_eq!(highest_irr_vec(), Some(0x51));
+    assert!(has_irr_vec(0x40));
+    let irr2 = vapic_read_reg(0x220);
+    assert_ne!(irr2 & (1u32 << (0x40 - 64)), 0);
+    assert_ne!(irr2 & (1u32 << (0x51 - 64)), 0);
+
+    set_tpr(0x20);
+    assert_eq!(tpr(), 0x20);
+    assert_eq!(vapic_read_reg(0x80) & 0xFF, 0x20);
+
+    vapic_write_reg(0xD0, 0x0100_0000);
+    handle_apicv_write(0xD0, 0x0100_0000);
+    assert_eq!(vapic_read_reg(0xD0), 0x0100_0000);
+    vapic_write_reg(0xE0, 0x0000_0000);
+    handle_apicv_write(0xE0, 0x0000_0000);
+    assert_eq!(vapic_read_reg(0xE0), 0x0FFF_FFFF);
+    vapic_write_reg(0xF0, 0x1FF);
+    handle_apicv_write(0xF0, 0x1FF);
+    assert_eq!(vapic_read_reg(0xF0) & 0x1FF, 0x1FF);
+    vapic_write_reg(0x320, 0x0001_00EF);
+    handle_apicv_write(0x320, 0x0001_00EF);
+    assert_eq!(vapic_read_reg(0x320), 0x0001_00EF);
+    vapic_write_reg(0x3E0, 0b0011);
+    handle_apicv_write(0x3E0, 0b0011);
+    assert_eq!(vapic_read_reg(0x3E0) & 0b1011, 0b0011);
+    vapic_write_reg(0x380, 0x20);
+    handle_apicv_write(0x380, 0x20);
+    assert_eq!(vapic_read_reg(0x380), 0x20);
+    vapic_write_reg(0x310, 0);
+    handle_apicv_write(0x310, 0);
+    vapic_write_reg(0x300, 0x0000_4030 | (1 << 12));
+    handle_apicv_write(0x300, 0x0000_4030);
+    assert_eq!(vapic_read_reg(0x300) & (1 << 12), 0);
+
+    let mut tmr = [0u64; 4];
+    tmr[0x51 / 64] = 1u64 << (0x51 % 64);
+    vapic_sync_tmr(s, v, tmr);
+    assert_ne!(vapic_read_reg(0x1A0) & (1u32 << (0x51 - 64)), 0);
+
+    // Hardware EOI of a level vector: ISR already clear, handler notifies IOAPIC.
+    vapic_write_reg(0x100 + ((0x51 / 32) * 0x10), 0);
+    handle_apicv_eoi_induced(0x51);
+
+    set_apicv(s, v, false);
+    reset();
+}

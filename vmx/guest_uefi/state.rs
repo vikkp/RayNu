@@ -404,6 +404,12 @@ pub(super) static B13D18_XRAY_LAST_IO_PORT: PerGuest<core::sync::atomic::AtomicU
     per_guest!(core::sync::atomic::AtomicU16::new(0));
 /// HPA of this slot's MSR bitmap after Windows FS/GS passthrough was armed.
 pub(super) static B13D19_MSR_BITMAP_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Per-guest 4 KiB xAPIC PT that covers GPA `0xFEE0_0000`.
+pub(super) static XAPIC_PT_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// Per-guest 4 KiB APIC-access page (the slot's `lapic` frame). Never shared.
+pub(super) static APIC_ACCESS_HPA: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+/// `admit_hpa` of [`APIC_ACCESS_HPA`] has succeeded for this slot.
+pub(super) static APIC_ACCESS_ADMITTED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 #[cfg(target_os = "uefi")]
 pub(super) static B13D18_XRAY_LAST_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 #[cfg(target_os = "uefi")]

@@ -4033,7 +4033,7 @@ fn console_exits_take_the_gate1_path() {
 fn a_vcpu_is_placed_when_it_starts_and_collapse_recalls_it() {
     let g = super::GUEST_UEFI_SRC;
     let start = g.find("unsafe fn ap_start(").expect("ap_start");
-    let body = &g[start..start + 4500];
+    let body = &g[start..start + 4800];
     assert!(
         body.contains("place_running_vcpu(s, v, ap)"),
         "SIPI homes the new vCPU"
@@ -5167,6 +5167,75 @@ fn b13d19_win_vpid_tpr_msr_helpers_and_linux_isolation() {
         .find("b13d19_disarm_slot(relaunch_slot)")
         .expect("relaunch disarm");
     assert!(collapse_r < disarm_r);
+}
+
+#[test]
+fn p1c_apicv_capability_and_windows_only() {
+    let proc2_all = 0xFFFF_FFFFu64 << 32;
+    let need = crate::vmx::fields::SECONDARY_VIRTUALIZE_APIC_ACCESSES
+        | crate::vmx::fields::SECONDARY_APIC_REGISTER_VIRTUALIZATION
+        | crate::vmx::fields::SECONDARY_VIRTUAL_INTR_DELIVERY;
+    let on = super::win_enable_apicv_secondary(0, proc2_all, true, true).expect("apicv");
+    assert_eq!(on & need, need);
+    assert!(super::win_enable_apicv_secondary(0, proc2_all, false, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, proc2_all, true, false).is_none());
+    let missing_vid = proc2_all & !(u64::from(crate::vmx::fields::SECONDARY_VIRTUAL_INTR_DELIVERY) << 32);
+    assert!(super::win_enable_apicv_secondary(0, missing_vid, true, true).is_none());
+    let missing_reg = proc2_all
+        & !(u64::from(crate::vmx::fields::SECONDARY_APIC_REGISTER_VIRTUALIZATION) << 32);
+    assert!(super::win_enable_apicv_secondary(0, missing_reg, true, true).is_none());
+    let missing_access =
+        proc2_all & !(u64::from(crate::vmx::fields::SECONDARY_VIRTUALIZE_APIC_ACCESSES) << 32);
+    assert!(super::win_enable_apicv_secondary(0, missing_access, true, true).is_none());
+
+    let home = include_str!("guest_uefi/home.rs");
+    let write = home
+        .split("EXIT_REASON_APIC_WRITE =>")
+        .nth(1)
+        .expect("apic write");
+    let write_arm = write.split("EXIT_REASON_").next().expect("write arm");
+    assert!(!write_arm.contains("GUEST_RIP"));
+    assert!(!write_arm.contains("skip_insn"));
+    let eoi = home
+        .split("EXIT_REASON_EOI_INDUCED =>")
+        .nth(1)
+        .expect("eoi induced");
+    let eoi_arm = eoi.split("EXIT_REASON_").next().expect("eoi arm");
+    assert!(!eoi_arm.contains("GUEST_RIP"));
+    assert!(!eoi_arm.contains("skip_insn"));
+    assert!(home.contains("EXIT_REASON_APIC_ACCESS"));
+
+    let ept = include_str!("guest_uefi/ept_map.rs");
+    let map = ept
+        .split("unsafe fn ept_set_xapic_apic_access_map")
+        .nth(1)
+        .expect("apic access map");
+    assert!(map.contains("admit_hpa(lapic, 4096)"));
+    assert!(ept.contains("XAPIC_PT_HPA"));
+    assert!(ept.contains("APIC_ACCESS_HPA"));
+
+    let launch = include_str!("guest_uefi/launch.rs");
+    assert!(launch.contains("apicv="));
+    assert!(launch.contains("win_enable_apicv_secondary"));
+    assert!(launch.contains("set_apicv(s, v, true)"));
+    let linux = launch
+        .split("Same wanted bits as E4, plus CR8 load/store exiting")
+        .nth(1)
+        .expect("linux primary");
+    let linux_body = &linux[..700.min(linux.len())];
+    assert!(!linux_body.contains("SECONDARY_VIRTUALIZE_APIC_ACCESSES"));
+    assert!(!linux_body.contains("SECONDARY_VIRTUAL_INTR_DELIVERY"));
+
+    let inject = include_str!("guest_uefi/inject.rs");
+    let vid = inject
+        .split("if crate::devices::lapic_virt::apicv_active()")
+        .nth(1)
+        .expect("vid");
+    let vid_body = vid.split("Firmware PIC before leftover").next().expect("vid body");
+    assert!(vid_body.contains("GUEST_INTR_STATUS"));
+    assert!(vid_body.contains("sync_apicv_eoi_bitmap"));
+    assert!(!vid_body.contains("VM_ENTRY_INTERRUPTION_INFO"));
+    assert!(inject.contains("nmi_pending()"));
 }
 
 #[test]
