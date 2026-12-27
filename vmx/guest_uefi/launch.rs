@@ -25,15 +25,18 @@ pub fn win_enable_tpr_shadow_primary(primary: u32, proc_msr: u64) -> Option<u32>
     )
 }
 
-/// Enable the three APICv secondary controls when TPR shadow and ack-on-exit
-/// already succeeded and `IA32_VMX_PROCBASED_CTLS2` allowed1 has every bit.
+/// Enable the three APICv secondary controls when TPR shadow, ack-on-exit,
+/// and external-interrupt exiting already succeeded and
+/// `IA32_VMX_PROCBASED_CTLS2` allowed1 has every bit (Intel SDM Vol. 3C
+/// §26.2.1.1).
 pub fn win_enable_apicv_secondary(
     secondary: u32,
     proc2_msr: u64,
     tpr_on: bool,
     ack_on_exit: bool,
+    ext_intr_exiting: bool,
 ) -> Option<u32> {
-    if !tpr_on || !ack_on_exit {
+    if !tpr_on || !ack_on_exit || !ext_intr_exiting {
         return None;
     }
     let allowed1 = (proc2_msr >> 32) as u32;
@@ -143,7 +146,10 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
     let mut apicv_on = false;
     let exit_ctls = ops::vmread(VM_EXIT_CONTROLS).unwrap_or(0) as u32;
     let ack = exit_ctls & VM_EXIT_ACK_INTERRUPT_ON_EXIT != 0;
-    if let Some(next) = win_enable_apicv_secondary(secondary, proc2, tpr_on, ack) {
+    let pin_ctls = ops::vmread(PIN_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
+    let ext_intr_exiting = pin_ctls & PIN_BASED_EXTERNAL_INTERRUPT_EXITING != 0;
+    if let Some(next) = win_enable_apicv_secondary(secondary, proc2, tpr_on, ack, ext_intr_exiting)
+    {
         if let Some(access) = ept_set_xapic_apic_access_map_for(s, true) {
             let bits = crate::devices::guest_irq::ioapic_level_eoi_bitmap();
             crate::devices::lapic_virt::set_apicv(s, v, true);
@@ -164,6 +170,14 @@ pub(super) unsafe fn b13d19_apply_vmcs(windows: bool) {
                 let _ = ept_set_xapic_apic_access_map_for(s, false);
             }
         }
+    }
+    let apicv_bits = SECONDARY_VIRTUALIZE_APIC_ACCESSES
+        | SECONDARY_APIC_REGISTER_VIRTUALIZATION
+        | SECONDARY_VIRTUAL_INTR_DELIVERY;
+    if !apicv_on && (secondary & apicv_bits) != 0 {
+        secondary &= !apicv_bits;
+        let _ = ops::vmwrite(SECONDARY_VM_EXEC_CONTROL, u64::from(secondary));
+        let _ = ept_set_xapic_apic_access_map_for(s, false);
     }
     let _ = (primary, secondary);
     if v == 0 {

@@ -798,3 +798,94 @@ fn apicv_write_reg_does_not_nonatomic_store_irr() {
     set_apicv(s, v, false);
     reset();
 }
+
+#[test]
+fn apicv_tpr_and_eoi_recompute_ppr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    // ISR 0x51 is class 0x50. TPR 0x20 is class 0x20, so PPR is the ISR class.
+    // ISR word for vectors 64..=95 is at 0x120.
+    vapic_write_reg(0x120, 1u32 << (0x51 % 32));
+    set_tpr(0x20);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x50, "ISR class > TPR class");
+    // TPR class 0x60 >= ISR class 0x50, so PPR is the full TPR.
+    set_tpr(0x60);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x60, "TPR class >= ISR class");
+    // A second in-service vector of class 0x40. EOI of 0x51 leaves 0x41.
+    vapic_write_reg(0x120, vapic_read_reg(0x120) | (1u32 << (0x41 % 32)));
+    set_tpr(0x20);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x50);
+    assert!(mmio_access(APIC_GPA + 0xB0, true, 0).is_some());
+    assert_eq!(
+        vapic_read_reg(0x120) & (1u32 << (0x51 % 32)),
+        0,
+        "EOI clears the highest ISR bit"
+    );
+    assert_eq!(
+        vapic_read_reg(0xA0) & 0xFF,
+        0x40,
+        "EOI recomputes PPR from the remaining ISR class"
+    );
+    set_tpr(0x50);
+    assert!(mmio_access(APIC_GPA + 0xB0, true, 0).is_some());
+    assert_eq!(
+        vapic_read_reg(0xA0) & 0xFF,
+        0x50,
+        "empty ISR leaves PPR equal to TPR"
+    );
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_seed_zeroes_stale_page_and_seeds_cur_count() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    assert!(wrmsr(0x80F, 0x1FF).is_some());
+    assert!(wrmsr(0x83E, 0x3).is_some());
+    assert!(wrmsr(0x832, (LVT_MASKED | 0xEF) as u64).is_some());
+    assert!(wrmsr(0x838, 0x0FFF_FFFF).is_some());
+    let page = vapic_page_phys(s, v);
+    assert_ne!(page, 0);
+    // SAFETY: poison reserved/stale offsets on this vCPU's Virtual-APIC page.
+    unsafe {
+        core::ptr::write_volatile((page + 0x300) as *mut u32, 0x0000_4030);
+        core::ptr::write_volatile((page + 0x390) as *mut u32, 0xA5A5_A5A5);
+    }
+    assert!(!apicv_active(), "seed runs before APICV_ON is published");
+    set_apicv(s, v, true);
+    assert_eq!(vapic_read_reg(0x300), 0, "stale ICR_LOW is wiped");
+    let cur = vapic_read_reg(0x390);
+    assert_ne!(
+        cur, 0xA5A5_A5A5,
+        "CUR_COUNT is seeded while APICV_ON is still false"
+    );
+    assert_ne!(cur, 0, "running timer seeds a live CUR_COUNT");
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_write_restores_read_only_apic_id() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    let id = vapic_read_reg(0x20);
+    assert_eq!(id, (v as u32) << 24);
+    vapic_write_reg(0x20, 0xAB00_0000);
+    handle_apicv_write(0x20, 0xAB00_0000);
+    assert_eq!(
+        vapic_read_reg(0x20),
+        id,
+        "REG_ID stays the architectural APIC ID"
+    );
+    set_apicv(s, v, false);
+    reset();
+}

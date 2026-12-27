@@ -391,6 +391,22 @@ pub(super) unsafe fn try_inject_guest_irq() {
     }
 }
 
+/// After a vCPU is loaded, refresh EOI-exit bitmap and `GUEST_INTR_STATUS.RVI`
+/// from this vCPU's live IRR. VID uses RVI on VM-entry; a stale RVI from the
+/// previous occupant would hide or invent a deliverable IRQ.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn sync_apicv_on_switch_in() {
+    if !crate::devices::lapic_virt::apicv_active() {
+        return;
+    }
+    crate::devices::lapic_virt::sync_apicv_eoi_bitmap();
+    let rvi = crate::devices::lapic_virt::highest_irr_vec().unwrap_or(0);
+    let gis = ops::vmread(GUEST_INTR_STATUS).unwrap_or(0);
+    if (gis & 0xFF) as u8 != rvi {
+        let _ = ops::vmwrite(GUEST_INTR_STATUS, (gis & 0xFF00) | u64::from(rvi));
+    }
+}
+
 /// True when VID can deliver a pending IRQ on this VM-entry: APICv is on,
 /// IRR beats PPR, `RFLAGS.IF` is 1, and STI/MOV-SS blocking is clear.
 #[cfg(target_os = "uefi")]

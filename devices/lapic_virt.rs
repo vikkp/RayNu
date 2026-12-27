@@ -786,6 +786,11 @@ pub fn handle_apicv_write(offset: u32, val: u32) {
             }
             vapic_write_reg(REG_DFR, val | 0x0FFF_FFFF);
         }
+        REG_ID => {
+            // SAFETY: VMEXIT path. APIC ID is read-only; restore the
+            // architectural value hardware just overwrote.
+            vapic_write_reg(REG_ID, unsafe { *APIC_ID.p() });
+        }
         REG_ESR => {
             APIC_ESR.store(0, Ordering::Release);
             vapic_write_reg(REG_ESR, 0);
@@ -873,13 +878,16 @@ fn vapic_refresh_cur_count() {
 fn seed_vapic_page(slot: usize, vcpu: usize) {
     // SAFETY: seeding this vCPU's Virtual-APIC page from its software bank.
     unsafe {
-        vapic_store(slot, vcpu, REG_ID, (vcpu as u32) << 24);
-        vapic_store(slot, vcpu, REG_VERSION, XAPIC_VERSION);
+        // Capture live TPR before the page is wiped. TPR-shadow keeps the
+        // guest's last CR8/TPR write on this page.
         let tpr = if TPR_SHADOW_ON.at(slot, vcpu).load(Ordering::Acquire) {
             vapic_read_tpr(slot, vcpu)
         } else {
             (*APIC_TPR.p_at(slot, vcpu)) & 0xFF
         };
+        core::ptr::write_bytes(VIRT_APIC.p_at(slot, vcpu) as *mut u8, 0, 4096);
+        vapic_store(slot, vcpu, REG_ID, (vcpu as u32) << 24);
+        vapic_store(slot, vcpu, REG_VERSION, XAPIC_VERSION);
         vapic_store(slot, vcpu, REG_TPR, tpr);
         vapic_store(slot, vcpu, REG_LDR, *APIC_LDR.p_at(slot, vcpu));
         vapic_store(slot, vcpu, REG_DFR, *APIC_DFR.p_at(slot, vcpu));
@@ -938,9 +946,30 @@ fn seed_vapic_page(slot: usize, vcpu: usize) {
             vapic_store(slot, vcpu, 0x100 + (i as u32) * 0x10, (*APIC_ISR.p_at(slot, vcpu))[i]);
         }
         vapic_store(slot, vcpu, REG_PPR, processor_priority_software(slot, vcpu, tpr));
+        // Seed CUR_COUNT now. `vapic_refresh_cur_count` returns while
+        // `APICV_ON` is still false, which is the case on this path.
+        vapic_store(
+            slot,
+            vcpu,
+            REG_CUR_COUNT,
+            slot::with_vcpu(slot, vcpu, current_count_raw),
+        );
     }
     vapic_sync_tmr(slot, vcpu, crate::devices::guest_irq::ioapic_level_eoi_bitmap());
-    slot::with_vcpu(slot, vcpu, vapic_refresh_cur_count);
+}
+
+/// Recompute `VIRT_APIC` PPR from live TPR and ISR (Intel SDM Vol. 3
+/// §10.8.3.1). APICv reads this word; a stale PPR hides or invents a
+/// deliverable IRQ after a software TPR/EOI fallback.
+fn vapic_recompute_ppr(slot: usize, vcpu: usize) {
+    let tpr = vapic_read_tpr(slot, vcpu) & 0xFF;
+    let isr_class = isr_highest(slot, vcpu).map_or(0, |v| u32::from(v) & 0xF0);
+    let ppr = if isr_class > (tpr & 0xF0) {
+        isr_class
+    } else {
+        tpr
+    };
+    vapic_store(slot, vcpu, REG_PPR, ppr);
 }
 
 fn processor_priority_software(slot: usize, vcpu: usize, tpr: u32) -> u32 {
@@ -1050,6 +1079,9 @@ pub fn set_tpr(val: u32) {
     }
     if tpr_shadow_active() || apicv_active() {
         vapic_write_tpr(slot::current(), slot::current_vcpu(), val);
+    }
+    if apicv_active() {
+        vapic_recompute_ppr(slot::current(), slot::current_vcpu());
     }
 }
 
@@ -1204,6 +1236,20 @@ fn handle_eoi() {
             let off = 0x100 + u32::from(v / 32) * 0x10;
             let word = vapic_load(s, vcpu, off) & !(1u32 << (v % 32));
             vapic_store(s, vcpu, off, word);
+            vapic_recompute_ppr(s, vcpu);
+            #[cfg(target_os = "uefi")]
+            {
+                let svi = isr_highest(s, vcpu).unwrap_or(0);
+                // SAFETY: VM-exit path; this vCPU's VMCS is current.
+                unsafe {
+                    let gis = crate::vmx::ops::vmread(crate::vmx::fields::GUEST_INTR_STATUS)
+                        .unwrap_or(0);
+                    let _ = crate::vmx::ops::vmwrite(
+                        crate::vmx::fields::GUEST_INTR_STATUS,
+                        (gis & 0xFF) | (u64::from(svi) << 8),
+                    );
+                }
+            }
         } else {
             bit_clear(APIC_ISR.p(), v);
         }

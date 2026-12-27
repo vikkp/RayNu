@@ -5175,18 +5175,19 @@ fn p1c_apicv_capability_and_windows_only() {
     let need = crate::vmx::fields::SECONDARY_VIRTUALIZE_APIC_ACCESSES
         | crate::vmx::fields::SECONDARY_APIC_REGISTER_VIRTUALIZATION
         | crate::vmx::fields::SECONDARY_VIRTUAL_INTR_DELIVERY;
-    let on = super::win_enable_apicv_secondary(0, proc2_all, true, true).expect("apicv");
+    let on = super::win_enable_apicv_secondary(0, proc2_all, true, true, true).expect("apicv");
     assert_eq!(on & need, need);
-    assert!(super::win_enable_apicv_secondary(0, proc2_all, false, true).is_none());
-    assert!(super::win_enable_apicv_secondary(0, proc2_all, true, false).is_none());
+    assert!(super::win_enable_apicv_secondary(0, proc2_all, false, true, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, proc2_all, true, false, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, proc2_all, true, true, false).is_none());
     let missing_vid = proc2_all & !(u64::from(crate::vmx::fields::SECONDARY_VIRTUAL_INTR_DELIVERY) << 32);
-    assert!(super::win_enable_apicv_secondary(0, missing_vid, true, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, missing_vid, true, true, true).is_none());
     let missing_reg = proc2_all
         & !(u64::from(crate::vmx::fields::SECONDARY_APIC_REGISTER_VIRTUALIZATION) << 32);
-    assert!(super::win_enable_apicv_secondary(0, missing_reg, true, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, missing_reg, true, true, true).is_none());
     let missing_access =
         proc2_all & !(u64::from(crate::vmx::fields::SECONDARY_VIRTUALIZE_APIC_ACCESSES) << 32);
-    assert!(super::win_enable_apicv_secondary(0, missing_access, true, true).is_none());
+    assert!(super::win_enable_apicv_secondary(0, missing_access, true, true, true).is_none());
 
     let home = include_str!("guest_uefi/home.rs");
     let write = home
@@ -5204,6 +5205,23 @@ fn p1c_apicv_capability_and_windows_only() {
     assert!(!eoi_arm.contains("GUEST_RIP"));
     assert!(!eoi_arm.contains("skip_insn"));
     assert!(home.contains("EXIT_REASON_APIC_ACCESS"));
+    let access = home
+        .split("EXIT_REASON_APIC_ACCESS =>")
+        .nth(1)
+        .expect("apic access");
+    let access_arm = access.split("EXIT_REASON_").next().expect("access arm");
+    assert!(access_arm.contains("let access_type = (qual >> 12) & 0xF;"));
+    assert!(access_arm.contains("0 | 1"));
+    assert!(access_arm.contains("_ => false"));
+    let rf = include_str!("guest_uefi/raynu_f_exit.rs");
+    let rf_access = rf
+        .split("EXIT_REASON_APIC_ACCESS =>")
+        .nth(1)
+        .expect("raynu-f apic access");
+    let rf_arm = rf_access.split("13 | 16 | 40 | 54").next().expect("rf access arm");
+    assert!(rf_arm.contains("let access_type = (qual >> 12) & 0xF;"));
+    assert!(rf_arm.contains("0 | 1"));
+    assert!(rf_arm.contains("raynu_f_stop(\"apic-access\")"));
 
     let ept = include_str!("guest_uefi/ept_map.rs");
     let map = ept
@@ -5224,11 +5242,20 @@ fn p1c_apicv_capability_and_windows_only() {
     let launch = include_str!("guest_uefi/launch.rs");
     assert!(launch.contains("apicv="));
     assert!(launch.contains("win_enable_apicv_secondary"));
+    assert!(launch.contains("PIN_BASED_EXTERNAL_INTERRUPT_EXITING"));
     assert!(launch.contains("set_apicv(s, v, true)"));
     assert!(launch.contains("ept_set_xapic_apic_access_map_for(s, true)"));
     assert!(launch.contains("ept_set_xapic_apic_access_map_for(s, false)"));
     assert!(launch.contains("guest_intr_status_seed(s, v)"));
     assert!(launch.contains("vid_irq_deliverable_now()"));
+    let apply = launch
+        .split("unsafe fn b13d19_apply_vmcs")
+        .nth(1)
+        .expect("apply vmcs");
+    let apply_body = apply.split("unsafe fn b13d19_restore_linux_controls").next().expect("apply body");
+    assert!(apply_body.contains("if !apicv_on && (secondary & apicv_bits) != 0"));
+    assert!(apply_body.contains("secondary &= !apicv_bits"));
+    assert!(apply_body.contains("ept_set_xapic_apic_access_map_for(s, false)"));
     let linux = launch
         .split("Same wanted bits as E4, plus CR8 load/store exiting")
         .nth(1)
@@ -5238,6 +5265,7 @@ fn p1c_apicv_capability_and_windows_only() {
     assert!(!linux_body.contains("SECONDARY_VIRTUAL_INTR_DELIVERY"));
 
     let inject = include_str!("guest_uefi/inject.rs");
+    assert!(inject.contains("fn sync_apicv_on_switch_in()"));
     assert!(inject.contains("fn vid_irq_deliverable_now()"));
     assert!(inject.contains("GUEST_RFLAGS"));
     assert!(inject.contains("GUEST_INTERRUPTIBILITY_STATE"));

@@ -1116,11 +1116,14 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             }
             EXIT_REASON_APIC_ACCESS => {
                 let offset = qual & 0xFFF;
-                let is_write = ((qual >> 12) & 0xF) == 1;
-                handle_xapic_ept(
-                    crate::devices::lapic_virt::APIC_GPA + offset,
-                    if is_write { 2 } else { 0 },
-                )
+                let access_type = (qual >> 12) & 0xF;
+                match access_type {
+                    0 | 1 => handle_xapic_ept(
+                        crate::devices::lapic_virt::APIC_GPA + offset,
+                        if access_type == 1 { 2 } else { 0 },
+                    ),
+                    _ => false,
+                }
             }
             EXIT_REASON_CR_ACCESS => handle_cr(qual),
             EXIT_REASON_TPR_BELOW_THRESHOLD => true,

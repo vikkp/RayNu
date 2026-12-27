@@ -545,6 +545,9 @@ fn a_moved_vmcs_is_launched_and_core0_rewrites_host_rsp() {
     assert!(home < set, "prev home is read before it is overwritten");
     assert!(body.contains("AP_NEEDS_LAUNCH"));
     assert!(body.contains("bind_host_rsp()"));
+    let rearm = body.find("rearm_preempt_on_switch_in()").expect("rearm");
+    let sync = body.find("sync_apicv_on_switch_in()").expect("apicv sync");
+    assert!(rearm < sync, "APICv RVI/EOI sync runs after preempt rearm");
     let g = crate::vmx::guest_uefi::GUEST_UEFI_SRC;
     let bind = g.find("fn bind_host_rsp()").expect("bind");
     let bind_body = &g[bind..bind + 600];
@@ -1185,4 +1188,42 @@ fn p1a_irq_wake_audit_covers_device_injectors() {
     let inj = include_str!("guest_uefi/inject.rs");
     assert!(inj.contains("slot::take_wake_vcpu(slot::current(), slot::current_vcpu())"));
     assert!(!inj.contains("if slot::current_vcpu() != 0"));
+}
+
+#[test]
+fn apicv_switch_in_syncs_rvi_and_reenter_injects_when_apicv() {
+    let sched = include_str!("guest_sched.rs");
+    let switch = sched
+        .split_once("pub unsafe fn switch_in(next: usize, now: u64)")
+        .expect("switch_in")
+        .1
+        .split_once("unsafe fn fill_fresh_ctx")
+        .expect("fill follows switch_in")
+        .0;
+    assert!(switch.contains("rearm_preempt_on_switch_in()"));
+    assert!(switch.contains("sync_apicv_on_switch_in()"));
+    let reenter = sched
+        .split_once("pub unsafe fn reenter(unit: usize)")
+        .expect("reenter")
+        .1
+        .split_once("pub unsafe fn resume(idle: bool)")
+        .expect("resume follows reenter")
+        .0;
+    assert!(reenter.contains("apicv_active()"));
+    assert!(reenter.contains("try_inject_guest_irq()"));
+    let inject_at = reenter.find("try_inject_guest_irq()").expect("inject");
+    let enter_at = reenter.find("enter_guest()").expect("enter");
+    assert!(inject_at < enter_at, "APICv inject runs before enter_guest");
+    let inject = include_str!("guest_uefi/inject.rs");
+    let sync = inject
+        .split_once("unsafe fn sync_apicv_on_switch_in()")
+        .expect("sync helper")
+        .1
+        .split_once("unsafe fn vid_irq_deliverable_now()")
+        .expect("vid follows sync")
+        .0;
+    assert!(sync.contains("apicv_active()"));
+    assert!(sync.contains("sync_apicv_eoi_bitmap()"));
+    assert!(sync.contains("highest_irr_vec()"));
+    assert!(sync.contains("GUEST_INTR_STATUS"));
 }
