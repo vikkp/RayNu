@@ -91,31 +91,56 @@ unsafe impl Sync for StopLogCell {}
 static STOP_LOG: StopLogCell = StopLogCell(core::cell::UnsafeCell::new(StopLogBuf::new()));
 static STOP_STAGING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+fn stop_log_core0() -> bool {
+    crate::arch::host_smp::this_core() == 0
+}
+
 fn stop_log() -> &'static mut StopLogBuf {
-    // SAFETY: Core 0 only, and staging is not re-entered.
+    // SAFETY: callers return before this unless `this_core() == 0`.
     unsafe { &mut *STOP_LOG.0.get() }
 }
 
 pub fn stop_log_push_str(s: &str) {
+    if !stop_log_core0() {
+        return;
+    }
     stop_log().push_str(s);
 }
 
 pub fn stop_log_push_dec(n: u64) {
+    if !stop_log_core0() {
+        return;
+    }
     stop_log().push_dec(n);
 }
 
 pub fn stop_log_push_line(s: &str) {
+    if !stop_log_core0() {
+        return;
+    }
     stop_log().push_line(s);
 }
 
 /// Begin staging the stop summary. Later host serial bytes land in the buffer.
 pub fn stop_log_begin() {
+    if !stop_log_core0() {
+        return;
+    }
     stop_log().clear();
     STOP_STAGING.store(true, core::sync::atomic::Ordering::Release);
 }
 
+/// End staging. Core 0 only. The buffer stays until [`stop_log_take`].
+pub fn stop_log_end() {
+    if !stop_log_core0() {
+        return;
+    }
+    STOP_STAGING.store(false, core::sync::atomic::Ordering::Release);
+}
+
 pub fn stop_log_staging() -> bool {
     STOP_STAGING.load(core::sync::atomic::Ordering::Acquire)
+        && crate::arch::host_smp::this_core() == 0
 }
 
 /// Called from host serial while staging. No UART I/O.
@@ -126,11 +151,17 @@ pub fn stop_log_byte(b: u8) {
 }
 
 pub fn stop_log_staged() -> bool {
+    if !stop_log_core0() {
+        return false;
+    }
     stop_log().len() != 0
 }
 
 /// Copy staged bytes out and clear the buffer. Staging ends.
 pub fn stop_log_take(out: &mut [u8]) -> usize {
+    if !stop_log_core0() {
+        return 0;
+    }
     STOP_STAGING.store(false, core::sync::atomic::Ordering::Release);
     let log = stop_log();
     let n = log.len().min(out.len());
@@ -142,22 +173,37 @@ pub fn stop_log_take(out: &mut [u8]) -> usize {
 /// Drain the staged stop summary to COM2. Core 0 only. No-op when empty.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn emit_pending_stop_summary() {
+    if crate::arch::host_smp::this_core() != 0 {
+        return;
+    }
     if !stop_log_staged() && !stop_log_staging() {
         return;
     }
+    let _ = serial::flush_guest_tx();
     let mut buf = [0u8; STOP_LOG_CAP];
     let n = stop_log_take(&mut buf);
     if n == 0 {
         return;
     }
-    if let Ok(s) = core::str::from_utf8(&buf[..n]) {
-        serial::write_str_nowait(s);
-    } else {
-        for &b in &buf[..n] {
-            serial::write_byte_nowait(b);
+    let mut off = 0usize;
+    while off < n {
+        let mut end = (off + 256).min(n);
+        while end > off && end < n && (buf[end] & 0xC0) == 0x80 {
+            end -= 1;
         }
+        if end == off {
+            end = (off + 1).min(n);
+        }
+        if let Ok(s) = core::str::from_utf8(&buf[off..end]) {
+            serial::write_str_nowait(s);
+        } else {
+            for &b in &buf[off..end] {
+                serial::write_byte_nowait(b);
+            }
+        }
+        let _ = serial::flush_guest_tx();
+        off = end;
     }
-    let _ = serial::flush_guest_tx();
 }
 
 #[cfg(not(target_os = "uefi"))]

@@ -821,8 +821,27 @@ pub const GUEST_TX_FLUSH_SPINS: u32 = 2_000_000;
 ///
 /// VERIFICATION: L1 (host tests)
 pub fn flush_guest_tx() -> usize {
-    let _serial = SerialGuard::lock();
-    flush_guest_tx_locked()
+    let mut n = 0usize;
+    let mut spins = 0u32;
+    loop {
+        let (moved, empty) = {
+            let _serial = SerialGuard::lock();
+            let moved = drain_guest_tx_locked(GUEST_TX_CAP);
+            (moved, guest_tx_len_locked() == 0)
+        };
+        n += moved;
+        if empty {
+            break;
+        }
+        if moved == 0 {
+            spins += 1;
+            if spins >= GUEST_TX_FLUSH_SPINS {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+    }
+    n
 }
 
 fn flush_guest_tx_locked() -> usize {
@@ -1079,12 +1098,6 @@ pub fn write_str(s: &str) {
 }
 
 fn write_str_locked(s: &str) {
-    if crate::vmx::guest_uefi::stop_log_staging() {
-        for &b in s.as_bytes() {
-            crate::vmx::guest_uefi::stop_log_byte(b);
-        }
-        return;
-    }
     for &b in s.as_bytes() {
         write_byte_locked(b);
     }
@@ -1122,12 +1135,6 @@ pub fn write_str_nowait(s: &str) {
 }
 
 fn write_str_nowait_locked(s: &str) {
-    if crate::vmx::guest_uefi::stop_log_staging() {
-        for &b in s.as_bytes() {
-            crate::vmx::guest_uefi::stop_log_byte(b);
-        }
-        return;
-    }
     for &b in s.as_bytes() {
         write_byte_nowait_locked(b);
     }
@@ -1556,6 +1563,32 @@ mod serial_test {
         let s = include_str!("serial.rs");
         assert!(s.contains("guest UART TX flush"));
         assert!(s.contains("pub fn flush_guest_tx"));
+        let flush = s
+            .split("pub fn flush_guest_tx()")
+            .nth(1)
+            .expect("flush")
+            .split("fn flush_guest_tx_locked")
+            .next()
+            .expect("flush end");
+        let lock = flush.find("SerialGuard::lock()").expect("lock");
+        let spin = flush.find("spin_loop()").expect("spin");
+        assert!(lock < spin, "SerialGuard is dropped before the THRE spin");
+        let locked = s
+            .split("fn write_str_locked")
+            .nth(1)
+            .expect("write_str_locked")
+            .split("pub fn write_line")
+            .next()
+            .expect("locked end");
+        assert!(!locked.contains("stop_log_staging"));
+        let nowait = s
+            .split("fn write_str_nowait_locked")
+            .nth(1)
+            .expect("write_str_nowait_locked")
+            .split("pub fn write_line_nowait")
+            .next()
+            .expect("nowait end");
+        assert!(!nowait.contains("stop_log_staging"));
         set_linux_earlycon_share(false);
         serial_log_clear();
         guest_tx_clear();

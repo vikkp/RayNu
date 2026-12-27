@@ -3815,6 +3815,48 @@ fn net_post_tx_trace_prints_at_tx_then_2s_then_10s_and_on_stop() {
     assert!(collapse < reset, "collapse sibling APs before device reset");
     assert!(!stop_head.contains("serial::write_"));
     assert!(!stop_head.contains("serial::flush_guest_tx()"));
+    let begin = stop_head.find("stop_log_begin()").expect("begin");
+    let trace = stop_head.find("net_trace_on_stop()").expect("trace");
+    let end = stop_head.find("stop_log_end()").expect("end");
+    let disarm = stop_head.find("b13d19_disarm_slot(s)").expect("disarm");
+    assert!(begin < trace && trace < end && end < disarm);
+    let smp = include_str!("guest_uefi/smp.rs");
+    let staging = smp
+        .split("pub fn stop_log_staging()")
+        .nth(1)
+        .expect("staging")
+        .split("pub fn stop_log_byte")
+        .next()
+        .expect("staging end");
+    assert!(staging.contains("this_core() == 0"));
+    let serial = include_str!("../boot/serial.rs");
+    let flush = serial
+        .split("pub fn flush_guest_tx()")
+        .nth(1)
+        .expect("flush")
+        .split("fn flush_guest_tx_locked")
+        .next()
+        .expect("flush end");
+    let lock = flush.find("SerialGuard::lock()").expect("lock in loop");
+    let spin = flush.find("spin_loop()").expect("spin");
+    assert!(lock < spin);
+    assert!(flush.contains("loop {"));
+    let locked = serial
+        .split("fn write_str_locked")
+        .nth(1)
+        .expect("locked")
+        .split("pub fn write_line")
+        .next()
+        .expect("locked end");
+    assert!(!locked.contains("stop_log_staging"));
+    let nowait = serial
+        .split("fn write_str_nowait_locked")
+        .nth(1)
+        .expect("nowait locked")
+        .split("pub fn write_line_nowait")
+        .next()
+        .expect("nowait end");
+    assert!(!nowait.contains("stop_log_staging"));
     assert!(stop
         .split_once("leave_to_e4();")
         .unwrap()

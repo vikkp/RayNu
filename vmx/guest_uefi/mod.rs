@@ -213,8 +213,8 @@ pub use uart_msr::*;
 #[allow(unused_imports)]
 pub use slot_machine::*;
 pub use smp::{
-    stop_log_begin, stop_log_byte, stop_log_push_dec, stop_log_push_line, stop_log_push_str,
-    stop_log_staging,
+    stop_log_begin, stop_log_byte, stop_log_end, stop_log_push_dec, stop_log_push_line,
+    stop_log_push_str, stop_log_staging,
 };
 
 /// Pre-split `guest_uefi.rs` text, written by `build.rs` under `OUT_DIR`.

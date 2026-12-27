@@ -1236,6 +1236,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire) {
         raynu_f_post_ebs_stop_summary();
     }
+    stop_log_end();
     b13d19_disarm_slot(s);
     crate::devices::guest_virtio_net::reset_keep_config();
     crate::devices::guest_virtio_net::reset_msix_slot();
