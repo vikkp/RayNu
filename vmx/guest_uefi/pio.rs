@@ -210,7 +210,6 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             let want = page_left.min(1024).min((rem.min(512) as usize) * 2) & !1;
             if want < 2 {
                 if emulate_io_port(port, is_in, u64::from(size)) {
-                    *fgpr(0) = saved_rax;
                     return true;
                 }
                 let n = usize::from(size).min(4);
@@ -233,7 +232,6 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             addr = addr.wrapping_add(taken as u64);
             rem -= (taken / 2) as u64;
             if finish_cd_library_read() {
-                *fgpr(0) = saved_rax;
                 return true;
             }
         }
@@ -269,7 +267,6 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             }
         }
         if emulate_io_port(port, is_in, u64::from(size)) {
-            *fgpr(0) = saved_rax;
             return true;
         }
         if is_in {

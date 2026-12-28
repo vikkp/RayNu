@@ -362,11 +362,13 @@ const row=document.createElement("div");row.className="row";
 row.innerHTML='<span class="id"></span><span><div class="meta"></div><div class="st"></div></span><span class="acts"></span>';
 row.querySelector(".id").textContent=String(vm.id);
 const label=(vm.act==="ISO"&&vm.name)?vm.name:(vm.image_type||"");
-row.querySelector(".meta").textContent=label+" "+(vm.disk_mib||0)+" MiB"+(vm.off_mib?"@"+vm.off_mib:"");
+let meta=label+" "+(vm.disk_mib||0)+" MiB"+(vm.off_mib?"@"+vm.off_mib:"");
+if(vm.agent&&vm.agent.online&&vm.agent.hostname)meta=vm.agent.hostname+" · "+meta;
+row.querySelector(".meta").textContent=meta;
 const stEl=row.querySelector(".st");
 stEl.textContent=vm.paused?"PAUSED":(vm.state||"");
 if(vm.paused)stEl.className="st run";
-if(vm.agent&&vm.agent.online){let a=(vm.paused?"PAUSED · agent":"running · agent");if(vm.agent.ip)a+=" "+vm.agent.ip;if(vm.agent.hostname)a+=" "+vm.agent.hostname;stEl.textContent=a}
+if(vm.agent&&vm.agent.online){let a=(vm.paused?"PAUSED · agent":"running · agent");if(vm.agent.ip)a+=" "+vm.agent.ip;stEl.textContent=a}
 const acts=row.querySelector(".acts");
 const a=document.createElement("button");a.className="pri";a.textContent=vm.act||"Start";a.disabled=!vm.start;a.onclick=function(){if(!a.disabled)guestStart(vm)};acts.appendChild(a);
 const c=document.createElement("button");c.className="ghost";c.textContent="Stop";c.disabled=!vm.stop;c.onclick=function(){if(!c.disabled)guestStop(vm)};acts.appendChild(c);

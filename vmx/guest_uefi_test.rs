@@ -5029,6 +5029,11 @@ fn b11_com_string_io_preserves_rax_and_pages_linux_handoff() {
     let string_body = string.split_once("fn maybe_virtio_stall_dump").unwrap().0;
     assert!(string_body.contains("let saved_rax = *fgpr(0);"));
     assert!(string_body.contains("*fgpr(0) = saved_rax;"));
+    assert_eq!(
+        string_body.matches("*fgpr(0) = saved_rax;").count(),
+        2,
+        "restore RAX only on left!=0 and skip_insn; SlotReset must not write pre-reset RAX"
+    );
     assert!(string_body.contains("RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)"));
     assert!(string_body.contains("crate::devices::guest_hyperv::enabled()"));
     let fills = src
