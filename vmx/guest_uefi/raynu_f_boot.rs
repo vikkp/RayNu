@@ -226,6 +226,86 @@ pub(super) fn raynu_f_note_esp_grub_cfg<R: crate::raynu_f::fat::VolumeRead>(
 }
 
 
+/// One COM2 line of NVRAM boot provenance. Does not change the selected path.
+#[cfg(target_os = "uefi")]
+fn p4a_note_boot(
+    diag: &crate::raynu_f::bootmgr::BootDiag,
+    boot_num: Option<u16>,
+    win_fb: bool,
+    cand_fb: bool,
+) {
+    let d = crate::raynu_f::nvram::load_diag();
+    serial::write_str("boot: P4-A nvram owner=0x");
+    write_hex(d.owner);
+    serial::write_str(" pslot=");
+    match d.pool_slot {
+        Some(n) => write_dec(n as u64),
+        None => serial::write_str("none"),
+    }
+    serial::write_str(" nv_ok=");
+    serial::write_byte(if d.nv_ok { b'1' } else { b'0' });
+    serial::write_str(" dec=");
+    serial::write_byte(if d.decoded { b'1' } else { b'0' });
+    serial::write_str(" hmagic=");
+    serial::write_byte(if d.hdr_magic_ok { b'1' } else { b'0' });
+    serial::write_str(" hown=0x");
+    write_hex(d.hdr_owner);
+    serial::write_str(" vars=");
+    write_dec(d.vars as u64);
+    serial::write_str(" gen=");
+    write_dec(d.gen);
+    serial::write_str(" next=");
+    match diag.boot_next {
+        Some(n) => {
+            serial::write_str("0x");
+            write_hex_u32(u32::from(n));
+        }
+        None => serial::write_str("none"),
+    }
+    serial::write_str(" order=[");
+    let shown = diag.order_len.min(diag.order.len());
+    for i in 0..shown {
+        if i != 0 {
+            serial::write_byte(b',');
+        }
+        write_hex_u32(u32::from(diag.order[i]));
+    }
+    serial::write_str("] tries=[");
+    for i in 0..diag.try_len {
+        if i != 0 {
+            serial::write_byte(b',');
+        }
+        write_hex_u32(u32::from(diag.tries[i].id));
+        serial::write_byte(b':');
+        match diag.tries[i].status {
+            crate::raynu_f::bootmgr::BootEntryStatus::Absent => serial::write_str("absent"),
+            crate::raynu_f::bootmgr::BootEntryStatus::DecodeErr { .. } => serial::write_str("decode"),
+            crate::raynu_f::bootmgr::BootEntryStatus::Inactive { .. } => serial::write_str("inactive"),
+            crate::raynu_f::bootmgr::BootEntryStatus::FatMiss => serial::write_str("fatmiss"),
+            crate::raynu_f::bootmgr::BootEntryStatus::Selected => serial::write_str("sel"),
+        }
+    }
+    serial::write_str("] sel=");
+    if let Some(n) = boot_num {
+        serial::write_str("nvram:0x");
+        write_hex_u32(u32::from(n));
+    } else if win_fb {
+        serial::write_str("win_fb");
+    } else if cand_fb {
+        serial::write_str("cand_fb");
+    } else {
+        serial::write_str("none");
+    }
+    if diag.miss_len != 0 {
+        serial::write_str(" miss_path=");
+        for &b in &diag.miss_path[..diag.miss_len] {
+            let c = if (0x20..0x7f).contains(&b) { b } else { b'?' };
+            serial::write_byte(c);
+        }
+    }
+    serial::write_byte(b'\n');
+}
+
 /// F7: mount the GPT ESP on the install disk and stage its loader.
 /// Ubuntu: `\EFI\ubuntu\grubx64.efi` with that path as LoadedImage `FilePath`.
 /// `9abd4870` staged the shim instead; its buffer `LoadImage` left GRUB at
@@ -287,8 +367,8 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
     }
     let mut boot_path = [0u8; 80];
     let mut boot_len = 0usize;
-    let resolved = crate::raynu_f::nvram::with_store(|store| {
-        crate::raynu_f::bootmgr::resolve_boot_target(
+    let (resolved, boot_diag) = crate::raynu_f::nvram::with_store(|store| {
+        crate::raynu_f::bootmgr::resolve_boot_target_diag(
             store,
             |p| {
                 matches!(
@@ -337,11 +417,13 @@ pub(super) unsafe fn raynu_f_stage_disk_bootloader(
     } else if let Some(choice) = choice {
         choice.path
     } else {
+        p4a_note_boot(&boot_diag, resolved.boot_num, false, false);
         serial::write_line(
             "boot: RayNu-F no \\EFI\\BOOT\\BOOTX64.EFI on the disk ESP (F7; not ISO-INSTALL-OK)",
         );
         return None;
     };
+    p4a_note_boot(&boot_diag, resolved.boot_num, win_boot && boot_len == 0, boot_len == 0 && !win_boot);
     let entry = match crate::raynu_f::fat::resolve_path(&vol, &vol_reader, path) {
         Ok(e) if !e.is_dir() => e,
         _ => {
