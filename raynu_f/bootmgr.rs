@@ -157,12 +157,89 @@ pub struct BootResolve {
     pub consumed_boot_next_nv: bool,
 }
 
+/// Why one `Boot####` attempt did not become the selected loader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootEntryStatus {
+    Absent,
+    DecodeErr { raw_len: u16 },
+    Inactive { attrs: u32 },
+    FatMiss,
+    Selected,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootEntryDiag {
+    pub id: u16,
+    pub status: BootEntryStatus,
+}
+
+/// Fixed-size boot-manager provenance. Selection order is unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BootDiag {
+    pub boot_next: Option<u16>,
+    pub order: [u16; 8],
+    pub order_len: usize,
+    pub tries: [BootEntryDiag; 8],
+    pub try_len: usize,
+    pub miss_path: [u8; 96],
+    pub miss_len: usize,
+    miss_from_fat: bool,
+}
+
+impl BootDiag {
+    pub const fn empty() -> Self {
+        Self {
+            boot_next: None,
+            order: [0; 8],
+            order_len: 0,
+            tries: [BootEntryDiag {
+                id: 0,
+                status: BootEntryStatus::Absent,
+            }; 8],
+            try_len: 0,
+            miss_path: [0; 96],
+            miss_len: 0,
+            miss_from_fat: false,
+        }
+    }
+
+    fn note_try(&mut self, id: u16, status: BootEntryStatus) {
+        if self.try_len < self.tries.len() {
+            self.tries[self.try_len] = BootEntryDiag { id, status };
+            self.try_len += 1;
+        }
+    }
+
+    fn note_miss_path(&mut self, path: &[u8], fat_miss: bool) {
+        if path.is_empty() {
+            return;
+        }
+        if self.miss_len != 0 && !(fat_miss && !self.miss_from_fat) {
+            return;
+        }
+        let n = path.len().min(self.miss_path.len());
+        self.miss_path[..n].copy_from_slice(&path[..n]);
+        self.miss_len = n;
+        self.miss_from_fat = fat_miss;
+    }
+}
+
 /// Pick a boot path.
 pub fn resolve_boot_target(
     store: &mut NvramStore,
-    mut present: impl FnMut(&[u8]) -> bool,
+    present: impl FnMut(&[u8]) -> bool,
     path_out: &mut [u8],
 ) -> BootResolve {
+    resolve_boot_target_diag(store, present, path_out).0
+}
+
+/// Same selection as [`resolve_boot_target`], plus COM2 provenance.
+pub fn resolve_boot_target_diag(
+    store: &mut NvramStore,
+    mut present: impl FnMut(&[u8]) -> bool,
+    path_out: &mut [u8],
+) -> (BootResolve, BootDiag) {
+    let mut diag = BootDiag::empty();
     let boot_next = [b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'N' as u16, b'e' as u16, b'x' as u16, b't' as u16];
     let mut consumed_nv = false;
     let boot_next_val = store.get(&EFI_GLOBAL_VARIABLE, &boot_next, false).and_then(|(attrs, data)| {
@@ -173,17 +250,23 @@ pub fn resolve_boot_target(
         }
     });
     if let Some((attrs, n)) = boot_next_val {
+        diag.boot_next = Some(n);
         consumed_nv = attrs & nvram::ATTR_NV != 0;
         let _ = store.set(EFI_GLOBAL_VARIABLE, &boot_next, attrs, b"", false);
-        if let Some(len) = try_boot(store, n, &mut present, path_out) {
+        if let Some(len) = try_boot(store, n, &mut present, path_out, &mut diag) {
             set_boot_current(store, n);
-            return BootResolve {
-                path_len: len,
-                boot_num: Some(n),
-                consumed_boot_next_nv: consumed_nv,
-            };
+            record_boot_order(store, &mut diag);
+            return (
+                BootResolve {
+                    path_len: len,
+                    boot_num: Some(n),
+                    consumed_boot_next_nv: consumed_nv,
+                },
+                diag,
+            );
         }
     }
+    record_boot_order(store, &mut diag);
     let order_name = [
         b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'O' as u16, b'r' as u16, b'd' as u16, b'e' as u16, b'r' as u16,
     ];
@@ -191,21 +274,44 @@ pub fn resolve_boot_target(
         let mut i = 0usize;
         while i + 1 < data.len() {
             let n = u16::from_le_bytes([data[i], data[i + 1]]);
-            if let Some(len) = try_boot(store, n, &mut present, path_out) {
+            if let Some(len) = try_boot(store, n, &mut present, path_out, &mut diag) {
                 set_boot_current(store, n);
-                return BootResolve {
-                    path_len: len,
-                    boot_num: Some(n),
-                    consumed_boot_next_nv: consumed_nv,
-                };
+                return (
+                    BootResolve {
+                        path_len: len,
+                        boot_num: Some(n),
+                        consumed_boot_next_nv: consumed_nv,
+                    },
+                    diag,
+                );
             }
             i += 2;
         }
     }
-    BootResolve {
-        path_len: 0,
-        boot_num: None,
-        consumed_boot_next_nv: consumed_nv,
+    (
+        BootResolve {
+            path_len: 0,
+            boot_num: None,
+            consumed_boot_next_nv: consumed_nv,
+        },
+        diag,
+    )
+}
+
+fn record_boot_order(store: &NvramStore, diag: &mut BootDiag) {
+    let order_name = [
+        b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'O' as u16, b'r' as u16, b'd' as u16, b'e' as u16, b'r' as u16,
+    ];
+    if let Some((_, data)) = store.get(&EFI_GLOBAL_VARIABLE, &order_name, false) {
+        let mut i = 0usize;
+        while i + 1 < data.len() {
+            let n = u16::from_le_bytes([data[i], data[i + 1]]);
+            if diag.order_len < diag.order.len() {
+                diag.order[diag.order_len] = n;
+            }
+            diag.order_len += 1;
+            i += 2;
+        }
     }
 }
 
@@ -214,16 +320,29 @@ fn try_boot(
     n: u16,
     present: &mut impl FnMut(&[u8]) -> bool,
     path_out: &mut [u8],
+    diag: &mut BootDiag,
 ) -> Option<usize> {
     let name = boot_name(n);
-    let (_, data) = store.get(&EFI_GLOBAL_VARIABLE, &name, false)?;
-    let (attrs, len) = decode_load_option(data, path_out)?;
+    let Some((_, data)) = store.get(&EFI_GLOBAL_VARIABLE, &name, false) else {
+        diag.note_try(n, BootEntryStatus::Absent);
+        return None;
+    };
+    let raw_len = data.len().min(u16::MAX as usize) as u16;
+    let Some((attrs, len)) = decode_load_option(data, path_out) else {
+        diag.note_try(n, BootEntryStatus::DecodeErr { raw_len });
+        return None;
+    };
     if attrs & LOAD_OPTION_ACTIVE == 0 {
+        diag.note_try(n, BootEntryStatus::Inactive { attrs });
+        diag.note_miss_path(&path_out[..len], false);
         return None;
     }
     if !present(&path_out[..len]) {
+        diag.note_try(n, BootEntryStatus::FatMiss);
+        diag.note_miss_path(&path_out[..len], true);
         return None;
     }
+    diag.note_try(n, BootEntryStatus::Selected);
     Some(len)
 }
 
@@ -376,6 +495,82 @@ mod tests {
         assert_eq!(&path[..n], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
         let mut short = [0u8; 8];
         assert!(decode_load_option(&img, &mut short).is_none());
+    }
+
+    #[test]
+    fn boot_diag_records_absent_decode_inactive_fatmiss_and_selected() {
+        let mut st = NvramStore::new();
+        let mut opt = [0u8; 256];
+        let n = encode_load_option(b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &mut opt).unwrap();
+        opt[0..4].copy_from_slice(&0u32.to_le_bytes());
+        set_var(&mut st, "Boot0000", &opt[..n]);
+        set_var(&mut st, "Boot0003", b"short");
+        let n = encode_load_option(b"\\EFI\\ubuntu\\grubx64.efi", &mut opt).unwrap();
+        set_var(&mut st, "Boot0002", &opt[..n]);
+        let n = encode_load_option(b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &mut opt).unwrap();
+        set_var(&mut st, "Boot0001", &opt[..n]);
+        set_var(&mut st, "BootOrder", &[0, 0, 3, 0, 2, 0, 4, 0, 1, 0]);
+        set_var(&mut st, "BootNext", &9u16.to_le_bytes());
+        let mut path = [0u8; 80];
+        let (res, diag) = resolve_boot_target_diag(
+            &mut st,
+            |p| p == b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+            &mut path,
+        );
+        assert_eq!(diag.boot_next, Some(9));
+        assert_eq!(diag.tries[0].status, BootEntryStatus::Absent);
+        assert_eq!(diag.order_len, 5);
+        assert_eq!(&diag.order[..5], &[0, 3, 2, 4, 1]);
+        assert_eq!(diag.tries[1].status, BootEntryStatus::Inactive { attrs: 0 });
+        assert!(matches!(
+            diag.tries[2].status,
+            BootEntryStatus::DecodeErr { .. }
+        ));
+        assert_eq!(diag.tries[3].status, BootEntryStatus::FatMiss);
+        assert_eq!(&diag.miss_path[..diag.miss_len], b"\\EFI\\ubuntu\\grubx64.efi");
+        assert_eq!(diag.tries[4].status, BootEntryStatus::Absent);
+        assert_eq!(diag.tries[5].status, BootEntryStatus::Selected);
+        assert_eq!(res.boot_num, Some(1));
+
+        let mut st = NvramStore::new();
+        let mut long = [b'A'; 90];
+        long[0] = b'\\';
+        let n = encode_load_option(&long, &mut opt).unwrap();
+        set_var(&mut st, "Boot0001", &opt[..n]);
+        set_var(&mut st, "BootNext", &1u16.to_le_bytes());
+        let mut short = [0u8; 80];
+        let (res, diag) = resolve_boot_target_diag(&mut st, |_| true, &mut short);
+        assert_eq!(res.path_len, 0);
+        assert!(matches!(
+            diag.tries[0].status,
+            BootEntryStatus::DecodeErr { .. }
+        ));
+
+        let mut st = NvramStore::new();
+        let n = encode_load_option(b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &mut opt).unwrap();
+        set_var(&mut st, "Boot0001", &opt[..n]);
+        set_var(&mut st, "BootNext", &1u16.to_le_bytes());
+        let (res, diag) = resolve_boot_target_diag(&mut st, |_| true, &mut path);
+        assert_eq!(res.boot_num, Some(1));
+        assert_eq!(diag.tries[0].status, BootEntryStatus::Selected);
+    }
+
+    #[test]
+    fn fatmiss_overwrites_inactive_miss_path() {
+        let mut st = NvramStore::new();
+        let mut opt = [0u8; 256];
+        let n = encode_load_option(b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &mut opt).unwrap();
+        opt[0..4].copy_from_slice(&0u32.to_le_bytes());
+        set_var(&mut st, "Boot0000", &opt[..n]);
+        let n = encode_load_option(b"\\EFI\\ubuntu\\grubx64.efi", &mut opt).unwrap();
+        set_var(&mut st, "Boot0001", &opt[..n]);
+        set_var(&mut st, "BootOrder", &[0, 0, 1, 0]);
+        let mut path = [0u8; 80];
+        let (res, diag) = resolve_boot_target_diag(&mut st, |_| false, &mut path);
+        assert_eq!(res.boot_num, None);
+        assert_eq!(diag.tries[0].status, BootEntryStatus::Inactive { attrs: 0 });
+        assert_eq!(diag.tries[1].status, BootEntryStatus::FatMiss);
+        assert_eq!(&diag.miss_path[..diag.miss_len], b"\\EFI\\ubuntu\\grubx64.efi");
     }
 
     #[test]

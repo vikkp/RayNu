@@ -75,6 +75,8 @@ pub struct NvramStore {
     pub dirty_nv: bool,
     /// Pool index when this store is backed by `NVRAM_POOL`. `None` is volatile.
     pub pool_slot: Option<usize>,
+    /// Last `install_owner_image` outcome for this store.
+    pub load_diag: NvramLoadDiag,
     slots: [Var; SLOT_CAP],
 }
 
@@ -85,6 +87,7 @@ impl NvramStore {
             gen: 1,
             dirty_nv: false,
             pool_slot: None,
+            load_diag: NvramLoadDiag::empty(),
             slots: [EMPTY; SLOT_CAP],
         }
     }
@@ -92,6 +95,11 @@ impl NvramStore {
     pub fn reset(&mut self, owner: u64) {
         *self = Self::new();
         self.owner = owner;
+    }
+
+    /// Occupied variable slots. Read-only; no disk I/O.
+    pub fn var_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.used).count()
     }
 
     pub fn get(&self, guid: &[u8; 16], name: &[u16], post_ebs: bool) -> Option<(u32, &[u8])> {
@@ -559,6 +567,39 @@ pub fn fetch_owner_image(owner: u64, img: &mut [u8; NVRAM_IMAGE_BYTES]) -> (Opti
     (pool_slot, ok)
 }
 
+/// Last `install_owner_image` outcome. Read-only COM2 provenance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NvramLoadDiag {
+    pub owner: u64,
+    pub pool_slot: Option<usize>,
+    pub nv_ok: bool,
+    pub decoded: bool,
+    pub hdr_magic_ok: bool,
+    pub hdr_owner: u64,
+    pub vars: usize,
+    pub gen: u64,
+}
+
+impl NvramLoadDiag {
+    pub const fn empty() -> Self {
+        Self {
+            owner: 0,
+            pool_slot: None,
+            nv_ok: false,
+            decoded: false,
+            hdr_magic_ok: false,
+            hdr_owner: 0,
+            vars: 0,
+            gen: 0,
+        }
+    }
+}
+
+/// Last recorded NVRAM load for the current store. No disk I/O.
+pub fn load_diag() -> NvramLoadDiag {
+    with_store(|st| st.load_diag)
+}
+
 /// Install a fetched image into the current guest store. Call under `GuestLock`.
 pub fn install_owner_image(
     guest_slot: usize,
@@ -568,16 +609,33 @@ pub fn install_owner_image(
     img: &[u8; NVRAM_IMAGE_BYTES],
 ) {
     let guest_slot = guest_slot.min(crate::guest::slot::MAX_GUESTS - 1);
+    let hdr_magic_ok = ok && &img[..8] == RAYNUVAR;
+    let hdr_owner = if ok {
+        u64::from_le_bytes(img[12..20].try_into().unwrap_or([0; 8]))
+    } else {
+        0
+    };
     with_store(|st| {
-        if owner != 0 && ok && NvramStore::decode_into(st, img, owner) {
+        let decoded = owner != 0 && ok && NvramStore::decode_into(st, img, owner);
+        if decoded {
             st.dirty_nv = false;
             st.pool_slot = pool_slot;
             LAST_FLUSHED_GEN[guest_slot].store(st.gen, core::sync::atomic::Ordering::Release);
-            return;
+        } else {
+            st.reset(owner);
+            st.pool_slot = if owner == 0 { None } else { pool_slot };
+            LAST_FLUSHED_GEN[guest_slot].store(0, core::sync::atomic::Ordering::Release);
         }
-        st.reset(owner);
-        st.pool_slot = if owner == 0 { None } else { pool_slot };
-        LAST_FLUSHED_GEN[guest_slot].store(0, core::sync::atomic::Ordering::Release);
+        st.load_diag = NvramLoadDiag {
+            owner,
+            pool_slot,
+            nv_ok: ok,
+            decoded,
+            hdr_magic_ok,
+            hdr_owner,
+            vars: st.var_count(),
+            gen: st.gen,
+        };
     });
 }
 
@@ -684,6 +742,34 @@ mod tests {
             i += 1;
         }
         (n, i)
+    }
+
+    #[test]
+    fn var_count_and_install_load_diag() {
+        let mut st = NvramStore::new();
+        assert_eq!(st.var_count(), 0);
+        let (name, n) = utf16("Boot0001");
+        assert_eq!(
+            st.set([0x61; 16], &name[..n], ATTR_NV | ATTR_BS | ATTR_RT, b"x", false),
+            EFI_SUCCESS
+        );
+        assert_eq!(st.var_count(), 1);
+        let mut img = [0u8; NVRAM_IMAGE_BYTES];
+        st.owner = 0x55;
+        assert!(st.encode(&mut img));
+        install_owner_image(0, 0x55, Some(2), true, &img);
+        let d = load_diag();
+        assert_eq!(d.owner, 0x55);
+        assert_eq!(d.pool_slot, Some(2));
+        assert!(d.nv_ok && d.decoded && d.hdr_magic_ok);
+        assert_eq!(d.hdr_owner, 0x55);
+        assert_eq!(d.vars, 1);
+        img[0] ^= 1;
+        install_owner_image(0, 0x55, Some(2), true, &img);
+        let d = load_diag();
+        assert!(d.nv_ok && !d.decoded && !d.hdr_magic_ok);
+        assert_eq!(d.vars, 0);
+        reset_host_store();
     }
 
     #[test]

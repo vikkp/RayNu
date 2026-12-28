@@ -1848,3 +1848,193 @@ fn b13d21_q1_msix_eiame_preserves_q0_and_rx_falls_back() {
     assert_ne!(ims_after_rx & ICR_TXDW, 0);
     reset();
 }
+
+const NDIS_RSS_KEY: [u8; 40] = [
+    0x6d, 0x5a, 0x56, 0xda, 0x25, 0x5b, 0x0e, 0xc2, 0x41, 0x67, 0x25, 0x3d, 0x43, 0xa3, 0x8f, 0xb0,
+    0xd0, 0xca, 0x2b, 0xcb, 0xae, 0x7b, 0x30, 0xb4, 0x77, 0xcb, 0x2d, 0xa3, 0x80, 0x30, 0xf2, 0x0c,
+    0x6a, 0x42, 0xb7, 0x3b, 0xbe, 0xac, 0x01, 0xfa,
+];
+
+fn load_rss_key() {
+    for i in 0..10 {
+        let w = u32::from_le_bytes(NDIS_RSS_KEY[i * 4..i * 4 + 4].try_into().unwrap());
+        mmio_w(0x5C80 + (i as u32) * 4, w);
+    }
+}
+
+fn tcp4_frame(dst: [u8; 6], vlan: bool, frag: u16) -> Vec<u8> {
+    let mut f = Vec::new();
+    f.extend_from_slice(&dst);
+    f.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    if vlan {
+        f.extend_from_slice(&[0x81, 0x00, 0x00, 0x01]);
+    }
+    f.extend_from_slice(&[0x08, 0x00]);
+    let ip = f.len();
+    f.extend_from_slice(&[0x45, 0, 0, 40, 0, 0]);
+    f.extend_from_slice(&frag.to_be_bytes());
+    f.extend_from_slice(&[64, 6, 0, 0]);
+    f.extend_from_slice(&[66, 9, 149, 187]);
+    f.extend_from_slice(&[161, 142, 100, 80]);
+    f.extend_from_slice(&2794u16.to_be_bytes());
+    f.extend_from_slice(&1766u16.to_be_bytes());
+    f.extend_from_slice(&[0; 16]);
+    let _ = ip;
+    f
+}
+
+fn tcp6_frame(dst: [u8; 6]) -> Vec<u8> {
+    let mut f = Vec::new();
+    f.extend_from_slice(&dst);
+    f.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    f.extend_from_slice(&[0x86, 0xDD]);
+    f.extend_from_slice(&[0x60, 0, 0, 0, 0, 20, 6, 64]);
+    f.extend_from_slice(&[
+        0x3f, 0xfe, 0x25, 0x01, 0x02, 0x00, 0x1f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0x07,
+    ]);
+    f.extend_from_slice(&[
+        0x3f, 0xfe, 0x25, 0x01, 0x02, 0x00, 0x00, 0x03, 0, 0, 0, 0, 0, 0, 0, 0x01,
+    ]);
+    f.extend_from_slice(&2794u16.to_be_bytes());
+    f.extend_from_slice(&1766u16.to_be_bytes());
+    f.extend_from_slice(&[0; 16]);
+    f
+}
+
+fn set_reta(idx: usize, byte: u8) {
+    let off = 0x5C00 + ((idx / 4) as u32) * 4;
+    let shift = ((idx % 4) * 8) as u32;
+    let mut v = mmio_r(off);
+    v = (v & !(0xFF << shift)) | (u32::from(byte) << shift);
+    mmio_w(off, v);
+}
+
+#[test]
+fn p5a_toeplitz_vectors_vlan_and_fragment() {
+    setup();
+    bring_up();
+    load_rss_key();
+    mmio_w(0x5818, 0x0003_0001);
+    let mac = mac0();
+    let tcp = tcp4_frame(mac, false, 0);
+    assert_eq!(rss_classify_for_test(&tcp), (1, 0x51cc_c178));
+    mmio_w(0x5818, 0x0002_0001);
+    assert_eq!(rss_classify_for_test(&tcp), (2, 0x323e_8fc2));
+    mmio_w(0x5818, 0x0030_0001);
+    let tcp6 = tcp6_frame(mac);
+    assert_eq!(rss_classify_for_test(&tcp6), (3, 0x4020_7d3d));
+    mmio_w(0x5818, 0x0010_0001);
+    assert_eq!(rss_classify_for_test(&tcp6), (5, 0x2cc1_8cd5));
+    mmio_w(0x5818, 0x0003_0001);
+    let vlan = tcp4_frame(mac, true, 0);
+    assert_eq!(rss_classify_for_test(&vlan), (1, 0x51cc_c178));
+    let frag = tcp4_frame(mac, false, 0x2000);
+    assert_eq!(rss_classify_for_test(&frag), (2, 0x323e_8fc2));
+    mmio_w(0x5818, 0x0030_0001);
+    let mut frag6 = tcp6_frame(mac);
+    // IPv6 next-header becomes Fragment (44); the fragment header then names TCP.
+    frag6[20] = 44;
+    let tcp = frag6.split_off(54);
+    frag6.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 1]);
+    frag6.extend_from_slice(&tcp);
+    assert_eq!(rss_classify_for_test(&frag6), (5, 0x2cc1_8cd5));
+    reset();
+}
+
+#[test]
+fn p5a_reta_queue_msix_and_no_spill() {
+    setup();
+    bring_up();
+    cfg_write(0x52, 2, 0x8000);
+    msix_vec(1, 0x51);
+    msix_vec(2, 0x52);
+    // RXQ0 IVAR bits 2:0 = 1, enable bit 3. RXQ1 bits 6:4 = 2, enable bit 7.
+    mmio_w(0x00E4, (1 << 3) | 1 | (1 << 7) | (2 << 4));
+    mmio_w(0x00D0, ICR_RXQ0 | ICR_RXQ1);
+    load_rss_key();
+    mmio_w(0x5818, 0x0003_0001);
+
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let ring0 = g.base + 0x1000;
+    let ring1 = g.base + 0x2000;
+    let buf0 = g.base + 0x8000;
+    let buf1 = g.base + 0xC000;
+    program_rx(&mut g, ring0, buf0, 8);
+    program_rxq1(&mut g, ring1, buf1, 8);
+    mmio_w(0x0100, 2 | (1 << 15) | (1 << 10) | (1 << 4) | (1 << 26));
+
+    let mac = mac0();
+    let a = tcp4_frame(mac, false, 0);
+    let mut b = tcp4_frame(mac, false, 0);
+    // Second flow: swap nothing in the official tuple except dest port so the hash changes.
+    let ip = if b[12] == 0x08 { 14 } else { 18 };
+    let ihl = usize::from(b[ip] & 0x0F) * 4;
+    b[ip + ihl + 2] ^= 1;
+    let (ta, ha) = rss_classify_for_test(&a);
+    let (tb, hb) = rss_classify_for_test(&b);
+    assert_eq!(ta, 1);
+    assert_eq!(tb, 1);
+    assert_ne!(ha, hb);
+    set_reta((ha & 0x7F) as usize, 0x03); // queue 0, cpu 3
+    set_reta((hb & 0x7F) as usize, 0x85); // queue 1, cpu 5
+
+    let t = g.translate();
+    assert!(deliver_rx(&a, &t));
+    let wb0 = g.get(ring0, 16);
+    assert_eq!(u32::from_le_bytes(wb0[0..4].try_into().unwrap()), 1 | (3 << 8));
+    assert_eq!(u32::from_le_bytes(wb0[4..8].try_into().unwrap()), ha);
+    assert_ne!(mmio_r(0x00C0) & ICR_RXQ0, 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x51));
+
+    assert!(deliver_rx(&b, &t));
+    let wb1 = g.get(ring1, 16);
+    assert_eq!(u32::from_le_bytes(wb1[0..4].try_into().unwrap()), 1 | (5 << 8));
+    assert_eq!(u32::from_le_bytes(wb1[4..8].try_into().unwrap()), hb);
+    assert_ne!(mmio_r(0x00C0) & ICR_RXQ1, 0);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x52));
+    assert_eq!(rxq_frames(), (1, 1));
+
+    // Fill queue 1 by making RDH == RDT, then a queue-1 flow must not spill to queue 0.
+    mmio_w(0x2918, mmio_r(0x2910));
+    let rdh0 = mmio_r(0x2810);
+    assert!(!deliver_rx(&b, &t));
+    assert_eq!(mmio_r(0x2810), rdh0);
+    reset();
+}
+
+#[test]
+fn p5a_bar0_cleanup_leaves_unk_zero() {
+    setup();
+    bring_up();
+    crate::devices::guest_hyperv::enable();
+    crate::devices::guest_hyperv::note_post_ebs();
+    assert_eq!(mmio_r(0x0038), 0x0000_8100);
+    mmio_w(0x0038, 0x0000_8100);
+    mmio_w(0x0458, 0x11);
+    assert_eq!(mmio_r(0x0458), 0x11);
+    assert_eq!(mmio_r(0x0F18), 0);
+    mmio_w(0x0F18, 1);
+    assert_eq!(mmio_r(0x1580), 0);
+    mmio_w(0x1580, 1);
+    mmio_w(0x2008, 0x22);
+    assert_eq!(mmio_r(0x2008), 0x22);
+    for off in (0x4100..=0x4124).step_by(4) {
+        mmio_w(off, 0xFFFF_FFFF);
+        assert_eq!(mmio_r(off), 0);
+    }
+    mmio_w(0x5800, 0x33);
+    assert_eq!(mmio_r(0x5800), 0x33);
+    mmio_w(0x5808, 0x44);
+    assert_eq!(mmio_r(0x5808), 0x44);
+    assert_eq!(mmio_r(0x5810), 0);
+    mmio_w(0x5810, 1);
+    assert_eq!(bar0_unk_n(), 0);
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(mmio_r(0x0038), 0x0000_8100);
+    assert_eq!(mmio_r(0x0458), 0);
+    assert_eq!(mmio_r(0x2008), 0);
+    assert_eq!(mmio_r(0x5800), 0);
+    assert_eq!(mmio_r(0x5808), 0);
+    crate::devices::guest_hyperv::reset();
+    reset();
+}

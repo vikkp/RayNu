@@ -53,6 +53,11 @@ static B13D16_MSIX_FIRE_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D16_BAR0_UNK_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D16_TX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static B13D16_RX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static B13D16_RSS_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+#[cfg(test)]
+static RXQ0_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+#[cfg(test)]
+static RXQ1_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static B13D20_SW_RST_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 const ZERO_PAD: [u8; 60] = [0; 60];
 static CARRIER_DIRTY: [AtomicBool; MAX_GUESTS] = [const { AtomicBool::new(false) }; MAX_GUESTS];
@@ -251,6 +256,11 @@ struct E1000e {
     mrqc: u32,
     reta: [u32; 32],
     rssrk: [u32; 10],
+    vet: u32,
+    ait: u32,
+    ert: u32,
+    wuc: u32,
+    wufc: u32,
     fcal: u32,
     fcah: u32,
     fct: u32,
@@ -316,6 +326,11 @@ impl E1000e {
             mrqc: 0,
             reta: [0; 32],
             rssrk: [0; 10],
+            vet: 0x0000_8100,
+            ait: 0,
+            ert: 0,
+            wuc: 0,
+            wufc: 0,
             fcal: 0,
             fcah: 0,
             fct: 0,
@@ -615,6 +630,12 @@ fn reset_b13d16_trace() {
     B13D16_BAR0_UNK_N.store(0, Ordering::Release);
     B13D16_TX_FIRST.store(false, Ordering::Release);
     B13D16_RX_FIRST.store(false, Ordering::Release);
+    B13D16_RSS_FIRST.store(false, Ordering::Release);
+    #[cfg(test)]
+    {
+        RXQ0_FRAMES.store(0, Ordering::Release);
+        RXQ1_FRAMES.store(0, Ordering::Release);
+    }
     B13D20_SW_RST_N.store(0, Ordering::Release);
 }
 
@@ -797,6 +818,201 @@ fn b13d16_note_rx_first(len: usize, rctl: u32) {
     crate::boot::serial::write_str_nowait(" rctl=0x");
     b13d16_hex(u64::from(rctl), 8);
     crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn b13d16_note_rss(mrqc: u32, reta0_word: u32, ivar: u32, rss_type: u8, q: usize, cpu_idx: u8) {
+    if !b13d16_win_trace() {
+        return;
+    }
+    if B13D16_RSS_FIRST.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    crate::boot::serial::write_str_nowait("boot: B13-D16 win e1000e rss mrqc=0x");
+    b13d16_hex(u64::from(mrqc), 8);
+    crate::boot::serial::write_str_nowait(" reta0=0x");
+    b13d16_hex(u64::from(reta0_word), 8);
+    crate::boot::serial::write_str_nowait(" ivar=0x");
+    b13d16_hex(u64::from(ivar), 8);
+    crate::boot::serial::write_str_nowait(" type=");
+    b13d16_hex(u64::from(rss_type), 1);
+    crate::boot::serial::write_str_nowait(" q=");
+    crate::boot::serial::write_byte_nowait(if q == 0 { b'0' } else { b'1' });
+    crate::boot::serial::write_str_nowait(" cpu=");
+    b13d16_hex(u64::from(cpu_idx), 2);
+    crate::boot::serial::write_byte_nowait(b'\n');
+}
+
+fn rss_key(e: &E1000e) -> [u8; 40] {
+    let mut key = [0u8; 40];
+    for i in 0..10 {
+        key[i * 4..i * 4 + 4].copy_from_slice(&e.rssrk[i].to_le_bytes());
+    }
+    key
+}
+
+fn toeplitz(key: &[u8; 40], input: &[u8]) -> u32 {
+    let mut hash = 0u32;
+    let mut k = u32::from_be_bytes([key[0], key[1], key[2], key[3]]);
+    let mut key_bit = 32usize;
+    for &byte in input {
+        for bit in (0..8).rev() {
+            if byte & (1 << bit) != 0 {
+                hash ^= k;
+            }
+            let next = if key_bit < 320 {
+                (key[key_bit / 8] >> (7 - (key_bit % 8))) & 1
+            } else {
+                0
+            };
+            k = (k << 1) | u32::from(next);
+            key_bit += 1;
+        }
+    }
+    hash
+}
+
+fn rss_classify(e: &E1000e, eth: &[u8]) -> (u8, u32) {
+    if eth.len() < 14 || e.mrqc & 0x3 != 1 {
+        return (0, 0);
+    }
+    let mut ip_off = 14usize;
+    let mut etype = u16::from_be_bytes([eth[12], eth[13]]);
+    let vet = (e.vet & 0xFFFF) as u16;
+    if (etype == 0x8100 || (vet != 0 && etype == vet)) && eth.len() >= 18 {
+        ip_off = 18;
+        etype = u16::from_be_bytes([eth[16], eth[17]]);
+    }
+    let key = rss_key(e);
+    if etype == 0x0800 {
+        return rss_ipv4(e, eth, ip_off, &key);
+    }
+    if etype == 0x86DD {
+        return rss_ipv6(e, eth, ip_off, &key);
+    }
+    (0, 0)
+}
+
+fn rss_ipv4(e: &E1000e, eth: &[u8], ip_off: usize, key: &[u8; 40]) -> (u8, u32) {
+    if ip_off + 20 > eth.len() || eth[ip_off] >> 4 != 4 {
+        return (0, 0);
+    }
+    let ihl = usize::from(eth[ip_off] & 0x0F) * 4;
+    if ihl < 20 || ip_off + ihl > eth.len() {
+        return (0, 0);
+    }
+    let frag = u16::from_be_bytes([eth[ip_off + 6], eth[ip_off + 7]]) & 0x3FFF;
+    let proto = eth[ip_off + 9];
+    let mut tuple = [0u8; 12];
+    tuple[0..4].copy_from_slice(&eth[ip_off + 12..ip_off + 16]);
+    tuple[4..8].copy_from_slice(&eth[ip_off + 16..ip_off + 20]);
+    if frag != 0 {
+        if e.mrqc & (1 << 17) != 0 {
+            return (2, toeplitz(key, &tuple[..8]));
+        }
+        return (0, 0);
+    }
+    let l4 = ip_off + ihl;
+    if proto == 6 && e.mrqc & (1 << 16) != 0 && l4 + 4 <= eth.len() {
+        tuple[8..12].copy_from_slice(&eth[l4..l4 + 4]);
+        return (1, toeplitz(key, &tuple));
+    }
+    if proto == 17 && e.mrqc & (1 << 22) != 0 && l4 + 4 <= eth.len() {
+        tuple[8..12].copy_from_slice(&eth[l4..l4 + 4]);
+        return (7, toeplitz(key, &tuple));
+    }
+    if e.mrqc & (1 << 17) != 0 {
+        return (2, toeplitz(key, &tuple[..8]));
+    }
+    (0, 0)
+}
+
+fn rss_ipv6(e: &E1000e, eth: &[u8], ip_off: usize, key: &[u8; 40]) -> (u8, u32) {
+    if ip_off + 40 > eth.len() || eth[ip_off] >> 4 != 6 {
+        return (0, 0);
+    }
+    let mut next = eth[ip_off + 6];
+    let mut off = ip_off + 40;
+    let mut fragmented = false;
+    for _ in 0..8 {
+        match next {
+            0 | 43 | 60 => {
+                if off + 2 > eth.len() {
+                    return (0, 0);
+                }
+                let hdr_len = (usize::from(eth[off + 1]) + 1) * 8;
+                if off + hdr_len > eth.len() {
+                    return (0, 0);
+                }
+                next = eth[off];
+                off += hdr_len;
+            }
+            44 => {
+                if off + 8 > eth.len() {
+                    return (0, 0);
+                }
+                fragmented = true;
+                next = eth[off];
+                off += 8;
+                break;
+            }
+            _ => break,
+        }
+    }
+    let mut tuple = [0u8; 36];
+    tuple[0..16].copy_from_slice(&eth[ip_off + 8..ip_off + 24]);
+    tuple[16..32].copy_from_slice(&eth[ip_off + 24..ip_off + 40]);
+    if !fragmented && off + 4 <= eth.len() {
+        if next == 6 && e.mrqc & (1 << 21) != 0 {
+            tuple[32..36].copy_from_slice(&eth[off..off + 4]);
+            return (3, toeplitz(key, &tuple));
+        }
+        if next == 17 && e.mrqc & (1 << 23) != 0 {
+            tuple[32..36].copy_from_slice(&eth[off..off + 4]);
+            return (8, toeplitz(key, &tuple));
+        }
+    }
+    if e.mrqc & (1 << 20) != 0 {
+        return (5, toeplitz(key, &tuple[..32]));
+    }
+    (0, 0)
+}
+
+fn rss_queue(e: &E1000e, eth: &[u8]) -> (usize, u8, u32, u8) {
+    let (rss_type, hash) = rss_classify(e, eth);
+    if rss_type == 0 {
+        let q = if e.rxq[0].configured() {
+            0
+        } else if e.rxq[1].configured() {
+            1
+        } else {
+            0
+        };
+        return (q, 0, 0, 0);
+    }
+    let idx = (hash & 0x7F) as usize;
+    let byte = ((e.reta[idx / 4] >> ((idx % 4) * 8)) & 0xFF) as u8;
+    let mut q = ((byte >> 7) & 1) as usize;
+    let cpu = byte & 0x1F;
+    if q == 1 && !e.rxq[1].configured() {
+        q = 0;
+    } else if q == 0 && !e.rxq[0].configured() && e.rxq[1].configured() {
+        q = 1;
+    }
+    (q, rss_type, hash, cpu)
+}
+
+fn legacy_rx_queue(e: &E1000e) -> usize {
+    if e.rxq[0].configured() && e.rxq[0].rdh != e.rxq[0].rdt {
+        0
+    } else if e.rxq[1].configured() && e.rxq[1].rdh != e.rxq[1].rdt {
+        1
+    } else if e.rxq[0].configured() {
+        0
+    } else if e.rxq[1].configured() {
+        1
+    } else {
+        0
+    }
 }
 
 fn b13d16_note_bar0_unk(write: bool, off: u32, val: u32) {
@@ -1217,6 +1433,12 @@ fn soft_reset(e: &mut E1000e) {
     e.mrqc = 0;
     e.reta = [0; 32];
     e.rssrk = [0; 10];
+    e.vet = 0x0000_8100;
+    e.ait = 0;
+    e.ert = 0;
+    e.wuc = 0;
+    e.wufc = 0;
+    B13D16_RSS_FIRST.store(false, Ordering::Release);
     e.fcal = 0;
     e.fcah = 0;
     e.fct = 0;
@@ -1248,6 +1470,8 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
         0x0014 => e.eerd,
         0x0018 => e.ctrl_ext,
         0x0020 => e.mdic,
+        0x0038 => e.vet,
+        0x0458 => e.ait,
         0x0028 => e.fcal,
         0x002C => e.fcah,
         0x0030 => e.fct,
@@ -1279,6 +1503,9 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
         0x0400 => e.tctl,
         0x0410 => e.tipg,
         0x0F00 => e.extcnf,
+        0x0F18 => 0,
+        0x1580 => 0,
+        0x2008 => e.ert,
         0x1000 => e.pba_reg,
         0x2160 => e.fcrtl,
         0x2168 => e.fcrth,
@@ -1340,7 +1567,7 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
             e.gotcl = 0;
             v
         }
-        0x4000..=0x40FC => 0,
+        0x4000..=0x4124 => 0,
         0x5000 => e.rxcsum,
         0x5008 => e.rfctl,
         0x5200..=0x53FF => e.mta[((off - 0x5200) / 4) as usize],
@@ -1353,6 +1580,9 @@ fn mmio_read_bar0(e: &mut E1000e, off: u32) -> u32 {
             }
         }
         0x5600..=0x57FC => 0,
+        0x5800 => e.wuc,
+        0x5808 => e.wufc,
+        0x5810 => 0,
         0x5818 => e.mrqc,
         0x5C00..=0x5C7F => e.reta[((off - 0x5C00) / 4) as usize],
         0x5C80..=0x5CA7 => e.rssrk[((off - 0x5C80) / 4) as usize],
@@ -1523,6 +1753,8 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Optio
         0x0014 => eerd_write(e, val),
         0x0018 => e.ctrl_ext = val,
         0x0020 => mdic_write(e, val),
+        0x0038 => e.vet = val,
+        0x0458 => e.ait = val,
         0x0028 => e.fcal = val,
         0x002C => e.fcah = val,
         0x0030 => e.fct = val,
@@ -1548,6 +1780,8 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Optio
         0x0400 => e.tctl = val,
         0x0410 => e.tipg = val,
         0x0F00 => e.extcnf = val,
+        0x0F18 | 0x1580 | 0x5810 => {}
+        0x2008 => e.ert = val,
         0x1000 => e.pba_reg = val,
         0x2160 => e.fcrtl = val,
         0x2168 => e.fcrth = val,
@@ -1595,7 +1829,7 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Optio
         0x3938 => e.txq[1].tdwbal = val,
         0x393C => e.txq[1].tdwbah = val,
         0x3940 => e.txq[1].tarc = val,
-        0x4000..=0x40FC => {}
+        0x4000..=0x4124 => {}
         0x5000 => e.rxcsum = val,
         0x5008 => e.rfctl = val,
         0x5200..=0x53FF => e.mta[((off - 0x5200) / 4) as usize] = val,
@@ -1619,6 +1853,8 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Optio
             }
         }
         0x5600..=0x57FC => {}
+        0x5800 => e.wuc = val,
+        0x5808 => e.wufc = val,
         0x5818 => e.mrqc = val,
         0x5C00..=0x5C7F => e.reta[((off - 0x5C00) / 4) as usize] = val,
         0x5C80..=0x5CA7 => e.rssrk[((off - 0x5C80) / 4) as usize] = val,
@@ -1844,16 +2080,11 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         return false;
     }
     let snap = with_e1000e(|e| {
-        let q = if e.rxq[0].configured() && e.rxq[0].rdh != e.rxq[0].rdt {
-            0usize
-        } else if e.rxq[1].configured() && e.rxq[1].rdh != e.rxq[1].rdt {
-            1usize
-        } else if e.rxq[0].configured() {
-            0usize
-        } else if e.rxq[1].configured() {
-            1usize
+        let rss_on = e.mrqc & 0x3 == 1;
+        let (q, rss_type, rss_hash, cpu_idx) = if rss_on {
+            rss_queue(e, eth)
         } else {
-            0usize
+            (legacy_rx_queue(e), 0, 0, 0)
         };
         (
             e.rctl,
@@ -1864,9 +2095,16 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
             e.rxq[q].rdh,
             e.rxq[q].rdt,
             rx_accept(e, eth),
+            rss_type,
+            rss_hash,
+            cpu_idx,
+            e.mrqc,
+            e.reta[0],
+            e.ivar,
         )
     });
-    let (rctl, rfctl, q, rdba, rdlen, rdh, rdt, accept) = snap;
+    let (rctl, rfctl, q, rdba, rdlen, rdh, rdt, accept, rss_type, rss_hash, cpu_idx, mrqc, reta0, ivar) =
+        snap;
     if rctl & 2 != 0 && rdlen >= 16 && rdba != 0 && rdh == rdt && accept {
         RX_DROPPED_FULL.fetch_add(1, Ordering::Relaxed);
     }
@@ -1904,6 +2142,11 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     let ext = ((rctl >> 10) & 3) == 1 || (rfctl & (1 << 15)) != 0;
     if ext {
         desc = [0u8; 16];
+        if rss_type != 0 {
+            let info = (u32::from(rss_type) & 0xF) | (u32::from(cpu_idx & 0x1F) << 8);
+            desc[0..4].copy_from_slice(&info.to_le_bytes());
+            desc[4..8].copy_from_slice(&rss_hash.to_le_bytes());
+        }
         desc[8..12].copy_from_slice(&0x0000_0003u32.to_le_bytes());
         desc[12..14].copy_from_slice(&(copy as u16).to_le_bytes());
         desc[14..16].copy_from_slice(&[0, 0]);
@@ -1926,11 +2169,22 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         }
         e.gprc = e.gprc.wrapping_add(1);
         e.gorcl = e.gorcl.wrapping_add(copy as u32);
+        #[cfg(test)]
+        {
+            if q == 0 {
+                RXQ0_FRAMES.fetch_add(1, Ordering::Relaxed);
+            } else {
+                RXQ1_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         eval_irq(e)
     });
     apply_irq(irq);
     RX_FRAMES.fetch_add(1, Ordering::Relaxed);
     b13d16_note_rx_first(copy, rctl);
+    if rss_type != 0 {
+        b13d16_note_rss(mrqc, reta0, ivar, rss_type, q, cpu_idx);
+    }
     true
 }
 
@@ -2547,6 +2801,19 @@ pub fn tdh() -> u32 {
 #[cfg(test)]
 pub fn bar0_unk_n() -> u32 {
     B13D16_BAR0_UNK_N.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn rss_classify_for_test(eth: &[u8]) -> (u8, u32) {
+    with_e1000e(|e| rss_classify(e, eth))
+}
+
+#[cfg(test)]
+pub fn rxq_frames() -> (u64, u64) {
+    (
+        RXQ0_FRAMES.load(Ordering::Relaxed),
+        RXQ1_FRAMES.load(Ordering::Relaxed),
+    )
 }
 
 #[cfg(test)]
