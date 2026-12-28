@@ -151,7 +151,11 @@ fn reps_completed(rep_count: u16) -> u64 {
 }
 
 fn read_input(rdx: u64, off: u64, read_u64: &impl Fn(u64) -> Option<u64>) -> Result<u64, u64> {
-    read_u64(rdx.wrapping_add(off)).ok_or(HV_STATUS_INVALID_PARAMETER)
+    let gpa = rdx.checked_add(off).ok_or(HV_STATUS_INVALID_PARAMETER)?;
+    if (gpa & !0xFFF) != (rdx & !0xFFF) {
+        return Err(HV_STATUS_INVALID_PARAMETER);
+    }
+    read_u64(gpa).ok_or(HV_STATUS_INVALID_PARAMETER)
 }
 
 /// Decode one Hyper-V hypercall. Pure: guest memory is read only through `read_u64`.
@@ -169,12 +173,16 @@ pub fn decode_hypercall(
     let rep_start = ((rcx >> 48) & 0xFFF) as u16;
     let valid_mask = valid_vp_mask(vcpus);
     let action = match code {
-        0x0008 => decode_spin_wait(fast, rdx, rep_count, rep_start, &read_u64),
-        0x0002 | 0x0003 => decode_flush(code, fast, rdx, rep_count, rep_start, valid_mask, &read_u64),
+        0x0008 => decode_spin_wait(fast, rdx, var_head, rep_count, rep_start, &read_u64),
+        0x0002 | 0x0003 => decode_flush(
+            code, fast, rdx, var_head, rep_count, rep_start, valid_mask, &read_u64,
+        ),
         0x0013 | 0x0014 => decode_flush_ex(
             code, fast, rdx, var_head, rep_count, rep_start, valid_mask, &read_u64,
         ),
-        0x000B => decode_cluster_ipi(fast, rdx, r8, rep_count, rep_start, valid_mask, &read_u64),
+        0x000B => decode_cluster_ipi(
+            fast, rdx, r8, var_head, rep_count, rep_start, valid_mask, &read_u64,
+        ),
         0x0015 => decode_cluster_ipi_ex(
             fast, rdx, var_head, rep_count, rep_start, valid_mask, &read_u64,
         ),
@@ -186,11 +194,12 @@ pub fn decode_hypercall(
 fn decode_spin_wait(
     fast: bool,
     rdx: u64,
+    var_head: u16,
     rep_count: u16,
     rep_start: u16,
     read_u64: &impl Fn(u64) -> Option<u64>,
 ) -> HypercallAction {
-    if rep_count != 0 || rep_start != 0 {
+    if var_head != 0 || rep_count != 0 || rep_start != 0 {
         return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
     }
     if !fast {
@@ -208,11 +217,15 @@ fn decode_flush(
     code: u16,
     fast: bool,
     rdx: u64,
+    var_head: u16,
     rep_count: u16,
     rep_start: u16,
     valid_mask: u64,
     read_u64: &impl Fn(u64) -> Option<u64>,
 ) -> HypercallAction {
+    if var_head != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
     if code == 0x0002 {
         if rep_count != 0 || rep_start != 0 {
             return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
@@ -283,6 +296,18 @@ fn decode_flush_ex(
         Ok(v) => v,
         Err(s) => return HypercallAction::Done(s),
     };
+    let status = if code == 0x0014 {
+        reps_completed(rep_count)
+    } else {
+        HV_STATUS_SUCCESS
+    };
+    // HV_FLUSH_ALL_PROCESSORS ignores ProcessorSet, including format and banks.
+    if flags & HV_FLUSH_ALL_PROCESSORS != 0 {
+        return HypercallAction::FlushTlb {
+            target_mask: valid_mask,
+            status,
+        };
+    }
     let format = match read_input(rdx, 0x10, read_u64) {
         Ok(v) => v,
         Err(s) => return HypercallAction::Done(s),
@@ -297,7 +322,7 @@ fn decode_flush_ex(
     if format == 0 && u32::from(var_head) < valid_bank_mask.count_ones() {
         return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
     }
-    let target_mask = if flags & HV_FLUSH_ALL_PROCESSORS != 0 || format == HV_GENERIC_SET_ALL {
+    let target_mask = if format == HV_GENERIC_SET_ALL {
         valid_mask
     } else if valid_bank_mask & 1 != 0 {
         match read_input(rdx, 0x20, read_u64) {
@@ -306,11 +331,6 @@ fn decode_flush_ex(
         }
     } else {
         0
-    };
-    let status = if code == 0x0014 {
-        reps_completed(rep_count)
-    } else {
-        HV_STATUS_SUCCESS
     };
     HypercallAction::FlushTlb {
         target_mask,
@@ -332,12 +352,13 @@ fn decode_cluster_ipi(
     fast: bool,
     rdx: u64,
     r8: u64,
+    var_head: u16,
     rep_count: u16,
     rep_start: u16,
     valid_mask: u64,
     read_u64: &impl Fn(u64) -> Option<u64>,
 ) -> HypercallAction {
-    if rep_count != 0 || rep_start != 0 {
+    if var_head != 0 || rep_count != 0 || rep_start != 0 {
         return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
     }
     let (w0, proc_mask) = if fast {

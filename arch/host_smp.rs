@@ -1036,7 +1036,16 @@ pub unsafe fn invvpid_shootdown(slot: usize, me_vcpu: usize, target_mask: u64) {
         }
     }
     if flush_self && me_vcpu < slot::MAX_VCPUS {
-        invvpid_context((slot::unit(slot, me_vcpu) + 1) as u16);
+        let me_u = slot::unit(slot, me_vcpu);
+        let req = if me_u < slot::MAX_UNITS {
+            INVVPID_REQ[me_u].load(Ordering::SeqCst)
+        } else {
+            0
+        };
+        invvpid_context((me_u + 1) as u16);
+        if me_u < slot::MAX_UNITS && req != 0 {
+            INVVPID_ACK[me_u].fetch_max(req, Ordering::SeqCst);
+        }
     }
     if cores_online() <= 1 {
         return;

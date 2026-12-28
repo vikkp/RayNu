@@ -313,6 +313,67 @@ fn p2b_flush_and_cluster_ipi_decode() {
 }
 
 #[test]
+fn p2b_flush_all_ignores_processor_set_and_rejects_bad_inputs() {
+    let vcpus = slot::MAX_VCPUS;
+    let valid_mask = (1u64 << vcpus) - 1;
+    let base = 0x2000u64;
+    let flush_all_garbage = [
+        (base, 1u64),
+        (base + 8, 1u64),
+        (base + 0x10, 0xDEAD),
+        (base + 0x18, 0xFF),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0013, base, 0, vcpus, page(&flush_all_garbage)).1,
+        HypercallAction::FlushTlb {
+            target_mask: valid_mask,
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let list_rcx = 0x0014 | (2u64 << 32);
+    assert_eq!(
+        decode_hypercall(list_rcx, base, 0, vcpus, page(&flush_all_garbage)).1,
+        HypercallAction::FlushTlb {
+            target_mask: valid_mask,
+            status: (2u64 << 32) | HV_STATUS_SUCCESS
+        }
+    );
+
+    let wrap = u64::MAX - 7;
+    assert_eq!(
+        decode_hypercall(0x0002, wrap, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+    assert_eq!(
+        decode_hypercall(0x0002, 0x2FF8, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+
+    let var = 1u64 << 17;
+    let flush = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 0b0011u64),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0002 | var, base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0003 | var | (1u64 << 32), base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0008 | var, base, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x000B | var, base, 0, vcpus, |_| Some(0x40)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+}
+
+#[test]
 fn p2b_direct_stimer_config_clears_pending_expire() {
     reset();
     enable();

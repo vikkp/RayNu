@@ -1009,6 +1009,27 @@ fn p2b_invvpid_shootdown_barrier() {
     set_in_guest_for_test(1, true);
     assert!(!invvpid_owed(0, &need));
 
+    // Self-flush acknowledges a pending epoch so the next entry does not flush again.
+    reset_invvpid_for_test();
+    set_cores_online_for_test(1);
+    set_test_core(0);
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    let me_u = slot::unit(0, 0);
+    let me_vpid = (me_u + 1) as u16;
+    let pending = bump_invvpid_req_for_test(me_u);
+    unsafe {
+        invvpid_shootdown(0, 0, 1);
+    }
+    assert_eq!(invvpid_ack_for_test(me_u), pending);
+    assert_eq!(invvpid_count_for_test(me_vpid), 1);
+    acquire_guest(0);
+    unsafe {
+        let _ = monitor_leave();
+    }
+    release_ticket_after_leave(0);
+    assert_eq!(invvpid_count_for_test(me_vpid), 1, "monitor_leave must not flush again");
+
     // clear_slot_units drops the pending epoch.
     clear_slot_units(0);
     assert_eq!(invvpid_ack_for_test(target), invvpid_req_for_test(target));
