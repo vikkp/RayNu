@@ -1,0 +1,13 @@
+[Unit]
+Description=RayNu-V guest agent (COM2 / ttyS1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/sbin/raynu-guest-agent.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

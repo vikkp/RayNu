@@ -164,6 +164,30 @@ paths:
   /perc/guests/disk/{off}/resume:
     post:
       summary: Resume the paused guest on the disk at this spare offset
+  /perc/guests/agent:
+    get:
+      summary: Guest agent status for the one running guest
+  /perc/guests/agent/shutdown:
+    post:
+      summary: Ask the guest agent to shut down. Zero ACPI SCI.
+  /perc/guests/agent/reboot:
+    post:
+      summary: Ask the guest agent to reboot. Zero ACPI SCI.
+  /perc/guests/agent/time-sync:
+    post:
+      summary: Send host Unix time to the guest agent
+  /perc/guests/disk/{off}/agent:
+    get:
+      summary: Guest agent status for the guest on the disk at this spare offset
+  /perc/guests/disk/{off}/agent/shutdown:
+    post:
+      summary: Ask the guest agent on this disk to shut down
+  /perc/guests/disk/{off}/agent/reboot:
+    post:
+      summary: Ask the guest agent on this disk to reboot
+  /perc/guests/disk/{off}/agent/time-sync:
+    post:
+      summary: Send host Unix time to the guest agent on this disk
   /perc/boot:
     get:
       summary: Latched spare boot choice

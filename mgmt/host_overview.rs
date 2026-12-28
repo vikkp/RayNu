@@ -16,9 +16,9 @@
 /// `GET` with a bearer. The overview objects, verbatim, under one root.
 pub const HOST_OVERVIEW_PATH: &str = "/host/overview";
 
-/// Guests list (2048) plus address (512), operator (256), certificate
+/// Guests list (6144) plus address (512), operator (256), certificate
 /// (128), clock (64), update (160), port roles (512), and the framing.
-pub const OVERVIEW_BODY_CAP: usize = 5920;
+pub const OVERVIEW_BODY_CAP: usize = 8192;
 
 const KEYS: [&str; 7] = [
     "{\"ok\":true,\"guests\":",

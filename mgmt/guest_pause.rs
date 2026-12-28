@@ -276,6 +276,7 @@ pub fn complete_resume(slot: usize, resume_tsc: u64) -> u64 {
     crate::audit_log!(crate::audit::AuditEvent::VmResumed {
         guest_id: slot as u64
     });
+    crate::mgmt::guest_agent::on_b10_resume(slot, delta);
     delta
 }
 

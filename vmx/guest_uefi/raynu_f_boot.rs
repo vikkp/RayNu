@@ -1083,7 +1083,11 @@ pub(super) unsafe fn b4_service() {
     };
     match ask {
         crate::mgmt::guest_power::PowerAsk::Shutdown => {
-            serial::write_line_nowait("boot: B4 power off");
+            if crate::mgmt::guest_agent::shutdown_in_flight() {
+                serial::write_line_nowait("boot: B11 agent power off");
+            } else {
+                serial::write_line_nowait("boot: B4 power off");
+            }
             // The operator asked for this. The row reads stopped and the
             // guest is not booted again until Start.
             crate::mgmt::perc_boot_choice::note_guest_off();
@@ -1268,6 +1272,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     }
     let s = slot::current();
     crate::arch::host_smp::enter_lifecycle(s);
+    crate::mgmt::guest_agent::reset();
     // Recall sibling APs while devices are still intact. No UART I/O.
     smp_collapse();
     crate::mgmt::fb_console::clear_fb(s);

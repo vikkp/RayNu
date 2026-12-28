@@ -884,6 +884,18 @@ pub unsafe extern "C" fn guest_uefi_vmexit(frame: *mut ExitFrame) -> ! {
             EXIT_REASON_HLT => {
                 maybe_print_alive(basic);
                 maybe_print_past_sec(true);
+                // B11: Linux `cli; hlt` after the guest agent accepted
+                // SHUTDOWN. Zero ACPI SCI. BSP only; NMI still injects.
+                if RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)
+                    && crate::mgmt::guest_agent::shutdown_in_flight()
+                    && slot::current_vcpu() == 0
+                    && (ops::vmread(GUEST_RFLAGS).unwrap_or(0) & (1 << 9)) == 0
+                    && !crate::devices::lapic_virt::nmi_pending()
+                {
+                    serial::write_line_nowait("boot: B11 agent power off (halt)");
+                    crate::mgmt::perc_boot_choice::note_guest_off();
+                    raynu_f_stop("agent-halt");
+                }
                 // Skip, do not stop: a firmware HLT would otherwise cut the
                 // post-DXE tail before PciBus walks IDE `00:00.1`.
                 if hlt_should_resume() {

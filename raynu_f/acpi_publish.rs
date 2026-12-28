@@ -15,6 +15,7 @@
 //!
 //! B13-C1 adds `HPET` and `MCFG` plus DSDT `PS2M` (`PNP0F13`, IRQ 12).
 //! The XSDT moves past the MADT so four 8-byte entries fit on the page.
+//! B11 adds DSDT `COM2` (`PNP0501`, `0x2F8`, IRQ 3). `COM1` stays unpublished.
 
 /// Page inside the firmware image (`tables::IMAGE_ACPI_OFF`).
 pub const ACPI_PAGE: usize = 0x1000;
@@ -23,19 +24,19 @@ pub const RSDP_OFF: usize = 0x000;
 pub const RSDT_OFF: usize = 0x040;
 pub const FACP_OFF: usize = 0x0C0;
 pub const DSDT_OFF: usize = 0x1C0;
-pub const FACS_OFF: usize = 0x380;
+pub const FACS_OFF: usize = 0x3C0;
 /// After the FACS. Header, one local APIC, one I/O APIC, IRQ 0 → GSI 2.
-pub const MADT_OFF: usize = 0x3C0;
+pub const MADT_OFF: usize = 0x400;
 /// After the MADT. Four 8-byte entries: FACP, APIC, HPET, MCFG.
-pub const XSDT_OFF: usize = 0x4C0;
-pub const HPET_OFF: usize = 0x540;
-pub const MCFG_OFF: usize = 0x580;
+pub const XSDT_OFF: usize = 0x500;
+pub const HPET_OFF: usize = 0x580;
+pub const MCFG_OFF: usize = 0x5C0;
 
 /// ACPI 3.0 Table 5-9 FADT, including the `X_*` GAS fields.
 pub const FACP_LEN: usize = 244;
 pub const FACS_LEN: usize = 64;
 pub const MADT_LEN: usize = 74;
-pub const DSDT_LEN: usize = 434;
+pub const DSDT_LEN: usize = 487;
 pub const HPET_LEN: usize = 56;
 pub const MCFG_LEN: usize = 60;
 
@@ -59,7 +60,7 @@ const _: () = assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
 const _: () = assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
 const _: () = assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
 const _: () = assert!(FACS_OFF % 64 == 0);
-const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x372);
+const _: () = assert!(DSDT_OFF + DSDT_LEN == 0x3A7);
 
 /// `EFI_ACPI_TABLE_GUID` (`eb9d2d30-2d88-11d3-9a16-0090273fc14d`).
 pub const ACPI10_GUID: [u8; 16] = [
@@ -177,15 +178,27 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F,
         0x08, b'_', b'C', b'R', b'S', 0x11, 0x08, 0x0A, 0x05, 0x22, 0x00, 0x10, 0x79, 0x00,
     ];
-    // Device(ISA_) Name(_ADR, 0x00010000) { PS2K, PS2M }.
-    // PkgLength 108 = 2 + 4 + 10 + 54 + 38. Device is 110 bytes.
+    // Device(COM2) PNP0501, I/O 0x2F8 len 8, IRQ 3. COM1 is not published.
+    const COM2: &[u8] = &[
+        0x5B, 0x82, 0x33, b'C', b'O', b'M', b'2',
+        0x08, b'_', b'H', b'I', b'D', 0x0C, 0x41, 0xD0, 0x05, 0x01,
+        0x08, b'_', b'U', b'I', b'D', 0x0A, 0x02,
+        0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F,
+        0x08, b'_', b'C', b'R', b'S',
+        0x11, 0x10, 0x0A, 0x0D,
+        0x47, 0x01, 0xF8, 0x02, 0xF8, 0x02, 0x01, 0x08,
+        0x22, 0x08, 0x00,
+        0x79, 0x00,
+    ];
+    // Device(ISA_) Name(_ADR, 0x00010000) { PS2K, PS2M, COM2 }.
+    // PkgLength 161 = 2 + 4 + 10 + 54 + 38 + 53. Device is 163 bytes.
     const ISA_HDR: &[u8] = &[
-        0x5B, 0x82, 0x4C, 0x06, b'I', b'S', b'A', b'_',
+        0x5B, 0x82, 0x41, 0x0A, b'I', b'S', b'A', b'_',
         0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00,
     ];
-    // Scope(\_SB.PCI0) after PCI0 is defined. PkgLength 122 = 2 + 10 + 110.
+    // Scope(\_SB.PCI0) after PCI0 is defined. PkgLength 175 = 2 + 10 + 163.
     const SB_PCI0_HDR: &[u8] = &[
-        0x10, 0x4A, 0x07, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
+        0x10, 0x4F, 0x0A, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
     ];
     let Some(scope) = pci_scope_irq11() else {
         return 0;
@@ -196,7 +209,8 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
         + SB_PCI0_HDR.len()
         + ISA_HDR.len()
         + PS2K.len()
-        + PS2M.len();
+        + PS2M.len()
+        + COM2.len();
     if buf.len() < len || DSDT_OFF + len > FACS_OFF {
         return 0;
     }
@@ -213,6 +227,8 @@ fn write_dsdt(buf: &mut [u8]) -> usize {
     buf[at..at + PS2K.len()].copy_from_slice(PS2K);
     at += PS2K.len();
     buf[at..at + PS2M.len()].copy_from_slice(PS2M);
+    at += PS2M.len();
+    buf[at..at + COM2.len()].copy_from_slice(COM2);
     fix_checksum(&mut buf[..len], 9);
     len
 }
@@ -420,9 +436,9 @@ mod acpi_publish_test {
         assert_eq!(&page[DSDT_OFF..DSDT_OFF + 4], b"DSDT");
         assert_eq!(&page[FACS_OFF..FACS_OFF + 4], b"FACS");
         let dsdt_len = u32::from_le_bytes(page[DSDT_OFF + 4..DSDT_OFF + 8].try_into().unwrap()) as usize;
-        assert_eq!(dsdt_len, 434);
-        assert_eq!(DSDT_LEN, 434);
-        assert_eq!(DSDT_OFF + DSDT_LEN, 0x372);
+        assert_eq!(dsdt_len, 487);
+        assert_eq!(DSDT_LEN, 487);
+        assert_eq!(DSDT_OFF + DSDT_LEN, 0x3A7);
         assert!(DSDT_OFF + dsdt_len <= FACS_OFF);
         assert_eq!(
             u16::from_le_bytes(page[FACP_OFF + 109..FACP_OFF + 111].try_into().unwrap()),
@@ -431,10 +447,10 @@ mod acpi_publish_test {
         let dsdt = &page[DSDT_OFF..DSDT_OFF + dsdt_len];
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0C, 0x0C]));
         const SB_PCI0_HDR: [u8; 13] = [
-            0x10, 0x4A, 0x07, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
+            0x10, 0x4F, 0x0A, 0x5C, 0x2E, b'_', b'S', b'B', b'_', b'P', b'C', b'I', b'0',
         ];
         const ISA_HDR: [u8; 18] = [
-            0x5B, 0x82, 0x4C, 0x06, b'I', b'S', b'A', b'_',
+            0x5B, 0x82, 0x41, 0x0A, b'I', b'S', b'A', b'_',
             0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00,
         ];
         let pci_at = dsdt
@@ -451,13 +467,15 @@ mod acpi_publish_test {
         assert_eq!(&dsdt[k_at..k_at + 7], &[0x5B, 0x82, 0x34, b'P', b'S', b'2', b'K']);
         let m_at = k_at + 54;
         assert_eq!(&dsdt[m_at..m_at + 7], &[0x5B, 0x82, 0x24, b'P', b'S', b'2', b'M']);
-        assert_eq!(m_at + 38, dsdt_len);
+        let c_at = m_at + 38;
+        assert_eq!(&dsdt[c_at..c_at + 7], &[0x5B, 0x82, 0x33, b'C', b'O', b'M', b'2']);
+        assert_eq!(c_at + 53, dsdt_len);
         let sb_pkg = ((SB_PCI0_HDR[2] as usize) << 4) | ((SB_PCI0_HDR[1] as usize) & 0x0F);
         let isa_pkg = ((ISA_HDR[3] as usize) << 4) | ((ISA_HDR[2] as usize) & 0x0F);
-        assert_eq!(sb_pkg, 122);
-        assert_eq!(sb_pkg, 2 + 10 + 110);
-        assert_eq!(isa_pkg, 108);
-        assert_eq!(isa_pkg, 2 + 4 + 10 + 54 + 38);
+        assert_eq!(sb_pkg, 175);
+        assert_eq!(sb_pkg, 2 + 10 + 163);
+        assert_eq!(isa_pkg, 161);
+        assert_eq!(isa_pkg, 2 + 4 + 10 + 54 + 38 + 53);
         assert_eq!(dsdt[k_at + 2], 0x34);
         assert_eq!(0x34, 52);
         assert_eq!(dsdt[m_at + 2], 0x24);
@@ -465,7 +483,7 @@ mod acpi_publish_test {
         assert!(dsdt.windows(7).any(|w| w == [0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F]));
         assert_eq!(
             dsdt.windows(7).filter(|w| *w == [0x08, b'_', b'S', b'T', b'A', 0x0A, 0x0F]).count(),
-            2
+            3
         );
         assert!(dsdt.windows(10).any(|w| w == [0x08, b'_', b'A', b'D', b'R', 0x0C, 0x00, 0x00, 0x01, 0x00]));
         assert!(dsdt.windows(4).any(|w| w == *b"PS2K"));
@@ -476,6 +494,11 @@ mod acpi_publish_test {
         assert!(dsdt.windows(4).any(|w| w == *b"PS2M"));
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0F, 0x13]));
         assert!(dsdt.windows(3).any(|w| w == [0x22, 0x00, 0x10]));
+        assert!(dsdt.windows(4).any(|w| w == *b"COM2"));
+        assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x05, 0x01]));
+        assert!(dsdt.windows(8).any(|w| w == [0x47, 0x01, 0xF8, 0x02, 0xF8, 0x02, 0x01, 0x08]));
+        assert!(dsdt.windows(3).any(|w| w == [0x22, 0x08, 0x00]));
+        assert!(!dsdt.windows(4).any(|w| w == *b"COM1"));
         assert!(dsdt.windows(4).any(|w| w == [0x41, 0xD0, 0x0A, 0x03]));
         assert!(dsdt.windows(9).any(|w| w == [0xFF, 0xFF, 0x02, 0x00, 0x00, 0x00, 0x0A, 0x0B, 0x12]));
         assert!(dsdt.windows(8).any(|w| w == [0xFF, 0xFF, 0x05, 0x00, 0x00, 0x00, 0x0A, 0x0B]));
@@ -628,12 +651,12 @@ mod acpi_publish_test {
         assert!(XSDT_OFF + XSDT_LEN <= HPET_OFF);
         assert!(HPET_OFF + HPET_LEN <= MCFG_OFF);
         assert!(MCFG_OFF + MCFG_LEN <= ACPI_PAGE);
-        assert_eq!(XSDT_OFF, 0x4C0);
+        assert_eq!(XSDT_OFF, 0x500);
         assert_eq!(DSDT_OFF, 0x1C0);
-        assert_eq!(FACS_OFF, 0x380);
-        assert_eq!(MADT_OFF, 0x3C0);
-        assert_eq!(HPET_OFF, 0x540);
-        assert_eq!(MCFG_OFF, 0x580);
+        assert_eq!(FACS_OFF, 0x3C0);
+        assert_eq!(MADT_OFF, 0x400);
+        assert_eq!(HPET_OFF, 0x580);
+        assert_eq!(MCFG_OFF, 0x5C0);
     }
 
     #[test]

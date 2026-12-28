@@ -1,6 +1,6 @@
 use super::{
     host_rx_pace_due, host_rx_ready, inject_sysrq, pio, poll_host_rx, poll_host_rx_paced,
-    push_host_rx, reassert_irq, reset, take_host_rx, HOST_RX_PACE_HZ_DIV,
+    push_host_rx, reassert_irq, reset, take_host_rx, COM2_IRQ, HOST_RX_PACE_HZ_DIV,
 };
 use crate::boot::serial::{guest_tx_clear, set_guest_tx_test_ring_full, set_linux_earlycon_share};
 
@@ -453,4 +453,64 @@ fn autoanswer_login_fills_rbr() {
     }
     assert_eq!(got, crate::devices::guest_serial_answer::ROOT);
     reset();
+}
+
+#[test]
+fn com2_lsr_is_always_thre_and_hello_acks_on_rbr() {
+    reset();
+    crate::devices::guest_irq::reset();
+    crate::mgmt::guest_agent::reset_for_test();
+    crate::guest::slot::set_current(0);
+    let (lsr, _, _) = pio(0x02FD, true, 0);
+    assert_eq!(lsr & 0x60, 0x60, "COM2 THRE|TEMT never waits on SOL");
+    for &b in b"GA1 HELLO linux 1\n" {
+        let (_, thr, _) = pio(0x02F8, false, b);
+        assert_eq!(thr, Some(b));
+    }
+    let mut got = Vec::new();
+    for _ in 0..32 {
+        let (lsr, _, _) = pio(0x02FD, true, 0);
+        if lsr & 1 == 0 {
+            break;
+        }
+        let (c, _, _) = pio(0x02F8, true, 0);
+        got.push(c);
+    }
+    let text = String::from_utf8_lossy(&got);
+    assert!(text.contains("GA1 ACK HELLO"), "{text}");
+    assert!(crate::mgmt::guest_agent::snapshot(0).connected);
+    reset();
+}
+
+#[test]
+fn com2_iir_thre_clears_and_raises_irq3() {
+    reset();
+    crate::devices::guest_irq::reset();
+    crate::devices::ide_cdrom::reset();
+    let extra =
+        crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES + crate::devices::ide_cdrom::ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    crate::devices::ide_cdrom::write_placeholder_iso(
+        &mut iso[..crate::devices::ide_cdrom::MOCK_EFI_ISO_BYTES],
+    );
+    assert!(crate::devices::ide_cdrom::present(&iso, 9));
+    crate::devices::guest_irq::note_linux_dev_irq();
+    crate::devices::guest_irq::ioapic_write(0, 0x10 + 2 * u32::from(COM2_IRQ));
+    crate::devices::guest_irq::ioapic_write(0x10, 0x23);
+    let _ = pio(0x02FA, false, 0x01);
+    let _ = pio(0x02F9, false, 0x02);
+    let (_, thr, _) = pio(0x02F8, false, b'x');
+    assert_eq!(thr, Some(b'x'));
+    assert_eq!(crate::devices::guest_irq::take_inject_vector(), Some(0x23));
+    let (iir, _, _) = pio(0x02FA, true, 0);
+    assert_eq!(iir & 0x0F, 0x02, "COM2 IIR reports THRE");
+    crate::devices::guest_irq::ioapic_eoi(0x23);
+    reassert_irq();
+    assert!(
+        crate::devices::guest_irq::take_inject_vector().is_none(),
+        "COM2 IIR read clears THRE so IRQ 3 does not storm"
+    );
+    crate::devices::ide_cdrom::reset();
+    reset();
+    crate::devices::guest_irq::reset();
 }

@@ -330,6 +330,7 @@ pub mod el_torito;
 pub mod ext;
 pub mod fault;
 pub mod guest_addr;
+pub mod guest_agent;
 pub mod guest_autostart;
 pub mod guest_catalog;
 pub mod guest_close;
