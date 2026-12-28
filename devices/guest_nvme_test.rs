@@ -970,3 +970,94 @@ fn p3a_async_qd_flush_and_reset() {
     crate::mgmt::megaraid::perc_async_test_disarm();
     reset();
 }
+
+fn cqe_sqhd(g: &Guest, acq: u64, idx: u16) -> u16 {
+    let raw = g.get(acq + u64::from(idx) * 16, 16);
+    u16::from_le_bytes(raw[8..10].try_into().unwrap())
+}
+
+#[test]
+fn p3a_nvme_inflight_cap_and_sqhd_order() {
+    setup();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    let mut disk = vec![0u8; 128 * 1024];
+    crate::mgmt::megaraid::perc_async_test_set_backing(&mut disk);
+    crate::mgmt::megaraid::perc_async_test_set_extent(
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        disk.len() as u64,
+    );
+    let mut g = Guest::new(0x1_0000_0000, 0x20000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    let cq_base = base + 0x5000;
+    let sq_base = base + 0x8000;
+    submit_admin(&mut g, 0, 0x05, 1, 0, cq_base, 0, (63 << 16) | 1, 1 | 2, 0);
+    submit_admin(
+        &mut g,
+        1,
+        0x01,
+        2,
+        0,
+        sq_base,
+        0,
+        (63 << 16) | 1,
+        1 | (1 << 16),
+        0,
+    );
+    mmio_w(0x1004, 4, 2);
+
+    for i in 0..32u16 {
+        let buf = base + 0x10000 + u64::from(i) * 512;
+        put_sqe(&mut g, sq_base, i, 0x02, 100 + i, 1, buf, 0, u32::from(i), 0, 0);
+    }
+    assert_eq!(mmio_w(0x1008, 4, 32), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    assert_eq!(cq_tail(1), 0);
+    let c0 = crate::mgmt::megaraid::perc_async_test_port_c0_writes();
+    let buf = base + 0x10000 + 32 * 512;
+    put_sqe(&mut g, sq_base, 32, 0x02, 200, 1, buf, 0, 32, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 33), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    assert_eq!(crate::mgmt::megaraid::perc_async_test_port_c0_writes(), c0);
+    assert_eq!(crate::mgmt::megaraid::perc_async_test_orphan_count(), 0);
+
+    for slot in 0..32u8 {
+        crate::mgmt::megaraid::perc_async_test_complete(slot, true);
+    }
+    let _ = poll_completions(&g.translate());
+    clear_test_disk();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    reset();
+
+    setup();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    let mut disk = vec![0x11u8; 8192];
+    crate::mgmt::megaraid::perc_async_test_set_backing(&mut disk);
+    crate::mgmt::megaraid::perc_async_test_set_extent(
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        disk.len() as u64,
+    );
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    let buf0 = base + 0x8000;
+    let buf1 = base + 0x9000;
+    put_sqe(&mut g, base + 0x6000, 0, 0x02, 1, 1, buf0, 0, 0, 0, 0);
+    put_sqe(&mut g, base + 0x6000, 1, 0x02, 2, 1, buf1, 0, 1, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 2), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    crate::mgmt::megaraid::perc_async_test_complete(1, true);
+    assert!(poll_completions(&g.translate()));
+    assert_eq!(cqe_status(&g, base + 0x5000, 0).3, 2);
+    assert_eq!(cqe_sqhd(&g, base + 0x5000, 0), 2);
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    assert!(poll_completions(&g.translate()));
+    assert_eq!(cqe_status(&g, base + 0x5000, 1).3, 1);
+    assert_eq!(cqe_sqhd(&g, base + 0x5000, 1), 2);
+
+    clear_test_disk();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    reset();
+}

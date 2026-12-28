@@ -565,6 +565,13 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
     }
 }
 
+/// Stamp a unique non-zero MFI context for this pool slot.
+pub(crate) fn stamp_mfi_context(frame: &mut [u8; super::MFI_FRAME_BYTES], slot: usize) {
+    let ctx = (slot as u32).saturating_add(1);
+    frame[0x08..0x0C].copy_from_slice(&ctx.to_le_bytes());
+    frame[0x0C..0x10].copy_from_slice(&[0; 4]);
+}
+
 fn slot_data_mut(slot: usize, len: usize) -> Option<&'static mut [u8]> {
     if len == 0 || len > PERC_GUEST_XFER_MAX {
         return None;
@@ -632,9 +639,10 @@ fn prepare_uefi(
     } else {
         super::pack_ld_read16_chunk(target, lba, blocks, data_phys)
     };
-    let Some(frame_bytes) = packed else {
+    let Some(mut frame_bytes) = packed else {
         return None;
     };
+    stamp_mfi_context(&mut frame_bytes, slot);
     // SAFETY: this slot's frame and data pages are identity-mapped and stay
     // below 4 GiB. The write payload is already in the DMA pages. Sense is
     // the 32 bytes after the payload. Prepared before PercLock. No doorbell.

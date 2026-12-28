@@ -862,3 +862,15 @@ fn p3a_stale_token_and_window_write_shapes() {
     assert!(backing[4096..4096 + 5120].iter().all(|&b| b == 0x5C));
     super::perc_async_test_disarm();
 }
+
+#[test]
+fn p3a_mfi_context_is_unique_per_slot() {
+    for slot in 0..32usize {
+        let mut frame = [0xFFu8; 64];
+        super::mfi_pool::stamp_mfi_context(&mut frame, slot);
+        let ctx = u32::from_le_bytes(frame[0x08..0x0C].try_into().unwrap());
+        assert_eq!(ctx, (slot as u32) + 1);
+        assert_ne!(ctx, 0);
+        assert_eq!(&frame[0x0C..0x10], &[0, 0, 0, 0]);
+    }
+}

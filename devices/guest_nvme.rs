@@ -448,7 +448,6 @@ struct NvmeInflight {
     slot_gen: u64,
     reset_gen: u64,
     sqid: u16,
-    sq_head: u16,
     cqid: u16,
     cid: u16,
     is_write: bool,
@@ -466,7 +465,6 @@ impl NvmeInflight {
             slot_gen: 0,
             reset_gen: 0,
             sqid: 0,
-            sq_head: 0,
             cqid: 0,
             cid: 0,
             is_write: false,
@@ -562,11 +560,12 @@ pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
                 inflight_table()[i].live = false;
                 INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
                 INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+                let sq_head = with_nvme(|n| n.sq[ent.sqid as usize].head);
                 let _ = finish(
                     translate,
                     ent.cqid,
                     ent.sqid,
-                    ent.sq_head,
+                    sq_head,
                     0,
                     0,
                     0x04,
@@ -591,11 +590,12 @@ pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
                 INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
                 INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
                 let sc = if status_ok { 0 } else { 0x04 };
+                let sq_head = with_nvme(|n| n.sq[ent.sqid as usize].head);
                 let _ = finish(
                     translate,
                     ent.cqid,
                     ent.sqid,
-                    ent.sq_head,
+                    sq_head,
                     0,
                     0,
                     sc,
@@ -664,13 +664,15 @@ fn try_async_rw(
     segs: &[(u64, usize); 17],
     seg_n: usize,
     sqid: u16,
-    sq_head: u16,
     cqid: u16,
     cid: u16,
 ) -> Option<bool> {
     if !nvme_async_ready() {
         return None;
     }
+    let Some(idx) = inflight_table().iter().position(|e| !e.live) else {
+        return Some(false);
+    };
     let (spare_off, disk_bytes) = crate::mgmt::megaraid::perc_guest_extent()?;
     let mut backend = crate::mgmt::block_backend::PercBlockBackend::new();
     let extent = crate::mgmt::block_backend::DiskExtent {
@@ -694,17 +696,12 @@ fn try_async_rw(
         Err(_) => return None,
     };
     let table = inflight_table();
-    let Some(idx) = table.iter().position(|e| !e.live) else {
-        crate::mgmt::megaraid::perc_async_orphan(token);
-        return Some(false);
-    };
     let s = slot::current();
     table[idx] = NvmeInflight {
         live: true,
         slot_gen: slot::slot_gen(s),
         reset_gen: NVME_RESET_GEN.of(s).load(Ordering::Acquire),
         sqid,
-        sq_head,
         cqid,
         cid,
         is_write: write,
@@ -1959,12 +1956,11 @@ fn io_rw(
     }
     if nvme_async_ready() {
         let _ = poll_completions(translate);
-        match try_async_rw(off, bytes, write, &segs, n, sqid, sq_head, cqid, sqe.cid) {
+        match try_async_rw(off, bytes, write, &segs, n, sqid, cqid, sqe.cid) {
             Some(true) => return Ok(IoRw::Pending),
             Some(false) => {
                 let _ = poll_completions(translate);
-                if try_async_rw(off, bytes, write, &segs, n, sqid, sq_head, cqid, sqe.cid)
-                    == Some(true)
+                if try_async_rw(off, bytes, write, &segs, n, sqid, cqid, sqe.cid) == Some(true)
                 {
                     return Ok(IoRw::Pending);
                 }

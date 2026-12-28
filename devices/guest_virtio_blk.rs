@@ -476,10 +476,10 @@ fn push_used_ring(
     if !write_bytes(translate, used_gpa + 4 + (uslot as u64) * 8, &used_elt) {
         return None;
     }
+    core::sync::atomic::fence(Ordering::SeqCst);
     if !write_u16(translate, used_gpa + 2, idx.wrapping_add(1)) {
         return None;
     }
-    core::sync::atomic::fence(Ordering::SeqCst);
     match dev_bit {
         BIT_ISO => with_iso(|v| v.used_idx = idx.wrapping_add(1)),
         BIT_SPARE => with_spare(|v| v.used_idx = idx.wrapping_add(1)),
@@ -631,6 +631,13 @@ fn try_async_blk(
         None => return false,
     };
     let write = ty == VIRTIO_BLK_T_OUT;
+    // VirtIO 1.2 §5.2.6: IN buffers are device-writable, OUT buffers are not.
+    if !segs[..nseg].iter().all(|s| s.2 == !write) {
+        return false;
+    }
+    let Some(idx) = blk_table().iter().position(|e| !e.live) else {
+        return false;
+    };
     let n = data_sum as usize;
     let Some((spare_off, disk_bytes)) = crate::mgmt::megaraid::perc_guest_extent() else {
         return false;
@@ -652,10 +659,6 @@ fn try_async_blk(
         return false;
     };
     let table = blk_table();
-    let Some(idx) = table.iter().position(|e| !e.live) else {
-        crate::mgmt::megaraid::perc_async_orphan(token.perc);
-        return false;
-    };
     let mut stored = [(0u64, 0u32, false); VIRTIO_ASYNC_SEGS];
     stored[..nseg].copy_from_slice(&segs[..nseg]);
     let s = crate::guest::slot::current();
@@ -2589,6 +2592,13 @@ fn process_blk_queue(
             }
         } else if readonly && ty == VIRTIO_BLK_T_OUT {
             status = VIRTIO_BLK_S_IOERR;
+        } else if (ty == VIRTIO_BLK_T_IN || ty == VIRTIO_BLK_T_OUT)
+            && nseg > 0
+            && !segs[..nseg]
+                .iter()
+                .all(|s| s.2 == (ty == VIRTIO_BLK_T_IN))
+        {
+            status = VIRTIO_BLK_S_IOERR;
         } else if !perc_spare
             && !readonly
             && try_async_blk(
@@ -2826,7 +2836,13 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
             v.isr = 1;
         }
     });
-    if notified || nreq > 0 {
+    if nreq > 0
+        || (notified
+            && INFLIGHT_COUNT
+                .of(crate::guest::slot::current())
+                .load(Ordering::Acquire)
+                == 0)
+    {
         raise_blk(VirtioFn::Disk);
     }
     if written > 0 {
