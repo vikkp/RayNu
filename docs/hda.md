@@ -358,7 +358,7 @@ everest_eta_month = today + months_to_everest  (first of month or YYYY-MM)
 | Commit | iron `26e248934073` / run `52385658461`; merge `85df4e78` |
 | Summary | **B11 lived** 2026-12-28 on R640 iron. Source `26e24893`. COM2 `build: sha=067814879de7 run=52385658461`. Linux `ttyS1` + Windows `RAUNUSRV3` `ACPI\PNP0501\2`. Time sync, B10 pause/resume, agent shutdown on Windows and Ubuntu, agent reboot on Ubuntu, `0` `B4 sci`. Evidence `docs/evidence/r640/2026-12-28-06781487-wave-12-b11-guest-agent-ok.md`. PR #517, merge `85df4e78`. Wave 12 stays open. `B12`, `B14`–`B18` stay planned. S1 stays 68 of 68. Final catalog 78 of 134. GitHub Latest stays `v0.1.9-wave9-closed`. Months **0.0 held**. Overall **99 held**. Not Final GA. |
 | Everest impact | none — Everest stays closed. Not 100%. |
-| Gates touched | Wave 12 B11 iron thread. No doorbell. No format of UBUNTU0. |
+| Gates touched | Wave 12 B11 host-first (verified on R640 iron). No doorbell. No format of UBUNTU0. |
 | Months Δ | 0.0 held. Overall 99 held. |
 
 ## Blockers & risks (Everest-relevant)
