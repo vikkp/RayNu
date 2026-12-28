@@ -705,3 +705,71 @@ fn sync_cache10_is_not_a_write() {
     assert!(super::pack_ld_sync_cache10_polled(1, 0).is_none());
     assert!(!super::perc_image_flush());
 }
+
+#[test]
+fn p3a_pool_claim_harvest_timeout_and_fences() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    assert_eq!(super::MFI_POOL_SLOTS, 32);
+    assert_eq!(super::MFI_POOL_PAGES_PER_SLOT, 18);
+    assert_eq!(super::MFI_POOL_TOTAL_PAGES, 576);
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk = 1024 * 1024;
+    let mut tokens = [super::PercToken { slot: 0, gen: 0 }; 32];
+    for i in 0..32 {
+        tokens[i] = super::perc_async_submit_read(spare, disk, (i as u64) * 512, 512).expect("claim");
+    }
+    assert_eq!(
+        super::perc_async_submit_read(spare, disk, 0, 512),
+        Err(super::PercSubmitErr::Full)
+    );
+    // Out-of-order harvest: finish slot 7 before slot 0.
+    super::perc_async_test_complete(tokens[7].slot, true);
+    assert_eq!(
+        super::perc_async_poll(tokens[7]),
+        super::PercPoll::Done { ok: true }
+    );
+    assert!(super::perc_async_finish_and_release(tokens[7], None));
+    assert_eq!(
+        super::perc_async_poll(tokens[0]),
+        super::PercPoll::Pending
+    );
+    // Stale token cannot release the reused slot.
+    let reused = super::perc_async_submit_read(spare, disk, 0, 512).expect("reuse");
+    assert_ne!(reused.gen, tokens[7].gen);
+    assert!(!super::perc_async_finish_and_release(tokens[7], None));
+    super::perc_async_test_complete(reused.slot, true);
+    assert!(super::perc_async_finish_and_release(reused, None));
+
+    // Timeout quarantine: status stays 0xFF, slot is not reused.
+    super::perc_async_test_timeout(tokens[1].slot);
+    assert_eq!(super::perc_async_poll(tokens[1]), super::PercPoll::TimedOut);
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 2);
+    assert!(!super::perc_async_finish_and_release(tokens[1], None));
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 2);
+    super::perc_async_test_complete(tokens[1].slot, true);
+    super::perc_async_reap_orphans();
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 0);
+
+    // LBA 0 write and a span past the disk are refused.
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 0, &[0u8; 512]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(
+        super::perc_async_submit_read(spare, disk, disk, 512),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(super::perc_async_test_doorbell_writes(), 0);
+    assert!(super::perc_async_test_port_c0_writes() >= 32);
+    assert_eq!(super::MFI_DOORBELL, 0);
+    assert_eq!(super::MFI_INBOUND_LOW_QUEUE_PORT, 0xC0);
+
+    for t in tokens {
+        if super::perc_async_poll(t) == super::PercPoll::Pending {
+            super::perc_async_test_complete(t.slot, true);
+            let _ = super::perc_async_finish_and_release(t, None);
+        }
+    }
+    super::perc_async_test_disarm();
+}

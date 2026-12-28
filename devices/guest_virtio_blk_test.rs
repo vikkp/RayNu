@@ -7,7 +7,8 @@ use super::{
     pci_addr_selects_virtio_spare, pci_config_addr, pci_config_addr_iso, pci_config_addr_slot0,
     pci_config_addr_spare, pci_enumerated, pci_read_data, pci_write_addr, pci_write_data,
     pei_host_bridge_did, present, process_blk_queue_in, process_iso_queue_in, queues_armed,
-    raynu_f_disk_read, raynu_f_disk_write, reset, reset_keep_disk, take_marker,
+    has_completed_inflight, poll_completions, raynu_f_disk_read, raynu_f_disk_write, reset,
+    reset_keep_disk, set_test_perc_async, take_marker,
     virtio_disk_evidence, virtio_needs_pit_over_uart, GUEST_VIRTIO_BAR0_DEFAULT,
     GUEST_VIRTIO_BAR0_SIZE_MASK, GUEST_VIRTIO_ISO_BAR0_DEFAULT, GUEST_VIRTIO_PCI_DEVICE,
     GUEST_VIRTIO_PCI_VENDOR, M7_E5_OVMF_VIRTIO_OK_MARKER, VIRTIO_BLK_F_RO, VIRTIO_BLK_S_IOERR,
@@ -300,6 +301,135 @@ fn blk_sector_rw_roundtrip_and_queue_out() {
     assert_eq!(n, 512);
     assert_eq!(guest[st_gpa as usize], VIRTIO_BLK_S_OK);
     assert_eq!(disk2[0], 0x5A);
+}
+
+#[test]
+fn p3a_virtio_async_qd_flush_and_reset() {
+    reset();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    let mut disk = vec![0u8; 8192];
+    disk[0..512].fill(0x11);
+    disk[512..1024].fill(0x22);
+    crate::mgmt::megaraid::perc_async_test_set_backing(&mut disk);
+    crate::mgmt::megaraid::perc_async_test_set_extent(
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        disk.len() as u64,
+    );
+    set_test_perc_async(true);
+
+    let mut guest = vec![0u8; 0x2000];
+    let qsize = 8u16;
+    let desc = 0u64;
+    let avail = 0x400u64;
+    let used = 0x600u64;
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+    // Request 0: IN sector 0 into 0x800, status 0xA00. Descriptors 0..2.
+    guest[0x700..0x704].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[0x708..0x710].copy_from_slice(&0u64.to_le_bytes());
+    put_desc(&mut guest, 0, 0x700, 16, 1, 1);
+    put_desc(&mut guest, 1, 0x800, 512, 1 | 2, 2);
+    put_desc(&mut guest, 2, 0xA00, 1, 2, 0);
+    guest[0xA00] = 0xFF;
+    // Request 1: IN sector 1 into 0x900, status 0xA01. Descriptors 3..5.
+    guest[0x720..0x724].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    guest[0x728..0x730].copy_from_slice(&1u64.to_le_bytes());
+    put_desc(&mut guest, 3, 0x720, 16, 1, 4);
+    put_desc(&mut guest, 4, 0x900, 512, 1 | 2, 5);
+    put_desc(&mut guest, 5, 0xA01, 1, 2, 0);
+    guest[0xA01] = 0xFF;
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&2u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    guest[avail as usize + 6..avail as usize + 8].copy_from_slice(&3u16.to_le_bytes());
+    let mut last = 0u16;
+    let mut ram = vec![0u8; 8192];
+    let n = process_blk_queue_in(&mut guest, &mut ram, qsize, &mut last, desc, avail, used);
+    assert_eq!(n, 0);
+    assert_eq!(last, 2);
+    assert_eq!(guest[0xA00], 0xFF);
+    assert_eq!(
+        u16::from_le_bytes(guest[used as usize + 2..used as usize + 4].try_into().unwrap()),
+        0
+    );
+
+    crate::mgmt::megaraid::perc_async_test_complete(1, true);
+    let base = guest.as_mut_ptr() as u64;
+    let len = guest.len() as u64;
+    let translate = |gpa: u64| {
+        if gpa < len {
+            Some(base + gpa)
+        } else {
+            None
+        }
+    };
+    assert!(has_completed_inflight(crate::guest::slot::current()));
+    assert!(poll_completions(&translate));
+    assert_eq!(guest[0xA01], VIRTIO_BLK_S_OK);
+    assert_eq!(&guest[0x900..0x900 + 4], &[0x22; 4]);
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    assert!(poll_completions(&translate));
+    assert_eq!(guest[0xA00], VIRTIO_BLK_S_OK);
+    assert_eq!(&guest[0x800..0x800 + 4], &[0x11; 4]);
+    assert_eq!(
+        u16::from_le_bytes(guest[used as usize + 2..used as usize + 4].try_into().unwrap()),
+        2
+    );
+
+    // Flush waits until the in-flight write has completed.
+    guest[0xB00..0xB04].copy_from_slice(&VIRTIO_BLK_T_OUT.to_le_bytes());
+    guest[0xB08..0xB10].copy_from_slice(&2u64.to_le_bytes());
+    guest[0xC00..0xC00 + 512].fill(0x33);
+    put_desc(&mut guest, 0, 0xB00, 16, 1, 1);
+    put_desc(&mut guest, 1, 0xC00, 512, 1, 2);
+    put_desc(&mut guest, 2, 0xA02, 1, 2, 0);
+    guest[0xA02] = 0xFF;
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&3u16.to_le_bytes());
+    guest[avail as usize + 8..avail as usize + 10].copy_from_slice(&0u16.to_le_bytes());
+    let n = process_blk_queue_in(&mut guest, &mut ram, qsize, &mut last, desc, avail, used);
+    assert_eq!(n, 0);
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    guest[0xB20..0xB24].copy_from_slice(&VIRTIO_BLK_T_FLUSH.to_le_bytes());
+    put_desc(&mut guest, 3, 0xB20, 16, 1, 4);
+    put_desc(&mut guest, 4, 0xA03, 1, 2, 0);
+    guest[0xA03] = 0xFF;
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&4u16.to_le_bytes());
+    guest[avail as usize + 10..avail as usize + 12].copy_from_slice(&3u16.to_le_bytes());
+    let _ = process_blk_queue_in(&mut guest, &mut ram, qsize, &mut last, desc, avail, used);
+    assert_eq!(disk[1024], 0x33);
+    assert_eq!(guest[0xA03], VIRTIO_BLK_S_OK);
+
+    // Reset drops a later completion without touching the read buffer.
+    guest[0x800..0x804].fill(0x44);
+    guest[0x700..0x704].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+    put_desc(&mut guest, 0, 0x700, 16, 1, 1);
+    put_desc(&mut guest, 1, 0x800, 512, 1 | 2, 2);
+    put_desc(&mut guest, 2, 0xA00, 1, 2, 0);
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&5u16.to_le_bytes());
+    guest[avail as usize + 12..avail as usize + 14].copy_from_slice(&0u16.to_le_bytes());
+    let _ = process_blk_queue_in(&mut guest, &mut ram, qsize, &mut last, desc, avail, used);
+    reset();
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    let base = guest.as_mut_ptr() as u64;
+    let translate = |gpa: u64| {
+        if gpa < guest.len() as u64 {
+            Some(base + gpa)
+        } else {
+            None
+        }
+    };
+    let _ = poll_completions(&translate);
+    assert_eq!(&guest[0x800..0x804], &[0x44; 4]);
+    crate::mgmt::megaraid::perc_async_reap_orphans();
+
+    set_test_perc_async(false);
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    reset();
 }
 
 #[test]

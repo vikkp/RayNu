@@ -896,3 +896,77 @@ fn msix_enable_flushes_pending_unmasked_vector() {
     clear_test_disk();
     reset();
 }
+
+#[test]
+fn p3a_async_qd_flush_and_reset() {
+    setup();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    let mut disk = vec![0u8; 128 * 1024];
+    for (i, b) in disk.iter_mut().enumerate() {
+        *b = (i % 251) as u8;
+    }
+    crate::mgmt::megaraid::perc_async_test_set_backing(&mut disk);
+    crate::mgmt::megaraid::perc_async_test_set_extent(
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        disk.len() as u64,
+    );
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    cfg_write(0x52, 2, 0x8000);
+    mmio_w(0x2000, 8, 0xFEE0_0000);
+    mmio_w(0x2008, 4, 0x41);
+    mmio_w(0x200C, 1, 0);
+
+    let buf0 = base + 0x8000;
+    let buf1 = base + 0x9000;
+    put_sqe(&mut g, base + 0x6000, 0, 0x02, 11, 1, buf0, 0, 0, 0, 0);
+    put_sqe(&mut g, base + 0x6000, 1, 0x02, 12, 1, buf1, 0, 1, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 2), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    assert_eq!(cq_tail(1), 0);
+
+    crate::mgmt::megaraid::perc_async_test_complete(1, true);
+    assert!(has_completed_inflight(0));
+    assert!(poll_completions(&g.translate()));
+    assert_eq!(cq_tail(1), 1);
+    let (_sct, sc, _phase, cid, _) = cqe_status(&g, base + 0x5000, 0);
+    assert_eq!(sc, 0);
+    assert_eq!(cid, 12);
+    assert_eq!(g.get(buf1, 512), disk[512..1024]);
+    assert!(crate::devices::lapic_virt::has_irr_vec(0x41));
+
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    assert!(poll_completions(&g.translate()));
+    assert_eq!(cq_tail(1), 2);
+    assert_eq!(g.get(buf0, 512), disk[0..512]);
+
+    g.put(buf0, &disk[0..512]);
+    put_sqe(&mut g, base + 0x6000, 2, 0x01, 13, 1, buf0, 0, 2, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 3), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    assert_eq!(cq_tail(1), 2);
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    put_sqe(&mut g, base + 0x6000, 3, 0x00, 14, 1, 0, 0, 0, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 4), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    assert_eq!(cqe_status(&g, base + 0x5000, 2).3, 13);
+    assert_eq!(cqe_status(&g, base + 0x5000, 3).3, 14);
+
+    let before = g.get(buf1, 16);
+    put_sqe(&mut g, base + 0x6000, 4, 0x02, 15, 1, buf1, 0, 3, 0, 0);
+    assert_eq!(mmio_w(0x1008, 4, 5), Some(1));
+    assert_eq!(drain_sq(1, g.translate()), DrainOutcome::Done);
+    reset_runtime();
+    crate::mgmt::megaraid::perc_async_test_complete(0, true);
+    let _ = poll_completions(&g.translate());
+    assert_eq!(g.get(buf1, 16), before);
+    crate::mgmt::megaraid::perc_async_reap_orphans();
+    assert_eq!(crate::mgmt::megaraid::perc_async_test_free_count(), 32);
+
+    clear_test_disk();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    reset();
+}
