@@ -934,3 +934,42 @@ fn apicv_icr_low_uses_zero_exit_vapic_icr_high_for_init_sipi() {
     crate::guest::slot::set_current_vcpu(0);
     reset();
 }
+
+#[test]
+fn p2b_cluster_ipi_and_apicv_icr_high_mirror() {
+    let _guard = lock();
+    reset();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_current(slot);
+    crate::guest::slot::set_current_vcpu(0);
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 0, true);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    let _ = crate::guest::slot::take_wake_vcpu(slot, 0);
+    let _ = crate::guest::slot::take_wake_vcpu(slot, 1);
+
+    send_cluster_ipi(0b11, 0x40);
+    assert!(has_irr_vec(0x40), "self IPI lands on the sender");
+    assert!(crate::guest::slot::wake_vcpu_pending(slot, 0));
+    assert!(
+        crate::guest::slot::with_vcpu(slot, 1, || has_irr_vec(0x40)),
+        "cluster IPI lands on the remote vCPU"
+    );
+    assert!(crate::guest::slot::wake_vcpu_pending(slot, 1));
+
+    send_cluster_ipi(0b11, crate::arch::host_smp::KICK_VECTOR);
+    assert!(!has_irr_vec(crate::arch::host_smp::KICK_VECTOR));
+    assert!(!crate::guest::slot::with_vcpu(slot, 1, || {
+        has_irr_vec(crate::arch::host_smp::KICK_VECTOR)
+    }));
+
+    set_apicv(slot, 0, true);
+    assert!(mmio_access(APIC_GPA + 0x310, true, 0x0200_0000).is_some());
+    assert_eq!(vapic_read_reg(0x310), 0x0200_0000);
+    set_apicv(slot, 0, false);
+
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    crate::guest::slot::set_current_vcpu(0);
+    reset();
+}

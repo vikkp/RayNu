@@ -132,6 +132,16 @@ static EXIT_RIP: AtomicU64 = AtomicU64::new(0);
 static CORE0_EXITS: AtomicU64 = AtomicU64::new(0);
 /// Set by the core that changed EPT. The target core flushes before its next entry.
 static INVEPT_PENDING: [AtomicBool; MAX_CORES] = [const { AtomicBool::new(false) }; MAX_CORES];
+/// Per-unit INVVPID request epoch. A remote TLB flush bumps this before it
+/// looks at `IN_GUEST`, the Dekker twin of `INVEPT_PENDING`.
+static INVVPID_REQ: [AtomicU64; crate::guest::slot::MAX_UNITS] =
+    [const { AtomicU64::new(0) }; crate::guest::slot::MAX_UNITS];
+/// Highest request epoch this unit has flushed.
+static INVVPID_ACK: [AtomicU64; crate::guest::slot::MAX_UNITS] =
+    [const { AtomicU64::new(0) }; crate::guest::slot::MAX_UNITS];
+#[cfg(test)]
+static INVVPID_COUNT: [AtomicU32; crate::guest::slot::MAX_UNITS + 1] =
+    [const { AtomicU32::new(0) }; crate::guest::slot::MAX_UNITS + 1];
 /// Work core 0 must do for a slot. Leave outranks reset so a stop is not
 /// turned into a relaunch if both are posted. Service is the lowest: it
 /// only brings vCPU 0 back so the next exit on core 0 can start an AP.
@@ -609,6 +619,9 @@ pub fn clear_slot_units(slot: usize) {
         assign_unit(u, 0);
         set_home(u, NO_CORE);
         slot::set_vcpu_up(slot, v, false);
+        if u < slot::MAX_UNITS {
+            INVVPID_ACK[u].store(INVVPID_REQ[u].load(Ordering::Acquire), Ordering::Release);
+        }
     }
     slot::set_slot_vcpu(slot, 0);
 }
@@ -885,6 +898,251 @@ pub unsafe fn take_pending_invept() {
 /// Same as [`invept_everywhere`].
 pub unsafe fn invept_guests() {
     invept_everywhere();
+}
+
+/// INVVPID one Windows VPID. Type 1 when the CPU advertises it, else type 2.
+/// Host tests count the call per VPID and do not execute `invvpid`.
+///
+/// # Safety
+/// VMX root on UEFI. `vpid == 0` is a no-op.
+pub unsafe fn invvpid_context(vpid: u16) {
+    if vpid == 0 {
+        return;
+    }
+    #[cfg(test)]
+    {
+        let i = vpid as usize;
+        if i < INVVPID_COUNT.len() {
+            INVVPID_COUNT[i].fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
+    #[cfg(all(target_os = "uefi", not(test)))]
+    {
+        let cap = cpu::rdmsr(crate::arch::cpu::IA32_VMX_EPT_VPID_CAP);
+        let typ = if cap & (1 << 41) != 0 {
+            1u64
+        } else if cap & (1 << 42) != 0 {
+            2u64
+        } else {
+            return;
+        };
+        let desc = [u64::from(vpid), 0];
+        core::arch::asm!(
+            "invvpid {typ}, [{desc}]",
+            typ = in(reg) typ,
+            desc = in(reg) desc.as_ptr(),
+            options(nostack),
+        );
+    }
+    #[cfg(all(not(test), not(target_os = "uefi")))]
+    {
+        let _ = vpid;
+    }
+}
+
+/// Flush this unit when a remote shootdown posted a newer epoch.
+///
+/// # Safety
+/// VMX root. The caller is the core that owns `unit`.
+pub unsafe fn flush_pending_invvpid(unit: usize) {
+    if unit >= crate::guest::slot::MAX_UNITS {
+        return;
+    }
+    let req = INVVPID_REQ[unit].load(Ordering::SeqCst);
+    if INVVPID_ACK[unit].load(Ordering::Acquire) < req {
+        invvpid_context((unit + 1) as u16);
+        INVVPID_ACK[unit].fetch_max(req, Ordering::SeqCst);
+    }
+}
+
+/// `true` when a remote core is still in a guest on a target unit whose
+/// ACK is behind `need`. A parked target is not owed: it flushes on the
+/// next [`monitor_leave`]. A non-target guest is never owed.
+pub fn invvpid_owed(slot: usize, need: &[u64; crate::guest::slot::MAX_VCPUS]) -> bool {
+    use crate::guest::slot;
+    let me = this_core();
+    let n = cores_online().min(MAX_CORES);
+    for v in 0..slot::MAX_VCPUS {
+        if need[v] == 0 {
+            continue;
+        }
+        let u = slot::unit(slot, v);
+        if u >= slot::MAX_UNITS {
+            continue;
+        }
+        if INVVPID_ACK[u].load(Ordering::SeqCst) >= need[v] {
+            continue;
+        }
+        let owed = (0..n).any(|c| {
+            c != me
+                && IN_GUEST[c].load(Ordering::SeqCst)
+                && CORE_UNIT[c].load(Ordering::SeqCst) == u as u8
+        });
+        if owed {
+            return true;
+        }
+    }
+    false
+}
+
+fn kick_invvpid_targets(slot: usize, need: &[u64; crate::guest::slot::MAX_VCPUS]) {
+    use crate::guest::slot;
+    let me = this_core();
+    let n = cores_online().min(MAX_CORES);
+    for c in 0..n {
+        if c == me || !IN_GUEST[c].load(Ordering::SeqCst) {
+            continue;
+        }
+        let u = CORE_UNIT[c].load(Ordering::SeqCst) as usize;
+        if slot::unit_slot(u) != slot {
+            continue;
+        }
+        let v = slot::unit_vcpu(u);
+        if v < slot::MAX_VCPUS
+            && need[v] != 0
+            && u < slot::MAX_UNITS
+            && INVVPID_ACK[u].load(Ordering::SeqCst) < need[v]
+        {
+            poke_core(c);
+        }
+    }
+}
+
+/// Synchronous remote-INVVPID shootdown for one guest slot.
+///
+/// Self is flushed here. A target that is not `IN_GUEST` flushes on its
+/// next entry. A target that is in a guest is kicked, and this core drops
+/// `GuestLock` until that core exits and acknowledges.
+///
+/// # Safety
+/// VMX root. The caller holds `GuestLock[slot]`.
+pub unsafe fn invvpid_shootdown(slot: usize, me_vcpu: usize, target_mask: u64) {
+    use crate::guest::slot;
+    let mut need = [0u64; slot::MAX_VCPUS];
+    let mut flush_self = false;
+    let n = slot::vcpus_of(slot).min(slot::MAX_VCPUS);
+    for v in 0..n {
+        if target_mask & (1u64 << v) == 0 {
+            continue;
+        }
+        if v == me_vcpu {
+            flush_self = true;
+        } else if slot::vcpu_up(slot, v) {
+            let u = slot::unit(slot, v);
+            if u < slot::MAX_UNITS {
+                need[v] = INVVPID_REQ[u].fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            }
+        }
+    }
+    if flush_self && me_vcpu < slot::MAX_VCPUS {
+        invvpid_context((slot::unit(slot, me_vcpu) + 1) as u16);
+    }
+    if cores_online() <= 1 {
+        return;
+    }
+    let me = this_core();
+    let cores = cores_online().min(MAX_CORES);
+    let mut wait = false;
+    for c in 0..cores {
+        if c == me || !IN_GUEST[c].load(Ordering::SeqCst) {
+            continue;
+        }
+        let u = CORE_UNIT[c].load(Ordering::SeqCst) as usize;
+        if slot::unit_slot(u) != slot {
+            continue;
+        }
+        let v = slot::unit_vcpu(u);
+        if v < slot::MAX_VCPUS
+            && need[v] != 0
+            && u < slot::MAX_UNITS
+            && INVVPID_ACK[u].load(Ordering::SeqCst) < need[v]
+        {
+            poke_core(c);
+            wait = true;
+        }
+    }
+    if wait {
+        let mut polls = 0u32;
+        yield_guest_until(None, || {
+            if !slot::is_on(slot) || !invvpid_owed(slot, &need) {
+                return true;
+            }
+            polls = polls.wrapping_add(1);
+            if polls & 0xFFF == 0 {
+                kick_invvpid_targets(slot, &need);
+            }
+            false
+        });
+    }
+}
+
+#[cfg(test)]
+pub fn set_in_guest_for_test(core: usize, on: bool) {
+    if core < MAX_CORES {
+        IN_GUEST[core].store(on, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub fn set_core_unit_for_test(core: usize, unit: usize) {
+    if core < MAX_CORES {
+        CORE_UNIT[core].store(unit as u8, Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+pub fn invvpid_req_for_test(unit: usize) -> u64 {
+    if unit < crate::guest::slot::MAX_UNITS {
+        INVVPID_REQ[unit].load(Ordering::SeqCst)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+pub fn invvpid_ack_for_test(unit: usize) -> u64 {
+    if unit < crate::guest::slot::MAX_UNITS {
+        INVVPID_ACK[unit].load(Ordering::SeqCst)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+pub fn invvpid_count_for_test(vpid: u16) -> u32 {
+    let i = vpid as usize;
+    if i < INVVPID_COUNT.len() {
+        INVVPID_COUNT[i].load(Ordering::Relaxed)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+pub fn bump_invvpid_req_for_test(unit: usize) -> u64 {
+    if unit < crate::guest::slot::MAX_UNITS {
+        INVVPID_REQ[unit].fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+pub fn reset_invvpid_for_test() {
+    for u in 0..crate::guest::slot::MAX_UNITS {
+        INVVPID_REQ[u].store(0, Ordering::SeqCst);
+        INVVPID_ACK[u].store(0, Ordering::SeqCst);
+    }
+    for c in &INVVPID_COUNT {
+        c.store(0, Ordering::Relaxed);
+    }
+    for c in 0..MAX_CORES {
+        IN_GUEST[c].store(false, Ordering::SeqCst);
+        CORE_UNIT[c].store(0, Ordering::SeqCst);
+    }
+    set_cores_online_for_test(1);
+    set_test_core(0);
 }
 
 /// Wake a sleeping core and, when it is in a guest, send the kick IPI.
@@ -1167,12 +1425,20 @@ pub unsafe fn monitor_leave() -> *const GuestTicketLock {
     let slot = crate::guest::slot::current().min(crate::guest::slot::MAX_GUESTS - 1);
     note_hold(slot);
     if core < MAX_CORES {
+        let unit = crate::guest::slot::unit(
+            crate::guest::slot::current(),
+            crate::guest::slot::current_vcpu(),
+        );
+        // Publish the unit, then IN_GUEST, before this core looks at a
+        // pending INVVPID. The shootdown stores REQ before it loads IN_GUEST.
+        CORE_UNIT[core].store(unit as u8, Ordering::SeqCst);
         // SeqCst store, then the pending-bit swap: the core that posts
         // INVEPT stores the bit before it loads IN_GUEST.
         IN_GUEST[core].store(true, Ordering::SeqCst);
         if INVEPT_PENDING[core].swap(false, Ordering::SeqCst) {
             crate::memory::ept_hw::invept_global();
         }
+        flush_pending_invvpid(unit);
     }
     let lock = &GUEST_LOCKS[slot];
     let prev = lock.holder.load(Ordering::Acquire);
@@ -1197,6 +1463,9 @@ pub unsafe fn monitor_enter(land_tsc: u64) {
         crate::memory::ept_hw::invept_global();
     }
     if core < MAX_CORES {
+        // Flush before clearing IN_GUEST and before GuestLock, so a waiter
+        // is not stuck behind the slot lock and the initiator sees the ACK.
+        flush_pending_invvpid(CORE_UNIT[core].load(Ordering::Acquire) as usize);
         IN_GUEST[core].store(false, Ordering::Release);
     }
     let slot = exit_slot(core);
@@ -1225,6 +1494,7 @@ pub unsafe extern "C" fn reacquire_after_entry_fail() {
         crate::memory::ept_hw::invept_global();
     }
     if core < MAX_CORES {
+        flush_pending_invvpid(CORE_UNIT[core].load(Ordering::Acquire) as usize);
         IN_GUEST[core].store(false, Ordering::Release);
     }
     let slot = exit_slot(core);
@@ -1318,7 +1588,12 @@ pub fn yield_guest_until(wait_core: Option<usize>, mut done: impl FnMut() -> boo
         crate::guest::slot::set_current_vcpu(v);
     }
     // SAFETY: a pending INVEPT is this core's bit. No guest is loaded.
-    unsafe { take_pending_invept() };
+    unsafe {
+        take_pending_invept();
+        if let Some(s) = held {
+            flush_pending_invvpid(crate::guest::slot::unit(s, v));
+        }
+    };
 }
 
 /// `wait_core` is the core that just finished waiting. `prev` is the core

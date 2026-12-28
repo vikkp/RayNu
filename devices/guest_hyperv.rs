@@ -118,15 +118,324 @@ pub const HYPERCALL_STUB: [u8; 16] = [
     0x0F, 0x01, 0xC1, 0xC3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ];
 
-/// Hyper-V hypercall. `HvCallNotifyLongSpinWait` succeeds; every other code
-/// is `HV_STATUS_INVALID_HYPERCALL_CODE`.
-pub fn dispatch_hypercall(rcx: u64) -> (u16, u64) {
-    let code = (rcx & 0xFFFF) as u16;
-    if code == 0x0008 {
-        (code, 0)
+pub const HV_STATUS_SUCCESS: u64 = 0x0000;
+pub const HV_STATUS_INVALID_HYPERCALL_CODE: u64 = 0x0002;
+pub const HV_STATUS_INVALID_HYPERCALL_INPUT: u64 = 0x0003;
+pub const HV_STATUS_INVALID_PARAMETER: u64 = 0x0005;
+pub const HV_STATUS_INVALID_ALIGNMENT: u64 = 0x000B;
+
+const HV_FLUSH_ALL_PROCESSORS: u64 = 1 << 0;
+const HV_GENERIC_SET_ALL: u64 = 1;
+
+/// Side effect the VM-exit path performs after a decoded hypercall.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HypercallAction {
+    Done(u64),
+    SpinWaitYield,
+    FlushTlb { target_mask: u64, status: u64 },
+    ClusterIpi { vector: u8, target_mask: u64, status: u64 },
+}
+
+fn valid_vp_mask(vcpus: usize) -> u64 {
+    if vcpus >= 64 {
+        u64::MAX
+    } else if vcpus == 0 {
+        0
     } else {
-        (code, 2)
+        (1u64 << vcpus) - 1
     }
+}
+
+fn reps_completed(rep_count: u16) -> u64 {
+    (u64::from(rep_count) << 32) | HV_STATUS_SUCCESS
+}
+
+fn read_input(rdx: u64, off: u64, read_u64: &impl Fn(u64) -> Option<u64>) -> Result<u64, u64> {
+    read_u64(rdx.wrapping_add(off)).ok_or(HV_STATUS_INVALID_PARAMETER)
+}
+
+/// Decode one Hyper-V hypercall. Pure: guest memory is read only through `read_u64`.
+pub fn decode_hypercall(
+    rcx: u64,
+    rdx: u64,
+    r8: u64,
+    vcpus: usize,
+    read_u64: impl Fn(u64) -> Option<u64>,
+) -> (u16, HypercallAction) {
+    let code = (rcx & 0xFFFF) as u16;
+    let fast = (rcx & (1 << 16)) != 0;
+    let var_head = ((rcx >> 17) & 0x3FF) as u16;
+    let rep_count = ((rcx >> 32) & 0xFFF) as u16;
+    let rep_start = ((rcx >> 48) & 0xFFF) as u16;
+    let valid_mask = valid_vp_mask(vcpus);
+    let action = match code {
+        0x0008 => decode_spin_wait(fast, rdx, rep_count, rep_start, &read_u64),
+        0x0002 | 0x0003 => decode_flush(code, fast, rdx, rep_count, rep_start, valid_mask, &read_u64),
+        0x0013 | 0x0014 => decode_flush_ex(
+            code, fast, rdx, var_head, rep_count, rep_start, valid_mask, &read_u64,
+        ),
+        0x000B => decode_cluster_ipi(fast, rdx, r8, rep_count, rep_start, valid_mask, &read_u64),
+        0x0015 => decode_cluster_ipi_ex(
+            fast, rdx, var_head, rep_count, rep_start, valid_mask, &read_u64,
+        ),
+        _ => HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_CODE),
+    };
+    (code, action)
+}
+
+fn decode_spin_wait(
+    fast: bool,
+    rdx: u64,
+    rep_count: u16,
+    rep_start: u16,
+    read_u64: &impl Fn(u64) -> Option<u64>,
+) -> HypercallAction {
+    if rep_count != 0 || rep_start != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if !fast {
+        if rdx & 7 != 0 {
+            return HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT);
+        }
+        if read_u64(rdx).is_none() {
+            return HypercallAction::Done(HV_STATUS_INVALID_PARAMETER);
+        }
+    }
+    HypercallAction::SpinWaitYield
+}
+
+fn decode_flush(
+    code: u16,
+    fast: bool,
+    rdx: u64,
+    rep_count: u16,
+    rep_start: u16,
+    valid_mask: u64,
+    read_u64: &impl Fn(u64) -> Option<u64>,
+) -> HypercallAction {
+    if code == 0x0002 {
+        if rep_count != 0 || rep_start != 0 {
+            return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+        }
+    } else if rep_count == 0 || rep_start >= rep_count {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if fast {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if rdx & 7 != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT);
+    }
+    let flags = match read_input(rdx, 0x08, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    if read_input(rdx, 0x00, read_u64).is_err() {
+        return HypercallAction::Done(HV_STATUS_INVALID_PARAMETER);
+    }
+    let proc_mask = match read_input(rdx, 0x10, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let target_mask = if flags & HV_FLUSH_ALL_PROCESSORS != 0 {
+        valid_mask
+    } else {
+        proc_mask & valid_mask
+    };
+    let status = if code == 0x0003 {
+        reps_completed(rep_count)
+    } else {
+        HV_STATUS_SUCCESS
+    };
+    HypercallAction::FlushTlb {
+        target_mask,
+        status,
+    }
+}
+
+fn decode_flush_ex(
+    code: u16,
+    fast: bool,
+    rdx: u64,
+    var_head: u16,
+    rep_count: u16,
+    rep_start: u16,
+    valid_mask: u64,
+    read_u64: &impl Fn(u64) -> Option<u64>,
+) -> HypercallAction {
+    if code == 0x0013 {
+        if rep_count != 0 || rep_start != 0 {
+            return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+        }
+    } else if rep_count == 0 || rep_start >= rep_count {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if fast {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if rdx & 7 != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT);
+    }
+    if read_input(rdx, 0x00, read_u64).is_err() {
+        return HypercallAction::Done(HV_STATUS_INVALID_PARAMETER);
+    }
+    let flags = match read_input(rdx, 0x08, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let format = match read_input(rdx, 0x10, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let valid_bank_mask = match read_input(rdx, 0x18, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    if format > HV_GENERIC_SET_ALL {
+        return HypercallAction::Done(HV_STATUS_INVALID_PARAMETER);
+    }
+    if format == 0 && u32::from(var_head) < valid_bank_mask.count_ones() {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    let target_mask = if flags & HV_FLUSH_ALL_PROCESSORS != 0 || format == HV_GENERIC_SET_ALL {
+        valid_mask
+    } else if valid_bank_mask & 1 != 0 {
+        match read_input(rdx, 0x20, read_u64) {
+            Ok(v) => v & valid_mask,
+            Err(s) => return HypercallAction::Done(s),
+        }
+    } else {
+        0
+    };
+    let status = if code == 0x0014 {
+        reps_completed(rep_count)
+    } else {
+        HV_STATUS_SUCCESS
+    };
+    HypercallAction::FlushTlb {
+        target_mask,
+        status,
+    }
+}
+
+fn ipi_vector(w0: u64) -> Result<u8, u64> {
+    let vector = (w0 & 0xFFFF_FFFF) as u32;
+    let reserved = (w0 >> 32) as u32;
+    if reserved != 0 || !(16..=255).contains(&vector) {
+        Err(HV_STATUS_INVALID_PARAMETER)
+    } else {
+        Ok(vector as u8)
+    }
+}
+
+fn decode_cluster_ipi(
+    fast: bool,
+    rdx: u64,
+    r8: u64,
+    rep_count: u16,
+    rep_start: u16,
+    valid_mask: u64,
+    read_u64: &impl Fn(u64) -> Option<u64>,
+) -> HypercallAction {
+    if rep_count != 0 || rep_start != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    let (w0, proc_mask) = if fast {
+        (rdx, r8)
+    } else {
+        if rdx & 7 != 0 {
+            return HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT);
+        }
+        let w0 = match read_input(rdx, 0, read_u64) {
+            Ok(v) => v,
+            Err(s) => return HypercallAction::Done(s),
+        };
+        let proc_mask = match read_input(rdx, 8, read_u64) {
+            Ok(v) => v,
+            Err(s) => return HypercallAction::Done(s),
+        };
+        (w0, proc_mask)
+    };
+    let vector = match ipi_vector(w0) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    HypercallAction::ClusterIpi {
+        vector,
+        target_mask: proc_mask & valid_mask,
+        status: HV_STATUS_SUCCESS,
+    }
+}
+
+fn decode_cluster_ipi_ex(
+    fast: bool,
+    rdx: u64,
+    var_head: u16,
+    rep_count: u16,
+    rep_start: u16,
+    valid_mask: u64,
+    read_u64: &impl Fn(u64) -> Option<u64>,
+) -> HypercallAction {
+    if rep_count != 0 || rep_start != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if fast {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    if rdx & 7 != 0 {
+        return HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT);
+    }
+    let w0 = match read_input(rdx, 0, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let format = match read_input(rdx, 8, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let valid_bank_mask = match read_input(rdx, 16, read_u64) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    let vector = match ipi_vector(w0) {
+        Ok(v) => v,
+        Err(s) => return HypercallAction::Done(s),
+    };
+    if format > HV_GENERIC_SET_ALL {
+        return HypercallAction::Done(HV_STATUS_INVALID_PARAMETER);
+    }
+    if format == 0 && u32::from(var_head) < valid_bank_mask.count_ones() {
+        return HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT);
+    }
+    let target_mask = if format == HV_GENERIC_SET_ALL {
+        valid_mask
+    } else if valid_bank_mask & 1 != 0 {
+        match read_input(rdx, 24, read_u64) {
+            Ok(v) => v & valid_mask,
+            Err(s) => return HypercallAction::Done(s),
+        }
+    } else {
+        0
+    };
+    HypercallAction::ClusterIpi {
+        vector,
+        target_mask,
+        status: HV_STATUS_SUCCESS,
+    }
+}
+
+/// Compatibility wrapper for callers that only have `RCX`.
+/// Memory forms fail closed because this wrapper cannot read guest RAM.
+pub fn dispatch_hypercall(rcx: u64) -> (u16, u64) {
+    let (code, action) = decode_hypercall(rcx, 0, 0, slot::MAX_VCPUS, |_| None);
+    let status = match action {
+        HypercallAction::Done(status) => status,
+        HypercallAction::SpinWaitYield => HV_STATUS_SUCCESS,
+        HypercallAction::FlushTlb { status, .. } | HypercallAction::ClusterIpi { status, .. } => {
+            status
+        }
+    };
+    (code, status)
 }
 
 pub fn enabled() -> bool {
@@ -225,9 +534,11 @@ pub fn apply_cpuid(leaf: u32, mut r: CpuidRegs) -> CpuidRegs {
             r.edx = (1 << 8) | (1 << 19);
         }
         0x4000_0004 => {
-            // RecommendRelaxedTiming | DeprecatingAutoEoi. Bit 3 RecommendApicRegisters stays 0.
-            r.eax = (1 << 5) | (1 << 9);
-            r.ebx = 0xFFFF_FFFF;
+            // RecommendRemoteTlbFlush | RecommendRelaxedTiming | DeprecatingAutoEoi
+            // | RecommendClusterIpi | RecommendExProcessorMasks.
+            // Bits 0, 1, and 3 stay clear.
+            r.eax = (1 << 2) | (1 << 5) | (1 << 9) | (1 << 10) | (1 << 11);
+            r.ebx = 0x0000_0FFF;
             r.ecx = 0;
             r.edx = 0;
         }
@@ -480,7 +791,7 @@ fn write_stimer_config(i: usize, val: u64) {
     let v = slot::current_vcpu();
     let cfg = apply_stimer_config_rules(val);
     STIMER_CONFIG.at(s, v)[i].store(cfg, Ordering::Release);
-    if cfg & STIMER_ENABLE == 0 {
+    if cfg & STIMER_ENABLE == 0 || cfg & STIMER_DIRECT != 0 {
         clear_stimer_pending(s, v, i);
     }
     let count = STIMER_COUNT.at(s, v)[i].load(Ordering::Acquire);

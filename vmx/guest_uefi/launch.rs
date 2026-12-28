@@ -73,27 +73,10 @@ pub fn win_fsgs_msr_bitmap_loc(msr: u32, write: bool) -> Option<(usize, u8)> {
     Some((base + ((msr - 0xC000_0000) / 8) as usize, (msr & 7) as u8))
 }
 
-/// INVVPID one Windows VPID. Type 1 when the CPU advertises it, else type 2.
+/// INVVPID one Windows VPID. Shared with the Hyper-V remote shootdown.
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn invvpid_context(vpid: u16) {
-    if vpid == 0 {
-        return;
-    }
-    let cap = cpu::rdmsr(IA32_VMX_EPT_VPID_CAP);
-    let typ = if cap & (1 << 41) != 0 {
-        1u64
-    } else if cap & (1 << 42) != 0 {
-        2u64
-    } else {
-        return;
-    };
-    let desc = [u64::from(vpid), 0];
-    core::arch::asm!(
-        "invvpid {typ}, [{desc}]",
-        typ = in(reg) typ,
-        desc = in(reg) desc.as_ptr(),
-        options(nostack),
-    );
+    crate::arch::host_smp::invvpid_context(vpid);
 }
 
 /// Arm or restore Windows-only TPR shadow, VPID, and FS/GS MSR passthrough
