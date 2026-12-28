@@ -156,7 +156,13 @@ fn cidata_iso_has_pvd_joliet_rock_ridge_and_file_contents() {
             assert!(user.contains("name: ubuntu"));
         } else {
             assert!(user.contains("autoinstall:"));
+            assert!(user.contains("user-data:"));
+            assert!(user.contains("hostname: web01"));
+            assert!(user.contains("lock_passwd: true"));
+            assert!(user.contains("ssh_authorized_keys:"));
             assert!(user.contains("shutdown: reboot"));
+            assert!(!user.contains("identity:"));
+            assert!(!user.contains("password: '!'"));
         }
         assert!(user.contains(ED25519));
     }
@@ -203,5 +209,32 @@ fn restore_slot_rejects_duplicate_spare_off() {
     let rec = capture_slot(0);
     assert!(!restore_slot(1, &rec));
     assert_eq!(count(), 1);
+    reset_for_test();
+}
+
+#[test]
+fn dirty_mask_sets_bumps_and_acks_only_matching_gen() {
+    reset_for_test();
+    assert!(!has_dirty());
+    let spec = validate_seed("web01", "ubuntu", ED25519, SeedMode::Cloud).unwrap();
+    save(3, spec).unwrap();
+    assert!(has_dirty());
+    let (idx, rec, gen) = copy_dirty().unwrap();
+    assert_eq!(idx, 0);
+    assert_eq!(&rec[..8], b"RAYNUCID");
+    save(3, spec).unwrap();
+    ack_dirty(idx, gen);
+    assert!(has_dirty(), "a later save must keep the slot dirty");
+    let (idx2, _, gen2) = copy_dirty().unwrap();
+    assert_eq!(idx2, idx);
+    assert_ne!(gen2, gen);
+    ack_dirty(idx2, gen2);
+    assert!(!has_dirty());
+    remove(3).unwrap();
+    let (idx3, zeros, gen3) = copy_dirty().unwrap();
+    assert_eq!(idx3, 0);
+    assert_eq!(zeros, [0u8; 1024]);
+    ack_dirty(idx3, gen3);
+    assert!(!has_dirty());
     reset_for_test();
 }

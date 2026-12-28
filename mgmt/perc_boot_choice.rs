@@ -683,6 +683,7 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_port_roles();
         crate::mgmt::megaraid::flush_operator();
         crate::mgmt::megaraid::flush_guest_cpu();
+        crate::mgmt::megaraid::flush_seeds();
         crate::mgmt::megaraid::flush_host_cert();
         let now = crate::arch::cpu::rdtsc();
         let elapsed = (now.wrapping_sub(wait_start) / hz) as u32;

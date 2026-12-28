@@ -428,12 +428,23 @@ pub fn decode_slot(buf: &[u8]) -> Option<SeedRecord> {
 
 struct Bank {
     rows: [Option<SeedRecord>; SEED_SLOTS],
+    dirty_mask: u16,
+    dirty_gen: [u32; SEED_SLOTS],
 }
 
 impl Bank {
     const fn empty() -> Self {
         Self {
             rows: [None; SEED_SLOTS],
+            dirty_mask: 0,
+            dirty_gen: [0; SEED_SLOTS],
+        }
+    }
+
+    fn mark_dirty(&mut self, idx: usize) {
+        if idx < SEED_SLOTS {
+            self.dirty_mask |= 1u16 << idx;
+            self.dirty_gen[idx] = self.dirty_gen[idx].wrapping_add(1);
         }
     }
 }
@@ -465,12 +476,14 @@ pub fn save(spare_off: u64, spec: SeedSpec) -> Result<usize, SeedErr> {
     with(|b| {
         if let Some(i) = b.rows.iter().position(|r| r.is_some_and(|s| s.spare_off == spare_off)) {
             b.rows[i] = Some(SeedRecord { spare_off, spec });
+            b.mark_dirty(i);
             return Ok(i);
         }
         let Some(i) = b.rows.iter().position(|r| r.is_none()) else {
             return Err(SeedErr::Full);
         };
         b.rows[i] = Some(SeedRecord { spare_off, spec });
+        b.mark_dirty(i);
         Ok(i)
     })
 }
@@ -479,6 +492,7 @@ pub fn remove(spare_off: u64) -> Option<usize> {
     with(|b| {
         let i = b.rows.iter().position(|r| r.is_some_and(|s| s.spare_off == spare_off))?;
         b.rows[i] = None;
+        b.mark_dirty(i);
         Some(i)
     })
 }
@@ -496,6 +510,32 @@ pub fn has_capacity_for(spare_off: u64) -> bool {
         b.rows.iter().any(|r| r.is_some_and(|s| s.spare_off == spare_off))
             || b.rows.iter().any(|r| r.is_none())
     })
+}
+
+pub fn copy_dirty() -> Option<(usize, [u8; 1024], u32)> {
+    with(|b| {
+        if b.dirty_mask == 0 {
+            return None;
+        }
+        let idx = b.dirty_mask.trailing_zeros() as usize;
+        let mut rec = [0u8; 1024];
+        if let Some(row) = b.rows[idx] {
+            let _ = encode_slot(&row, &mut rec);
+        }
+        Some((idx, rec, b.dirty_gen[idx]))
+    })
+}
+
+pub fn ack_dirty(idx: usize, gen: u32) {
+    with(|b| {
+        if idx < SEED_SLOTS && b.dirty_gen[idx] == gen {
+            b.dirty_mask &= !(1u16 << idx);
+        }
+    });
+}
+
+pub fn has_dirty() -> bool {
+    with(|b| b.dirty_mask != 0)
 }
 
 pub fn capture_slot(idx: usize) -> [u8; 1024] {
@@ -665,17 +705,15 @@ fn render_user(rec: &SeedRecord, out: &mut [u8; 4096]) -> usize {
             let _ = append(out, &mut n, b"'\n");
         }
         SeedMode::Autoinstall => {
-            let _ = append(out, &mut n, b"#cloud-config\nautoinstall:\n  version: 1\n  identity:\n    hostname: ");
-            let _ = append(out, &mut n, host);
-            let _ = append(out, &mut n, b"\n    username: ");
-            let _ = append(out, &mut n, user);
             let _ = append(
                 out,
                 &mut n,
-                b"\n    password: '!'\n  ssh:\n    install-server: true\n    allow-pw: false\n    authorized-keys:\n      - '",
+                b"#cloud-config\nautoinstall:\n  version: 1\n  ssh:\n    install-server: true\n    allow-pw: false\n  storage:\n    layout:\n      name: direct\n  user-data:\n    hostname: ",
             );
-            let _ = append(out, &mut n, key);
-            let _ = append(out, &mut n, b"'\n  storage:\n    layout:\n      name: direct\n  user-data:\n    users:\n      - name: ");
+            let _ = append(out, &mut n, host);
+            let _ = append(out, &mut n, b"\n    manage_etc_hosts: true\n    users:\n      - name: ");
+            let _ = append(out, &mut n, user);
+            let _ = append(out, &mut n, b"\n        gecos: ");
             let _ = append(out, &mut n, user);
             let _ = append(
                 out,
@@ -819,9 +857,7 @@ fn fill_path(buf: &mut [u8; 2048], lba: u32, be: bool) {
 
 fn fill_primary_root(buf: &mut [u8; 2048], meta_len: u32, user_len: u32) {
     let mut at = 0usize;
-    at += dir_record(buf, at, 21, 2048, 0x02, &[0], None);
-    // SP + RR live in the '.' record system-use area. Rebuild '.' with SUSP.
-    at = 0;
+    // SP + RR live in the '.' record system-use area.
     let susp_len = 34 + 7 + 5; // even id pad already in 34 for id len 1
     buf[at] = susp_len as u8;
     put_both32(buf, at + 2, 21);
