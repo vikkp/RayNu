@@ -465,21 +465,9 @@ fn push_used_ring(
         return None;
     }
     let idx = match dev_bit {
-        BIT_ISO => with_iso(|v| {
-            let idx = v.used_idx;
-            v.used_idx = idx.wrapping_add(1);
-            idx
-        }),
-        BIT_SPARE => with_spare(|v| {
-            let idx = v.used_idx;
-            v.used_idx = idx.wrapping_add(1);
-            idx
-        }),
-        _ => with_virtio(|v| {
-            let idx = v.used_idx;
-            v.used_idx = idx.wrapping_add(1);
-            idx
-        }),
+        BIT_ISO => with_iso(|v| v.used_idx),
+        BIT_SPARE => with_spare(|v| v.used_idx),
+        _ => with_virtio(|v| v.used_idx),
     };
     let uslot = (idx as usize) % (qsize as usize);
     let mut used_elt = [0u8; 8];
@@ -492,6 +480,11 @@ fn push_used_ring(
         return None;
     }
     core::sync::atomic::fence(Ordering::SeqCst);
+    match dev_bit {
+        BIT_ISO => with_iso(|v| v.used_idx = idx.wrapping_add(1)),
+        BIT_SPARE => with_spare(|v| v.used_idx = idx.wrapping_add(1)),
+        _ => with_virtio(|v| v.used_idx = idx.wrapping_add(1)),
+    }
     Some(idx.wrapping_add(1))
 }
 

@@ -32,6 +32,25 @@ pub const SLOT_FREE: u8 = 0;
 pub const SLOT_IN_FLIGHT: u8 = 1;
 pub const SLOT_TIMED_OUT: u8 = 2;
 pub const SLOT_RELEASING: u8 = 3;
+pub const SLOT_CLAIMING: u8 = 4;
+const STATE_MASK: u8 = 0x0F;
+const FLAG_ORPHAN: u8 = 0x10;
+
+fn pack_sg(gen: u32, flags: u8, state: u8) -> u64 {
+    ((gen as u64) << 8) | u64::from(flags) | u64::from(state)
+}
+
+fn sg_gen(sg: u64) -> u32 {
+    (sg >> 8) as u32
+}
+
+fn sg_flags(sg: u64) -> u8 {
+    (sg as u8) & !STATE_MASK
+}
+
+fn sg_state(sg: u64) -> u8 {
+    (sg as u8) & STATE_MASK
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PercToken {
@@ -55,12 +74,10 @@ pub enum PercSubmitErr {
 }
 
 struct SlotMeta {
-    state: AtomicU8,
-    gen: AtomicU32,
+    state_gen: AtomicU64,
     len: AtomicU32,
     guest_off: AtomicU64,
     is_write: AtomicBool,
-    orphan: AtomicBool,
     timed: AtomicBool,
     start_tsc: AtomicU64,
 }
@@ -68,12 +85,10 @@ struct SlotMeta {
 impl SlotMeta {
     const fn new() -> Self {
         Self {
-            state: AtomicU8::new(SLOT_FREE),
-            gen: AtomicU32::new(0),
+            state_gen: AtomicU64::new(0),
             len: AtomicU32::new(0),
             guest_off: AtomicU64::new(0),
             is_write: AtomicBool::new(false),
-            orphan: AtomicBool::new(false),
             timed: AtomicBool::new(false),
             start_tsc: AtomicU64::new(0),
         }
@@ -152,10 +167,11 @@ fn slot_ok(token: PercToken) -> Option<usize> {
     if i >= MFI_POOL_SLOTS {
         return None;
     }
-    if SLOTS[i].gen.load(Ordering::Acquire) != token.gen {
+    let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+    if sg_gen(sg) != token.gen {
         return None;
     }
-    let st = SLOTS[i].state.load(Ordering::Acquire);
+    let st = sg_state(sg);
     if st != SLOT_IN_FLIGHT && st != SLOT_TIMED_OUT {
         return None;
     }
@@ -168,7 +184,7 @@ fn read_cmd_status(slot: usize) -> u8 {
         if TEST_ARMED.load(Ordering::Acquire) || POOL_BASE.load(Ordering::Acquire) == 0 {
             if TEST_AUTO.load(Ordering::Acquire)
                 && TEST_STATUS[slot].load(Ordering::Acquire) == MFI_CMD_STATUS_POLL
-                && SLOTS[slot].state.load(Ordering::Acquire) == SLOT_IN_FLIGHT
+                && sg_state(SLOTS[slot].state_gen.load(Ordering::Acquire)) == SLOT_IN_FLIGHT
             {
                 perc_async_test_complete(slot as u8, true);
             }
@@ -242,97 +258,156 @@ pub fn async_map_lba(
 fn claim_slot() -> Option<PercToken> {
     reap_completed_timeouts();
     for i in 0..MFI_POOL_SLOTS {
+        let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+        if sg_state(sg) != SLOT_FREE || sg_flags(sg) != 0 {
+            continue;
+        }
+        let gen = sg_gen(sg);
+        let next = gen.wrapping_add(1);
         if SLOTS[i]
-            .state
-            .compare_exchange(SLOT_FREE, SLOT_IN_FLIGHT, Ordering::AcqRel, Ordering::Acquire)
+            .state_gen
+            .compare_exchange(
+                pack_sg(gen, 0, SLOT_FREE),
+                pack_sg(next, 0, SLOT_CLAIMING),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
             .is_ok()
         {
-            let gen = SLOTS[i].gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-            SLOTS[i].orphan.store(false, Ordering::Release);
             SLOTS[i].timed.store(false, Ordering::Release);
             SLOTS[i].len.store(0, Ordering::Release);
             return Some(PercToken {
                 slot: i as u8,
-                gen,
+                gen: next,
             });
         }
     }
     None
 }
 
+fn publish_in_flight(i: usize, gen: u32) -> bool {
+    SLOTS[i]
+        .state_gen
+        .compare_exchange(
+            pack_sg(gen, 0, SLOT_CLAIMING),
+            pack_sg(gen, 0, SLOT_IN_FLIGHT),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_ok()
+}
+
+/// Drop a slot that never reached `SLOT_IN_FLIGHT`.
+fn abort_claiming_slot(i: usize, gen: u32) {
+    let _ = SLOTS[i].state_gen.compare_exchange(
+        pack_sg(gen, 0, SLOT_CLAIMING),
+        pack_sg(gen.wrapping_add(1), 0, SLOT_FREE),
+        Ordering::AcqRel,
+        Ordering::Acquire,
+    );
+}
+
 /// Called only by the winner of `SLOT_RELEASING`.
-fn release_slot(i: usize) {
-    if SLOTS[i].orphan.swap(false, Ordering::AcqRel) {
+fn release_slot(i: usize, gen: u32, was_orphan: bool) {
+    if was_orphan {
         ORPHAN_COUNT.fetch_sub(1, Ordering::AcqRel);
     }
     SLOTS[i].timed.store(false, Ordering::Release);
     SLOTS[i].len.store(0, Ordering::Release);
-    SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
+    SLOTS[i]
+        .state_gen
+        .store(pack_sg(gen.wrapping_add(1), 0, SLOT_FREE), Ordering::Release);
 }
 
-/// Win exclusive release of `IN_FLIGHT` or `TIMED_OUT`. A stale generation
-/// cannot free a slot that has already been claimed again.
-fn try_begin_release(i: usize, gen: Option<u32>) -> bool {
-    if let Some(g) = gen {
-        if SLOTS[i].gen.load(Ordering::Acquire) != g {
-            return false;
-        }
+/// Win exclusive release of `IN_FLIGHT` or `TIMED_OUT` for `expected_gen`.
+fn try_begin_release(i: usize, expected_gen: u32) -> Option<bool> {
+    let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+    if sg_gen(sg) != expected_gen {
+        return None;
     }
-    let st = SLOTS[i].state.load(Ordering::Acquire);
+    let st = sg_state(sg);
     if st != SLOT_IN_FLIGHT && st != SLOT_TIMED_OUT {
-        return false;
+        return None;
     }
+    let flags = sg_flags(sg);
     if SLOTS[i]
-        .state
-        .compare_exchange(st, SLOT_RELEASING, Ordering::AcqRel, Ordering::Acquire)
+        .state_gen
+        .compare_exchange(
+            pack_sg(expected_gen, flags, st),
+            pack_sg(expected_gen, flags, SLOT_RELEASING),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
         .is_err()
     {
-        return false;
+        return None;
     }
-    if let Some(g) = gen {
-        if SLOTS[i].gen.load(Ordering::Acquire) != g {
-            SLOTS[i].state.store(st, Ordering::Release);
-            return false;
-        }
-    }
-    true
-}
-
-fn release_owned(i: usize) -> bool {
-    if !try_begin_release(i, None) {
-        return false;
-    }
-    release_slot(i);
-    true
+    Some(flags & FLAG_ORPHAN != 0)
 }
 
 fn reap_completed_timeouts() {
     for i in 0..MFI_POOL_SLOTS {
-        if SLOTS[i].state.load(Ordering::Acquire) != SLOT_TIMED_OUT {
+        let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+        if sg_state(sg) != SLOT_TIMED_OUT {
             continue;
         }
         if read_cmd_status(i) == MFI_CMD_STATUS_POLL {
             continue;
         }
-        if try_begin_release(i, None) {
-            release_slot(i);
+        let gen = sg_gen(sg);
+        if let Some(was_orphan) = try_begin_release(i, gen) {
+            release_slot(i, gen, was_orphan);
         }
     }
 }
 
-fn mark_timeout(i: usize) {
+fn mark_timeout(i: usize, gen: u32) {
+    let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+    if sg_gen(sg) != gen || sg_state(sg) != SLOT_IN_FLIGHT {
+        return;
+    }
+    let flags = sg_flags(sg);
     if SLOTS[i]
-        .state
-        .compare_exchange(SLOT_IN_FLIGHT, SLOT_TIMED_OUT, Ordering::AcqRel, Ordering::Acquire)
+        .state_gen
+        .compare_exchange(
+            pack_sg(gen, flags, SLOT_IN_FLIGHT),
+            pack_sg(gen, flags, SLOT_TIMED_OUT),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
         .is_ok()
     {
         SLOTS[i].timed.store(true, Ordering::Release);
     }
 }
 
-fn note_orphan(i: usize) {
-    if !SLOTS[i].orphan.swap(true, Ordering::AcqRel) {
-        ORPHAN_COUNT.fetch_add(1, Ordering::AcqRel);
+fn note_orphan(i: usize, gen: u32) {
+    loop {
+        let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+        if sg_gen(sg) != gen {
+            return;
+        }
+        let st = sg_state(sg);
+        if st != SLOT_IN_FLIGHT && st != SLOT_TIMED_OUT {
+            return;
+        }
+        let flags = sg_flags(sg);
+        if flags & FLAG_ORPHAN != 0 {
+            return;
+        }
+        if SLOTS[i]
+            .state_gen
+            .compare_exchange(
+                pack_sg(gen, flags, st),
+                pack_sg(gen, flags | FLAG_ORPHAN, st),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            ORPHAN_COUNT.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
     }
 }
 
@@ -405,9 +480,8 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
     if !perc_async_ready() {
         return Err(PercSubmitErr::NotReady);
     }
-    // The 8 GiB window write packer posts 512 or 4096 only. A larger write
-    // stays on the synchronous chunked path.
-    if write && spare_off == 0 && len > 4096 {
+    // `pack_ld_write16_image` posts 512 bytes, or 4096 on an 8-sector boundary.
+    if write && spare_off == 0 && !(len == 512 || (len == 4096 && guest_off % 4096 == 0)) {
         return Err(PercSubmitErr::BadRange);
     }
     let Some(lba) = async_map_lba(spare_off, disk_bytes, guest_off, len, write) else {
@@ -417,18 +491,23 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
         return Err(PercSubmitErr::Full);
     };
     let i = token.slot as usize;
+    let gen = token.gen;
     SLOTS[i].len.store(len as u32, Ordering::Release);
     SLOTS[i].guest_off.store(guest_off, Ordering::Release);
     SLOTS[i].is_write.store(write, Ordering::Release);
+    SLOTS[i].timed.store(false, Ordering::Release);
+    SLOTS[i]
+        .start_tsc
+        .store(crate::arch::cpu::rdtsc(), Ordering::Release);
 
     if write {
         let Some(fill) = fill else {
-            let _ = release_owned(i);
+            abort_claiming_slot(i, gen);
             return Err(PercSubmitErr::Io);
         };
         let filled = slot_data_mut(i, len).is_some_and(fill);
         if !filled {
-            let _ = release_owned(i);
+            abort_claiming_slot(i, gen);
             return Err(PercSubmitErr::Io);
         }
         #[cfg(test)]
@@ -454,6 +533,10 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
     {
         if TEST_ARMED.load(Ordering::Acquire) {
             TEST_STATUS[i].store(MFI_CMD_STATUS_POLL, Ordering::Release);
+            if !publish_in_flight(i, gen) {
+                abort_claiming_slot(i, gen);
+                return Err(PercSubmitErr::Io);
+            }
             TEST_PORT_C0_WRITES.fetch_add(1, Ordering::AcqRel);
             let _ = lba;
             return Ok(token);
@@ -462,17 +545,22 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
 
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        if !post_uefi(i, spare_off, disk_bytes, lba, len, write) {
-            let _ = release_owned(i);
+        let Some((bar, desc)) = prepare_uefi(i, spare_off, disk_bytes, lba, len, write) else {
+            abort_claiming_slot(i, gen);
+            return Err(PercSubmitErr::Io);
+        };
+        if !publish_in_flight(i, gen) {
+            abort_claiming_slot(i, gen);
             return Err(PercSubmitErr::Io);
         }
+        post_mfa(bar, desc);
         Ok(token)
     }
 
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
         let _ = lba;
-        let _ = release_owned(i);
+        abort_claiming_slot(i, gen);
         Err(PercSubmitErr::NotReady)
     }
 }
@@ -516,21 +604,21 @@ fn slot_data(slot: usize, len: usize) -> Option<&'static [u8]> {
 }
 
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-fn post_uefi(
+fn prepare_uefi(
     slot: usize,
     spare_off: u64,
     disk_bytes: u64,
     lba: u64,
     len: usize,
     write: bool,
-) -> bool {
+) -> Option<(u64, u64)> {
     let bar = super::PERC_SPARE_BAR.load(Ordering::Acquire);
     let target = super::PERC_SPARE_TARGET.load(Ordering::Acquire);
     let spare = super::PERC_SPARE_BYTES.load(Ordering::Acquire);
     let frame = frame_phys(slot);
     let data_phys = data_phys(slot);
     if bar == 0 || frame == 0 || data_phys == 0 || spare < PERC_IMAGE_BYTES {
-        return false;
+        return None;
     }
     let blocks = (len / 512) as u32;
     let packed = if write {
@@ -545,7 +633,7 @@ fn post_uefi(
         super::pack_ld_read16_chunk(target, lba, blocks, data_phys)
     };
     let Some(frame_bytes) = packed else {
-        return false;
+        return None;
     };
     // SAFETY: this slot's frame and data pages are identity-mapped and stay
     // below 4 GiB. The write payload is already in the DMA pages. Sense is
@@ -556,10 +644,12 @@ fn post_uefi(
         core::ptr::copy_nonoverlapping(frame_bytes.as_ptr(), fp, frame_bytes.len());
         core::ptr::write_bytes((data_phys + len as u64) as *mut u8, 0, 32);
     }
-    let Some(desc) = super::pack_mfa_descriptor(frame) else {
-        return false;
-    };
-    SLOTS[slot].start_tsc.store(crate::arch::cpu::rdtsc(), Ordering::Release);
+    let desc = super::pack_mfa_descriptor(frame)?;
+    Some((bar, desc))
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn post_mfa(bar: u64, desc: u64) {
     let _perc = crate::mgmt::perc_lock::Guard::lock();
     core::sync::atomic::fence(Ordering::SeqCst);
     // SAFETY: one 64-bit store to inbound port 0xC0. Not doorbell 0x00.
@@ -569,7 +659,6 @@ fn post_uefi(
             desc,
         );
     }
-    true
 }
 
 pub fn perc_async_poll(token: PercToken) -> PercPoll {
@@ -583,7 +672,7 @@ pub fn perc_async_poll(token: PercToken) -> PercPoll {
         };
     }
     if poll_budget_expired(i) {
-        mark_timeout(i);
+        mark_timeout(i, token.gen);
         return PercPoll::TimedOut;
     }
     PercPoll::Pending
@@ -619,16 +708,18 @@ pub fn perc_async_finish_with<F: FnOnce(&[u8]) -> bool>(token: PercToken, f: F) 
     };
     let st = read_cmd_status(i);
     if st == MFI_CMD_STATUS_POLL {
-        if SLOTS[i].state.load(Ordering::Acquire) == SLOT_TIMED_OUT || poll_budget_expired(i) {
-            mark_timeout(i);
-            note_orphan(i);
+        let state = sg_state(SLOTS[i].state_gen.load(Ordering::Acquire));
+        if state == SLOT_TIMED_OUT || poll_budget_expired(i) {
+            mark_timeout(i, token.gen);
+            note_orphan(i, token.gen);
             return false;
         }
         return false;
     }
-    if !try_begin_release(i, Some(token.gen)) {
+    let Some(was_orphan) = try_begin_release(i, token.gen) else {
         return false;
-    }
+    };
+    let st = read_cmd_status(i);
     let ok = st == MFI_STAT_OK;
     let len = SLOTS[i].len.load(Ordering::Acquire) as usize;
     let is_write = SLOTS[i].is_write.load(Ordering::Acquire);
@@ -637,7 +728,7 @@ pub fn perc_async_finish_with<F: FnOnce(&[u8]) -> bool>(token: PercToken, f: F) 
         core::sync::atomic::fence(Ordering::Acquire);
         copied = slot_data(i, len).is_some_and(f);
     }
-    release_slot(i);
+    release_slot(i, token.gen, was_orphan);
     ok && copied
 }
 
@@ -646,7 +737,7 @@ pub fn perc_async_orphan(token: PercToken) {
     let Some(i) = slot_ok(token) else {
         return;
     };
-    note_orphan(i);
+    note_orphan(i, token.gen);
 }
 
 /// Reclaim orphans and timed-out slots whose firmware status has moved.
@@ -656,24 +747,27 @@ pub fn perc_async_reap_orphans() {
         return;
     }
     for i in 0..MFI_POOL_SLOTS {
-        let st = SLOTS[i].state.load(Ordering::Acquire);
+        let sg = SLOTS[i].state_gen.load(Ordering::Acquire);
+        let st = sg_state(sg);
+        let gen = sg_gen(sg);
+        let is_orphan = sg_flags(sg) & FLAG_ORPHAN != 0;
         if st != SLOT_IN_FLIGHT && st != SLOT_TIMED_OUT {
             continue;
         }
-        if !SLOTS[i].orphan.load(Ordering::Acquire) && st != SLOT_TIMED_OUT {
+        if !is_orphan && st != SLOT_TIMED_OUT {
             continue;
         }
         if read_cmd_status(i) == MFI_CMD_STATUS_POLL {
             if st == SLOT_IN_FLIGHT && poll_budget_expired(i) {
-                mark_timeout(i);
+                mark_timeout(i, gen);
             }
             continue;
         }
-        if st == SLOT_IN_FLIGHT && !SLOTS[i].orphan.load(Ordering::Acquire) {
+        if st == SLOT_IN_FLIGHT && !is_orphan {
             continue;
         }
-        if try_begin_release(i, None) {
-            release_slot(i);
+        if let Some(was_orphan) = try_begin_release(i, gen) {
+            release_slot(i, gen, was_orphan);
         }
     }
 }
@@ -743,15 +837,18 @@ fn pool_sync(
     if len == 0 || len % 512 != 0 || off % 512 != 0 {
         return None;
     }
-    let chunk_max = if write_src.is_some() && spare_off == 0 {
-        4096
-    } else {
-        PERC_GUEST_XFER_MAX
-    };
     let mut done = 0usize;
     while done < len {
-        let n = (len - done).min(chunk_max);
         let pos = off + done as u64;
+        let n = if write_src.is_some() && spare_off == 0 {
+            if pos % 4096 == 0 && (len - done) >= 4096 {
+                4096
+            } else {
+                512
+            }
+        } else {
+            (len - done).min(PERC_GUEST_XFER_MAX)
+        };
         let submitted = if let Some(src) = write_src {
             perc_async_submit_write(spare_off, disk_bytes, pos, &src[done..done + n])
         } else {
@@ -759,7 +856,7 @@ fn pool_sync(
         };
         let token = match submitted {
             Ok(t) => t,
-            Err(PercSubmitErr::Full) if done == 0 => return None,
+            Err(PercSubmitErr::Full) => return None,
             Err(_) => return Some(false),
         };
         loop {
@@ -793,8 +890,7 @@ pub fn perc_async_test_arm() {
     TEST_DOORBELL_WRITES.store(0, Ordering::Release);
     TEST_PORT_C0_WRITES.store(0, Ordering::Release);
     for i in 0..MFI_POOL_SLOTS {
-        SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
-        SLOTS[i].orphan.store(false, Ordering::Release);
+        SLOTS[i].state_gen.store(pack_sg(0, 0, SLOT_FREE), Ordering::Release);
         SLOTS[i].timed.store(false, Ordering::Release);
         TEST_STATUS[i].store(MFI_CMD_STATUS_POLL, Ordering::Release);
     }
@@ -809,7 +905,7 @@ pub fn perc_async_test_disarm() {
     TEST_BACK_LEN.store(0, Ordering::Release);
     TEST_EXTENT_SET.store(false, Ordering::Release);
     for i in 0..MFI_POOL_SLOTS {
-        SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
+        SLOTS[i].state_gen.store(pack_sg(0, 0, SLOT_FREE), Ordering::Release);
         TEST_STATUS[i].store(MFI_CMD_STATUS_POLL, Ordering::Release);
     }
     ORPHAN_COUNT.store(0, Ordering::Release);
@@ -863,7 +959,7 @@ pub fn perc_async_test_timeout(slot: u8) {
 
 #[cfg(test)]
 pub fn perc_async_test_slot_state(slot: u8) -> u8 {
-    SLOTS[slot as usize].state.load(Ordering::Acquire)
+    (SLOTS[slot as usize].state_gen.load(Ordering::Acquire) & u64::from(STATE_MASK)) as u8
 }
 
 #[cfg(test)]
@@ -890,6 +986,6 @@ pub fn perc_async_test_auto_complete(on: bool) {
 pub fn perc_async_test_free_count() -> usize {
     SLOTS
         .iter()
-        .filter(|s| s.state.load(Ordering::Acquire) == SLOT_FREE)
+        .filter(|s| sg_state(s.state_gen.load(Ordering::Acquire)) == SLOT_FREE)
         .count()
 }

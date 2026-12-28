@@ -819,3 +819,46 @@ fn p3a_release_zero_copy_and_window_write_chunks() {
     assert_eq!(backing[4096 + 8191], 0x3C);
     super::perc_async_test_disarm();
 }
+
+#[test]
+fn p3a_stale_token_and_window_write_shapes() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk_bytes = 64 * 1024;
+    let first = super::perc_async_submit_read(spare, disk_bytes, 512, 512).expect("first");
+    super::perc_async_test_complete(first.slot, true);
+    assert!(super::perc_async_finish_and_release(first, None));
+    let second = super::perc_async_submit_read(spare, disk_bytes, 1024, 512).expect("reclaim");
+    assert_eq!(second.slot, first.slot);
+    assert_ne!(second.gen, first.gen);
+    super::perc_async_orphan(first);
+    assert!(!super::perc_async_finish_and_release(first, None));
+    assert_eq!(super::perc_async_test_orphan_count(), 0);
+    assert_eq!(super::perc_async_test_slot_state(second.slot), 1);
+    super::perc_async_test_complete(second.slot, true);
+    assert!(super::perc_async_finish_and_release(second, None));
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 4096, &[0u8; 1536]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 512, &[0u8; 4096]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let mut backing = vec![0u8; 16 * 1024];
+    super::perc_async_test_set_backing(&mut backing);
+    super::perc_async_test_set_extent(0, super::PERC_IMAGE_BYTES);
+    super::perc_async_test_auto_complete(true);
+    let unaligned = vec![0xA5u8; 4096];
+    assert_eq!(super::perc_pool_sync_write(512, &unaligned), Some(true));
+    assert!(backing[512..512 + 4096].iter().all(|&b| b == 0xA5));
+    let odd = vec![0x5Cu8; 5120];
+    assert_eq!(super::perc_pool_sync_write(4096, &odd), Some(true));
+    assert!(backing[4096..4096 + 5120].iter().all(|&b| b == 0x5C));
+    super::perc_async_test_disarm();
+}
