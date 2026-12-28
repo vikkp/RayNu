@@ -7,11 +7,10 @@
 //! module reads it through a caller-supplied `read` closure so it works over
 //! the CD `BlockIo` backing store, a host `Vec`, or the install disk.
 //!
-//! Scope is deliberate: enough to resolve `\EFI\BOOT\BOOTX64.EFI` and read it.
-//! All three components are valid 8.3 short names, so **long-file-name (LFN)
-//! entries are parsed only far enough to skip them** — we match on short
-//! names. A loader needing LFN lookup is a later refinement, recorded honestly
-//! rather than faked.
+//! Scope is deliberate: enough to resolve `\EFI\BOOT\BOOTX64.EFI`, Ubuntu
+//! `\EFI\ubuntu\grubx64.efi`, and Windows `\EFI\Microsoft\Boot\bootmgfw.efi`.
+//! `find_in_dir` matches 8.3 short names and VFAT long names. `parse_dir_entry`
+//! still skips LFN slots so directory walks keep returning short names.
 
 /// Directory entry size.
 pub const DIR_ENTRY_SIZE: usize = 32;
@@ -360,8 +359,129 @@ pub fn read_chain<R: VolumeRead>(
     Ok(done)
 }
 
-/// Find `name` (8.3, upper-case) in a directory. `dir_cluster == 0` means the
-/// FAT12/16 fixed root.
+/// VFAT LFN checksum of the 11-byte 8.3 field (Microsoft FAT spec).
+pub fn lfn_checksum(raw11: &[u8]) -> u8 {
+    let mut sum = 0u8;
+    let mut i = 0usize;
+    while i < 11 && i < raw11.len() {
+        sum = sum.rotate_right(1).wrapping_add(raw11[i]);
+        i += 1;
+    }
+    sum
+}
+
+/// Assembled VFAT long name. Allocation-free; 20 slots × 13 UTF-16 units.
+struct LfnAccum {
+    chars: [u16; 260],
+    total_slots: u8,
+    expected_seq: u8,
+    checksum: u8,
+}
+
+impl LfnAccum {
+    const fn empty() -> Self {
+        Self {
+            chars: [0; 260],
+            total_slots: 0,
+            expected_seq: 0,
+            checksum: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.total_slots = 0;
+        self.expected_seq = 0;
+        self.checksum = 0;
+    }
+
+    fn is_lfn(e: &[u8]) -> bool {
+        e.len() >= DIR_ENTRY_SIZE && e[11] == ATTR_LONG_NAME && e[12] == 0 && e[26] == 0 && e[27] == 0
+    }
+
+    fn decode_slot(e: &[u8], dst: &mut [u16]) {
+        let offs = [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        let mut i = 0usize;
+        while i < 13 {
+            dst[i] = u16::from_le_bytes([e[offs[i]], e[offs[i] + 1]]);
+            i += 1;
+        }
+    }
+
+    fn push(&mut self, e: &[u8]) {
+        let ord = e[0];
+        let seq = ord & 0x3F;
+        if seq == 0 || seq > 20 {
+            self.reset();
+            return;
+        }
+        let start = (seq as usize - 1) * 13;
+        if ord & 0x40 != 0 {
+            self.reset();
+            self.total_slots = seq;
+            self.expected_seq = seq - 1;
+            self.checksum = e[13];
+            Self::decode_slot(e, &mut self.chars[start..start + 13]);
+        } else if self.expected_seq != 0 && seq == self.expected_seq && e[13] == self.checksum {
+            Self::decode_slot(e, &mut self.chars[start..start + 13]);
+            self.expected_seq -= 1;
+        } else {
+            self.reset();
+        }
+    }
+
+    fn ready(&self, sfn: &[u8]) -> bool {
+        self.expected_seq == 0
+            && self.total_slots != 0
+            && sfn.len() >= 11
+            && self.checksum == lfn_checksum(&sfn[..11])
+    }
+
+    fn matches(&self, name: &[u8]) -> bool {
+        let max = self.total_slots as usize * 13;
+        let mut idx = 0usize;
+        let mut i = 0usize;
+        while i < max {
+            let c = self.chars[i];
+            if c == 0 {
+                break;
+            }
+            if c >= 128 || idx >= name.len() || !(c as u8).eq_ignore_ascii_case(&name[idx]) {
+                return false;
+            }
+            idx += 1;
+            i += 1;
+        }
+        idx == name.len()
+    }
+}
+
+/// Match one directory slot. Updates `lfn` and always clears it after a
+/// non-LFN entry so a stale long name cannot attach to a later file.
+fn match_dir_slot(e: &[u8], name: &[u8], lfn: &mut LfnAccum) -> Option<FatEntry> {
+    if e[0] == DIR_ENTRY_FREE {
+        lfn.reset();
+        return None;
+    }
+    if LfnAccum::is_lfn(e) {
+        lfn.push(e);
+        return None;
+    }
+    let lfn_ready = lfn.ready(e);
+    let hit = if let Some(ent) = parse_dir_entry(e) {
+        if ent.name_bytes().eq_ignore_ascii_case(name) || (lfn_ready && lfn.matches(name)) {
+            Some(ent)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    lfn.reset();
+    hit
+}
+
+/// Find `name` in a directory by 8.3 short name or VFAT long name.
+/// `dir_cluster == 0` means the FAT12/16 fixed root.
 pub fn find_in_dir<R: VolumeRead>(
     vol: &FatVolume,
     r: &R,
@@ -369,6 +489,7 @@ pub fn find_in_dir<R: VolumeRead>(
     name: &[u8],
 ) -> Result<FatEntry, FatError> {
     let mut e = [0u8; DIR_ENTRY_SIZE];
+    let mut lfn = LfnAccum::empty();
     if dir_cluster == 0 && vol.kind != FatKind::Fat32 {
         let base = vol.root_start as u64 * vol.bytes_per_sector as u64;
         for i in 0..vol.root_entries as u64 {
@@ -378,10 +499,8 @@ pub fn find_in_dir<R: VolumeRead>(
             if e[0] == DIR_ENTRY_END {
                 break;
             }
-            if let Some(ent) = parse_dir_entry(&e) {
-                if ent.name_bytes().eq_ignore_ascii_case(name) {
-                    return Ok(ent);
-                }
+            if let Some(ent) = match_dir_slot(&e, name, &mut lfn) {
+                return Ok(ent);
             }
         }
         return Err(FatError::NotFound);
@@ -406,10 +525,8 @@ pub fn find_in_dir<R: VolumeRead>(
             if e[0] == DIR_ENTRY_END {
                 return Err(FatError::NotFound);
             }
-            if let Some(ent) = parse_dir_entry(&e) {
-                if ent.name_bytes().eq_ignore_ascii_case(name) {
-                    return Ok(ent);
-                }
+            if let Some(ent) = match_dir_slot(&e, name, &mut lfn) {
+                return Ok(ent);
             }
         }
         cluster = next_cluster(vol, r, cluster)?;
@@ -635,4 +752,245 @@ pub fn pick_grub_cfg_for_loader(
         }
     }
     pick_grub_cfg(boot, alpine)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MemVol(Vec<u8>);
+
+    impl VolumeRead for MemVol {
+        fn read_at(&self, off: u64, buf: &mut [u8]) -> bool {
+            let o = off as usize;
+            if o.saturating_add(buf.len()) > self.0.len() {
+                return false;
+            }
+            buf.copy_from_slice(&self.0[o..o + buf.len()]);
+            true
+        }
+    }
+
+    fn fat32_vol() -> FatVolume {
+        FatVolume {
+            kind: FatKind::Fat32,
+            bytes_per_sector: 512,
+            sectors_per_cluster: 1,
+            reserved_sectors: 1,
+            num_fats: 1,
+            root_entries: 0,
+            total_sectors: 16,
+            fat_sectors: 1,
+            fat_start: 1,
+            root_start: 2,
+            root_sectors: 0,
+            data_start: 2,
+            cluster_count: 14,
+            root_cluster: 2,
+        }
+    }
+
+    fn fat12_vol() -> FatVolume {
+        FatVolume {
+            kind: FatKind::Fat12,
+            bytes_per_sector: 512,
+            sectors_per_cluster: 1,
+            reserved_sectors: 1,
+            num_fats: 1,
+            root_entries: 16,
+            total_sectors: 16,
+            fat_sectors: 1,
+            fat_start: 1,
+            root_start: 2,
+            root_sectors: 1,
+            data_start: 3,
+            cluster_count: 13,
+            root_cluster: 0,
+        }
+    }
+
+    fn put_fat32_eoc(img: &mut [u8], cluster: u32) {
+        let off = 512 + cluster as usize * 4;
+        img[off..off + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+    }
+
+    fn cluster_off(vol: &FatVolume, cluster: u32) -> usize {
+        vol.cluster_offset(cluster) as usize
+    }
+
+    fn put_sfn(dst: &mut [u8], name11: &[u8; 11], attr: u8, cluster: u32) {
+        dst[..11].copy_from_slice(name11);
+        dst[11] = attr;
+        dst[20..22].copy_from_slice(&((cluster >> 16) as u16).to_le_bytes());
+        dst[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
+    }
+
+    fn put_lfn(dst: &mut [u8], ord: u8, checksum: u8, text: &[u8], start: usize) {
+        dst.fill(0xFF);
+        dst[0] = ord;
+        dst[11] = ATTR_LONG_NAME;
+        dst[12] = 0;
+        dst[13] = checksum;
+        dst[26] = 0;
+        dst[27] = 0;
+        let mut chars = [0xFFFFu16; 13];
+        let remain = text.len().saturating_sub(start);
+        let n = remain.min(13);
+        let mut i = 0usize;
+        while i < n {
+            chars[i] = u16::from(text[start + i]);
+            i += 1;
+        }
+        if n < 13 {
+            chars[n] = 0;
+        }
+        let offs = [1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        i = 0;
+        while i < 13 {
+            dst[offs[i]..offs[i] + 2].copy_from_slice(&chars[i].to_le_bytes());
+            i += 1;
+        }
+    }
+
+    fn windows_fat32() -> (FatVolume, MemVol) {
+        let vol = fat32_vol();
+        let mut img = vec![0u8; 16 * 512];
+        for cl in 2..=6 {
+            put_fat32_eoc(&mut img, cl);
+        }
+        let root = cluster_off(&vol, 2);
+        put_sfn(&mut img[root..root + 32], b"EFI        ", ATTR_DIRECTORY, 3);
+        let efi = cluster_off(&vol, 3);
+        let sum = lfn_checksum(b"MICROS~1   ");
+        put_lfn(&mut img[efi..efi + 32], 0x41, sum, b"Microsoft", 0);
+        put_sfn(&mut img[efi + 32..efi + 64], b"MICROS~1   ", ATTR_DIRECTORY, 4);
+        let ms = cluster_off(&vol, 4);
+        put_sfn(&mut img[ms..ms + 32], b"BOOT       ", ATTR_DIRECTORY, 5);
+        let boot = cluster_off(&vol, 5);
+        put_sfn(&mut img[boot..boot + 32], b"BOOTMGFWEFI", ATTR_ARCHIVE, 6);
+        (vol, MemVol(img))
+    }
+
+    #[test]
+    fn fat32_lfn_resolves_microsoft_bootmgfw() {
+        let (vol, img) = windows_fat32();
+        let sum = lfn_checksum(b"MICROS~1   ");
+        assert_eq!(img.0[cluster_off(&vol, 3) + 13], sum);
+        let ent = resolve_path(&vol, &img, b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi").unwrap();
+        assert_eq!(ent.name_bytes(), b"BOOTMGFW.EFI");
+        let lower = resolve_path(&vol, &img, b"\\efi\\microsoft\\boot\\bootmgfw.efi").unwrap();
+        assert_eq!(lower.first_cluster, ent.first_cluster);
+        let sfn = resolve_path(&vol, &img, b"\\EFI\\MICROS~1\\Boot\\bootmgfw.efi").unwrap();
+        assert_eq!(sfn.first_cluster, ent.first_cluster);
+        assert!(parse_dir_entry(&img.0[cluster_off(&vol, 3)..cluster_off(&vol, 3) + 32]).is_none());
+    }
+
+    #[test]
+    fn fat32_multislot_and_exact_13_lfn() {
+        let vol = fat32_vol();
+        let mut img = vec![0u8; 16 * 512];
+        put_fat32_eoc(&mut img, 2);
+        let root = cluster_off(&vol, 2);
+        let long = b"LongBootloaderName.efi";
+        assert_eq!(long.len(), 22);
+        let sfn_long = b"LONGBO~1EFI";
+        let sum_long = lfn_checksum(sfn_long);
+        put_lfn(&mut img[root..root + 32], 0x42, sum_long, long, 13);
+        put_lfn(&mut img[root + 32..root + 64], 0x01, sum_long, long, 0);
+        put_sfn(&mut img[root + 64..root + 96], sfn_long, ATTR_ARCHIVE, 3);
+        let exact = b"ABCDEFGHIJKLM";
+        assert_eq!(exact.len(), 13);
+        let sfn_exact = b"ABCDEF~1   ";
+        let sum_exact = lfn_checksum(sfn_exact);
+        put_lfn(&mut img[root + 96..root + 128], 0x41, sum_exact, exact, 0);
+        put_sfn(&mut img[root + 128..root + 160], sfn_exact, ATTR_ARCHIVE, 4);
+        let mem = MemVol(img);
+        assert_eq!(
+            find_in_dir(&vol, &mem, 0, b"LongBootloaderName.efi")
+                .unwrap()
+                .name_bytes(),
+            b"LONGBO~1.EFI"
+        );
+        assert_eq!(
+            find_in_dir(&vol, &mem, 0, b"longbootloadername.efi")
+                .unwrap()
+                .name_bytes(),
+            b"LONGBO~1.EFI"
+        );
+        assert_eq!(
+            find_in_dir(&vol, &mem, 0, b"ABCDEFGHIJKLM").unwrap().name_bytes(),
+            b"ABCDEF~1"
+        );
+    }
+
+    #[test]
+    fn fat32_lfn_negative_checksum_order_and_reset() {
+        let vol = fat32_vol();
+        let mut img = vec![0u8; 16 * 512];
+        put_fat32_eoc(&mut img, 2);
+        let root = cluster_off(&vol, 2);
+        let sum = lfn_checksum(b"MICROS~1   ");
+
+        // Corrupted checksum: LFN must not match; 8.3 still does.
+        put_lfn(&mut img[root..root + 32], 0x41, sum ^ 0xFF, b"Microsoft", 0);
+        put_sfn(&mut img[root + 32..root + 64], b"MICROS~1   ", ATTR_DIRECTORY, 3);
+        let mem = MemVol(img.clone());
+        assert_eq!(find_in_dir(&vol, &mem, 0, b"Microsoft"), Err(FatError::NotFound));
+        assert!(find_in_dir(&vol, &mem, 0, b"MICROS~1").is_ok());
+
+        // Out-of-order / missing sequence.
+        img[root..root + 160].fill(0);
+        let long = b"LongBootloaderName.efi";
+        let sfn_long = b"LONGBO~1EFI";
+        let sum_long = lfn_checksum(sfn_long);
+        put_lfn(&mut img[root..root + 32], 0x42, sum_long, long, 13);
+        put_lfn(&mut img[root + 32..root + 64], 0x02, sum_long, long, 0);
+        put_sfn(&mut img[root + 64..root + 96], sfn_long, ATTR_ARCHIVE, 3);
+        let mem = MemVol(img.clone());
+        assert_eq!(
+            find_in_dir(&vol, &mem, 0, b"LongBootloaderName.efi"),
+            Err(FatError::NotFound)
+        );
+
+        img[root..root + 160].fill(0);
+        put_lfn(&mut img[root..root + 32], 0x42, sum_long, long, 13);
+        put_sfn(&mut img[root + 32..root + 64], sfn_long, ATTR_ARCHIVE, 3);
+        let mem = MemVol(img.clone());
+        assert_eq!(
+            find_in_dir(&vol, &mem, 0, b"LongBootloaderName.efi"),
+            Err(FatError::NotFound)
+        );
+
+        // Deleted slot between LFN and SFN resets the accumulator.
+        img[root..root + 160].fill(0);
+        put_lfn(&mut img[root..root + 32], 0x41, sum, b"Microsoft", 0);
+        img[root + 32] = DIR_ENTRY_FREE;
+        put_sfn(&mut img[root + 64..root + 96], b"MICROS~1   ", ATTR_DIRECTORY, 3);
+        let mem = MemVol(img.clone());
+        assert_eq!(find_in_dir(&vol, &mem, 0, b"Microsoft"), Err(FatError::NotFound));
+        assert!(find_in_dir(&vol, &mem, 0, b"MICROS~1").is_ok());
+
+        // Intermediate SFN consumes the LFN so it cannot bleed forward.
+        img[root..root + 160].fill(0);
+        put_lfn(&mut img[root..root + 32], 0x41, sum, b"Microsoft", 0);
+        put_sfn(&mut img[root + 32..root + 64], b"OTHER      ", ATTR_ARCHIVE, 4);
+        put_sfn(&mut img[root + 64..root + 96], b"MICROS~1   ", ATTR_DIRECTORY, 3);
+        let mem = MemVol(img);
+        assert_eq!(find_in_dir(&vol, &mem, 0, b"Microsoft"), Err(FatError::NotFound));
+        assert!(find_in_dir(&vol, &mem, 0, b"OTHER").is_ok());
+        assert!(find_in_dir(&vol, &mem, 0, b"MICROS~1").is_ok());
+    }
+
+    #[test]
+    fn fat12_root_lfn_matches_long_name() {
+        let vol = fat12_vol();
+        let mut img = vec![0u8; 16 * 512];
+        let root = vol.root_start as usize * 512;
+        let sum = lfn_checksum(b"MICROS~1   ");
+        put_lfn(&mut img[root..root + 32], 0x41, sum, b"Microsoft", 0);
+        put_sfn(&mut img[root + 32..root + 64], b"MICROS~1   ", ATTR_DIRECTORY, 3);
+        let mem = MemVol(img);
+        assert!(find_in_dir(&vol, &mem, 0, b"Microsoft").unwrap().is_dir());
+        assert!(find_in_dir(&vol, &mem, 0, b"MICROS~1").unwrap().is_dir());
+    }
 }

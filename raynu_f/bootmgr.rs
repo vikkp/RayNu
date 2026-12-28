@@ -183,6 +183,7 @@ pub struct BootDiag {
     pub try_len: usize,
     pub miss_path: [u8; 96],
     pub miss_len: usize,
+    miss_from_fat: bool,
 }
 
 impl BootDiag {
@@ -198,6 +199,7 @@ impl BootDiag {
             try_len: 0,
             miss_path: [0; 96],
             miss_len: 0,
+            miss_from_fat: false,
         }
     }
 
@@ -208,13 +210,17 @@ impl BootDiag {
         }
     }
 
-    fn note_miss_path(&mut self, path: &[u8]) {
-        if self.miss_len != 0 || path.is_empty() {
+    fn note_miss_path(&mut self, path: &[u8], fat_miss: bool) {
+        if path.is_empty() {
+            return;
+        }
+        if self.miss_len != 0 && !(fat_miss && !self.miss_from_fat) {
             return;
         }
         let n = path.len().min(self.miss_path.len());
         self.miss_path[..n].copy_from_slice(&path[..n]);
         self.miss_len = n;
+        self.miss_from_fat = fat_miss;
     }
 }
 
@@ -328,12 +334,12 @@ fn try_boot(
     };
     if attrs & LOAD_OPTION_ACTIVE == 0 {
         diag.note_try(n, BootEntryStatus::Inactive { attrs });
-        diag.note_miss_path(&path_out[..len]);
+        diag.note_miss_path(&path_out[..len], false);
         return None;
     }
     if !present(&path_out[..len]) {
         diag.note_try(n, BootEntryStatus::FatMiss);
-        diag.note_miss_path(&path_out[..len]);
+        diag.note_miss_path(&path_out[..len], true);
         return None;
     }
     diag.note_try(n, BootEntryStatus::Selected);
@@ -521,7 +527,7 @@ mod tests {
             BootEntryStatus::DecodeErr { .. }
         ));
         assert_eq!(diag.tries[3].status, BootEntryStatus::FatMiss);
-        assert_eq!(&diag.miss_path[..diag.miss_len], b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi");
+        assert_eq!(&diag.miss_path[..diag.miss_len], b"\\EFI\\ubuntu\\grubx64.efi");
         assert_eq!(diag.tries[4].status, BootEntryStatus::Absent);
         assert_eq!(diag.tries[5].status, BootEntryStatus::Selected);
         assert_eq!(res.boot_num, Some(1));
@@ -547,6 +553,24 @@ mod tests {
         let (res, diag) = resolve_boot_target_diag(&mut st, |_| true, &mut path);
         assert_eq!(res.boot_num, Some(1));
         assert_eq!(diag.tries[0].status, BootEntryStatus::Selected);
+    }
+
+    #[test]
+    fn fatmiss_overwrites_inactive_miss_path() {
+        let mut st = NvramStore::new();
+        let mut opt = [0u8; 256];
+        let n = encode_load_option(b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi", &mut opt).unwrap();
+        opt[0..4].copy_from_slice(&0u32.to_le_bytes());
+        set_var(&mut st, "Boot0000", &opt[..n]);
+        let n = encode_load_option(b"\\EFI\\ubuntu\\grubx64.efi", &mut opt).unwrap();
+        set_var(&mut st, "Boot0001", &opt[..n]);
+        set_var(&mut st, "BootOrder", &[0, 0, 1, 0]);
+        let mut path = [0u8; 80];
+        let (res, diag) = resolve_boot_target_diag(&mut st, |_| false, &mut path);
+        assert_eq!(res.boot_num, None);
+        assert_eq!(diag.tries[0].status, BootEntryStatus::Inactive { attrs: 0 });
+        assert_eq!(diag.tries[1].status, BootEntryStatus::FatMiss);
+        assert_eq!(&diag.miss_path[..diag.miss_len], b"\\EFI\\ubuntu\\grubx64.efi");
     }
 
     #[test]

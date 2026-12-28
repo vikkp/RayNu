@@ -54,7 +54,9 @@ static B13D16_BAR0_UNK_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static B13D16_TX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static B13D16_RX_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static B13D16_RSS_FIRST: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+#[cfg(test)]
 static RXQ0_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+#[cfg(test)]
 static RXQ1_FRAMES: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static B13D20_SW_RST_N: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 const ZERO_PAD: [u8; 60] = [0; 60];
@@ -629,8 +631,11 @@ fn reset_b13d16_trace() {
     B13D16_TX_FIRST.store(false, Ordering::Release);
     B13D16_RX_FIRST.store(false, Ordering::Release);
     B13D16_RSS_FIRST.store(false, Ordering::Release);
-    RXQ0_FRAMES.store(0, Ordering::Release);
-    RXQ1_FRAMES.store(0, Ordering::Release);
+    #[cfg(test)]
+    {
+        RXQ0_FRAMES.store(0, Ordering::Release);
+        RXQ1_FRAMES.store(0, Ordering::Release);
+    }
     B13D20_SW_RST_N.store(0, Ordering::Release);
 }
 
@@ -870,16 +875,13 @@ fn rss_classify(e: &E1000e, eth: &[u8]) -> (u8, u32) {
     if eth.len() < 14 || e.mrqc & 0x3 != 1 {
         return (0, 0);
     }
-    let mut etype_off = 12usize;
     let mut ip_off = 14usize;
     let mut etype = u16::from_be_bytes([eth[12], eth[13]]);
     let vet = (e.vet & 0xFFFF) as u16;
     if (etype == 0x8100 || (vet != 0 && etype == vet)) && eth.len() >= 18 {
-        etype_off = 16;
         ip_off = 18;
         etype = u16::from_be_bytes([eth[16], eth[17]]);
     }
-    let _ = etype_off;
     let key = rss_key(e);
     if etype == 0x0800 {
         return rss_ipv4(e, eth, ip_off, &key);
@@ -2167,10 +2169,13 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         }
         e.gprc = e.gprc.wrapping_add(1);
         e.gorcl = e.gorcl.wrapping_add(copy as u32);
-        if q == 0 {
-            RXQ0_FRAMES.fetch_add(1, Ordering::Relaxed);
-        } else {
-            RXQ1_FRAMES.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            if q == 0 {
+                RXQ0_FRAMES.fetch_add(1, Ordering::Relaxed);
+            } else {
+                RXQ1_FRAMES.fetch_add(1, Ordering::Relaxed);
+            }
         }
         eval_irq(e)
     });
