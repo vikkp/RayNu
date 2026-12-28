@@ -778,6 +778,10 @@ fn marker_and_residual_honest() {
     assert!(guest_uefi_io_string_fills_ram(0x170));
     assert!(!guest_uefi_io_string_fills_ram(0x1F7));
     assert!(guest_uefi_io_string_fills_ram(0x511));
+    assert!(guest_uefi_io_string_fills_ram(0x02F8));
+    assert!(guest_uefi_io_string_fills_ram(0x03F8));
+    assert!(!guest_uefi_io_string_fills_ram(0x02F9));
+    assert!(!guest_uefi_io_string_fills_ram(0x02FA));
     assert!(guest_uefi_fwcfg_string_fills_ram(0x511));
     assert!(!guest_uefi_fwcfg_string_fills_ram(0x510));
     assert!(guest_uefi_io_string_dest_ok(0x205f18));
@@ -5013,6 +5017,32 @@ fn b13d17_win_atapi_bulk_insw() {
     let ide = include_str!("../devices/ide_cdrom.rs");
     assert!(ide.contains("pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize"));
     assert!(ide.contains("pub fn is_ata_data_port(port: u16) -> bool"));
+}
+
+#[test]
+fn b11_com_string_io_preserves_rax_and_pages_linux_handoff() {
+    let src = super::GUEST_UEFI_SRC;
+    let string = src
+        .split_once("pub(super) unsafe fn handle_io_string(")
+        .expect("handle_io_string")
+        .1;
+    let string_body = string.split_once("fn maybe_virtio_stall_dump").unwrap().0;
+    assert!(string_body.contains("let saved_rax = *fgpr(0);"));
+    assert!(string_body.contains("*fgpr(0) = saved_rax;"));
+    assert_eq!(
+        string_body.matches("*fgpr(0) = saved_rax;").count(),
+        2,
+        "restore RAX only on left!=0 and skip_insn; SlotReset must not write pre-reset RAX"
+    );
+    assert!(string_body.contains("RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire)"));
+    assert!(string_body.contains("crate::devices::guest_hyperv::enabled()"));
+    let fills = src
+        .split_once("pub fn guest_uefi_io_string_fills_ram(port: u16) -> bool {")
+        .expect("fills_ram")
+        .1;
+    let fills_body = fills.split_once("pub fn is_com_data_port").unwrap().0;
+    assert!(fills_body.contains("is_com_data_port(port)"));
+    assert!(src.contains("port == 0x02F8 || port == 0x03F8"));
 }
 
 #[test]

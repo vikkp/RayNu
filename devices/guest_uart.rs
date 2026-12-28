@@ -55,6 +55,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// ISA COM1.
 pub const COM1_IRQ: u8 = 4;
+/// ISA COM2. B11 guest agent. Never shares COM1 SOL pacing.
+pub const COM2_IRQ: u8 = 3;
 const RX_CAP: usize = 16;
 
 /// COM1 IIR reads that reported RX / THRE / no interrupt.
@@ -198,6 +200,8 @@ static UARTS: PerGuest<GuestUart> = per_guest!(GuestUart(core::cell::UnsafeCell:
     com2: Uart::empty(),
 })));
 static UART_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// One COM2 drain at a time. A second vCPU returns rather than racing `rx_len`.
+static COM2_DRAIN_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 
 fn with_uart<R>(f: impl FnOnce(&mut Uarts) -> R) -> R {
     while UART_LOCK.swap(true, Ordering::Acquire) {
@@ -219,7 +223,9 @@ pub fn reset() {
     });
     LAST_HOST_RX_TSC.store(0, Ordering::Release);
     stats_reset();
+    COM2_DRAIN_LOCK.store(false, Ordering::Release);
     crate::devices::guest_serial_answer::reset();
+    crate::mgmt::guest_agent::reset();
 }
 
 fn port_uart(u: &mut Uarts, com1: bool) -> &mut Uart {
@@ -249,8 +255,17 @@ fn thre_pending(u: &Uart) -> bool {
     u.thre_irq && u.ier & 2 != 0 && tx_empty()
 }
 
+/// COM2 THRE is never gated on host SOL / the shared TX ring.
+fn thre_pending_com2(u: &Uart) -> bool {
+    u.thre_irq && (u.ier & 2 != 0)
+}
+
 fn irq_pending(u: &Uart) -> bool {
     (rx_ready(u) && u.ier & 1 != 0) || thre_pending(u)
+}
+
+fn irq_pending_com2(u: &Uart) -> bool {
+    (rx_ready(u) && u.ier & 1 != 0) || thre_pending_com2(u)
 }
 
 fn rx_push(u: &mut Uart, b: u8) -> bool {
@@ -291,6 +306,64 @@ fn sync_com1_irq(pending: bool) {
     }
 }
 
+fn sync_com2_irq(pending: bool) {
+    if pending {
+        crate::devices::guest_irq::raise_gsi(COM2_IRQ);
+    } else {
+        crate::devices::guest_irq::lower_gsi(COM2_IRQ);
+    }
+}
+
+struct Com2DrainGuard;
+
+impl Drop for Com2DrainGuard {
+    fn drop(&mut self) {
+        COM2_DRAIN_LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// Move host-to-guest agent bytes into the COM2 RX FIFO.
+///
+/// `take_tx_byte` runs **outside** `UART_LOCK` so this never inverts with
+/// the guest-agent spinlock. Loopback keeps the FIFO for the 16550 test
+/// path and must not consume agent bytes.
+fn drain_com2_agent() {
+    if COM2_DRAIN_LOCK
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _guard = Com2DrainGuard;
+    loop {
+        let (room, looped) = with_uart(|u| {
+            (
+                (u.com2.rx_len as usize) < RX_CAP,
+                loopback(&u.com2),
+            )
+        });
+        if looped || !room {
+            break;
+        }
+        let Some(b) = crate::mgmt::guest_agent::take_tx_byte() else {
+            break;
+        };
+        let pushed = with_uart(|u| {
+            if loopback(&u.com2) {
+                false
+            } else {
+                rx_push(&mut u.com2, b)
+            }
+        });
+        if !pushed {
+            crate::mgmt::guest_agent::unget_tx_byte(b);
+            break;
+        }
+    }
+    let pending = with_uart(|u| irq_pending_com2(&u.com2));
+    sync_com2_irq(pending);
+}
+
 /// Product-ISO 16550 PIO. `thr` is a THR byte to emit on the host serial.
 pub fn pio(port: u16, is_in: bool, val: u8) -> (u8, Option<u8>, bool) {
     let com1 = (0x03F8..=0x03FF).contains(&port);
@@ -298,18 +371,28 @@ pub fn pio(port: u16, is_in: bool, val: u8) -> (u8, Option<u8>, bool) {
     let (out, thr, irq) = with_uart(|u| {
         let uart = port_uart(u, com1);
         if is_in {
-            let out = uart_read(uart, off);
+            let out = uart_read(uart, off, com1);
             if com1 {
                 count_com1_read(uart, off, out);
             }
-            (out, None, irq_pending(uart))
+            let irq = if com1 {
+                irq_pending(uart)
+            } else {
+                irq_pending_com2(uart)
+            };
+            (out, None, irq)
         } else {
             let dlab_before = dlab(uart);
             let thr = uart_write(uart, off, val);
             if com1 {
                 count_com1_write(off, val, dlab_before, thr.is_some());
             }
-            (val, thr, irq_pending(uart))
+            let irq = if com1 {
+                irq_pending(uart)
+            } else {
+                irq_pending_com2(uart)
+            };
+            (val, thr, irq)
         }
     });
     if com1 {
@@ -318,6 +401,11 @@ pub fn pio(port: u16, is_in: bool, val: u8) -> (u8, Option<u8>, bool) {
             crate::devices::guest_serial_answer::note_tx(b);
         }
         drain_answers();
+    } else {
+        if let Some(b) = thr {
+            crate::mgmt::guest_agent::on_guest_tx_byte(b);
+        }
+        drain_com2_agent();
     }
     (out, thr, irq)
 }
@@ -370,11 +458,24 @@ fn count_com1_write(off: u8, val: u8, dlab_before: bool, thr: bool) {
 /// (`apk` in `n_tty_write`). UART THRE level until stop_tx.
 /// Not `ISO-INSTALL-OK`.
 pub fn reassert_irq() {
+    if !crate::mgmt::guest_agent::has_tx_bytes() {
+        let (com1_pending, com2_pending) =
+            with_uart(|u| (irq_pending(&u.com1), irq_pending_com2(&u.com2)));
+        if com1_pending {
+            bump(&STAT_REASSERT_RAISE);
+            crate::devices::guest_irq::raise_gsi(COM1_IRQ);
+        }
+        if com2_pending {
+            crate::devices::guest_irq::raise_gsi(COM2_IRQ);
+        }
+        return;
+    }
     let pending = with_uart(|u| irq_pending(&u.com1));
     if pending {
         bump(&STAT_REASSERT_RAISE);
         crate::devices::guest_irq::raise_gsi(COM1_IRQ);
     }
+    drain_com2_agent();
 }
 
 /// Host SOL / QEMU stdio byte into guest COM1 RBR. Returns false if the FIFO is full.
@@ -510,7 +611,7 @@ fn dlab(u: &Uart) -> bool {
     u.lcr & 0x80 != 0
 }
 
-fn uart_read(u: &mut Uart, off: u8) -> u8 {
+fn uart_read(u: &mut Uart, off: u8, com1: bool) -> u8 {
     match off {
         0 if dlab(u) => u.dll,
         0 => {
@@ -527,13 +628,18 @@ fn uart_read(u: &mut Uart, off: u8) -> u8 {
         2 => {
             if rx_ready(u) && u.ier & 1 != 0 {
                 iir_bits(0x04, u.fcr & 1 != 0)
-            } else if thre_pending(u) {
+            } else if com1 && thre_pending(u) {
                 // Not cleared here: the shared ring can refill between this
                 // IIR read and Linux's LSR read, and a 16550 only re-asserts
                 // on a THR-empty transition we cannot replay. Linux ends
                 // every THRE service with a THR write or `__stop_tx`
                 // (ETBEI clear), so the level cannot storm. UART THRE level
                 // until stop_tx.
+                iir_bits(0x02, u.fcr & 1 != 0)
+            } else if !com1 && thre_pending_com2(u) {
+                // 16550A: IIR read of THRE clears the latch. COM2 is not
+                // SOL-paced, so leaving it set would storm IRQ 3.
+                u.thre_irq = false;
                 iir_bits(0x02, u.fcr & 1 != 0)
             } else {
                 iir_bits(0x01, u.fcr & 1 != 0)
@@ -545,7 +651,14 @@ fn uart_read(u: &mut Uart, off: u8) -> u8 {
             // Nested QEMU `dcf8495` `/init` SIGSEGV 3/3 when every LSR IN
             // called into serial (share off). Keep the 0x60/0x61 path until
             // product-ISO earlycon share. linux earlycon pace LSR THRE.
-            let mut m = if !crate::boot::serial::linux_earlycon_share() {
+            // COM2 always reports THRE|TEMT: agent bytes never wait on SOL.
+            let mut m = if !com1 {
+                if rx_ready(u) {
+                    0x61
+                } else {
+                    0x60
+                }
+            } else if !crate::boot::serial::linux_earlycon_share() {
                 if rx_ready(u) {
                     0x61
                 } else {

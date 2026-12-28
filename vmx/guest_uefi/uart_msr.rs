@@ -51,7 +51,7 @@ pub(super) unsafe fn handle_uart(port: u16, is_in: bool, size: u64) {
         *fgpr(0) = (*fgpr(0) & !mask) | (val & mask);
     } else if off == 3 {
         lcr_slot.store(*fgpr(0) as u8, Ordering::Release);
-    } else if off == 0 && (lcr_slot.load(Ordering::Acquire) & 0x80) == 0 {
+    } else if com1 && off == 0 && (lcr_slot.load(Ordering::Acquire) & 0x80) == 0 {
         emit_guest_uart_byte(*fgpr(0) as u8);
     }
 }
@@ -74,8 +74,10 @@ pub(super) unsafe fn handle_uart_product(port: u16, is_in: bool, size: u64) {
     let (out, thr, _) = crate::devices::guest_uart::pio(port, is_in, *fgpr(0) as u8);
     if is_in {
         *fgpr(0) = (*fgpr(0) & !mask) | (u64::from(out) & mask);
-    } else if let Some(b) = thr {
-        emit_guest_uart_byte(b);
+    } else if com1 {
+        if let Some(b) = thr {
+            emit_guest_uart_byte(b);
+        }
     }
 }
 

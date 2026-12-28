@@ -32,6 +32,8 @@ pub const VIRTIO_ISO_GSI: u8 = 18;
 pub const VIRTIO_PIC_IRQ: u8 = 11;
 /// ISA COM1. PIC already prefers IRQ 4 over PIT; IOAPIC must match.
 pub const UART_GSI: u8 = 4;
+/// ISA COM2. B11 guest agent. IRQ 3. PIC and IOAPIC both see it.
+pub const UART2_GSI: u8 = 3;
 /// ISA i8042 keyboard. Edge IRQ 1. PIC and IOAPIC both see it.
 pub const KBC_GSI: u8 = 1;
 /// ISA i8042 AUX / PS/2 mouse. Edge IRQ 12. PIC and IOAPIC both see it.
@@ -47,12 +49,13 @@ pub const PIT_IOAPIC_GSI: u8 = 2;
 /// IOAPIC pins that must beat PIT pin 2. Sequential peek 0..23 would
 /// always take virtual-wire GSI 2 and starve ATA/virtio/UART.
 /// IOAPIC I/O over PIT. firmware virtual-wire GSI 14. Not `ISO-INSTALL-OK`.
-const IOAPIC_IO_PINS: [u8; 9] = [
+const IOAPIC_IO_PINS: [u8; 10] = [
     ATA_GSI,
     VIRTIO_GSI,
     VIRTIO_ISO_GSI,
     VIRTIO_PIC_IRQ,
     UART_GSI,
+    UART2_GSI,
     KBC_GSI,
     MOUSE_GSI,
     NVME_GSI,
@@ -946,6 +949,7 @@ fn ioapic_pin_is_io(pin: u8) -> bool {
         || pin == VIRTIO_ISO_GSI
         || pin == VIRTIO_PIC_IRQ
         || pin == UART_GSI
+        || pin == UART2_GSI
         || pin == KBC_GSI
         || pin == MOUSE_GSI
         || pin == NVME_GSI

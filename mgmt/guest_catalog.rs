@@ -33,6 +33,15 @@ pub const GUEST_PAUSE_PATH: &str = "/perc/guests/pause";
 pub const GUEST_RESUME_PATH: &str = "/perc/guests/resume";
 const GUEST_DISK_PAUSE_PATH: &str = "/perc/guests/disk/{off}/pause";
 const GUEST_DISK_RESUME_PATH: &str = "/perc/guests/disk/{off}/resume";
+/// OpenAPI contract paths (B11). Firmware matches the disk forms by prefix.
+pub const GUEST_AGENT_PATH: &str = "/perc/guests/agent";
+pub const GUEST_AGENT_SHUTDOWN_PATH: &str = "/perc/guests/agent/shutdown";
+pub const GUEST_AGENT_REBOOT_PATH: &str = "/perc/guests/agent/reboot";
+pub const GUEST_AGENT_TIME_PATH: &str = "/perc/guests/agent/time-sync";
+const GUEST_DISK_AGENT_PATH: &str = "/perc/guests/disk/{off}/agent";
+const GUEST_DISK_AGENT_SHUTDOWN_PATH: &str = "/perc/guests/disk/{off}/agent/shutdown";
+const GUEST_DISK_AGENT_REBOOT_PATH: &str = "/perc/guests/disk/{off}/agent/reboot";
+const GUEST_DISK_AGENT_TIME_PATH: &str = "/perc/guests/disk/{off}/agent/time-sync";
 const LINUX_PREFIX: &str = "/perc/guests/1/linux/";
 const WINDOWS_PREFIX: &str = "/perc/guests/1/windows/";
 
@@ -267,8 +276,9 @@ fn mib_to_bytes(disk_mib: u32) -> Option<u64> {
 }
 
 /// List JSON, including `cap` and `note`. Captions live here so the SPA
-/// shell stays inside `HTTP_RESPONSE_CAP`.
-const CATALOG_BODY_CAP: usize = 4096;
+/// shell stays inside `HTTP_RESPONSE_CAP`. Four running guests with a
+/// B11 agent (4 IPs + 63-char hostname) must still fit.
+const CATALOG_BODY_CAP: usize = 6144;
 
 /// REST outcome. `Ready` carries a JSON body the HTTP layer writes as-is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +310,9 @@ pub fn guest_catalog_rest(method: RestMethod, path: &str, authed: bool) -> Guest
     }
     if let Some((ask, row)) = parse_power(path) {
         return power_rest(method, ask, row, authed);
+    }
+    if let Some((ask, row)) = parse_agent(path) {
+        return agent_rest(method, ask, row, authed);
     }
     let action = match parse_guest_route(path) {
         None => return GuestCatalogHttp::NotMine,
@@ -744,6 +757,32 @@ fn power_rest(
         }
         Err(_) => crate::mgmt::guest_slots::free_slot().unwrap_or(0),
     };
+    if let Some(a) = want {
+        if crate::mgmt::guest_slots::view(slot).on()
+            && crate::mgmt::guest_agent::is_online(slot)
+        {
+            let dispatched = match a {
+                PowerAsk::Shutdown => crate::mgmt::guest_agent::request_shutdown(slot),
+                PowerAsk::Reboot => crate::mgmt::guest_agent::request_reboot(slot),
+            };
+            return match dispatched {
+                Ok(()) => {
+                    let name = match a {
+                        PowerAsk::Shutdown => "shutdown",
+                        PowerAsk::Reboot => "reboot",
+                    };
+                    let mut body = [0u8; 96];
+                    let mut w = JsonBuf::new(&mut body);
+                    w.s("{\"ok\":true,\"ask\":\"");
+                    w.s(name);
+                    w.s("\",\"via\":\"agent\",\"acked\":false}");
+                    let n = if w.fit { w.n } else { 0 };
+                    ready(200, &body[..n], None)
+                }
+                Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
+            };
+        }
+    }
     crate::guest::slot::with_slot(slot, || {
         if let Some(a) = want {
             request(a);
@@ -755,16 +794,153 @@ fn power_rest(
             None => "none",
         };
         let ack = if acked() { "true" } else { "false" };
-        let mut body = [0u8; 64];
+        let mut body = [0u8; 96];
         let mut w = JsonBuf::new(&mut body);
         w.s("{\"ok\":true,\"ask\":\"");
         w.s(name);
         w.s("\",\"acked\":");
         w.s(ack);
+        if want.is_some() {
+            w.s(",\"via\":\"acpi\"");
+        }
         w.s("}");
         let n = if w.fit { w.n } else { 0 };
         ready(200, &body[..n], None)
     })
+}
+
+enum AgentRoute {
+    Status,
+    Shutdown,
+    Reboot,
+    TimeSync,
+}
+
+fn parse_agent(path: &str) -> Option<(AgentRoute, Option<u64>)> {
+    match path {
+        GUEST_AGENT_PATH => return Some((AgentRoute::Status, None)),
+        GUEST_AGENT_SHUTDOWN_PATH => return Some((AgentRoute::Shutdown, None)),
+        GUEST_AGENT_REBOOT_PATH => return Some((AgentRoute::Reboot, None)),
+        GUEST_AGENT_TIME_PATH => return Some((AgentRoute::TimeSync, None)),
+        _ => {}
+    }
+    let rest = path.strip_prefix("/perc/guests/disk/")?;
+    let (off, tail) = rest.split_once("/agent")?;
+    let off = parse_u64_token(off)?;
+    match tail {
+        "" => Some((AgentRoute::Status, Some(off))),
+        "/shutdown" => Some((AgentRoute::Shutdown, Some(off))),
+        "/reboot" => Some((AgentRoute::Reboot, Some(off))),
+        "/time-sync" => Some((AgentRoute::TimeSync, Some(off))),
+        _ => None,
+    }
+}
+
+fn agent_slot(row: Option<u64>) -> Result<usize, &'static [u8]> {
+    slot_for_request(row)
+}
+
+fn write_agent_status(buf: &mut [u8], slot: usize) -> usize {
+    let snap = crate::mgmt::guest_agent::snapshot(slot);
+    let mut w = JsonBuf::new(buf);
+    w.s("{\"ok\":true,\"online\":");
+    w.s(if snap.online { "true" } else { "false" });
+    w.s(",\"os\":\"");
+    w.s(snap.os.as_str());
+    w.s("\",\"version\":");
+    w.u(u64::from(snap.version));
+    w.s(",\"hostname\":\"");
+    w.s(snap.hostname_str());
+    w.s("\",\"ips\":[");
+    for i in 0..snap.ip_count as usize {
+        if i > 0 {
+            w.s(",");
+        }
+        w.s("\"");
+        let mut ip = [0u8; 16];
+        let n = crate::mgmt::guest_agent::format_ipv4(snap.ips[i], &mut ip);
+        if let Ok(s) = core::str::from_utf8(&ip[..n]) {
+            w.s(s);
+        }
+        w.s("\"");
+    }
+    w.s("],\"age_s\":");
+    w.u(snap.age_s);
+    w.s(",\"time_synced\":");
+    w.u(snap.time_synced_unix);
+    w.s(",\"rx_frames\":");
+    w.u(u64::from(snap.rx_frames));
+    w.s(",\"tx_frames\":");
+    w.u(u64::from(snap.tx_frames));
+    w.s(",\"shutdown_acked\":");
+    w.s(if snap.shutdown_acked { "true" } else { "false" });
+    w.s(",\"reboot_acked\":");
+    w.s(if snap.reboot_acked { "true" } else { "false" });
+    w.s("}");
+    if w.fit {
+        w.n
+    } else {
+        0
+    }
+}
+
+fn agent_rest(
+    method: RestMethod,
+    ask: AgentRoute,
+    row: Option<u64>,
+    authed: bool,
+) -> GuestCatalogHttp {
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    match ask {
+        AgentRoute::Status => {
+            if !matches!(method, RestMethod::Get) {
+                return GuestCatalogHttp::BadMethod;
+            }
+        }
+        _ => {
+            if !matches!(method, RestMethod::Post) {
+                return GuestCatalogHttp::BadMethod;
+            }
+        }
+    }
+    let slot = match agent_slot(row) {
+        Ok(s) => s,
+        Err(body) => return ready(409, body, None),
+    };
+    if crate::mgmt::guest_pause::power_refused(crate::mgmt::guest_pause::state_of(slot))
+        && !matches!(ask, AgentRoute::Status)
+    {
+        return ready(409, b"{\"ok\":false,\"reason\":\"paused\"}", None);
+    }
+    match ask {
+        AgentRoute::Status => {
+            let mut body = [0u8; 512];
+            let n = write_agent_status(&mut body, slot);
+            ready(200, &body[..n], None)
+        }
+        AgentRoute::Shutdown => match crate::mgmt::guest_agent::request_shutdown(slot) {
+            Ok(()) => ready(200, b"{\"ok\":true,\"ask\":\"shutdown\",\"via\":\"agent\"}", None),
+            Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
+        },
+        AgentRoute::Reboot => match crate::mgmt::guest_agent::request_reboot(slot) {
+            Ok(()) => ready(200, b"{\"ok\":true,\"ask\":\"reboot\",\"via\":\"agent\"}", None),
+            Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
+        },
+        AgentRoute::TimeSync => match crate::mgmt::guest_agent::request_time_sync(slot) {
+            Ok(unix) => {
+                let mut body = [0u8; 64];
+                let mut w = JsonBuf::new(&mut body);
+                w.s("{\"ok\":true,\"unix\":");
+                w.u(unix);
+                w.s("}");
+                let n = if w.fit { w.n } else { 0 };
+                ready(200, &body[..n], None)
+            }
+            Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
+        },
+    }
 }
 
 enum BootNext {
@@ -1634,6 +1810,7 @@ fn write_list_json(
             let paused = crate::mgmt::guest_slots::slot_of_row(0)
                 .is_some_and(crate::mgmt::guest_pause::frozen);
             w.s(if paused { "true" } else { "false" });
+            write_agent_compact(&mut w, running_slot_for_window(views));
         }
         w.s(",\"boot\":\"/perc/guests/1/start\"}");
     }
@@ -1678,6 +1855,7 @@ fn write_list_json(
             let paused = crate::mgmt::guest_slots::slot_of_row(disk.spare_off)
                 .is_some_and(crate::mgmt::guest_pause::frozen);
             w.s(if paused { "true" } else { "false" });
+            write_agent_compact(&mut w, running_slot_for_tail(views, disk.spare_off));
         }
         w.s(",\"boot\":\"/perc/guests/disk/");
         w.u(disk.spare_off);
@@ -1738,6 +1916,63 @@ fn write_list_json(
     } else {
         0
     }
+}
+
+fn running_slot_for_window(views: &[crate::mgmt::guest_slots::SlotView]) -> Option<usize> {
+    views
+        .iter()
+        .enumerate()
+        .find(|(_, v)| v.holds_window() && v.on())
+        .map(|(i, _)| i)
+}
+
+fn running_slot_for_tail(
+    views: &[crate::mgmt::guest_slots::SlotView],
+    off: u64,
+) -> Option<usize> {
+    views
+        .iter()
+        .enumerate()
+        .find(|(_, v)| v.holds_tail(off) && v.on())
+        .map(|(i, _)| i)
+}
+
+fn write_agent_compact(w: &mut JsonBuf<'_>, slot: Option<usize>) {
+    let Some(slot) = slot else {
+        return;
+    };
+    let snap = crate::mgmt::guest_agent::snapshot(slot);
+    if !snap.online {
+        return;
+    }
+    w.s(",\"agent\":{\"online\":true,\"os\":\"");
+    w.s(snap.os.as_str());
+    w.s("\",\"ip\":\"");
+    if snap.ip_count > 0 {
+        let mut ip = [0u8; 16];
+        let n = crate::mgmt::guest_agent::format_ipv4(snap.ips[0], &mut ip);
+        if let Ok(s) = core::str::from_utf8(&ip[..n]) {
+            w.s(s);
+        }
+    }
+    w.s("\",\"ips\":[");
+    for i in 0..snap.ip_count as usize {
+        if i > 0 {
+            w.s(",");
+        }
+        w.s("\"");
+        let mut ip = [0u8; 16];
+        let n = crate::mgmt::guest_agent::format_ipv4(snap.ips[i], &mut ip);
+        if let Ok(s) = core::str::from_utf8(&ip[..n]) {
+            w.s(s);
+        }
+        w.s("\"");
+    }
+    w.s("],\"hostname\":\"");
+    w.s(snap.hostname_str());
+    w.s("\",\"age_s\":");
+    w.u(snap.age_s);
+    w.s("}");
 }
 
 fn write_autostart(w: &mut JsonBuf<'_>) {
@@ -2815,6 +3050,168 @@ mod guest_catalog_test {
         crate::mgmt::iso_library::clear_library_for_test();
         crate::mgmt::disk_store::reset_for_test();
         crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+    }
+
+    #[test]
+    fn b11_agent_json_fits_four_online_guests() {
+        crate::mgmt::guest_agent::reset_for_test();
+        let host = "abcdefghijklmnopqrstuvwxyz0123456789._-abcdefghijklmnopqrstuvwx";
+        assert_eq!(host.len(), 63);
+        let ten = 10_240u64 * 1024 * 1024;
+        let disks = [
+            FoundDisk {
+                spare_off: SLICE1_WINDOW_BYTES,
+                disk_bytes: ten,
+            },
+            FoundDisk {
+                spare_off: SLICE1_WINDOW_BYTES + ten,
+                disk_bytes: ten,
+            },
+            FoundDisk {
+                spare_off: SLICE1_WINDOW_BYTES + 2 * ten,
+                disk_bytes: ten,
+            },
+        ];
+        let views = [
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::BootInstalled,
+                stopped: false,
+                tail_off: None,
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot { disk_bytes: ten },
+                stopped: false,
+                tail_off: Some(disks[0].spare_off),
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot { disk_bytes: ten },
+                stopped: false,
+                tail_off: Some(disks[1].spare_off),
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot { disk_bytes: ten },
+                stopped: false,
+                tail_off: Some(disks[2].spare_off),
+                cd: false,
+            },
+        ];
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, true);
+            crate::guest::slot::with_slot(s, || {
+                crate::mgmt::guest_agent::feed_line(&format!("GA1 HELLO linux 1 host={host}"));
+                crate::mgmt::guest_agent::feed_line(
+                    "GA1 IP 255.255.255.254,255.255.255.253,255.255.255.252,255.255.255.251",
+                );
+            });
+        }
+        let mut buf = [0u8; CATALOG_BODY_CAP];
+        let n = write_list_json(
+            &mut buf,
+            catalog_numbers(IRON_LD1_BYTES, SLICE1_WINDOW_BYTES, true),
+            false,
+            &views,
+            true,
+            &disks,
+        );
+        let full = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        assert!(n > 0, "list_json truncated at worst-case B11 payload");
+        assert!(full.contains("\"agent\":{\"online\":true"), "{full}");
+        assert!(full.contains(host), "{full}");
+        assert!(n < CATALOG_BODY_CAP, "{n}");
+        let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
+        // Overview rebuilds the live list; prove the cap itself is large
+        // enough for a catalog body of this size plus the other objects.
+        assert!(
+            n + 2048 < crate::mgmt::host_overview::OVERVIEW_BODY_CAP,
+            "overview cap {} catalog {n}",
+            crate::mgmt::host_overview::OVERVIEW_BODY_CAP
+        );
+        let on = crate::mgmt::host_overview::overview_json(&mut overview);
+        assert!(on > 0, "overview_json truncated");
+        let html = include_str!("../assets/webui.html");
+        assert!(html.contains("Sync time"));
+        assert!(html.contains("/agent/time-sync"));
+        assert!(html.contains("running · agent"));
+        assert!(html.contains("PAUSED · agent"));
+        assert!(html.contains("vm.agent.hostname+\" · \"+meta"));
+        assert!(!html.contains("a+=\" \"+vm.agent.hostname"));
+        assert!(html.contains("ts.disabled=!!vm.paused"));
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+        }
+        crate::mgmt::guest_agent::reset_for_test();
+    }
+
+    #[test]
+    fn b11_agent_rest_auth_idle_and_offline() {
+        crate::mgmt::guest_agent::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        let unauth = guest_catalog_rest(RestMethod::Get, "/perc/guests/agent", false);
+        assert_eq!(unauth, GuestCatalogHttp::Unauthorized);
+        let idle = guest_catalog_rest(RestMethod::Get, "/perc/guests/agent", true);
+        match idle {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                assert_eq!(status, 409);
+                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("idle"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let bad = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent", true);
+        assert_eq!(bad, GuestCatalogHttp::BadMethod);
+        crate::guest::slot::with_slot(0, || apply_spa_choice(true, CHOICE_BOOT));
+        let offline = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent/shutdown", true);
+        match offline {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("offline"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::guest::slot::with_slot(0, || {
+            crate::mgmt::guest_agent::feed_line("GA1 HELLO linux 1 host=raynusrv2");
+        });
+        let shut = guest_catalog_rest(RestMethod::Post, "/perc/guests/power/shutdown", true);
+        match shut {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(t.contains("\"via\":\"agent\""), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::mgmt::guest_agent::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::guest_power::reset_for_test();
+    }
+
+    #[test]
+    fn b11_agent_shutdown_tx_full_is_409() {
+        crate::mgmt::guest_agent::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::guest::slot::with_slot(0, || apply_spa_choice(true, CHOICE_BOOT));
+        crate::guest::slot::with_slot(0, || {
+            crate::mgmt::guest_agent::feed_line("GA1 HELLO linux 1");
+            let used = crate::mgmt::guest_agent::tx_len_for_test();
+            let room = crate::mgmt::guest_agent::TX_CAP.saturating_sub(used);
+            if room > 0 {
+                crate::mgmt::guest_agent::enqueue_for_test(&vec![b'A'; room]);
+            }
+        });
+        let full = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent/shutdown", true);
+        match full {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("tx_full"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::mgmt::guest_agent::reset_for_test();
         clear_perc_spa_choice_for_test();
     }
 }

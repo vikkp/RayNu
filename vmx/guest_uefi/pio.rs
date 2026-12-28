@@ -183,13 +183,19 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
         serial::write_byte(b'\n');
     }
     let mut filled = 0u64;
-    let paged = crate::devices::guest_hyperv::enabled()
+    // INS/OUTS never clobber RAX. Windows serial.sys / hal.dll can hold RAX
+    // live across WRITE_PORT_BUFFER_UCHAR (`rep outsb` on 0x2F8 / 0x3F8).
+    let saved_rax = *fgpr(0);
+    // Windows (`guest_hyperv`) and RayNu-F Linux handoff both walk guest CR3
+    // when paging is on. Pre-handoff OVMF stays on the identity path.
+    let paged = (crate::devices::guest_hyperv::enabled()
+        || RAYNU_F_LINUX_HANDOFF.load(Ordering::Acquire))
         && (ops::vmread(GUEST_CR0).unwrap_or(0) & (1 << 31)) != 0;
     let mut rem = count;
-    // Windows paged `rep insw` from the ATAPI data FIFO. One lock and one
+    // Paged `rep insw` from the ATAPI data FIFO. One lock and one
     // guest-linear write per page-capped chunk, instead of a lock and a
-    // CR3 walk per word. Odd addresses, DF, overlay, OUT, and non-Windows
-    // paths stay on the per-word loop below.
+    // CR3 walk per word. Odd addresses, DF, overlay, OUT, and pre-handoff
+    // OVMF paths stay on the per-word loop below.
     if paged
         && is_in
         && !df
@@ -316,6 +322,7 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             (*fgpr(2) & !0xFFFF_FFFF) | (left & 0xFFFF_FFFF)
         };
         if left != 0 {
+            *fgpr(0) = saved_rax;
             return true;
         }
     }
@@ -331,6 +338,7 @@ pub(super) unsafe fn handle_io_string(qual: u64, port: u16, is_in: bool, size: u
             serial::write_byte(b'\n');
         }
     }
+    *fgpr(0) = saved_rax;
     skip_insn()
 }
 

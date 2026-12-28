@@ -376,9 +376,19 @@ pub fn guest_uefi_io_string_count(qual: u64, rcx: u64) -> u64 {
 /// overlapping HV identity PML4 is still skipped. Nested `1e0f4a7`
 /// dest `0x205f18` is ordinary RAM after HV identity PML4 0x400000.
 /// PEI dest holds ACPI tables (overlay n<=16 cannot). Not `ISO-INSTALL-OK`.
+///
+/// COM1/COM2 THR/RBR (`0x3F8` / `0x2F8`) also fill RAM: Windows `serial.sys`
+/// `WRITE_PORT_BUFFER_UCHAR` / `READ_PORT_BUFFER_UCHAR` is `rep outsb` /
+/// `rep insb`. Other UART registers stay one-shot.
 pub fn guest_uefi_io_string_fills_ram(port: u16) -> bool {
     crate::devices::ide_cdrom::is_ata_data_port(port)
         || guest_uefi_fwcfg_string_fills_ram(port)
+        || is_com_data_port(port)
+}
+
+/// COM1/COM2 data ports only (THR/RBR). IER/IIR/LCR/MCR/LSR/MSR stay false.
+pub fn is_com_data_port(port: u16) -> bool {
+    port == 0x02F8 || port == 0x03F8
 }
 
 /// OVMF `IoReadFifo8` / `QemuFwCfgReadBytes` from fw_cfg data `0x511`.
