@@ -672,6 +672,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
         Ok(())
     })?;
     crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    if let Some(idx) = crate::mgmt::cloud_init::remove(off) {
+        crate::mgmt::megaraid::flush_seed_slot(idx);
+    }
     Ok(())
 }
 

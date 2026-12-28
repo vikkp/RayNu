@@ -186,9 +186,11 @@ pub(super) unsafe fn handle_raynu_f_service() -> bool {
         );
     }
     if d.cd_linux_serial && !RAYNU_F_CD_LINUX_LOGGED.swap(true, Ordering::AcqRel) {
-        serial::write_str(
-            "boot: RayNu-F CD grub.cfg console=ttyS0 cloud-init=disabled len=",
-        );
+        serial::write_str(if crate::mgmt::cloud_init::slot_autoinstall_enabled() {
+            "boot: RayNu-F CD grub.cfg console=ttyS0 autoinstall ds=nocloud len="
+        } else {
+            "boot: RayNu-F CD grub.cfg console=ttyS0 cloud-init=disabled len="
+        });
         if let Some((orig, new_len)) = crate::raynu_f::cd_serial::cd_linux_lens() {
             write_dec(u64::from(orig));
             serial::write_str("->");

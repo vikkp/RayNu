@@ -956,7 +956,17 @@ pub fn present() -> bool {
                 }
             }
             let spare_bytes = crate::mgmt::megaraid::perc_spare_bytes();
-            if crate::mgmt::megaraid::spare_virtio_offered(
+            if crate::mgmt::cloud_init::slot_seed_present()
+                && !crate::devices::guest_nvme::enabled()
+            {
+                b.spare.visible = true;
+                b.spare.bar0 = GUEST_VIRTIO_SPARE_BAR0_DEFAULT;
+                b.spare.default_bar = GUEST_VIRTIO_SPARE_BAR0_DEFAULT;
+                b.spare.cap_kind = 3;
+                b.spare.queues_armed = true;
+                b.spare.queue_size = QUEUE_MAX;
+                b.spare.readonly = true;
+            } else if crate::mgmt::megaraid::spare_virtio_offered(
                 spare_bytes,
                 crate::mgmt::megaraid::perc_image_boot_latched(),
             ) {
@@ -1400,6 +1410,7 @@ fn features_for(v: &VirtioPci, sel: u32) -> u32 {
 
 fn capacity_sectors_for(v: &VirtioPci) -> u64 {
     let bytes = match v.cap_kind {
+        3 => crate::mgmt::cloud_init::SEED_IMAGE_SECTORS * SECTOR as u64,
         2 => crate::mgmt::megaraid::perc_spare_bytes(),
         1 => ISO_LEN.load(Ordering::Acquire),
         _ if v.readonly => ISO_LEN.load(Ordering::Acquire),
@@ -1933,6 +1944,13 @@ fn blk_sector_rw_with(
     if perc_spare {
         if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
             return VIRTIO_BLK_S_IOERR;
+        }
+        if crate::mgmt::cloud_init::slot_seed_present() {
+            return if crate::mgmt::cloud_init::read_slot_sectors(sector, buf) {
+                VIRTIO_BLK_S_OK
+            } else {
+                VIRTIO_BLK_S_IOERR
+            };
         }
         if crate::mgmt::megaraid::perc_spare_read(sector, buf) {
             return VIRTIO_BLK_S_OK;
@@ -2570,16 +2588,26 @@ fn process_blk_queue(
             status = flushed;
         } else if ty == VIRTIO_BLK_T_GET_ID {
             // virtio GET_ID. Empty serial is OK; IOERR hung some guests.
+            // CIDATA reports `raynu-cidata`.
             status = VIRTIO_BLK_S_OK;
+            let mut id = [0u8; 20];
+            if perc_spare && crate::mgmt::cloud_init::slot_seed_present() {
+                let tag = b"raynu-cidata";
+                id[..tag.len()].copy_from_slice(tag);
+            }
             for &(gpa, len, device_write) in segs[..nseg].iter() {
                 if !device_write || len == 0 {
                     continue;
                 }
                 let mut off = 0u32;
                 while off < len {
-                    let n = (len - off).min(64);
-                    let z = [0u8; 64];
-                    if !write_bytes(translate, gpa + u64::from(off), &z[..n as usize]) {
+                    let n = (len - off).min(20);
+                    let src = if perc_spare && crate::mgmt::cloud_init::slot_seed_present() {
+                        &id[..n as usize]
+                    } else {
+                        &[0u8; 20][..n as usize]
+                    };
+                    if !write_bytes(translate, gpa + u64::from(off), src) {
                         status = VIRTIO_BLK_S_IOERR;
                         break;
                     }
@@ -2949,7 +2977,8 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
 /// PIC 11 is the same line as the install disk. Not a doorbell.
 fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
     let (notified, enabled, qsize, last, used_i, desc, avail, used) = with_spare(|v| take_queue(v));
-    if !enabled || crate::mgmt::megaraid::perc_spare_bytes() < SECTOR as u64 {
+    let seed = crate::mgmt::cloud_init::slot_seed_present();
+    if !enabled || (!seed && crate::mgmt::megaraid::perc_spare_bytes() < SECTOR as u64) {
         if notified {
             raise_blk(VirtioFn::Spare);
         }

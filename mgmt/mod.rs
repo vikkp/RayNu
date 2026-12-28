@@ -316,6 +316,7 @@ pub mod auth;
 #[cfg(feature = "uefi-bin")]
 pub mod bcm5720;
 pub mod bcm5720_mmio;
+pub mod cloud_init;
 pub mod console;
 pub mod csprng;
 pub mod fb_console;

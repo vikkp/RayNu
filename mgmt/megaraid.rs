@@ -2463,6 +2463,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     perc_load_fw_update(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_host_addr(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_port_roles(bar, target, bytes, dcmd_phys, data_phys);
+    perc_load_seeds(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_operator(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_guest_cpu(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_idrac(bar, target, bytes, dcmd_phys, data_phys);
@@ -3126,6 +3127,93 @@ fn perc_load_port_roles(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_
     } else {
         serial::write_line("boot: D12 port roles default");
     }
+}
+
+/// Read the 16 cloud-init seed slots. A miss leaves that slot empty.
+/// COM2 prints the count only. SSH keys stay off the wire.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_seeds(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
+    use crate::boot::serial;
+    let Some(base) = crate::mgmt::cloud_init::seed_lba(bytes) else {
+        serial::write_line("boot: B12 seed skip lba");
+        return;
+    };
+    let mut n = 0u64;
+    for i in 0..crate::mgmt::cloud_init::SEED_SLOTS {
+        let lba = base + (i as u64) * (crate::mgmt::cloud_init::SEED_SLOT_SECTORS as u64);
+        let Some(a) = read_ld_sector(bar, target, lba, frame_phys, data_phys) else {
+            continue;
+        };
+        let Some(b) = read_ld_sector(bar, target, lba + 1, frame_phys, data_phys) else {
+            continue;
+        };
+        let mut rec = [0u8; 1024];
+        rec[..512].copy_from_slice(&a);
+        rec[512..].copy_from_slice(&b);
+        if crate::mgmt::cloud_init::restore_slot(i, &rec) {
+            n += 1;
+        }
+    }
+    serial::write_str("boot: B12 seed rd lba=");
+    write_dec64(base);
+    serial::write_str(" n=");
+    write_dec64(n);
+    serial::write_byte(b'\n');
+}
+
+#[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+fn perc_load_seeds(_bar: u64, _target: u8, _bytes: u64, _frame_phys: u64, _data_phys: u64) {}
+
+/// Write one seed slot (two sectors) with readback. PercLock stays outside
+/// `SEED_LOCK`. COM2 never prints the key.
+pub fn flush_seed_slot(slot_idx: usize) {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_seed_slot_uefi(slot_idx);
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = slot_idx;
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_seed_slot_uefi(slot_idx: usize) {
+    use crate::boot::serial;
+    if slot_idx >= crate::mgmt::cloud_init::SEED_SLOTS {
+        return;
+    }
+    let rec = crate::mgmt::cloud_init::capture_slot(slot_idx);
+    let matched = {
+        let _perc = crate::mgmt::perc_lock::Guard::lock();
+        let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+        let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+        let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+        let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+        let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+        let Some(base) = crate::mgmt::cloud_init::seed_lba(bytes) else {
+            return;
+        };
+        if bar == 0 || frame == 0 || data == 0 {
+            return;
+        }
+        let lba = base + (slot_idx as u64) * 2;
+        serial::write_str_nowait("boot: B12 seed wr lba=");
+        write_dec64_nowait(lba);
+        let mut a = [0u8; 512];
+        let mut b = [0u8; 512];
+        a.copy_from_slice(&rec[..512]);
+        b.copy_from_slice(&rec[512..]);
+        let ok = write_sector_readback(bar, target, lba, frame, data, &a)
+            && write_sector_readback(bar, target, lba + 1, frame, data, &b);
+        if ok {
+            serial::write_line_nowait(" match");
+        } else {
+            serial::write_line_nowait(" mismatch");
+        }
+        ok
+    };
+    let _ = matched;
 }
 
 /// Write a staged port-role sector. One WRITE(16), then a READ.

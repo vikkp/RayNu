@@ -37,6 +37,10 @@ pub const LIBRARY_SERIAL_ARG: &str = "console=ttyS0";
 /// checksum and snap seed off the multi-user barrier. The stored ISO is
 /// not rewritten.
 pub const LIBRARY_CLOUD_INIT_ARG: &str = "fsck.mode=skip systemd.mask=casper-md5check.service systemd.mask=snapd.seeded.service cloud-init=disabled";
+/// Live-server autoinstall against the NoCloud `CIDATA` seed. Used only
+/// when the current slot has an autoinstall seed. The stored ISO is not
+/// rewritten.
+pub const LIBRARY_AUTOINSTALL_ARG: &str = "fsck.mode=skip systemd.mask=casper-md5check.service systemd.mask=snapd.seeded.service autoinstall ds=nocloud";
 
 static LIB_OFF: AtomicU64 = AtomicU64::new(0);
 static LIB_LEN: AtomicU64 = AtomicU64::new(0);

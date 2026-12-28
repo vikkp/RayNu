@@ -143,6 +143,9 @@ paths:
   /perc/guests:
     get:
       summary: Spare boot policy and link rows. The body includes host_cores, the cores online.
+  /perc/guests/1/linux/{mib}:
+    post:
+      summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
   /perc/guests/1/start:
     post:
       summary: Start the installed guest
@@ -188,6 +191,13 @@ paths:
   /perc/guests/disk/{off}/agent/time-sync:
     post:
       summary: Send host Unix time to the guest agent on this disk
+  /perc/guests/disk/{off}/seed:
+    get:
+      summary: Read the cloud-init seed on a Linux disk. The SSH key is not returned.
+    post:
+      summary: Attach or replace the cloud-init seed on a stopped Linux disk
+    delete:
+      summary: Clear the cloud-init seed on a stopped Linux disk
   /perc/boot:
     get:
       summary: Latched spare boot choice

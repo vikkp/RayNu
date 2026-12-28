@@ -2235,3 +2235,75 @@ fn perc_spare_flush_is_readonly_and_out_is_rejected() {
     );
     assert_eq!(disk, vec![0u8; 512]);
 }
+
+#[test]
+fn cidata_seed_reuses_spare_as_readonly_iso() {
+    use crate::devices::ide_cdrom::{
+        present as present_iso, reset as reset_cd, write_placeholder_iso, ISO_SECTOR,
+        MOCK_EFI_ISO_BYTES,
+    };
+    crate::mgmt::cloud_init::reset_for_test();
+    reset();
+    reset_cd();
+    let extra = MOCK_EFI_ISO_BYTES + ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    write_placeholder_iso(&mut iso[..MOCK_EFI_ISO_BYTES]);
+    assert!(present_iso(&iso, 9));
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "no seed keeps spare hidden");
+
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::mgmt::cloud_init::on_accepted_start(42);
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_ne!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "seed shows 00:04.0");
+    assert_eq!(
+        super::with_spare(|v| (v.cap_kind, v.readonly, super::capacity_sectors_for(v))),
+        (3, true, 128)
+    );
+    let mut disk = [0u8; 512];
+    let mut pvd = [0u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 64, &mut pvd, false, true),
+        VIRTIO_BLK_S_OK
+    );
+    assert_eq!(&pvd[1..6], b"CD001");
+    assert_eq!(&pvd[40..46], b"CIDATA");
+    let mut wr = [0u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_OUT, 0, &mut wr, false, true),
+        VIRTIO_BLK_S_IOERR
+    );
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_FLUSH, 0, &mut wr, false, true),
+        VIRTIO_BLK_S_OK
+    );
+    crate::devices::guest_nvme::enable();
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(
+        pci_read_data(0xCFC, 4),
+        0xFFFF_FFFF,
+        "Windows NVMe hides CIDATA"
+    );
+    crate::devices::guest_nvme::reset();
+    crate::mgmt::cloud_init::clear_slot();
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "clear hides 00:04.0");
+    crate::mgmt::cloud_init::reset_for_test();
+    reset();
+    reset_cd();
+}
