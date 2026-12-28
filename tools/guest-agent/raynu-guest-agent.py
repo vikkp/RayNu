@@ -143,7 +143,8 @@ def set_time(unix_s: int) -> str:
     now = int(time.time())
     if abs(now - unix_s) <= 1:
         return "skip"
-    rc = subprocess.call(["date", "-u", "-s", f"@{unix_s}"])
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(unix_s))
+    rc = subprocess.call(["date", "-u", "-s", ts])
     return "ok" if rc == 0 else "err"
 
 
@@ -192,7 +193,7 @@ def main() -> int:
     write_line(fd, hello)
     report_ip(fd)
     buf = b""
-    last_ping = 0.0
+    last_ping = time.monotonic()
     seq = 0
     try:
         while True:

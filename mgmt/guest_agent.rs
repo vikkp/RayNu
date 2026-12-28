@@ -59,6 +59,7 @@ pub enum AgentRefuse {
     Offline,
     Paused,
     NoClock,
+    TxFull,
 }
 
 /// Snapshot for REST / catalog JSON. Hostname and IPs are copies.
@@ -208,8 +209,21 @@ pub fn is_online_at(connected: bool, last_seen_tsc: u64, now_tsc: u64, tsc_hz: u
     } else {
         tsc_hz
     };
-    let age = now_tsc.wrapping_sub(last_seen_tsc);
+    let age = now_tsc.saturating_sub(last_seen_tsc);
     age / hz < AGENT_STALE_SECS
+}
+
+/// Whole seconds since `last_seen_tsc`. A stamp ahead of `now` is age 0.
+pub fn age_secs_at(last_seen_tsc: u64, now_tsc: u64, tsc_hz: u64) -> u64 {
+    if last_seen_tsc == 0 {
+        return 0;
+    }
+    let hz = if tsc_hz == 0 {
+        TSC_HZ_FALLBACK
+    } else {
+        tsc_hz
+    };
+    now_tsc.saturating_sub(last_seen_tsc) / hz
 }
 
 fn cell_online(c: &GuestAgentCell, now: u64, hz: u64) -> bool {
@@ -221,9 +235,11 @@ pub fn is_online(slot: usize) -> bool {
     if slot >= MAX_GUESTS {
         return false;
     }
-    let now = now_tsc();
-    let hz = tsc_hz();
-    with_agent_slot(slot, |c| cell_online(c, now, hz))
+    with_agent_slot(slot, |c| {
+        let now = now_tsc();
+        let hz = tsc_hz();
+        cell_online(c, now, hz)
+    })
 }
 
 /// Current slot has a queued or acked B11 shutdown.
@@ -251,15 +267,16 @@ fn mark_tx(slot: usize, c: &GuestAgentCell) {
         .store(c.tx_len > 0, Ordering::Release);
 }
 
-fn tx_enqueue(slot: usize, c: &mut GuestAgentCell, bytes: &[u8]) {
+fn tx_enqueue(slot: usize, c: &mut GuestAgentCell, bytes: &[u8]) -> bool {
     if bytes.len() > TX_CAP.saturating_sub(c.tx_len) {
-        return;
+        return false;
     }
     for &b in bytes {
         let _ = tx_push_byte(c, b);
     }
     c.tx_frames = c.tx_frames.saturating_add(1);
     mark_tx(slot, c);
+    true
 }
 
 fn put_u64(buf: &mut [u8], mut v: u64) -> usize {
@@ -285,15 +302,15 @@ fn put_u64(buf: &mut [u8], mut v: u64) -> usize {
     n
 }
 
-fn enqueue_time(slot: usize, c: &mut GuestAgentCell, unix: u64) {
+fn enqueue_time(slot: usize, c: &mut GuestAgentCell, unix: u64) -> bool {
     let mut line = [0u8; 40];
     line[..9].copy_from_slice(b"GA1 TIME ");
     let n = put_u64(&mut line[9..], unix);
     if n == 0 {
-        return;
+        return false;
     }
     line[9 + n] = b'\n';
-    tx_enqueue(slot, c, &line[..10 + n]);
+    tx_enqueue(slot, c, &line[..10 + n])
 }
 
 fn enqueue_pong(slot: usize, c: &mut GuestAgentCell, seq: &[u8], unix: Option<u64>) {
@@ -310,12 +327,12 @@ fn enqueue_pong(slot: usize, c: &mut GuestAgentCell, seq: &[u8], unix: Option<u6
         n += d;
     }
     line[n] = b'\n';
-    tx_enqueue(slot, c, &line[..n + 1]);
+    let _ = tx_enqueue(slot, c, &line[..n + 1]);
 }
 
 fn maybe_queue_time(slot: usize, c: &mut GuestAgentCell) {
     if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
-        enqueue_time(slot, c, unix);
+        let _ = enqueue_time(slot, c, unix);
     }
 }
 
@@ -498,7 +515,7 @@ fn handle_hello(c: &mut GuestAgentCell, tok: &[&[u8]], slot: usize) -> Option<(u
     c.connected = true;
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
-    tx_enqueue(slot, c, b"GA1 ACK HELLO\n");
+    let _ = tx_enqueue(slot, c, b"GA1 ACK HELLO\n");
     maybe_queue_time(slot, c);
     if !was_online {
         Some((slot, os))
@@ -554,15 +571,19 @@ fn handle_ip(slot: usize, c: &mut GuestAgentCell, tok: &[&[u8]]) {
     }
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
-    tx_enqueue(slot, c, b"GA1 ACK IP\n");
+    let _ = tx_enqueue(slot, c, b"GA1 ACK IP\n");
 }
 
 fn handle_time_q(slot: usize, c: &mut GuestAgentCell) {
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
     match crate::mgmt::host_clock::wall_unix_now() {
-        Some(unix) => enqueue_time(slot, c, unix),
-        None => tx_enqueue(slot, c, b"GA1 TIME unavailable\n"),
+        Some(unix) => {
+            let _ = enqueue_time(slot, c, unix);
+        }
+        None => {
+            let _ = tx_enqueue(slot, c, b"GA1 TIME unavailable\n");
+        }
     }
 }
 
@@ -713,11 +734,18 @@ fn require_online(slot: usize) -> Result<(), AgentRefuse> {
 /// Queue `GA1 SHUTDOWN` for an online, unpaused slot. Zero ACPI SCI.
 pub fn request_shutdown(slot: usize) -> Result<(), AgentRefuse> {
     require_online(slot)?;
-    with_agent_slot(slot, |c| {
+    let queued = with_agent_slot(slot, |c| {
+        if !tx_enqueue(slot, c, b"GA1 SHUTDOWN\n") {
+            return false;
+        }
         c.pending_cmd = PendingCmd::Shutdown;
         c.shutdown_acked = false;
-        tx_enqueue(slot, c, b"GA1 SHUTDOWN\n");
+        true
     });
+    if !queued {
+        return Err(AgentRefuse::TxFull);
+    }
+    clear_stale_acpi(slot);
     slot::wake(slot);
     Ok(())
 }
@@ -725,11 +753,18 @@ pub fn request_shutdown(slot: usize) -> Result<(), AgentRefuse> {
 /// Queue `GA1 REBOOT` for an online, unpaused slot. Zero ACPI SCI.
 pub fn request_reboot(slot: usize) -> Result<(), AgentRefuse> {
     require_online(slot)?;
-    with_agent_slot(slot, |c| {
+    let queued = with_agent_slot(slot, |c| {
+        if !tx_enqueue(slot, c, b"GA1 REBOOT\n") {
+            return false;
+        }
         c.pending_cmd = PendingCmd::Reboot;
         c.reboot_acked = false;
-        tx_enqueue(slot, c, b"GA1 REBOOT\n");
+        true
     });
+    if !queued {
+        return Err(AgentRefuse::TxFull);
+    }
+    clear_stale_acpi(slot);
     slot::wake(slot);
     Ok(())
 }
@@ -740,14 +775,27 @@ pub fn request_time_sync(slot: usize) -> Result<u64, AgentRefuse> {
     let Some(unix) = crate::mgmt::host_clock::wall_unix_now() else {
         return Err(AgentRefuse::NoClock);
     };
-    with_agent_slot(slot, |c| {
-        if c.pending_cmd != PendingCmd::Shutdown {
+    let queued = with_agent_slot(slot, |c| {
+        if !enqueue_time(slot, c, unix) {
+            return false;
+        }
+        if !matches!(c.pending_cmd, PendingCmd::Shutdown | PendingCmd::Reboot) {
             c.pending_cmd = PendingCmd::TimeSync;
         }
-        enqueue_time(slot, c, unix);
+        true
     });
+    if !queued {
+        return Err(AgentRefuse::TxFull);
+    }
     slot::wake(slot);
     Ok(unix)
+}
+
+fn clear_stale_acpi(slot: usize) {
+    slot::with_slot(slot, || {
+        crate::mgmt::guest_power::clear();
+        crate::devices::guest_irq::lower_gsi(crate::mgmt::guest_power::SCI_GSI);
+    });
 }
 
 /// B10 resume: pause duration must not mark the agent stale. Fresh TIME.
@@ -769,16 +817,11 @@ pub fn snapshot(slot: usize) -> AgentSnapshot {
     if slot >= MAX_GUESTS {
         return AgentSnapshot::EMPTY;
     }
-    let now = now_tsc();
-    let hz = tsc_hz();
     with_agent_slot(slot, |c| {
+        let now = now_tsc();
+        let hz = tsc_hz();
         let online = cell_online(c, now, hz);
-        let age_s = if c.last_seen_tsc == 0 {
-            0
-        } else {
-            let rate = if hz == 0 { TSC_HZ_FALLBACK } else { hz };
-            now.wrapping_sub(c.last_seen_tsc) / rate
-        };
+        let age_s = age_secs_at(c.last_seen_tsc, now, hz);
         AgentSnapshot {
             online,
             connected: c.connected,
@@ -844,6 +887,7 @@ pub fn refuse_body(err: AgentRefuse) -> &'static [u8] {
         AgentRefuse::Offline => b"{\"ok\":false,\"reason\":\"offline\"}",
         AgentRefuse::Paused => b"{\"ok\":false,\"reason\":\"paused\"}",
         AgentRefuse::NoClock => b"{\"ok\":false,\"reason\":\"no_clock\"}",
+        AgentRefuse::TxFull => b"{\"ok\":false,\"reason\":\"tx_full\"}",
     }
 }
 
@@ -857,7 +901,9 @@ pub fn reset_for_test() {
 #[cfg(test)]
 pub fn enqueue_for_test(bytes: &[u8]) {
     let slot = slot::current();
-    with_agent(|c| tx_enqueue(slot, c, bytes));
+    with_agent(|c| {
+        let _ = tx_enqueue(slot, c, bytes);
+    });
 }
 
 #[cfg(test)]

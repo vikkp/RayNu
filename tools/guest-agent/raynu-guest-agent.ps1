@@ -52,7 +52,13 @@ function Get-GuestIPv4 {
 }
 
 function Write-GaLine($Port, [string]$Line) {
-    $Port.Write($Line.TrimEnd("`r", "`n") + "`n")
+    try {
+        $Port.Write($Line.TrimEnd("`r", "`n") + "`n")
+    } catch {}
+}
+
+function Flush-GaPort($Port) {
+    try { $Port.BaseStream.Flush() } catch {}
 }
 
 function Send-Ip($Port) {
@@ -79,6 +85,7 @@ function Set-GuestTime([int64]$Unix) {
 $port = New-Object System.IO.Ports.SerialPort $PortName, 115200, None, 8, One
 $port.NewLine = "`n"
 $port.ReadTimeout = 200
+$port.WriteTimeout = 1000
 $port.DtrEnable = $true
 $port.RtsEnable = $true
 $port.Open()
@@ -127,10 +134,12 @@ try {
                     }
                     "SHUTDOWN" {
                         Write-GaLine $port "GA1 ACK SHUTDOWN"
+                        Flush-GaPort $port
                         Start-Process -FilePath "shutdown.exe" -ArgumentList "/s","/t","0","/f" -Wait
                     }
                     "REBOOT" {
                         Write-GaLine $port "GA1 ACK REBOOT"
+                        Flush-GaPort $port
                         Start-Process -FilePath "shutdown.exe" -ArgumentList "/r","/t","0","/f" -Wait
                     }
                 }

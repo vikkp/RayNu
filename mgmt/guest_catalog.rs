@@ -3186,4 +3186,30 @@ mod guest_catalog_test {
         clear_perc_spa_choice_for_test();
         crate::mgmt::guest_power::reset_for_test();
     }
+
+    #[test]
+    fn b11_agent_shutdown_tx_full_is_409() {
+        crate::mgmt::guest_agent::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::guest::slot::with_slot(0, || apply_spa_choice(true, CHOICE_BOOT));
+        crate::guest::slot::with_slot(0, || {
+            crate::mgmt::guest_agent::feed_line("GA1 HELLO linux 1");
+            let used = crate::mgmt::guest_agent::tx_len_for_test();
+            let room = crate::mgmt::guest_agent::TX_CAP.saturating_sub(used);
+            if room > 0 {
+                crate::mgmt::guest_agent::enqueue_for_test(&vec![b'A'; room]);
+            }
+        });
+        let full = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent/shutdown", true);
+        match full {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("tx_full"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::mgmt::guest_agent::reset_for_test();
+        clear_perc_spa_choice_for_test();
+    }
 }

@@ -1,7 +1,8 @@
 use super::{
     drain_tx, feed_line, format_ipv4, is_online, is_online_at, on_b10_resume, on_guest_tx_byte,
-    parse_ipv4, request_reboot, request_shutdown, request_time_sync, reset_for_test, snapshot,
-    take_tx_byte, AgentOs, AgentRefuse, PendingCmd, AGENT_STALE_SECS, LINE_CAP, TSC_HZ_FALLBACK,
+    age_secs_at, parse_ipv4, request_reboot, request_shutdown, request_time_sync, reset_for_test,
+    snapshot, take_tx_byte, AgentOs, AgentRefuse, PendingCmd, AGENT_STALE_SECS, LINE_CAP,
+    TSC_HZ_FALLBACK,
 };
 use crate::guest::slot::{self, MAX_GUESTS};
 
@@ -241,6 +242,8 @@ fn liveness_uses_fallback_hz_and_zero_stamp() {
     let hz = TSC_HZ_FALLBACK;
     assert!(is_online_at(true, 10, 10 + hz * (AGENT_STALE_SECS - 1), 0));
     assert!(!is_online_at(true, 10, 10 + hz * AGENT_STALE_SECS, 0));
+    assert!(is_online_at(true, 11_000, 10_500, TSC_HZ_FALLBACK));
+    assert_eq!(age_secs_at(11_000, 10_500, TSC_HZ_FALLBACK), 0);
 }
 
 #[test]
@@ -378,6 +381,69 @@ fn non_ascii_bytes_reject_the_frame() {
     feed_line("GA1 PING 3");
     let out = tx_str();
     assert!(out.contains("GA1 PONG 3\n"), "{out}");
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+fn fill_tx_ring() {
+    let used = super::tx_len_for_test();
+    let room = super::TX_CAP.saturating_sub(used);
+    if room > 0 {
+        super::enqueue_for_test(&vec![b'A'; room]);
+    }
+    assert_eq!(super::tx_len_for_test(), super::TX_CAP);
+}
+
+#[test]
+fn full_tx_refuses_host_commands_without_changing_pending() {
+    arm_slot0();
+    feed_line("GA1 HELLO linux 1");
+    fill_tx_ring();
+    assert_eq!(request_shutdown(0), Err(AgentRefuse::TxFull));
+    assert!(!super::shutdown_in_flight());
+    assert_eq!(request_reboot(0), Err(AgentRefuse::TxFull));
+    crate::mgmt::host_clock::note_sync(1_800_000_500);
+    assert_eq!(request_time_sync(0), Err(AgentRefuse::TxFull));
+    assert!(!super::shutdown_in_flight());
+    crate::mgmt::host_clock::clear_for_test();
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn agent_shutdown_clears_stale_acpi_reboot() {
+    arm_slot0();
+    crate::mgmt::guest_power::reset_for_test();
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    crate::guest::slot::with_slot(0, || {
+        crate::mgmt::guest_power::request(crate::mgmt::guest_power::PowerAsk::Reboot);
+    });
+    request_shutdown(0).unwrap();
+    crate::guest::slot::with_slot(0, || {
+        assert!(crate::mgmt::guest_power::pending().is_none());
+        crate::mgmt::guest_power::note_s5(crate::mgmt::guest_power::SLP_TYP_S5);
+        assert_eq!(
+            crate::mgmt::guest_power::pending(),
+            Some(crate::mgmt::guest_power::PowerAsk::Shutdown)
+        );
+    });
+    crate::mgmt::guest_power::reset_for_test();
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn time_sync_does_not_clear_reboot_pending() {
+    arm_slot0();
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    request_reboot(0).unwrap();
+    crate::mgmt::host_clock::note_sync(1_800_000_600);
+    request_time_sync(0).unwrap();
+    feed_line("GA1 ACK REBOOT");
+    assert!(snapshot(0).reboot_acked);
+    crate::mgmt::host_clock::clear_for_test();
     slot::set_on(0, false);
     reset_for_test();
 }
