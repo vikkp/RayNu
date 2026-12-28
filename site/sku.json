@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 77,
+      "lived": 78,
       "in flight": 0,
-      "planned": 57,
+      "planned": 56,
       "total": 134
     }
   },
@@ -244,10 +244,10 @@
         {
           "id": "B11",
           "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "Iron PR #517, regular merge `85df4e7849feffab7c8a3513c0d3ff41e27406b1`. Flashed source `26e248934073bf7aafb0285e6968e0d8fa009a97`. COM2 `build: sha=067814879de7 run=52385658461`. Unsigned SHA-256 `f7a82b3c11ca7767e8cba1fe1d8a991c34e5bb2a5a3dd75f79934df54c04bd08`. Signed stick SHA-256 `7d94f11899335d5da1041fc5d4e786169079788198c676b70be56f1c66945e96`, `sbverify` OK. Linux `ttyS1` at `0x2f8` IRQ 3; Windows `RAUNUSRV3` `ACPI\\PNP0501\\2`. Time sync and B10 pause/resume lived. Agent shutdown on Windows and Ubuntu; agent reboot on Ubuntu; `0` `B4 sci`. `lock_wait_max_us=33373`. `current_clocksource=tsc`. Audit `chain_ok=true` `total=116`. Evidence `docs/evidence/r640/2026-12-28-06781487-wave-12-b11-guest-agent-ok.md`. Wave 12 stays open. `B12`, `B14`–`B18` stay planned. S1 stays 68 of 68. Final is 78 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,9 +367,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 15,
+          "lived": 16,
           "in flight": 0,
-          "planned": 8,
+          "planned": 7,
           "total": 23
         }
       }
@@ -1750,11 +1750,11 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). Wave 12 stays open. `B11`, `B12`, `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). Wave 12 stays open. `B12`, `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 2,
+        "lived": 3,
         "in flight": 0,
-        "planned": 7,
+        "planned": 6,
         "total": 9
       },
       "closed": false
@@ -1917,12 +1917,6 @@
   ],
   "current_wave": "12",
   "next_up": [
-    {
-      "id": "B11",
-      "capability": "Guest agent: IP report, time sync, clean shutdown without ACPI",
-      "status": "planned",
-      "role": "host-first"
-    },
     {
       "id": "B12",
       "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
