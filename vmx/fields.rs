@@ -37,6 +37,13 @@ pub const IO_BITMAP_B: u64 = 0x0000_2002;
 pub const MSR_BITMAP: u64 = 0x0000_2004;
 /// Virtual-APIC page (SDM Appendix B). Windows TPR shadow only.
 pub const VIRTUAL_APIC_PAGE_ADDR: u64 = 0x0000_2012;
+/// APIC-access page HPA (SDM Appendix B). APICv only; not in `VMCS_CLONE_FIELDS`.
+pub const APIC_ACCESS_ADDR: u64 = 0x0000_2014;
+/// EOI-exit bitmap words (SDM Appendix B). APICv VID only; not cloned.
+pub const EOI_EXIT_BITMAP0: u64 = 0x0000_201C;
+pub const EOI_EXIT_BITMAP1: u64 = 0x0000_201E;
+pub const EOI_EXIT_BITMAP2: u64 = 0x0000_2020;
+pub const EOI_EXIT_BITMAP3: u64 = 0x0000_2022;
 /// EPT pointer (EPTP).
 pub const EPT_POINTER: u64 = 0x0000_201A;
 pub const VMCS_LINK_POINTER: u64 = 0x0000_2800;
@@ -100,6 +107,9 @@ pub const GUEST_LDTR_ACCESS_RIGHTS: u64 = 0x0000_4820;
 pub const GUEST_TR_ACCESS_RIGHTS: u64 = 0x0000_4822;
 pub const GUEST_INTERRUPTIBILITY_STATE: u64 = 0x0000_4824;
 pub const GUEST_ACTIVITY_STATE: u64 = 0x0000_4826;
+/// Guest interrupt status (SDM Appendix B). RVI in bits 7:0, SVI in 15:8.
+/// APICv VID only; not in `VMCS_CLONE_FIELDS`.
+pub const GUEST_INTR_STATUS: u64 = 0x0000_0810;
 pub const GUEST_IA32_SYSENTER_CS: u64 = 0x0000_482A;
 
 // ── 32-bit host state ───────────────────────────────────────────────
@@ -189,6 +199,12 @@ pub const SECONDARY_ENABLE_XSAVES: u32 = 1 << 20;
 pub const SECONDARY_ENABLE_UNRESTRICTED_GUEST: u32 = 1 << 7;
 /// Secondary proc-based: enable VPID (bit 5). Windows guests only (B13-D19).
 pub const SECONDARY_ENABLE_VPID: u32 = 1 << 5;
+/// Secondary proc-based: virtualize APIC accesses (bit 0). APICv.
+pub const SECONDARY_VIRTUALIZE_APIC_ACCESSES: u32 = 1 << 0;
+/// Secondary proc-based: APIC-register virtualization (bit 8). APICv.
+pub const SECONDARY_APIC_REGISTER_VIRTUALIZATION: u32 = 1 << 8;
+/// Secondary proc-based: virtual-interrupt delivery (bit 9). APICv VID.
+pub const SECONDARY_VIRTUAL_INTR_DELIVERY: u32 = 1 << 9;
 
 // ── VM-exit / VM-entry control bits ─────────────────────────────────
 pub const VM_EXIT_HOST_ADDR_SPACE_SIZE: u32 = 1 << 9;
@@ -233,12 +249,18 @@ pub const EXIT_REASON_VMENTRY_GUEST_STATE: u32 = 33;
 pub const EXIT_REASON_VMENTRY_MSR_LOAD: u32 = 34;
 /// TPR below threshold. MOV CR8 already retired (SDM 25.1.3 / Appendix C).
 pub const EXIT_REASON_TPR_BELOW_THRESHOLD: u32 = 43;
+/// APIC access (fault-like). Guest accessed the APIC-access page.
+pub const EXIT_REASON_APIC_ACCESS: u32 = 44;
+/// EOI induced (trap-like). Level vector EOI with `EOI_EXIT_BITMAP` bit set.
+pub const EXIT_REASON_EOI_INDUCED: u32 = 45;
 /// EPT violation.
 pub const EXIT_REASON_EPT_VIOLATION: u32 = 48;
 /// IA32_VMX_EPT_VPID_CAP. Also named in `arch/cpu.rs`.
 pub const IA32_VMX_EPT_VPID_CAP: u32 = 0x48C;
 /// XSETBV (always exits from non-root).
 pub const EXIT_REASON_XSETBV: u32 = 55;
+/// APIC write (trap-like). Hardware already stored the virtual-APIC register.
+pub const EXIT_REASON_APIC_WRITE: u32 = 56;
 
 /// Guest-physical address (EPT violation / misconfig).
 pub const GUEST_PHYSICAL_ADDRESS: u64 = 0x0000_2400;
@@ -387,6 +409,24 @@ mod fields_test {
         assert_eq!(VMCS_TSC_OFFSET, 0x2010);
         assert_eq!(CPU_BASED_INVLPG_EXITING, 1 << 9);
         assert_eq!(EXIT_REASON_INTERRUPT_WINDOW, 7);
+        assert_eq!(GUEST_INTR_STATUS, 0x0000_0810);
+        assert_eq!(APIC_ACCESS_ADDR, 0x0000_2014);
+        assert_eq!(EOI_EXIT_BITMAP0, 0x0000_201C);
+        assert_eq!(EOI_EXIT_BITMAP1, 0x0000_201E);
+        assert_eq!(EOI_EXIT_BITMAP2, 0x0000_2020);
+        assert_eq!(EOI_EXIT_BITMAP3, 0x0000_2022);
+        assert_eq!(SECONDARY_VIRTUALIZE_APIC_ACCESSES, 1 << 0);
+        assert_eq!(SECONDARY_APIC_REGISTER_VIRTUALIZATION, 1 << 8);
+        assert_eq!(SECONDARY_VIRTUAL_INTR_DELIVERY, 1 << 9);
+        assert_eq!(EXIT_REASON_APIC_ACCESS, 44);
+        assert_eq!(EXIT_REASON_EOI_INDUCED, 45);
+        assert_eq!(EXIT_REASON_APIC_WRITE, 56);
+        assert!(!VMCS_CLONE_FIELDS.contains(&GUEST_INTR_STATUS));
+        assert!(!VMCS_CLONE_FIELDS.contains(&APIC_ACCESS_ADDR));
+        assert!(!VMCS_CLONE_FIELDS.contains(&EOI_EXIT_BITMAP0));
+        assert!(!VMCS_CLONE_FIELDS.contains(&EOI_EXIT_BITMAP1));
+        assert!(!VMCS_CLONE_FIELDS.contains(&EOI_EXIT_BITMAP2));
+        assert!(!VMCS_CLONE_FIELDS.contains(&EOI_EXIT_BITMAP3));
     }
 
     #[test]

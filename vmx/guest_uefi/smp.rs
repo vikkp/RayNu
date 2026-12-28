@@ -288,15 +288,14 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
         return;
     }
     if !b13d19_arm_ap_vmcs(s, v, primary, secondary) { ap_fail(sender, v); return; }
-    if ops::vmptrld(sender).is_err() {
-        serial::write_line_nowait(
-            "boot: B7 VMPTRLD refused the sender VMCS (ADR-023; not ISO-INSTALL-OK)",
-        );
-        leave_to_e4();
-    }
     slot::with_vcpu(s, v, || {
         crate::devices::lapic_virt::reset();
         b13d19_ap_shadow_after_reset(s, v, primary);
+        if secondary & u64::from(SECONDARY_VIRTUAL_INTR_DELIVERY) != 0 {
+            crate::devices::lapic_virt::set_apicv(s, v, true);
+            let gis = u64::from(crate::devices::lapic_virt::guest_intr_status_seed(s, v));
+            let _ = ops::vmwrite(GUEST_INTR_STATUS, gis);
+        }
         let reinject_clear = 0u32;
         REINJECT_INFO.store(reinject_clear, Ordering::Release);
         LINUX_EXC_INJECT.store(false, Ordering::Release);
@@ -312,6 +311,12 @@ pub(super) unsafe fn ap_start(v: usize, page: u8) {
         AP_SAW_EXIT.store(false, Ordering::Release);
         AP_SAW_LONG.store(false, Ordering::Release);
     });
+    if ops::vmptrld(sender).is_err() {
+        serial::write_line_nowait(
+            "boot: B7 VMPTRLD refused the sender VMCS (ADR-023; not ISO-INSTALL-OK)",
+        );
+        leave_to_e4();
+    }
     guest_sched::ap_unit_ready(s, v, cpu::rdtsc());
     AP_NEEDS_LAUNCH.at(s, v).store(true, Ordering::Release);
     AP_STATE.at(s, v).store(AP_RUNNING, Ordering::Release);

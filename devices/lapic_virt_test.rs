@@ -699,3 +699,238 @@ fn latch_irr_msi_wakes_parked_vcpu0_when_uniprocessor() {
     let _ = slot::take_wake_vcpu(0, 0);
     reset();
 }
+
+#[test]
+fn apicv_virt_apic_is_irr_isr_tpr_source() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    assert!(apicv_active());
+    assert_eq!(vapic_read_reg(0x20), (v as u32) << 24);
+    assert_eq!(vapic_read_reg(0x30), XAPIC_VERSION);
+
+    latch_irr(0x40);
+    latch_irr(0x51);
+    assert_eq!(highest_irr_vec(), Some(0x51));
+    assert!(has_irr_vec(0x40));
+    let irr2 = vapic_read_reg(0x220);
+    assert_ne!(irr2 & (1u32 << (0x40 - 64)), 0);
+    assert_ne!(irr2 & (1u32 << (0x51 - 64)), 0);
+
+    set_tpr(0x20);
+    assert_eq!(tpr(), 0x20);
+    assert_eq!(vapic_read_reg(0x80) & 0xFF, 0x20);
+
+    vapic_write_reg(0xD0, 0x0100_0000);
+    handle_apicv_write(0xD0, 0x0100_0000);
+    assert_eq!(vapic_read_reg(0xD0), 0x0100_0000);
+    vapic_write_reg(0xE0, 0x0000_0000);
+    handle_apicv_write(0xE0, 0x0000_0000);
+    assert_eq!(vapic_read_reg(0xE0), 0x0FFF_FFFF);
+    vapic_write_reg(0xF0, 0x1FF);
+    handle_apicv_write(0xF0, 0x1FF);
+    assert_eq!(vapic_read_reg(0xF0) & 0x1FF, 0x1FF);
+    vapic_write_reg(0x320, 0x0001_00EF);
+    handle_apicv_write(0x320, 0x0001_00EF);
+    assert_eq!(vapic_read_reg(0x320), 0x0001_00EF);
+    vapic_write_reg(0x3E0, 0b0011);
+    handle_apicv_write(0x3E0, 0b0011);
+    assert_eq!(vapic_read_reg(0x3E0) & 0b1011, 0b0011);
+    vapic_write_reg(0x380, 0x20);
+    handle_apicv_write(0x380, 0x20);
+    assert_eq!(vapic_read_reg(0x380), 0x20);
+    vapic_write_reg(0x310, 0);
+    handle_apicv_write(0x310, 0);
+    vapic_write_reg(0x300, 0x0000_4030 | (1 << 12));
+    handle_apicv_write(0x300, 0x0000_4030);
+    assert_eq!(vapic_read_reg(0x300) & (1 << 12), 0);
+
+    let mut tmr = [0u64; 4];
+    tmr[0x51 / 64] = 1u64 << (0x51 % 64);
+    vapic_sync_tmr(s, v, tmr);
+    assert_ne!(vapic_read_reg(0x1A0) & (1u32 << (0x51 - 64)), 0);
+
+    // Hardware EOI of a level vector: ISR already clear, handler notifies IOAPIC.
+    vapic_write_reg(0x100 + ((0x51 / 32) * 0x10), 0);
+    handle_apicv_eoi_induced(0x51);
+
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_seed_keeps_live_tpr_ppr_and_drains_irr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_tpr_shadow(s, v, true);
+    set_tpr(0x40);
+    latch_irr(0x51);
+    latch_irr(0x62);
+    set_apicv(s, v, true);
+    assert_eq!(vapic_read_reg(0x80) & 0xFF, 0x40);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x40, "PPR follows live TPR shadow");
+    assert!(has_irr_vec(0x51));
+    assert!(has_irr_vec(0x62));
+    assert_eq!(highest_irr_vec(), Some(0x62));
+    assert_eq!(guest_intr_status_seed(s, v) & 0xFF, 0x62);
+    set_apicv(s, v, false);
+    set_tpr_shadow(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_write_reg_does_not_nonatomic_store_irr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    latch_irr(0x51);
+    let before = vapic_read_reg(0x220);
+    assert_ne!(before & (1u32 << (0x51 - 64)), 0);
+    assert!(mmio_access(APIC_GPA + 0x200, true, 0).is_some());
+    assert_eq!(vapic_read_reg(0x220), before);
+    assert!(has_irr_vec(0x51));
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_tpr_and_eoi_recompute_ppr() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    // ISR 0x51 is class 0x50. TPR 0x20 is class 0x20, so PPR is the ISR class.
+    // ISR word for vectors 64..=95 is at 0x120.
+    vapic_write_reg(0x120, 1u32 << (0x51 % 32));
+    set_tpr(0x20);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x50, "ISR class > TPR class");
+    // TPR class 0x60 >= ISR class 0x50, so PPR is the full TPR.
+    set_tpr(0x60);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x60, "TPR class >= ISR class");
+    // A second in-service vector of class 0x40. EOI of 0x51 leaves 0x41.
+    vapic_write_reg(0x120, vapic_read_reg(0x120) | (1u32 << (0x41 % 32)));
+    set_tpr(0x20);
+    assert_eq!(vapic_read_reg(0xA0) & 0xFF, 0x50);
+    assert!(mmio_access(APIC_GPA + 0xB0, true, 0).is_some());
+    assert_eq!(
+        vapic_read_reg(0x120) & (1u32 << (0x51 % 32)),
+        0,
+        "EOI clears the highest ISR bit"
+    );
+    assert_eq!(
+        vapic_read_reg(0xA0) & 0xFF,
+        0x40,
+        "EOI recomputes PPR from the remaining ISR class"
+    );
+    set_tpr(0x50);
+    assert!(mmio_access(APIC_GPA + 0xB0, true, 0).is_some());
+    assert_eq!(
+        vapic_read_reg(0xA0) & 0xFF,
+        0x50,
+        "empty ISR leaves PPR equal to TPR"
+    );
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_seed_zeroes_stale_page_and_seeds_cur_count() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    assert!(wrmsr(0x80F, 0x1FF).is_some());
+    assert!(wrmsr(0x83E, 0x3).is_some());
+    assert!(wrmsr(0x832, (LVT_MASKED | 0xEF) as u64).is_some());
+    assert!(wrmsr(0x838, 0x0FFF_FFFF).is_some());
+    let page = vapic_page_phys(s, v);
+    assert_ne!(page, 0);
+    // SAFETY: poison reserved/stale offsets on this vCPU's Virtual-APIC page.
+    unsafe {
+        core::ptr::write_volatile((page + 0x300) as *mut u32, 0x0000_4030);
+        core::ptr::write_volatile((page + 0x390) as *mut u32, 0xA5A5_A5A5);
+    }
+    assert!(!apicv_active(), "seed runs before APICV_ON is published");
+    set_apicv(s, v, true);
+    assert_eq!(vapic_read_reg(0x300), 0, "stale ICR_LOW is wiped");
+    let cur = vapic_read_reg(0x390);
+    assert_ne!(
+        cur, 0xA5A5_A5A5,
+        "CUR_COUNT is seeded while APICV_ON is still false"
+    );
+    assert_ne!(cur, 0, "running timer seeds a live CUR_COUNT");
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_write_restores_read_only_apic_id() {
+    let _guard = lock();
+    reset();
+    let s = crate::guest::slot::current();
+    let v = crate::guest::slot::current_vcpu();
+    set_apicv(s, v, true);
+    let id = vapic_read_reg(0x20);
+    assert_eq!(id, (v as u32) << 24);
+    vapic_write_reg(0x20, 0xAB00_0000);
+    handle_apicv_write(0x20, 0xAB00_0000);
+    assert_eq!(
+        vapic_read_reg(0x20),
+        id,
+        "REG_ID stays the architectural APIC ID"
+    );
+    set_apicv(s, v, false);
+    reset();
+}
+
+#[test]
+fn apicv_icr_low_uses_zero_exit_vapic_icr_high_for_init_sipi() {
+    let _guard = lock();
+    let slot = crate::guest::slot::current();
+    crate::guest::slot::set_current_vcpu(0);
+    crate::guest::slot::set_vcpus(2);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+    reset();
+    crate::guest::slot::with_vcpu(slot, 1, reset);
+    set_apicv(slot, 0, true);
+    set_apicv(slot, 1, true);
+    crate::guest::slot::set_vcpu_up(slot, 1, true);
+
+    // Skylake-SP virtualizes ICR_HIGH with no VM-exit. Hardware stores the
+    // destination in VIRT_APIC; the software copy stays 0.
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_4500);
+    assert!(
+        take_ap_init(1),
+        "INIT must target APIC ID 1 from VIRT_APIC ICR_HIGH"
+    );
+
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_4610);
+    assert_eq!(take_ap_sipi(1), Some(0x10), "SIPI must target APIC ID 1");
+
+    vapic_write_reg(0x310, 0x0100_0000);
+    handle_apicv_write(0x300, 0x0000_402F);
+    assert!(
+        crate::guest::slot::with_vcpu(slot, 1, || has_irr_vec(0x2F)),
+        "fixed IPI must land in vCPU 1 VIRT_APIC IRR"
+    );
+    assert!(
+        !has_irr_vec(0x2F),
+        "fixed IPI to APIC ID 1 must not land on vCPU 0"
+    );
+
+    set_apicv(slot, 0, false);
+    set_apicv(slot, 1, false);
+    crate::guest::slot::set_vcpus(1);
+    crate::guest::slot::set_vcpu_up(slot, 1, false);
+    crate::guest::slot::set_current_vcpu(0);
+    reset();
+}

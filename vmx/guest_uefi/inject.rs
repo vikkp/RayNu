@@ -9,7 +9,9 @@ pub(super) unsafe fn try_inject_guest_irq() {
     }
     impl Drop for SyncTpr {
         fn drop(&mut self) {
-            if !crate::devices::lapic_virt::tpr_shadow_active() {
+            if !crate::devices::lapic_virt::tpr_shadow_active()
+                || crate::devices::lapic_virt::apicv_active()
+            {
                 return;
             }
             let thr = if self.injected {
@@ -72,6 +74,27 @@ pub(super) unsafe fn try_inject_guest_irq() {
     // (iron b5e290be chassis off). RayNu-F already uses the paced wrapper.
     crate::devices::guest_uart::poll_host_rx_paced();
     crate::devices::guest_uart::reassert_irq();
+    if crate::devices::lapic_virt::apicv_active() {
+        let _ = crate::devices::lapic_virt::poll_timer();
+        for _ in 0..4 {
+            let Some(vec) = crate::devices::guest_irq::take_ioapic_vector() else {
+                break;
+            };
+            crate::devices::lapic_virt::latch_irr(vec);
+        }
+        crate::devices::lapic_virt::sync_apicv_eoi_bitmap();
+        let rvi = crate::devices::lapic_virt::highest_irr_vec().unwrap_or(0);
+        let gis = ops::vmread(GUEST_INTR_STATUS).unwrap_or(0);
+        if (gis & 0xFF) as u8 != rvi {
+            let _ = ops::vmwrite(GUEST_INTR_STATUS, (gis & 0xFF00) | u64::from(rvi));
+        }
+        let _ = set_guest_uefi_interrupt_window(false);
+        if vid_irq_deliverable_now() {
+            let _ = ops::vmwrite(GUEST_ACTIVITY_STATE, 0);
+            sync.injected = true;
+        }
+        return;
+    }
     // Firmware PIC before leftover IOAPIC pin 2 (BDS CpuSleep needs PIC IRQ 0).
     // Linux after MADT still prefers GSI 2 (iron `a525340`: PIC 0x20 into the
     // IOAPIC IDT at rest_init). firmware PIC before GSI 2.
@@ -366,6 +389,32 @@ pub(super) unsafe fn try_inject_guest_irq() {
         INJECT_SKIP[INJECT_SKIP_PREP].fetch_add(1, Ordering::AcqRel);
         let _ = set_guest_uefi_interrupt_window(true);
     }
+}
+
+/// After a vCPU is loaded, refresh EOI-exit bitmap and `GUEST_INTR_STATUS.RVI`
+/// from this vCPU's live IRR. VID uses RVI on VM-entry; a stale RVI from the
+/// previous occupant would hide or invent a deliverable IRQ.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn sync_apicv_on_switch_in() {
+    if !crate::devices::lapic_virt::apicv_active() {
+        return;
+    }
+    crate::devices::lapic_virt::sync_apicv_eoi_bitmap();
+    let rvi = crate::devices::lapic_virt::highest_irr_vec().unwrap_or(0);
+    let gis = ops::vmread(GUEST_INTR_STATUS).unwrap_or(0);
+    if (gis & 0xFF) as u8 != rvi {
+        let _ = ops::vmwrite(GUEST_INTR_STATUS, (gis & 0xFF00) | u64::from(rvi));
+    }
+}
+
+/// True when VID can deliver a pending IRQ on this VM-entry: APICv is on,
+/// IRR beats PPR, `RFLAGS.IF` is 1, and STI/MOV-SS blocking is clear.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn vid_irq_deliverable_now() -> bool {
+    crate::devices::lapic_virt::apicv_active()
+        && crate::devices::lapic_virt::has_deliverable_irr()
+        && (ops::vmread(GUEST_RFLAGS).unwrap_or(0) & (1 << 9)) != 0
+        && (ops::vmread(GUEST_INTERRUPTIBILITY_STATE).unwrap_or(0) & 0x3) == 0
 }
 
 #[cfg(target_os = "uefi")]

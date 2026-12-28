@@ -853,6 +853,7 @@ mod hw {
         RUNS.at(s, v).fetch_add(1, Ordering::AcqRel);
         crate::arch::host_smp::set_home(next, core as u8);
         super::super::rearm_preempt_on_switch_in();
+        super::super::sync_apicv_on_switch_in();
         true
     }
 
@@ -1144,6 +1145,9 @@ mod hw {
     pub unsafe fn reenter(unit: usize) -> ! {
         if !switch_in(unit, cpu::rdtsc()) {
             super::super::remote_recall_and_park(true);
+        }
+        if crate::devices::lapic_virt::apicv_active() {
+            super::super::try_inject_guest_irq();
         }
         super::super::enter_guest()
     }

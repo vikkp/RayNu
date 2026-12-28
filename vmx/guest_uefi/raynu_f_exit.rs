@@ -171,6 +171,33 @@ pub(super) unsafe fn raynu_f_vmexit(reason: u32, qual: u64, rip: u64, intr: u64)
         EXIT_REASON_TPR_BELOW_THRESHOLD => {
             guest_sched::resume(false);
         }
+        EXIT_REASON_APIC_WRITE => {
+            let offset = (qual & 0xFFF) as u32;
+            let val = crate::devices::lapic_virt::vapic_read_reg(offset);
+            crate::devices::lapic_virt::handle_apicv_write(offset, val);
+            guest_sched::resume(false);
+        }
+        EXIT_REASON_EOI_INDUCED => {
+            let vec = (qual & 0xFF) as u8;
+            crate::devices::lapic_virt::handle_apicv_eoi_induced(vec);
+            guest_sched::resume(false);
+        }
+        EXIT_REASON_APIC_ACCESS => {
+            let offset = qual & 0xFFF;
+            let access_type = (qual >> 12) & 0xF;
+            match access_type {
+                0 | 1 => {
+                    if !handle_xapic_ept(
+                        crate::devices::lapic_virt::APIC_GPA + offset,
+                        if access_type == 1 { 2 } else { 0 },
+                    ) {
+                        raynu_f_stop("apic-access");
+                    }
+                }
+                _ => raynu_f_stop("apic-access"),
+            }
+            guest_sched::resume(false);
+        }
         13 | 16 | 40 | 54 => {
             if !skip_cpuid_msr() {
                 raynu_f_stop("insn-skip");

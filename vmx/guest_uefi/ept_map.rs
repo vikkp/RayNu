@@ -206,6 +206,47 @@ pub(super) unsafe fn ept_install_xapic_4k(pt_hpa: u64, lapic_hpa: u64, trap: boo
     true
 }
 
+/// Record this slot's xAPIC PT and APIC-access page after the trap map.
+pub(super) fn note_xapic_pages(pt_hpa: u64, lapic_hpa: u64) {
+    XAPIC_PT_HPA.store(pt_hpa, Ordering::Release);
+    APIC_ACCESS_HPA.store(lapic_hpa, Ordering::Release);
+    APIC_ACCESS_ADMITTED.store(false, Ordering::Release);
+}
+
+/// Map or trap slot `s`'s APIC-access page at GPA `0xFEE0_0000`.
+///
+/// Indexes `XAPIC_PT_HPA`, `APIC_ACCESS_HPA`, and `APIC_ACCESS_ADMITTED` by
+/// `s`, never `slot::current()`. `enable == true` admits `lapic` once through
+/// [`admit_hpa_for_slot`] and writes `xapic_pt[0]` R/W. `enable == false`
+/// restores the trap PTE. Never shares one APIC-access HPA across slots (`I3`).
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn ept_set_xapic_apic_access_map_for(s: usize, enable: bool) -> Option<u64> {
+    if s >= crate::guest::slot::MAX_GUESTS {
+        return None;
+    }
+    let pt_hpa = XAPIC_PT_HPA.of(s).load(Ordering::Acquire);
+    let lapic = APIC_ACCESS_HPA.of(s).load(Ordering::Acquire);
+    if pt_hpa == 0 || lapic == 0 || (pt_hpa & 0xFFF) != 0 || (lapic & 0xFFF) != 0 {
+        return None;
+    }
+    let pt = pt_hpa as *mut u64;
+    if enable {
+        if !APIC_ACCESS_ADMITTED.of(s).load(Ordering::Acquire) {
+            if !admit_hpa_for_slot(s, lapic, 4096) {
+                return None;
+            }
+            APIC_ACCESS_ADMITTED.of(s).store(true, Ordering::Release);
+        }
+        core::ptr::write_volatile(pt, crate::memory::ept_hw::ept_leaf_4k(lapic, 0));
+        crate::arch::host_smp::invept_everywhere();
+        Some(lapic)
+    } else {
+        core::ptr::write_volatile(pt, 0);
+        crate::arch::host_smp::invept_everywhere();
+        None
+    }
+}
+
 /// Split the HPET 2 MiB sink: 4 KiB[0] unmapped (IOAPIC trap), rest UC sink.
 ///
 /// INVARIANTS:
@@ -446,10 +487,19 @@ pub(super) unsafe fn arm_e11_framebuffer() {
 /// row. Overlap with another slot does not write the PTE.
 #[cfg(target_os = "uefi")]
 fn admit_hpa(hpa: u64, bytes: u64) -> bool {
+    admit_hpa_for_slot(crate::guest::slot::current(), hpa, bytes)
+}
+
+/// Admit `hpa` for slot `s` without consulting `slot::current()`.
+#[cfg(target_os = "uefi")]
+fn admit_hpa_for_slot(s: usize, hpa: u64, bytes: u64) -> bool {
     const TWO_M: u64 = 2 * 1024 * 1024;
-    let slot = crate::guest::slot::current() as u8;
-    let sink = SINK_HPA.load(Ordering::Acquire);
-    let zero = HOLE_ZERO_HPA.load(Ordering::Acquire);
+    if s >= crate::guest::slot::MAX_GUESTS {
+        return false;
+    }
+    let slot = s as u8;
+    let sink = SINK_HPA.of(s).load(Ordering::Acquire);
+    let zero = HOLE_ZERO_HPA.of(s).load(Ordering::Acquire);
     let (reg_hpa, reg_bytes) = if sink != 0
         && sink & (TWO_M - 1) == 0
         && hpa >= sink
