@@ -1063,6 +1063,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             }
             crate::mgmt::guest_cpu::on_accepted_start(off);
             crate::mgmt::guest_nic_start::on_accepted_start(off);
+            crate::mgmt::cloud_init::on_accepted_start(off);
             let _ = crate::mgmt::iso_library::choose_held_library();
             crate::boot::raynu_f_flag::request_from_spa();
             crate::mgmt::perc_boot_choice::note_perc_relaunch();

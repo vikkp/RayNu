@@ -51,6 +51,16 @@ fn parse_seed_json_defaults_mode_and_rejects_escapes() {
         SeedMode::Cloud
     )
     .is_err());
+    assert!(parse_seed_json(
+        r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",}"#,
+        SeedMode::Cloud
+    )
+    .is_err());
+    assert!(parse_seed_json(
+        r#"{"hostname":"web01","hostname":"web02","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
+        SeedMode::Cloud
+    )
+    .is_err());
 }
 
 #[test]
@@ -121,8 +131,10 @@ fn cidata_iso_has_pvd_joliet_rock_ridge_and_file_contents() {
         assert_eq!(pvd[0], 1);
         assert_eq!(&pvd[1..6], b"CD001");
         assert_eq!(&pvd[40..46], b"CIDATA");
+        assert_eq!(img[16 * 2048 + 881], 1);
         let svd = &img[17 * 2048..18 * 2048];
         assert_eq!(svd[0], 2);
+        assert_eq!(img[17 * 2048 + 881], 1);
         assert_eq!(&svd[88..91], &[0x25, 0x2F, 0x45]);
         assert_eq!(svd[41], b'C');
         let term = &img[18 * 2048..19 * 2048];
@@ -180,5 +192,16 @@ fn save_updates_in_place_and_full_is_refused() {
     assert_eq!(save(17, spec).unwrap_err(), SeedErr::Full);
     assert_eq!(count(), 16);
     assert!(remove(1).is_some());
+    reset_for_test();
+}
+
+#[test]
+fn restore_slot_rejects_duplicate_spare_off() {
+    reset_for_test();
+    let spec = validate_seed("web01", "ubuntu", ED25519, SeedMode::Cloud).unwrap();
+    save(9, spec).unwrap();
+    let rec = capture_slot(0);
+    assert!(!restore_slot(1, &rec));
+    assert_eq!(count(), 1);
     reset_for_test();
 }

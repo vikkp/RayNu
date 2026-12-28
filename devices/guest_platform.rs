@@ -1451,7 +1451,6 @@ pub fn reset() {
     PIT_START_TSC.store(0, Ordering::Release);
     PIT_NEXT_IRQ_TSC.store(0, Ordering::Release);
     crate::mgmt::guest_power::clear();
-    crate::mgmt::cloud_init::clear_slot();
     crate::devices::guest_irq::reset();
     crate::devices::guest_uart::reset();
 }

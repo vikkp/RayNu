@@ -2259,6 +2259,47 @@ pub fn process_blk_queue_in(
     }
 }
 
+/// Walk a split virtqueue against the spare / CIDATA function (`00:04.0`).
+pub fn process_spare_queue_in(
+    guest_mem: &mut [u8],
+    disk: &mut [u8],
+    qsize: u16,
+    last_avail: &mut u16,
+    desc_gpa: u64,
+    avail_gpa: u64,
+    used_gpa: u64,
+) -> u32 {
+    let base = guest_mem.as_mut_ptr() as u64;
+    let len = guest_mem.len() as u64;
+    let translate = |gpa: u64| {
+        if gpa < len {
+            Some(base + gpa)
+        } else {
+            None
+        }
+    };
+    with_spare(|v| v.used_idx = 0);
+    let mut used_idx = 0u16;
+    let outcome = process_blk_queue(
+        qsize,
+        last_avail,
+        &mut used_idx,
+        desc_gpa,
+        avail_gpa,
+        used_gpa,
+        disk,
+        &translate,
+        true,
+        &mut LastReq::default(),
+        BIT_SPARE,
+        true,
+    );
+    match outcome {
+        DrainOutcome::Done { written, .. } => written,
+        DrainOutcome::Busy | DrainOutcome::Discarded => 0,
+    }
+}
+
 /// Walk a split virtqueue against a read-only backing (product ISO `/dev/vdb`).
 pub fn process_iso_queue_in(
     guest_mem: &mut [u8],
@@ -2602,12 +2643,16 @@ fn process_blk_queue(
                 let mut off = 0u32;
                 while off < len {
                     let n = (len - off).min(20);
-                    let src = if perc_spare && crate::mgmt::cloud_init::slot_seed_present() {
-                        &id[..n as usize]
-                    } else {
-                        &[0u8; 20][..n as usize]
-                    };
-                    if !write_bytes(translate, gpa + u64::from(off), src) {
+                    let written = in_len as usize;
+                    let mut chunk = [0u8; 20];
+                    if perc_spare
+                        && crate::mgmt::cloud_init::slot_seed_present()
+                        && written < 20
+                    {
+                        let take = (20 - written).min(n as usize);
+                        chunk[..take].copy_from_slice(&id[written..written + take]);
+                    }
+                    if !write_bytes(translate, gpa + u64::from(off), &chunk[..n as usize]) {
                         status = VIRTIO_BLK_S_IOERR;
                         break;
                     }

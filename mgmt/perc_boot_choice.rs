@@ -628,6 +628,7 @@ fn try_autostart(elapsed_secs: u32) {
     // disk comes up and the saved address does not (no virtio-net).
     crate::mgmt::guest_nic_start::on_accepted_start(e.spare_off);
     crate::mgmt::guest_cpu::on_accepted_start(e.spare_off);
+    crate::mgmt::cloud_init::on_accepted_start(e.spare_off);
     if crate::mgmt::guest_nic_start::armed_start().is_some() {
         serial::write_line("boot: B5 autostart nic");
     } else {

@@ -298,6 +298,7 @@ pub fn parse_seed_json(body: &str, default_mode: SeedMode) -> Result<SeedInput, 
     let mut user_n = None;
     let mut key_n = None;
     let mut mode = default_mode;
+    let mut mode_set = false;
     loop {
         i = skip_ws(body, i);
         if i < b.len() && b[i] == b'}' {
@@ -313,15 +314,28 @@ pub fn parse_seed_json(body: &str, default_mode: SeedMode) -> Result<SeedInput, 
         i = skip_ws(body, i + 1);
         match &name[..nn] {
             b"hostname" => {
+                if host_n.is_some() {
+                    return Err(SeedErr::BadJson);
+                }
                 host_n = Some(parse_json_string(body, &mut i, &mut host)?);
             }
             b"username" => {
+                if user_n.is_some() {
+                    return Err(SeedErr::BadJson);
+                }
                 user_n = Some(parse_json_string(body, &mut i, &mut user)?);
             }
             b"ssh_key" => {
+                if key_n.is_some() {
+                    return Err(SeedErr::BadJson);
+                }
                 key_n = Some(parse_json_string(body, &mut i, &mut key)?);
             }
             b"mode" => {
+                if mode_set {
+                    return Err(SeedErr::BadJson);
+                }
+                mode_set = true;
                 let mut m = [0u8; 16];
                 let mn = parse_json_string(body, &mut i, &mut m)?;
                 mode = match &m[..mn] {
@@ -334,7 +348,10 @@ pub fn parse_seed_json(body: &str, default_mode: SeedMode) -> Result<SeedInput, 
         }
         i = skip_ws(body, i);
         if i < b.len() && b[i] == b',' {
-            i += 1;
+            i = skip_ws(body, i + 1);
+            if i < b.len() && b[i] == b'}' {
+                return Err(SeedErr::BadJson);
+            }
             continue;
         }
         if i < b.len() && b[i] == b'}' {
@@ -502,9 +519,14 @@ pub fn restore_slot(idx: usize, buf: &[u8]) -> bool {
         return false;
     };
     with(|b| {
+        if b.rows.iter().enumerate().any(|(j, row)| {
+            j != idx && row.is_some_and(|s| s.spare_off == rec.spare_off)
+        }) {
+            return false;
+        }
         b.rows[idx] = Some(rec);
-    });
-    true
+        true
+    })
 }
 
 pub fn list_summary(out: &mut [Option<(u64, SeedMode, u8)>]) -> usize {
@@ -745,6 +767,7 @@ fn fill_pvd(buf: &mut [u8; 2048]) {
     put_both32(buf, 132, 10);
     buf[140..144].copy_from_slice(&19u32.to_le_bytes());
     buf[148..152].copy_from_slice(&20u32.to_be_bytes());
+    buf[881] = 1;
     let _ = dir_record(buf, 156, 21, 2048, 0x02, &[0], None);
 }
 
@@ -771,6 +794,7 @@ fn fill_joliet_svd(buf: &mut [u8; 2048]) {
     put_both32(buf, 132, 10);
     buf[140..144].copy_from_slice(&22u32.to_le_bytes());
     buf[148..152].copy_from_slice(&23u32.to_be_bytes());
+    buf[881] = 1;
     let _ = joliet_record(buf, 156, 24, 2048, 0x02, "");
 }
 
@@ -832,30 +856,46 @@ fn fill_joliet_root(buf: &mut [u8; 2048], meta_len: u32, user_len: u32) {
     let _ = joliet_record(buf, at, 28, 0, 0, "vendor-data");
 }
 
+fn file_lens(rec: &SeedRecord) -> (u32, u32) {
+    let mut meta = [0u8; 2048];
+    let mut user = [0u8; 4096];
+    (
+        render_meta(rec, &mut meta) as u32,
+        render_user(rec, &mut user) as u32,
+    )
+}
+
 fn render_iso_block(block: u32, rec: &SeedRecord, out: &mut [u8; 2048]) {
     out.fill(0);
-    let mut meta = [0u8; 2048];
-    let meta_len = render_meta(rec, &mut meta) as u32;
-    let mut user = [0u8; 4096];
-    let user_len = render_user(rec, &mut user) as u32;
     match block {
         16 => fill_pvd(out),
         17 => fill_joliet_svd(out),
         18 => fill_term(out),
         19 => fill_path(out, 21, false),
         20 => fill_path(out, 21, true),
-        21 => fill_primary_root(out, meta_len, user_len),
+        21 => {
+            let (meta_len, user_len) = file_lens(rec);
+            fill_primary_root(out, meta_len, user_len);
+        }
         22 => fill_path(out, 24, false),
         23 => fill_path(out, 24, true),
-        24 => fill_joliet_root(out, meta_len, user_len),
-        25 => out[..meta_len as usize].copy_from_slice(&meta[..meta_len as usize]),
-        26 => {
-            let n = core::cmp::min(user_len as usize, 2048);
-            out[..n].copy_from_slice(&user[..n]);
+        24 => {
+            let (meta_len, user_len) = file_lens(rec);
+            fill_joliet_root(out, meta_len, user_len);
         }
-        27 => {
-            if user_len > 2048 {
-                let n = (user_len as usize) - 2048;
+        25 => {
+            let mut meta = [0u8; 2048];
+            let meta_len = render_meta(rec, &mut meta);
+            out[..meta_len].copy_from_slice(&meta[..meta_len]);
+        }
+        26 | 27 => {
+            let mut user = [0u8; 4096];
+            let user_len = render_user(rec, &mut user);
+            if block == 26 {
+                let n = core::cmp::min(user_len, 2048);
+                out[..n].copy_from_slice(&user[..n]);
+            } else if user_len > 2048 {
+                let n = user_len - 2048;
                 out[..n].copy_from_slice(&user[2048..2048 + n]);
             }
         }
@@ -877,11 +917,15 @@ pub fn read_slot_sectors(sector: u64, buf: &mut [u8]) -> bool {
     }
     let mut done = 0usize;
     let mut sec = sector;
+    let mut cached = u32::MAX;
+    let mut iso = [0u8; ISO_BLOCK];
     while done < buf.len() {
         let block = (sec / 4) as u32;
         let off = ((sec % 4) * 512) as usize;
-        let mut iso = [0u8; ISO_BLOCK];
-        render_iso_block(block, &rec, &mut iso);
+        if block != cached {
+            render_iso_block(block, &rec, &mut iso);
+            cached = block;
+        }
         buf[done..done + 512].copy_from_slice(&iso[off..off + 512]);
         done += 512;
         sec += 1;
