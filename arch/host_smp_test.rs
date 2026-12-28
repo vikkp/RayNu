@@ -601,9 +601,13 @@ fn on_ap_wake_calls_enter_guest_while_it_holds() {
     assert!(inv < leave, "AP INVVPID runs while this core still holds");
     let smp = include_str!("host_smp.rs");
     let leave = smp.find("fn monitor_leave()").expect("leave");
-    let lb = &smp[leave..leave + 900];
+    let lb = &smp[leave..leave + 1400];
     assert!(lb.contains("holder.load"));
     assert!(lb.contains("NO_SLOT"), "leave clears the core's held slot");
+    assert!(lb.contains("flush_pending_invvpid"));
+    let unit_store = lb.find("CORE_UNIT[core].store").expect("unit publish");
+    let in_guest = lb.find("IN_GUEST[core].store(true").expect("in guest");
+    assert!(unit_store < in_guest, "CORE_UNIT is published before IN_GUEST");
     assert!(!lb.contains("owner.fetch_add"), "the stub advances owner");
 }
 
@@ -922,4 +926,121 @@ fn waited_2s_line_is_written_during_the_wait() {
     assert!(spinning.contains("com2_bytes_direct"));
     assert!(spinning.contains("format_waited_2s"));
     assert!(!body[retake..].contains("waited 2 s"));
+}
+
+#[test]
+fn p2b_invvpid_shootdown_barrier() {
+    use crate::guest::slot;
+    reset_monitor_for_test();
+    reset_invvpid_for_test();
+    let prev_slot = slot::current();
+    let prev_vcpu = slot::current_vcpu();
+    let prev_n = slot::vcpus();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    slot::set_vcpus(slot::MAX_VCPUS);
+    slot::set_on(0, true);
+    slot::set_vcpu_up(0, 1, true);
+
+    // Parked target: shootdown posts the epoch and does not wait.
+    set_cores_online_for_test(2);
+    set_test_core(0);
+    let target = slot::unit(0, 1);
+    let vpid = (target + 1) as u16;
+    unsafe {
+        invvpid_shootdown(0, 0, 1u64 << 1);
+    }
+    assert_eq!(invvpid_req_for_test(target), 1);
+    assert!(invvpid_ack_for_test(target) < 1);
+    assert_eq!(invvpid_count_for_test(vpid), 0);
+    let mut need = [0u64; slot::MAX_VCPUS];
+    need[1] = 1;
+    assert!(!invvpid_owed(0, &need), "parked target is not owed");
+
+    set_test_core(1);
+    slot::set_current(0);
+    slot::set_current_vcpu(1);
+    acquire_guest(0);
+    unsafe {
+        let _ = monitor_leave();
+    }
+    release_ticket_after_leave(0);
+    set_test_core(0);
+    assert_eq!(invvpid_ack_for_test(target), 1);
+    assert_eq!(invvpid_count_for_test(vpid), 1);
+
+    // Active target stays owed until monitor_enter flushes and clears IN_GUEST.
+    reset_invvpid_for_test();
+    set_cores_online_for_test(2);
+    set_test_core(0);
+    let need_epoch = bump_invvpid_req_for_test(target);
+    set_core_unit_for_test(1, target);
+    set_in_guest_for_test(1, true);
+    need[1] = need_epoch;
+    assert!(invvpid_owed(0, &need));
+    set_test_core(1);
+    unsafe {
+        monitor_enter(0);
+    }
+    release_guest(0);
+    set_test_core(0);
+    assert!(!invvpid_owed(0, &need));
+    assert_eq!(invvpid_ack_for_test(target), need_epoch);
+    assert_eq!(invvpid_count_for_test(vpid), 1);
+
+    // Two initiators: one flush acknowledges the latest epoch.
+    reset_invvpid_for_test();
+    let first = bump_invvpid_req_for_test(target);
+    let second = bump_invvpid_req_for_test(target);
+    assert_eq!(first, 1);
+    assert_eq!(second, 2);
+    unsafe {
+        flush_pending_invvpid(target);
+    }
+    assert_eq!(invvpid_ack_for_test(target), 2);
+
+    // A non-target guest core is never owed.
+    reset_invvpid_for_test();
+    set_cores_online_for_test(2);
+    set_test_core(0);
+    need[1] = bump_invvpid_req_for_test(target);
+    let other = slot::unit(1, 0);
+    set_core_unit_for_test(1, other);
+    set_in_guest_for_test(1, true);
+    assert!(!invvpid_owed(0, &need));
+
+    // Self-flush acknowledges a pending epoch so the next entry does not flush again.
+    reset_invvpid_for_test();
+    set_cores_online_for_test(1);
+    set_test_core(0);
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    let me_u = slot::unit(0, 0);
+    let me_vpid = (me_u + 1) as u16;
+    let pending = bump_invvpid_req_for_test(me_u);
+    unsafe {
+        invvpid_shootdown(0, 0, 1);
+    }
+    assert_eq!(invvpid_ack_for_test(me_u), pending);
+    assert_eq!(invvpid_count_for_test(me_vpid), 1);
+    acquire_guest(0);
+    unsafe {
+        let _ = monitor_leave();
+    }
+    release_ticket_after_leave(0);
+    assert_eq!(invvpid_count_for_test(me_vpid), 1, "monitor_leave must not flush again");
+
+    // clear_slot_units drops the pending epoch.
+    clear_slot_units(0);
+    assert_eq!(invvpid_ack_for_test(target), invvpid_req_for_test(target));
+
+    slot::set_on(0, false);
+    slot::set_vcpu_up(0, 1, false);
+    slot::set_vcpus(prev_n);
+    slot::set_current(prev_slot);
+    slot::set_current_vcpu(prev_vcpu);
+    reset_invvpid_for_test();
+    reset_monitor_for_test();
+    set_test_core(0);
+    set_cores_online_for_test(1);
 }

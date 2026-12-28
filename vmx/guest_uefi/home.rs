@@ -332,6 +332,18 @@ pub(super) unsafe fn pause_core0_idle() -> ! {
     }
 }
 
+/// Read one aligned guest `u64`. An 8-byte aligned address stays inside one page.
+#[cfg(target_os = "uefi")]
+fn read_guest_u64(gpa: u64) -> Option<u64> {
+    if gpa & 7 != 0 {
+        return None;
+    }
+    let hpa = guest_uefi_gpa_to_hpa(gpa)?;
+    // SAFETY: the GPA translated to a mapped host page, and the load is
+    // 8-byte aligned so it cannot cross a 4 KiB boundary.
+    Some(unsafe { core::ptr::read_volatile(hpa as *const u64) })
+}
+
 /// `VMCALL` (basic exit 18). `RAX` is the hypercall number, `RDI` is `arg0`.
 ///
 /// `Nop` writes 0 to `RAX`. Any other number writes `u64::MAX` and logs a
@@ -352,7 +364,45 @@ pub(super) unsafe fn handle_vmcall() -> bool {
             if let Some(rip_gpa) = rip_gpa {
                 if (rip_gpa & !0xFFF) == (hc_msr & !0xFFF) {
                     let rcx = *fgpr(2);
-                    let (code, status) = crate::devices::guest_hyperv::dispatch_hypercall(rcx);
+                    let rdx = *fgpr(3);
+                    let r8 = *fgpr(7);
+                    let (code, action) = crate::devices::guest_hyperv::decode_hypercall(
+                        rcx,
+                        rdx,
+                        r8,
+                        slot::vcpus(),
+                        read_guest_u64,
+                    );
+                    let status = match action {
+                        crate::devices::guest_hyperv::HypercallAction::SpinWaitYield => {
+                            without_guest_lock(|| {
+                                for _ in 0..64 {
+                                    core::hint::spin_loop();
+                                }
+                            });
+                            crate::devices::guest_hyperv::HV_STATUS_SUCCESS
+                        }
+                        crate::devices::guest_hyperv::HypercallAction::FlushTlb {
+                            target_mask,
+                            status,
+                        } => {
+                            crate::arch::host_smp::invvpid_shootdown(
+                                slot::current(),
+                                slot::current_vcpu(),
+                                target_mask,
+                            );
+                            status
+                        }
+                        crate::devices::guest_hyperv::HypercallAction::ClusterIpi {
+                            vector,
+                            target_mask,
+                            status,
+                        } => {
+                            crate::devices::lapic_virt::send_cluster_ipi(target_mask, vector);
+                            status
+                        }
+                        crate::devices::guest_hyperv::HypercallAction::Done(status) => status,
+                    };
                     *fgpr(0) = status;
                     b13d7_note_win_hvcall(code, rcx, status);
                     let len = ops::vmread(VM_EXIT_INSTRUCTION_LEN).unwrap_or(3);

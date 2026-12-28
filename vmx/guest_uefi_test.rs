@@ -4553,10 +4553,12 @@ fn b13d4_ovmf_mutators_guard_and_cr3_mask() {
 fn b13d7_hypercall_page_is_checked_before_b23_vmcall() {
     let home = include_str!("guest_uefi/home.rs");
     let launch = include_str!("guest_uefi/raynu_f_launch.rs");
-    assert!(home.contains("dispatch_hypercall(rcx)"));
+    assert!(home.contains("decode_hypercall("));
     assert!(home.contains("let rcx = *fgpr(2);"));
+    assert!(home.contains("let rdx = *fgpr(3);"));
+    assert!(home.contains("let r8 = *fgpr(7);"));
     assert!(include_str!("guest_uefi/raynu_f_boot.rs").contains("boot: B13-D7 win hvcall"));
-    let hv = home.find("dispatch_hypercall").unwrap();
+    let hv = home.find("decode_hypercall").unwrap();
     let b23 = home.find("vmcall_guest_rax").unwrap();
     assert!(hv < b23);
     assert!(launch.contains("crate::devices::lapic_virt::reset();"));

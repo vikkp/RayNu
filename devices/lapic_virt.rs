@@ -1114,6 +1114,45 @@ pub fn set_cr8(val: u64) {
     set_tpr(((val as u32) & 0xF) << 4);
 }
 
+/// Deliver one Hyper-V cluster IPI vector to every set bit of `target_mask`.
+///
+/// Proven Core `validate_guest_ipi` confines each target to this slot and
+/// rejects the host kick vector. Self sets IRR on this vCPU. A remote
+/// target that is up is posted and woken.
+pub fn send_cluster_ipi(target_mask: u64, vector: u8) {
+    if vector < 16 {
+        return;
+    }
+    let s = slot::current();
+    let me = slot::current_vcpu();
+    for v in 0..slot::vcpus() {
+        if target_mask & (1u64 << v) == 0 {
+            continue;
+        }
+        if crate::sched::ipi::validate_guest_ipi(
+            s as u64,
+            s as u64,
+            v as u32,
+            slot::vcpus() as u32,
+            vector,
+        )
+        .is_err()
+        {
+            continue;
+        }
+        if v == me {
+            set_irr(vector);
+            // SAFETY: VMEXIT path; SELF_IPI_MASK is this vCPU's bank.
+            unsafe {
+                bit_set(SELF_IPI_MASK.p(), vector);
+            }
+            slot::wake_vcpu(s, v);
+        } else if slot::vcpu_up(s, v) {
+            post_remote(s, v, vector, true);
+        }
+    }
+}
+
 /// Latch a device IRQ (IOAPIC vector) into IRR. Stage 46 product ISO uses
 /// this so Linux `ack_APIC_irq` EOI matches; bare VM-entry inject of the
 /// same vector is the M3.12 `Fatal exception in interrupt` path.
@@ -1412,7 +1451,16 @@ fn write_reg(reg: u32, val: u32) {
             }
         }
         if apicv_active() && vapic_software_mirror_ok(reg) {
-            vapic_store(slot::current(), slot::current_vcpu(), reg & 0xFF0, read_reg(reg));
+            // ICR_HIGH, SVR, LDR, and DFR read back from VIRT_APIC while
+            // APICv is on, so mirroring `read_reg` would rewrite the old page.
+            let mirrored = match reg & 0xFF0 {
+                REG_ICR_HIGH => val,
+                REG_SVR => val,
+                REG_LDR => val & 0xFF00_0000,
+                REG_DFR => val | 0x0FFF_FFFF,
+                _ => read_reg(reg),
+            };
+            vapic_store(slot::current(), slot::current_vcpu(), reg & 0xFF0, mirrored);
         }
     }
 }

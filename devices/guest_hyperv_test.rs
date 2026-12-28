@@ -54,9 +54,11 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
     assert!(rdmsr(HV_MSR_APIC_ASSIST_PAGE).is_none());
     assert!(wrmsr_simple(HV_MSR_APIC_ASSIST_PAGE, 1).is_none());
     let hv4 = apply_cpuid(0x4000_0004, zero());
-    assert_eq!(hv4.eax, (1 << 5) | (1 << 9));
+    assert_eq!(hv4.eax, 0x0000_0E24);
+    assert_eq!(hv4.eax & (1 << 0), 0, "RecommendAddressSpaceSwitch stays clear");
+    assert_eq!(hv4.eax & (1 << 1), 0, "RecommendLocalTlbFlush stays clear");
     assert_eq!(hv4.eax & (1 << 3), 0, "RecommendApicRegisters stays clear");
-    assert_eq!(hv4.ebx, 0xFFFF_FFFF);
+    assert_eq!(hv4.ebx, 0x0000_0FFF);
     let hv5 = apply_cpuid(0x4000_0005, zero());
     assert_eq!(hv5.eax, slot::MAX_VCPUS as u32);
     assert_eq!(hv5.ebx, slot::MAX_VCPUS as u32);
@@ -106,9 +108,288 @@ fn linux_default_hides_hyperv_and_opt_in_publishes_microsoft_hv() {
 #[test]
 fn hypercall_stub_is_vmcall_and_dispatch_handles_spin_wait() {
     assert_eq!(&HYPERCALL_STUB[..4], &[0x0F, 0x01, 0xC1, 0xC3]);
-    assert_eq!(dispatch_hypercall(0x0008), (0x0008, 0));
-    assert_eq!(dispatch_hypercall(0x0008_0001), (0x0001, 2));
-    assert_eq!(dispatch_hypercall(0xFFFF), (0xFFFF, 2));
+    let mem = |gpa: u64| if gpa == 0x1000 { Some(7) } else { None };
+    assert_eq!(
+        decode_hypercall(0x0008, 0x1000, 0, 1, mem),
+        (0x0008, HypercallAction::SpinWaitYield)
+    );
+    assert_eq!(
+        decode_hypercall(0x0008 | (1 << 16), 0, 0, 1, |_| None),
+        (0x0008, HypercallAction::SpinWaitYield)
+    );
+    assert_eq!(dispatch_hypercall(0x0008_0001), (0x0001, HV_STATUS_INVALID_HYPERCALL_CODE));
+    assert_eq!(dispatch_hypercall(0xFFFF), (0xFFFF, HV_STATUS_INVALID_HYPERCALL_CODE));
+}
+
+fn page(words: &[(u64, u64)]) -> impl Fn(u64) -> Option<u64> + '_ {
+    move |gpa| words.iter().find(|(a, _)| *a == gpa).map(|(_, v)| *v)
+}
+
+#[test]
+fn p2b_flush_and_cluster_ipi_decode() {
+    let vcpus = slot::MAX_VCPUS;
+    let base = 0x2000u64;
+    let flush = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 0b0011u64),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0002, base, 0, vcpus, page(&flush)),
+        (
+            0x0002,
+            HypercallAction::FlushTlb {
+                target_mask: 0b0011,
+                status: HV_STATUS_SUCCESS
+            }
+        )
+    );
+    let all = [(base, 1u64), (base + 8, 1u64), (base + 0x10, 0u64)];
+    match decode_hypercall(0x0002, base, 0, vcpus, page(&all)).1 {
+        HypercallAction::FlushTlb { target_mask, .. } => {
+            assert_eq!(target_mask, (1u64 << vcpus) - 1);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        decode_hypercall(0x0002 | (1 << 16), base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0002, base + 1, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT)
+    );
+
+    let list_rcx = 0x0003 | (2u64 << 32);
+    assert_eq!(
+        decode_hypercall(list_rcx, base, 0, vcpus, page(&flush)).1,
+        HypercallAction::FlushTlb {
+            target_mask: 0b0011,
+            status: (2u64 << 32) | HV_STATUS_SUCCESS
+        }
+    );
+    assert_eq!(
+        decode_hypercall(0x0003, base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    let bad_start = 0x0003 | (2u64 << 32) | (2u64 << 48);
+    assert_eq!(
+        decode_hypercall(bad_start, base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+
+    assert_eq!(
+        decode_hypercall(0x0008, 0x1001, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0008, 0x1000, 0, vcpus, |_| None).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+
+    let ipi_fast = 0x000B | (1 << 16);
+    assert_eq!(
+        decode_hypercall(ipi_fast, 0x40, 0b0101, vcpus, |_| None).1,
+        HypercallAction::ClusterIpi {
+            vector: 0x40,
+            target_mask: 0b0101 & ((1u64 << vcpus) - 1),
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let ipi_mem = [(base, 0x41u64), (base + 8, 0b0010u64)];
+    assert_eq!(
+        decode_hypercall(0x000B, base, 0, vcpus, page(&ipi_mem)).1,
+        HypercallAction::ClusterIpi {
+            vector: 0x41,
+            target_mask: 0b0010,
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    assert_eq!(
+        decode_hypercall(ipi_fast, 15, 1, vcpus, |_| None).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+    assert_eq!(
+        decode_hypercall(ipi_fast, 256, 1, vcpus, |_| None).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+    assert_eq!(
+        decode_hypercall(ipi_fast, 0x40 | (1u64 << 32), 1, vcpus, |_| None).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+
+    let ex = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 0u64),
+        (base + 0x18, 1u64),
+        (base + 0x20, 0b0100u64),
+    ];
+    let ex_rcx = 0x0013 | (1u64 << 17);
+    assert_eq!(
+        decode_hypercall(ex_rcx, base, 0, vcpus, page(&ex)).1,
+        HypercallAction::FlushTlb {
+            target_mask: 0b0100 & ((1u64 << vcpus) - 1),
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let ex_all = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 1u64),
+        (base + 0x18, 0u64),
+    ];
+    match decode_hypercall(0x0013, base, 0, vcpus, page(&ex_all)).1 {
+        HypercallAction::FlushTlb { target_mask, status } => {
+            assert_eq!(target_mask, (1u64 << vcpus) - 1);
+            assert_eq!(status, HV_STATUS_SUCCESS);
+        }
+        other => panic!("{other:?}"),
+    }
+    let empty = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 0u64),
+        (base + 0x18, 0u64),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0013, base, 0, vcpus, page(&empty)).1,
+        HypercallAction::FlushTlb {
+            target_mask: 0,
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let bad_fmt = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 2u64),
+        (base + 0x18, 0u64),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0013, base, 0, vcpus, page(&bad_fmt)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+    assert_eq!(
+        decode_hypercall(0x0013, base, 0, vcpus, page(&ex)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0013, base + 4, 0, vcpus, page(&ex)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_ALIGNMENT)
+    );
+    let list_ex = 0x0014 | (1u64 << 17) | (3u64 << 32);
+    assert_eq!(
+        decode_hypercall(list_ex, base, 0, vcpus, page(&ex)).1,
+        HypercallAction::FlushTlb {
+            target_mask: 0b0100 & ((1u64 << vcpus) - 1),
+            status: (3u64 << 32) | HV_STATUS_SUCCESS
+        }
+    );
+
+    let ipi_ex = [
+        (base, 0x50u64),
+        (base + 8, 0u64),
+        (base + 16, 1u64),
+        (base + 24, 0b1000u64),
+    ];
+    let ipi_ex_rcx = 0x0015 | (1u64 << 17);
+    assert_eq!(
+        decode_hypercall(ipi_ex_rcx, base, 0, vcpus, page(&ipi_ex)).1,
+        HypercallAction::ClusterIpi {
+            vector: 0x50,
+            target_mask: 0b1000 & ((1u64 << vcpus) - 1),
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let ipi_ex_all = [(base, 0x51u64), (base + 8, 1u64), (base + 16, 0u64)];
+    match decode_hypercall(0x0015, base, 0, vcpus, page(&ipi_ex_all)).1 {
+        HypercallAction::ClusterIpi { vector, target_mask, status } => {
+            assert_eq!(vector, 0x51);
+            assert_eq!(target_mask, (1u64 << vcpus) - 1);
+            assert_eq!(status, HV_STATUS_SUCCESS);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn p2b_flush_all_ignores_processor_set_and_rejects_bad_inputs() {
+    let vcpus = slot::MAX_VCPUS;
+    let valid_mask = (1u64 << vcpus) - 1;
+    let base = 0x2000u64;
+    let flush_all_garbage = [
+        (base, 1u64),
+        (base + 8, 1u64),
+        (base + 0x10, 0xDEAD),
+        (base + 0x18, 0xFF),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0013, base, 0, vcpus, page(&flush_all_garbage)).1,
+        HypercallAction::FlushTlb {
+            target_mask: valid_mask,
+            status: HV_STATUS_SUCCESS
+        }
+    );
+    let list_rcx = 0x0014 | (2u64 << 32);
+    assert_eq!(
+        decode_hypercall(list_rcx, base, 0, vcpus, page(&flush_all_garbage)).1,
+        HypercallAction::FlushTlb {
+            target_mask: valid_mask,
+            status: (2u64 << 32) | HV_STATUS_SUCCESS
+        }
+    );
+
+    let wrap = u64::MAX - 7;
+    assert_eq!(
+        decode_hypercall(0x0002, wrap, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+    assert_eq!(
+        decode_hypercall(0x0002, 0x2FF8, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_PARAMETER)
+    );
+
+    let var = 1u64 << 17;
+    let flush = [
+        (base, 1u64),
+        (base + 8, 0u64),
+        (base + 0x10, 0b0011u64),
+    ];
+    assert_eq!(
+        decode_hypercall(0x0002 | var, base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0003 | var | (1u64 << 32), base, 0, vcpus, page(&flush)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x0008 | var, base, 0, vcpus, |_| Some(0)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+    assert_eq!(
+        decode_hypercall(0x000B | var, base, 0, vcpus, |_| Some(0x40)).1,
+        HypercallAction::Done(HV_STATUS_INVALID_HYPERCALL_INPUT)
+    );
+}
+
+#[test]
+fn p2b_direct_stimer_config_clears_pending_expire() {
+    reset();
+    enable();
+    crate::devices::lapic_virt::reset();
+    slot::set_current(0);
+    slot::set_current_vcpu(0);
+    arm_windows_message_stimer(0xd1, 0x16001);
+    force_simp_occupied_for_test(true);
+    assert!(poll_stimer_expiry());
+    assert_ne!(stimer_pending_expire(0), 0);
+    let direct = (1 << 0) | (0xB0 << 4) | (1 << 12);
+    assert_eq!(wrmsr_simple(HV_MSR_STIMER0_CONFIG, direct), Some(true));
+    assert_eq!(stimer_pending_expire(0), 0);
+    force_simp_occupied_for_test(false);
+    reset();
+    crate::boot::raynu_f_flag::force_tsc_hz_for_test(0);
 }
 
 #[test]
