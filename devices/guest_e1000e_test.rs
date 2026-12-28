@@ -1930,6 +1930,14 @@ fn p5a_toeplitz_vectors_vlan_and_fragment() {
     assert_eq!(rss_classify_for_test(&vlan), (1, 0x51cc_c178));
     let frag = tcp4_frame(mac, false, 0x2000);
     assert_eq!(rss_classify_for_test(&frag), (2, 0x323e_8fc2));
+    mmio_w(0x5818, 0x0030_0001);
+    let mut frag6 = tcp6_frame(mac);
+    // IPv6 next-header becomes Fragment (44); the fragment header then names TCP.
+    frag6[20] = 44;
+    let tcp = frag6.split_off(54);
+    frag6.extend_from_slice(&[6, 0, 0, 0, 0, 0, 0, 1]);
+    frag6.extend_from_slice(&tcp);
+    assert_eq!(rss_classify_for_test(&frag6), (5, 0x2cc1_8cd5));
     reset();
 }
 
@@ -1971,8 +1979,6 @@ fn p5a_reta_queue_msix_and_no_spill() {
     set_reta((hb & 0x7F) as usize, 0x85); // queue 1, cpu 5
 
     let t = g.translate();
-    let rdba = u64::from(mmio_r(0x2800)) | (u64::from(mmio_r(0x2804)) << 32);
-    let desc = g.get(rdba, 16);
     assert!(deliver_rx(&a, &t));
     let wb0 = g.get(ring0, 16);
     assert_eq!(u32::from_le_bytes(wb0[0..4].try_into().unwrap()), 1 | (3 << 8));
@@ -2023,6 +2029,12 @@ fn p5a_bar0_cleanup_leaves_unk_zero() {
     assert_eq!(mmio_r(0x5810), 0);
     mmio_w(0x5810, 1);
     assert_eq!(bar0_unk_n(), 0);
+    mmio_w(0x0000, 1 << 26);
+    assert_eq!(mmio_r(0x0038), 0x0000_8100);
+    assert_eq!(mmio_r(0x0458), 0);
+    assert_eq!(mmio_r(0x2008), 0);
+    assert_eq!(mmio_r(0x5800), 0);
+    assert_eq!(mmio_r(0x5808), 0);
     crate::devices::guest_hyperv::reset();
     reset();
 }

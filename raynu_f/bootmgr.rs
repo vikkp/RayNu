@@ -249,6 +249,7 @@ pub fn resolve_boot_target_diag(
         let _ = store.set(EFI_GLOBAL_VARIABLE, &boot_next, attrs, b"", false);
         if let Some(len) = try_boot(store, n, &mut present, path_out, &mut diag) {
             set_boot_current(store, n);
+            record_boot_order(store, &mut diag);
             return (
                 BootResolve {
                     path_len: len,
@@ -259,6 +260,7 @@ pub fn resolve_boot_target_diag(
             );
         }
     }
+    record_boot_order(store, &mut diag);
     let order_name = [
         b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'O' as u16, b'r' as u16, b'd' as u16, b'e' as u16, b'r' as u16,
     ];
@@ -266,10 +268,6 @@ pub fn resolve_boot_target_diag(
         let mut i = 0usize;
         while i + 1 < data.len() {
             let n = u16::from_le_bytes([data[i], data[i + 1]]);
-            if diag.order_len < diag.order.len() {
-                diag.order[diag.order_len] = n;
-            }
-            diag.order_len += 1;
             if let Some(len) = try_boot(store, n, &mut present, path_out, &mut diag) {
                 set_boot_current(store, n);
                 return (
@@ -292,6 +290,23 @@ pub fn resolve_boot_target_diag(
         },
         diag,
     )
+}
+
+fn record_boot_order(store: &NvramStore, diag: &mut BootDiag) {
+    let order_name = [
+        b'B' as u16, b'o' as u16, b'o' as u16, b't' as u16, b'O' as u16, b'r' as u16, b'd' as u16, b'e' as u16, b'r' as u16,
+    ];
+    if let Some((_, data)) = store.get(&EFI_GLOBAL_VARIABLE, &order_name, false) {
+        let mut i = 0usize;
+        while i + 1 < data.len() {
+            let n = u16::from_le_bytes([data[i], data[i + 1]]);
+            if diag.order_len < diag.order.len() {
+                diag.order[diag.order_len] = n;
+            }
+            diag.order_len += 1;
+            i += 2;
+        }
+    }
 }
 
 fn try_boot(
@@ -477,7 +492,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn boot_diag_records_absent_decode_inactive_fatmiss_and_selected() {
         let mut st = NvramStore::new();
         let mut opt = [0u8; 256];
@@ -535,6 +549,7 @@ mod tests {
         assert_eq!(diag.tries[0].status, BootEntryStatus::Selected);
     }
 
+    #[test]
     fn unterminated_description_is_rejected() {
         let mut img = [0u8; 16];
         img[0..4].copy_from_slice(&LOAD_OPTION_ACTIVE.to_le_bytes());

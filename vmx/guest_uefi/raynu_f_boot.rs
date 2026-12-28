@@ -279,8 +279,16 @@ fn p4a_note_boot(
         serial::write_byte(b':');
         match diag.tries[i].status {
             crate::raynu_f::bootmgr::BootEntryStatus::Absent => serial::write_str("absent"),
-            crate::raynu_f::bootmgr::BootEntryStatus::DecodeErr { .. } => serial::write_str("decode"),
-            crate::raynu_f::bootmgr::BootEntryStatus::Inactive { .. } => serial::write_str("inactive"),
+            crate::raynu_f::bootmgr::BootEntryStatus::DecodeErr { raw_len } => {
+                serial::write_str("decode(");
+                write_dec(u64::from(raw_len));
+                serial::write_byte(b')');
+            }
+            crate::raynu_f::bootmgr::BootEntryStatus::Inactive { attrs } => {
+                serial::write_str("inactive(0x");
+                write_hex_u32(attrs);
+                serial::write_byte(b')');
+            }
             crate::raynu_f::bootmgr::BootEntryStatus::FatMiss => serial::write_str("fatmiss"),
             crate::raynu_f::bootmgr::BootEntryStatus::Selected => serial::write_str("sel"),
         }

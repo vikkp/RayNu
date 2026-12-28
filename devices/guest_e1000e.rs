@@ -815,23 +815,25 @@ fn b13d16_note_rx_first(len: usize, rctl: u32) {
     crate::boot::serial::write_byte_nowait(b'\n');
 }
 
-fn b13d16_note_rss(e: &E1000e) {
+fn b13d16_note_rss(mrqc: u32, reta0_word: u32, ivar: u32, rss_type: u8, q: usize, cpu_idx: u8) {
     if !b13d16_win_trace() {
         return;
     }
     if B13D16_RSS_FIRST.swap(true, Ordering::AcqRel) {
         return;
     }
-    let reta0 = (e.reta[0] & 0xFF) as u8;
-    let reta1 = ((e.reta[0] >> 8) & 0xFF) as u8;
     crate::boot::serial::write_str_nowait("boot: B13-D16 win e1000e rss mrqc=0x");
-    b13d16_hex(u64::from(e.mrqc), 8);
+    b13d16_hex(u64::from(mrqc), 8);
     crate::boot::serial::write_str_nowait(" reta0=0x");
-    b13d16_hex(u64::from(reta0), 2);
-    crate::boot::serial::write_str_nowait(" reta1=0x");
-    b13d16_hex(u64::from(reta1), 2);
+    b13d16_hex(u64::from(reta0_word), 8);
     crate::boot::serial::write_str_nowait(" ivar=0x");
-    b13d16_hex(u64::from(e.ivar), 8);
+    b13d16_hex(u64::from(ivar), 8);
+    crate::boot::serial::write_str_nowait(" type=");
+    b13d16_hex(u64::from(rss_type), 1);
+    crate::boot::serial::write_str_nowait(" q=");
+    crate::boot::serial::write_byte_nowait(if q == 0 { b'0' } else { b'1' });
+    crate::boot::serial::write_str_nowait(" cpu=");
+    b13d16_hex(u64::from(cpu_idx), 2);
     crate::boot::serial::write_byte_nowait(b'\n');
 }
 
@@ -991,6 +993,8 @@ fn rss_queue(e: &E1000e, eth: &[u8]) -> (usize, u8, u32, u8) {
     let cpu = byte & 0x1F;
     if q == 1 && !e.rxq[1].configured() {
         q = 0;
+    } else if q == 0 && !e.rxq[0].configured() && e.rxq[1].configured() {
+        q = 1;
     }
     (q, rss_type, hash, cpu)
 }
@@ -1849,12 +1853,7 @@ fn mmio_write_bar0(e: &mut E1000e, off: u32, val: u32) -> (IrqBatch, bool, Optio
         0x5600..=0x57FC => {}
         0x5800 => e.wuc = val,
         0x5808 => e.wufc = val,
-        0x5818 => {
-            e.mrqc = val;
-            if val & 0x3 == 1 {
-                b13d16_note_rss(e);
-            }
-        }
+        0x5818 => e.mrqc = val,
         0x5C00..=0x5C7F => e.reta[((off - 0x5C00) / 4) as usize] = val,
         0x5C80..=0x5CA7 => e.rssrk[((off - 0x5C80) / 4) as usize] = val,
         0x5B00 => e.manc = val,
@@ -2085,9 +2084,6 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
         } else {
             (legacy_rx_queue(e), 0, 0, 0)
         };
-        if rss_on {
-            b13d16_note_rss(e);
-        }
         (
             e.rctl,
             e.rfctl,
@@ -2100,9 +2096,13 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
             rss_type,
             rss_hash,
             cpu_idx,
+            e.mrqc,
+            e.reta[0],
+            e.ivar,
         )
     });
-    let (rctl, rfctl, q, rdba, rdlen, rdh, rdt, accept, rss_type, rss_hash, cpu_idx) = snap;
+    let (rctl, rfctl, q, rdba, rdlen, rdh, rdt, accept, rss_type, rss_hash, cpu_idx, mrqc, reta0, ivar) =
+        snap;
     if rctl & 2 != 0 && rdlen >= 16 && rdba != 0 && rdh == rdt && accept {
         RX_DROPPED_FULL.fetch_add(1, Ordering::Relaxed);
     }
@@ -2177,6 +2177,9 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     apply_irq(irq);
     RX_FRAMES.fetch_add(1, Ordering::Relaxed);
     b13d16_note_rx_first(copy, rctl);
+    if rss_type != 0 {
+        b13d16_note_rss(mrqc, reta0, ivar, rss_type, q, cpu_idx);
+    }
     true
 }
 

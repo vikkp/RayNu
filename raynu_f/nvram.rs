@@ -75,6 +75,8 @@ pub struct NvramStore {
     pub dirty_nv: bool,
     /// Pool index when this store is backed by `NVRAM_POOL`. `None` is volatile.
     pub pool_slot: Option<usize>,
+    /// Last `install_owner_image` outcome for this store.
+    pub load_diag: NvramLoadDiag,
     slots: [Var; SLOT_CAP],
 }
 
@@ -85,6 +87,7 @@ impl NvramStore {
             gen: 1,
             dirty_nv: false,
             pool_slot: None,
+            load_diag: NvramLoadDiag::empty(),
             slots: [EMPTY; SLOT_CAP],
         }
     }
@@ -592,12 +595,9 @@ impl NvramLoadDiag {
     }
 }
 
-static mut LOAD_DIAG: NvramLoadDiag = NvramLoadDiag::empty();
-
-/// Last recorded NVRAM load. No disk I/O.
+/// Last recorded NVRAM load for the current store. No disk I/O.
 pub fn load_diag() -> NvramLoadDiag {
-    // SAFETY: boot and host tests read this after install_owner_image returns.
-    unsafe { LOAD_DIAG }
+    with_store(|st| st.load_diag)
 }
 
 /// Install a fetched image into the current guest store. Call under `GuestLock`.
@@ -609,7 +609,7 @@ pub fn install_owner_image(
     img: &[u8; NVRAM_IMAGE_BYTES],
 ) {
     let guest_slot = guest_slot.min(crate::guest::slot::MAX_GUESTS - 1);
-    let hdr_magic_ok = &img[..8] == RAYNUVAR;
+    let hdr_magic_ok = ok && &img[..8] == RAYNUVAR;
     let hdr_owner = if ok {
         u64::from_le_bytes(img[12..20].try_into().unwrap_or([0; 8]))
     } else {
@@ -626,19 +626,16 @@ pub fn install_owner_image(
             st.pool_slot = if owner == 0 { None } else { pool_slot };
             LAST_FLUSHED_GEN[guest_slot].store(0, core::sync::atomic::Ordering::Release);
         }
-        // SAFETY: install runs on the boot CPU under GuestLock.
-        unsafe {
-            LOAD_DIAG = NvramLoadDiag {
-                owner,
-                pool_slot,
-                nv_ok: ok,
-                decoded,
-                hdr_magic_ok,
-                hdr_owner,
-                vars: st.var_count(),
-                gen: st.gen,
-            };
-        }
+        st.load_diag = NvramLoadDiag {
+            owner,
+            pool_slot,
+            nv_ok: ok,
+            decoded,
+            hdr_magic_ok,
+            hdr_owner,
+            vars: st.var_count(),
+            gen: st.gen,
+        };
     });
 }
 
@@ -748,7 +745,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn var_count_and_install_load_diag() {
         let mut st = NvramStore::new();
         assert_eq!(st.var_count(), 0);
@@ -776,6 +772,7 @@ mod tests {
         reset_host_store();
     }
 
+    #[test]
     fn raynuvar_roundtrip_and_crc_tamper() {
         let mut st = NvramStore::new();
         st.owner = 0x2000_0000;
