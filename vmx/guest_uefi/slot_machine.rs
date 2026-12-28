@@ -171,6 +171,8 @@ pub(super) fn guest_irq_waiting_ro(now: u64) -> bool {
         || crate::devices::lapic_virt::has_pending_irr()
         || crate::devices::lapic_virt::nmi_pending()
         || crate::devices::guest_irq::has_deliverable()
+        || crate::devices::guest_nvme::has_completed_inflight(slot::current())
+        || crate::devices::guest_virtio_blk::has_completed_inflight(slot::current())
     {
         return true;
     }
@@ -199,6 +201,8 @@ pub(super) fn guest_irq_waiting(now: u64) -> bool {
     }
     if crate::devices::lapic_virt::has_pending_irr()
         || crate::devices::lapic_virt::nmi_pending()
+        || crate::devices::guest_nvme::has_completed_inflight(slot::current())
+        || crate::devices::guest_virtio_blk::has_completed_inflight(slot::current())
     {
         return true;
     }

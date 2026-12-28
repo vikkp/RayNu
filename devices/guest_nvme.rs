@@ -440,6 +440,283 @@ fn bounce_mut() -> &'static mut [u8] {
     unsafe { &mut (*XFER_BOUNCE.p()).0 }
 }
 
+const NVME_MAX_INFLIGHT: usize = 32;
+
+#[derive(Clone, Copy)]
+struct NvmeInflight {
+    live: bool,
+    slot_gen: u64,
+    reset_gen: u64,
+    sqid: u16,
+    cqid: u16,
+    cid: u16,
+    is_write: bool,
+    prp_segs: [(u64, usize); 17],
+    seg_n: u8,
+    bytes: u32,
+    token: crate::mgmt::megaraid::PercToken,
+    orphan: bool,
+}
+
+impl NvmeInflight {
+    const fn empty() -> Self {
+        Self {
+            live: false,
+            slot_gen: 0,
+            reset_gen: 0,
+            sqid: 0,
+            cqid: 0,
+            cid: 0,
+            is_write: false,
+            prp_segs: [(0, 0); 17],
+            seg_n: 0,
+            bytes: 0,
+            token: crate::mgmt::megaraid::PercToken { slot: 0, gen: 0 },
+            orphan: false,
+        }
+    }
+}
+
+struct NvmeInflightTable([NvmeInflight; NVME_MAX_INFLIGHT]);
+static NVME_INFLIGHT: PerGuestCell<NvmeInflightTable> =
+    per_guest_cell!(NvmeInflightTable([NvmeInflight::empty(); NVME_MAX_INFLIGHT]));
+static INFLIGHT_COUNT: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+/// Packed token (`gen << 8 | slot`) or 0. Halt wake reads this without a lock.
+static INFLIGHT_TOKEN: PerGuest<[core::sync::atomic::AtomicU64; NVME_MAX_INFLIGHT]> =
+    per_guest!([const { core::sync::atomic::AtomicU64::new(0) }; NVME_MAX_INFLIGHT]);
+
+fn pack_token(token: crate::mgmt::megaraid::PercToken) -> u64 {
+    (u64::from(token.gen) << 8) | u64::from(token.slot) | (1 << 40)
+}
+
+fn unpack_token(v: u64) -> Option<crate::mgmt::megaraid::PercToken> {
+    if v & (1 << 40) == 0 {
+        return None;
+    }
+    Some(crate::mgmt::megaraid::PercToken {
+        slot: (v & 0xFF) as u8,
+        gen: (v >> 8) as u32,
+    })
+}
+
+fn nvme_async_ready() -> bool {
+    crate::mgmt::megaraid::perc_async_ready()
+        && crate::mgmt::megaraid::perc_guest_extent().is_some()
+}
+
+fn inflight_table() -> &'static mut [NvmeInflight; NVME_MAX_INFLIGHT] {
+    // SAFETY: current slot's table. Callers run on the slot that owns it.
+    unsafe { &mut (*NVME_INFLIGHT.p()).0 }
+}
+
+fn orphan_inflight(pred: impl Fn(&NvmeInflight) -> bool) {
+    let table = inflight_table();
+    for (i, ent) in table.iter_mut().enumerate() {
+        if !ent.live || !pred(ent) {
+            continue;
+        }
+        ent.orphan = true;
+        crate::mgmt::megaraid::perc_async_orphan(ent.token);
+        INFLIGHT_TOKEN.of(slot::current())[i].store(0, Ordering::Release);
+        ent.live = false;
+        INFLIGHT_COUNT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn orphan_all_inflight() {
+    orphan_inflight(|_| true);
+}
+
+/// Harvest completed PERC commands. Fast path returns false when idle.
+pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
+    if INFLIGHT_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let s = slot::current();
+    let gen = slot::slot_gen(s);
+    let reset_gen = NVME_RESET_GEN.of(s).load(Ordering::Acquire);
+    let mut any = false;
+    for i in 0..NVME_MAX_INFLIGHT {
+        let ent = inflight_table()[i];
+        if !ent.live {
+            continue;
+        }
+        let stale = ent.orphan || ent.slot_gen != gen || ent.reset_gen != reset_gen;
+        let poll = crate::mgmt::megaraid::perc_async_poll(ent.token);
+        if stale {
+            crate::mgmt::megaraid::perc_async_orphan(ent.token);
+            if !matches!(poll, crate::mgmt::megaraid::PercPoll::Pending) {
+                let _ = crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
+            }
+            inflight_table()[i].live = false;
+            INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
+            INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        match poll {
+            crate::mgmt::megaraid::PercPoll::Pending => {}
+            crate::mgmt::megaraid::PercPoll::TimedOut => {
+                crate::mgmt::megaraid::perc_async_orphan(ent.token);
+                inflight_table()[i].live = false;
+                INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
+                INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+                let sq_head = with_nvme(|n| n.sq[ent.sqid as usize].head);
+                let _ = finish(
+                    translate,
+                    ent.cqid,
+                    ent.sqid,
+                    sq_head,
+                    0,
+                    0,
+                    0x04,
+                    ent.cid,
+                );
+                any = true;
+            }
+            crate::mgmt::megaraid::PercPoll::Done { ok } => {
+                let mut status_ok = ok;
+                if ok && !ent.is_write {
+                    let segs = ent.prp_segs;
+                    let seg_n = ent.seg_n as usize;
+                    status_ok = crate::mgmt::megaraid::perc_async_finish_with(ent.token, |src| {
+                        copy_to_prps(translate, &segs, seg_n, src)
+                    });
+                } else {
+                    let released =
+                        crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
+                    status_ok = ok && released;
+                }
+                inflight_table()[i].live = false;
+                INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
+                INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+                let sc = if status_ok { 0 } else { 0x04 };
+                let sq_head = with_nvme(|n| n.sq[ent.sqid as usize].head);
+                let _ = finish(
+                    translate,
+                    ent.cqid,
+                    ent.sqid,
+                    sq_head,
+                    0,
+                    0,
+                    sc,
+                    ent.cid,
+                );
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+/// Lock-free: a completed PERC command is waiting for this slot.
+pub fn has_completed_inflight(s: usize) -> bool {
+    if s >= slot::MAX_GUESTS || INFLIGHT_COUNT.of(s).load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    for i in 0..NVME_MAX_INFLIGHT {
+        let packed = INFLIGHT_TOKEN.of(s)[i].load(Ordering::Acquire);
+        if let Some(token) = unpack_token(packed) {
+            if crate::mgmt::megaraid::perc_async_is_ready_ro(token) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn inflight_writes_live() -> bool {
+    inflight_table()
+        .iter()
+        .any(|e| e.live && e.is_write && !e.orphan)
+}
+
+fn wait_inflight_writes(translate: &impl Fn(u64) -> Option<u64>) -> Option<DrainStep> {
+    let mut rounds = 0u32;
+    while inflight_writes_live() && rounds < 1_000_000 {
+        let _ = poll_completions(translate);
+        if !inflight_writes_live() {
+            return None;
+        }
+        let s = slot::current();
+        let (_, state) = outside_guest_lock(|| {
+            let mut n = 0u32;
+            while n < 4096 && !has_completed_inflight(s) {
+                core::hint::spin_loop();
+                n = n.saturating_add(1);
+            }
+        });
+        if let Some(step) = io_state_step(state) {
+            return Some(step);
+        }
+        rounds = rounds.saturating_add(1);
+    }
+    if inflight_writes_live() {
+        Some(DrainStep::SlotDiscarded)
+    } else {
+        None
+    }
+}
+
+fn try_async_rw(
+    off: u64,
+    bytes: usize,
+    write: bool,
+    segs: &[(u64, usize); 17],
+    seg_n: usize,
+    sqid: u16,
+    cqid: u16,
+    cid: u16,
+) -> Option<bool> {
+    if !nvme_async_ready() {
+        return None;
+    }
+    let Some(idx) = inflight_table().iter().position(|e| !e.live) else {
+        return Some(false);
+    };
+    let (spare_off, disk_bytes) = crate::mgmt::megaraid::perc_guest_extent()?;
+    let mut backend = crate::mgmt::block_backend::PercBlockBackend::new();
+    let extent = crate::mgmt::block_backend::DiskExtent {
+        spare_off,
+        disk_bytes,
+        flags: crate::mgmt::disk_store::DISK_FLAG_GUEST_DISK,
+    };
+    let submitted = if write {
+        crate::mgmt::block_backend::BlockBackend::submit_write(
+            &mut backend,
+            extent,
+            off,
+            &bounce_mut()[..bytes],
+        )
+    } else {
+        crate::mgmt::block_backend::BlockBackend::submit_read(&mut backend, extent, off, bytes)
+    };
+    let token = match submitted {
+        Ok(t) => t.perc,
+        Err(crate::mgmt::block_backend::BlockErr::Full) => return Some(false),
+        Err(_) => return None,
+    };
+    let table = inflight_table();
+    let s = slot::current();
+    table[idx] = NvmeInflight {
+        live: true,
+        slot_gen: slot::slot_gen(s),
+        reset_gen: NVME_RESET_GEN.of(s).load(Ordering::Acquire),
+        sqid,
+        cqid,
+        cid,
+        is_write: write,
+        prp_segs: *segs,
+        seg_n: seg_n as u8,
+        bytes: bytes as u32,
+        token,
+        orphan: false,
+    };
+    INFLIGHT_TOKEN.of(s)[idx].store(pack_token(token), Ordering::Release);
+    INFLIGHT_COUNT.of(s).fetch_add(1, Ordering::AcqRel);
+    let _ = sqid;
+    Some(true)
+}
+
 /// Stop / fresh slot: drop the opt-in and the controller.
 pub fn reset() {
     ENABLED.store(false, Ordering::Release);
@@ -449,6 +726,7 @@ pub fn reset() {
 /// Keep [`ENABLED`]. Restore BAR, queues, MSI-X, and INTx.
 pub fn reset_runtime() {
     bump_reset_gen();
+    orphan_all_inflight();
     with_nvme(|n| {
         let addr = n.pci_addr;
         *n = Nvme::empty();
@@ -1071,6 +1349,7 @@ fn enable_ctrl(n: &mut Nvme) -> bool {
 
 fn disable_ctrl(n: &mut Nvme) -> IrqBatch {
     bump_reset_gen();
+    orphan_all_inflight();
     n.csts &= !0x0D;
     for i in 0..MAX_Q {
         n.sq[i].active = false;
@@ -1518,13 +1797,17 @@ fn admin_delete_sq(sqe: Sqe) -> (u32, u8, u8) {
     if qid == 0 || qid > MAX_IO_QUEUES as usize {
         return (0, 1, 0x01);
     }
-    with_nvme(|n| {
+    let out = with_nvme(|n| {
         if !n.sq[qid].active {
             return (0, 1, 0x01);
         }
         n.sq[qid].active = false;
         (0, 0, 0)
-    })
+    });
+    if out.2 == 0 {
+        orphan_inflight(|e| e.sqid as usize == qid);
+    }
+    out
 }
 
 fn admin_delete_cq(sqe: Sqe) -> (u32, u8, u8) {
@@ -1532,7 +1815,7 @@ fn admin_delete_cq(sqe: Sqe) -> (u32, u8, u8) {
     if qid == 0 || qid > MAX_IO_QUEUES as usize {
         return (0, 1, 0x01);
     }
-    with_nvme(|n| {
+    let out = with_nvme(|n| {
         if !n.cq[qid].active {
             return (0, 1, 0x01);
         }
@@ -1541,7 +1824,11 @@ fn admin_delete_cq(sqe: Sqe) -> (u32, u8, u8) {
         }
         n.cq[qid].active = false;
         (0, 0, 0)
-    })
+    });
+    if out.2 == 0 {
+        orphan_inflight(|e| e.cqid as usize == qid);
+    }
+    out
 }
 
 fn admin_features(sqe: Sqe, set: bool) -> (u32, u8, u8) {
@@ -1631,39 +1918,63 @@ fn admin_aer(sqe: Sqe, sq_head: u16) -> Option<(u32, u8, u8)> {
     })
 }
 
+enum IoRw {
+    Done(u32, u8, u8),
+    Pending,
+}
+
 fn io_rw(
     translate: &impl Fn(u64) -> Option<u64>,
     sqe: Sqe,
     write: bool,
-) -> Result<(u32, u8, u8), DrainStep> {
+    sqid: u16,
+    sq_head: u16,
+    cqid: u16,
+) -> Result<IoRw, DrainStep> {
     if sqe.nsid != 1 {
-        return Ok((0, 0, 0x0B));
+        return Ok(IoRw::Done(0, 0, 0x0B));
     }
     let slba = u64::from(sqe.cdw10) | (u64::from(sqe.cdw11) << 32);
     let nlb = u64::from(sqe.cdw12 & 0xFFFF) + 1;
     let bytes = (nlb as usize).saturating_mul(512);
     if bytes > MAX_XFER_BYTES {
-        return Ok((0, 0, 0x02));
+        return Ok(IoRw::Done(0, 0, 0x02));
     }
     let total = disk_bytes() / 512;
     if slba.checked_add(nlb).map(|e| e > total).unwrap_or(true) {
-        return Ok((0, 0, 0x80));
+        return Ok(IoRw::Done(0, 0, 0x80));
     }
     let (segs, n) = match resolve_prps(translate, sqe.prp1, sqe.prp2, bytes) {
         Ok(v) => v,
-        Err((sct, sc)) => return Ok((0, sct, sc)),
+        Err((sct, sc)) => return Ok(IoRw::Done(0, sct, sc)),
     };
     let off = slba.saturating_mul(512);
     if write {
         if !copy_from_prps(translate, &segs, n, &mut bounce_mut()[..bytes]) {
-            return Ok((0, 0, 0x04));
+            return Ok(IoRw::Done(0, 0, 0x04));
         }
+    }
+    if nvme_async_ready() {
+        let _ = poll_completions(translate);
+        match try_async_rw(off, bytes, write, &segs, n, sqid, cqid, sqe.cid) {
+            Some(true) => return Ok(IoRw::Pending),
+            Some(false) => {
+                let _ = poll_completions(translate);
+                if try_async_rw(off, bytes, write, &segs, n, sqid, cqid, sqe.cid) == Some(true)
+                {
+                    return Ok(IoRw::Pending);
+                }
+            }
+            None => {}
+        }
+    }
+    if write {
         let (ok, state) = outside_guest_lock(|| backing_write(off, &bounce_mut()[..bytes]));
         if let Some(step) = io_state_step(state) {
             return Err(step);
         }
         if !ok {
-            return Ok((0, 0, 0x04));
+            return Ok(IoRw::Done(0, 0, 0x04));
         }
     } else {
         let (ok, state) = outside_guest_lock(|| backing_read(off, &mut bounce_mut()[..bytes]));
@@ -1671,13 +1982,13 @@ fn io_rw(
             return Err(step);
         }
         if !ok {
-            return Ok((0, 0, 0x04));
+            return Ok(IoRw::Done(0, 0, 0x04));
         }
         if !copy_to_prps(translate, &segs, n, &bounce_mut()[..bytes]) {
-            return Ok((0, 0, 0x04));
+            return Ok(IoRw::Done(0, 0, 0x04));
         }
     }
-    Ok((0, 0, 0))
+    Ok(IoRw::Done(0, 0, 0))
 }
 
 fn fetch_sqe(translate: &impl Fn(u64) -> Option<u64>, qid: usize) -> Option<(Sqe, u16, u16)> {
@@ -1790,25 +2101,29 @@ fn process_one(
         let result = match sqe.opc {
             0x00 => {
                 if sqe.nsid != 1 {
-                    Ok((0, 0, 0x0B))
+                    Ok(IoRw::Done(0, 0, 0x0B))
                 } else {
+                    if let Some(step) = wait_inflight_writes(translate) {
+                        return step;
+                    }
                     let (ok, state) = outside_guest_lock(backing_flush);
                     if let Some(step) = io_state_step(state) {
                         Err(step)
                     } else if ok {
-                        Ok((0, 0, 0))
+                        Ok(IoRw::Done(0, 0, 0))
                     } else {
-                        Ok((0, 0, 0x04))
+                        Ok(IoRw::Done(0, 0, 0x04))
                     }
                 }
             }
-            0x02 => io_rw(translate, sqe, false),
-            0x01 => io_rw(translate, sqe, true),
-            _ => Ok((0, 0, 0x01)),
+            0x02 => io_rw(translate, sqe, false, qid as u16, sq_head, cqid),
+            0x01 => io_rw(translate, sqe, true, qid as u16, sq_head, cqid),
+            _ => Ok(IoRw::Done(0, 0, 0x01)),
         };
         match result {
             Err(o) => o,
-            Ok((dw0, sct, sc)) => {
+            Ok(IoRw::Pending) => DrainStep::Done,
+            Ok(IoRw::Done(dw0, sct, sc)) => {
                 b13d13_note_io(qid as u16, sqe, sct, sc);
                 finish(translate, cqid, qid as u16, sq_head, dw0, sct, sc, sqe.cid)
             }
@@ -1840,6 +2155,7 @@ pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcom
     if (qid as usize) >= MAX_Q {
         return DrainOutcome::Done;
     }
+    let _ = poll_completions(&translate);
     if NVME_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         NVME_RECHECK_MASK.fetch_or(1 << qid, Ordering::AcqRel);
         return DrainOutcome::Done;

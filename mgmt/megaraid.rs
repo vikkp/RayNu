@@ -189,7 +189,18 @@ pub fn spare_virtio_offered(spare_bytes: u64, image_latched: bool) -> bool {
 
 /// Read the latched image. Offsets outside the 8 GiB window fail.
 /// Host and QEMU return false.
+///
+/// When the P3-A pool is armed, the MFA post holds `PercLock` only for the
+/// inbound-port store and the status poll runs lock-free. A full or unarmed
+/// pool falls back to the single-frame path, which still holds `PercLock`
+/// across the poll.
 pub fn perc_image_read(off: u64, buf: &mut [u8]) -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if let Some(ok) = mfi_pool::perc_pool_sync_read(off, buf) {
+            return ok;
+        }
+    }
     let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
@@ -227,6 +238,12 @@ pub fn perc_library_write(off: u64, buf: &[u8]) -> bool {
 /// Write the latched image. Aligned runs post 64 KiB or 4 KiB, not one
 /// sector. Offsets outside the window fail. Host and QEMU return false.
 pub fn perc_image_write(off: u64, buf: &[u8]) -> bool {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if let Some(ok) = mfi_pool::perc_pool_sync_write(off, buf) {
+            return ok;
+        }
+    }
     let _perc = crate::mgmt::perc_lock::Guard::lock();
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
@@ -5077,6 +5094,26 @@ fn write_bdf(bus: u8, dev: u8, func: u8) {
     crate::boot::serial::write_byte(b'.');
     crate::boot::serial::write_byte(HEX[(func & 0xF) as usize]);
 }
+
+#[path = "mfi_pool.rs"]
+mod mfi_pool;
+
+pub use mfi_pool::{
+    perc_async_finish_and_release, perc_async_finish_with, perc_async_is_ready_ro, perc_async_orphan,
+    perc_async_poll, perc_async_ready, perc_async_reap_orphans, perc_async_submit_read,
+    perc_async_submit_write, perc_async_submit_write_with,
+    perc_guest_extent, perc_mfi_pool_base, perc_mfi_pool_store, PercPoll, PercSubmitErr, PercToken,
+    MFI_POOL_PAGES_PER_SLOT, MFI_POOL_SLOTS, MFI_POOL_TOTAL_PAGES,
+};
+
+#[cfg(test)]
+pub use mfi_pool::{
+    perc_async_test_arm, perc_async_test_auto_complete, perc_async_test_complete,
+    perc_async_test_disarm, perc_async_test_doorbell_writes, perc_async_test_free_count,
+    perc_async_test_orphan_count, perc_async_test_port_c0_writes, perc_async_test_set_backing,
+    perc_async_test_set_extent, perc_async_test_slot_state, perc_async_test_timeout,
+    perc_pool_sync_write,
+};
 
 #[cfg(test)]
 #[path = "megaraid_test.rs"]

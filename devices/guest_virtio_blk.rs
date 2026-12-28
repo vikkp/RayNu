@@ -304,6 +304,56 @@ static BLK_RECHECK_MASK: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
 static BLK_DISCARD: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static BLK_RESET_GEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 
+const VIRTIO_MAX_INFLIGHT: usize = 16;
+const VIRTIO_ASYNC_SEGS: usize = 32;
+
+#[derive(Clone, Copy)]
+struct BlkInflight {
+    live: bool,
+    slot_gen: u64,
+    reset_gen: u64,
+    desc_head: u16,
+    status_gpa: u64,
+    data_segs: [(u64, u32, bool); VIRTIO_ASYNC_SEGS],
+    seg_n: u8,
+    total_len: u32,
+    is_write: bool,
+    token: crate::mgmt::megaraid::PercToken,
+    orphan: bool,
+    used_gpa: u64,
+    qsize: u16,
+}
+
+impl BlkInflight {
+    const fn empty() -> Self {
+        Self {
+            live: false,
+            slot_gen: 0,
+            reset_gen: 0,
+            desc_head: 0,
+            status_gpa: 0,
+            data_segs: [(0, 0, false); VIRTIO_ASYNC_SEGS],
+            seg_n: 0,
+            total_len: 0,
+            is_write: false,
+            token: crate::mgmt::megaraid::PercToken { slot: 0, gen: 0 },
+            orphan: false,
+            used_gpa: 0,
+            qsize: 0,
+        }
+    }
+}
+
+struct BlkInflightTable([BlkInflight; VIRTIO_MAX_INFLIGHT]);
+static BLK_INFLIGHT_TAB: PerGuestCell<BlkInflightTable> =
+    per_guest_cell!(BlkInflightTable([BlkInflight::empty(); VIRTIO_MAX_INFLIGHT]));
+static INFLIGHT_COUNT: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
+static INFLIGHT_TOKEN: PerGuest<[AtomicU64; VIRTIO_MAX_INFLIGHT]> =
+    per_guest!([const { AtomicU64::new(0) }; VIRTIO_MAX_INFLIGHT]);
+
+#[cfg(test)]
+static TEST_PERC_ASYNC: AtomicBool = AtomicBool::new(false);
+
 const BIT_DISK: u8 = 1;
 const BIT_ISO: u8 = 2;
 const BIT_SPARE: u8 = 4;
@@ -316,6 +366,325 @@ enum DrainOutcome {
 
 fn bump_blk_reset_gen() {
     BLK_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+    orphan_blk_inflight();
+}
+
+fn blk_table() -> &'static mut [BlkInflight; VIRTIO_MAX_INFLIGHT] {
+    // SAFETY: current slot's virtio in-flight table.
+    unsafe { &mut (*BLK_INFLIGHT_TAB.p()).0 }
+}
+
+fn pack_blk_token(token: crate::mgmt::megaraid::PercToken) -> u64 {
+    (u64::from(token.gen) << 8) | u64::from(token.slot) | (1 << 40)
+}
+
+fn unpack_blk_token(v: u64) -> Option<crate::mgmt::megaraid::PercToken> {
+    if v & (1 << 40) == 0 {
+        return None;
+    }
+    Some(crate::mgmt::megaraid::PercToken {
+        slot: (v & 0xFF) as u8,
+        gen: (v >> 8) as u32,
+    })
+}
+
+fn virtio_async_ready() -> bool {
+    #[cfg(test)]
+    {
+        if TEST_PERC_ASYNC.load(Ordering::Acquire) {
+            return crate::mgmt::megaraid::perc_async_ready()
+                && crate::mgmt::megaraid::perc_guest_extent().is_some();
+        }
+    }
+    crate::mgmt::megaraid::perc_image_boot_latched()
+        && crate::mgmt::megaraid::perc_async_ready()
+        && crate::mgmt::megaraid::perc_guest_extent().is_some()
+}
+
+fn orphan_blk_inflight() {
+    let s = crate::guest::slot::current();
+    let table = blk_table();
+    for (i, ent) in table.iter_mut().enumerate() {
+        if !ent.live {
+            continue;
+        }
+        crate::mgmt::megaraid::perc_async_orphan(ent.token);
+        ent.live = false;
+        ent.orphan = true;
+        INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
+        INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn copy_segs_from_guest(
+    translate: &impl Fn(u64) -> Option<u64>,
+    segs: &[(u64, u32, bool)],
+    n: usize,
+    dst: &mut [u8],
+) -> bool {
+    let mut at = 0usize;
+    for i in 0..n {
+        let (gpa, len, _) = segs[i];
+        let len = len as usize;
+        if at + len > dst.len() || !read_bytes(translate, gpa, &mut dst[at..at + len]) {
+            return false;
+        }
+        at += len;
+    }
+    at == dst.len()
+}
+
+fn copy_segs_to_guest(
+    translate: &impl Fn(u64) -> Option<u64>,
+    segs: &[(u64, u32, bool)],
+    n: usize,
+    src: &[u8],
+) -> bool {
+    let mut at = 0usize;
+    for i in 0..n {
+        let (gpa, len, _) = segs[i];
+        let len = len as usize;
+        if at + len > src.len() || !write_bytes(translate, gpa, &src[at..at + len]) {
+            return false;
+        }
+        at += len;
+    }
+    at == src.len()
+}
+
+/// Allocate the next used-ring slot from the device index, then publish it.
+fn push_used_ring(
+    translate: &impl Fn(u64) -> Option<u64>,
+    used_gpa: u64,
+    qsize: u16,
+    head: u16,
+    written_len: u32,
+    dev_bit: u8,
+) -> Option<u16> {
+    if qsize == 0 {
+        return None;
+    }
+    let idx = match dev_bit {
+        BIT_ISO => with_iso(|v| v.used_idx),
+        BIT_SPARE => with_spare(|v| v.used_idx),
+        _ => with_virtio(|v| v.used_idx),
+    };
+    let uslot = (idx as usize) % (qsize as usize);
+    let mut used_elt = [0u8; 8];
+    used_elt[0..4].copy_from_slice(&u32::from(head).to_le_bytes());
+    used_elt[4..8].copy_from_slice(&written_len.to_le_bytes());
+    if !write_bytes(translate, used_gpa + 4 + (uslot as u64) * 8, &used_elt) {
+        return None;
+    }
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if !write_u16(translate, used_gpa + 2, idx.wrapping_add(1)) {
+        return None;
+    }
+    match dev_bit {
+        BIT_ISO => with_iso(|v| v.used_idx = idx.wrapping_add(1)),
+        BIT_SPARE => with_spare(|v| v.used_idx = idx.wrapping_add(1)),
+        _ => with_virtio(|v| v.used_idx = idx.wrapping_add(1)),
+    }
+    Some(idx.wrapping_add(1))
+}
+
+fn drop_inflight(s: usize, i: usize) {
+    blk_table()[i].live = false;
+    INFLIGHT_TOKEN.of(s)[i].store(0, Ordering::Release);
+    INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
+}
+
+/// Harvest completed virtio PERC commands onto the used ring.
+pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
+    if INFLIGHT_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let s = crate::guest::slot::current();
+    let gen = crate::guest::slot::slot_gen(s);
+    let reset_gen = BLK_RESET_GEN.of(s).load(Ordering::Acquire);
+    let mut any = false;
+    for i in 0..VIRTIO_MAX_INFLIGHT {
+        let ent = blk_table()[i];
+        if !ent.live {
+            continue;
+        }
+        let stale = ent.orphan || ent.slot_gen != gen || ent.reset_gen != reset_gen;
+        let poll = crate::mgmt::megaraid::perc_async_poll(ent.token);
+        if stale {
+            crate::mgmt::megaraid::perc_async_orphan(ent.token);
+            if !matches!(poll, crate::mgmt::megaraid::PercPoll::Pending) {
+                let _ = crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
+            }
+            drop_inflight(s, i);
+            continue;
+        }
+        match poll {
+            crate::mgmt::megaraid::PercPoll::Pending => {}
+            other => {
+                let mut ok = matches!(other, crate::mgmt::megaraid::PercPoll::Done { ok: true });
+                if ok && !ent.is_write {
+                    let segs = ent.data_segs;
+                    let seg_n = ent.seg_n as usize;
+                    ok = crate::mgmt::megaraid::perc_async_finish_with(ent.token, |src| {
+                        copy_segs_to_guest(translate, &segs, seg_n, src)
+                    });
+                } else {
+                    let released =
+                        crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
+                    ok = ok && released;
+                }
+                if ok && ent.is_write {
+                    BYTES_WRITTEN.fetch_add(u64::from(ent.total_len), Ordering::AcqRel);
+                }
+                drop_inflight(s, i);
+                let status = if ok {
+                    VIRTIO_BLK_S_OK
+                } else {
+                    VIRTIO_BLK_S_IOERR
+                };
+                if ent.status_gpa != 0 {
+                    let _ = write_bytes(translate, ent.status_gpa, &[status]);
+                }
+                let in_len = if ent.is_write { 1 } else { ent.total_len + 1 };
+                let _ = push_used_ring(
+                    translate,
+                    ent.used_gpa,
+                    ent.qsize,
+                    ent.desc_head,
+                    in_len,
+                    BIT_DISK,
+                );
+                with_virtio(|v| v.isr = 1);
+                raise_blk(VirtioFn::Disk);
+                any = true;
+            }
+        }
+    }
+    any
+}
+
+pub fn has_completed_inflight(s: usize) -> bool {
+    if s >= crate::guest::slot::MAX_GUESTS || INFLIGHT_COUNT.of(s).load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    for i in 0..VIRTIO_MAX_INFLIGHT {
+        if let Some(token) = unpack_blk_token(INFLIGHT_TOKEN.of(s)[i].load(Ordering::Acquire)) {
+            if crate::mgmt::megaraid::perc_async_is_ready_ro(token) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn blk_writes_live() -> bool {
+    blk_table().iter().any(|e| e.live && e.is_write && !e.orphan)
+}
+
+fn wait_blk_writes(translate: &impl Fn(u64) -> Option<u64>) -> bool {
+    let mut rounds = 0u32;
+    while blk_writes_live() && rounds < 1_000_000 {
+        let _ = poll_completions(translate);
+        if !blk_writes_live() {
+            return true;
+        }
+        let s = crate::guest::slot::current();
+        let (_, live) = outside_guest_lock(|| {
+            let mut n = 0u32;
+            while n < 4096 && !has_completed_inflight(s) {
+                core::hint::spin_loop();
+                n = n.saturating_add(1);
+            }
+        });
+        if !live {
+            return false;
+        }
+        rounds = rounds.saturating_add(1);
+    }
+    !blk_writes_live()
+}
+
+fn try_async_blk(
+    translate: &impl Fn(u64) -> Option<u64>,
+    ty: u32,
+    sector: u64,
+    segs: &[(u64, u32, bool)],
+    nseg: usize,
+    data_sum: u64,
+    head: u16,
+    status_gpa: u64,
+    used_gpa: u64,
+    qsize: u16,
+) -> bool {
+    if !virtio_async_ready() {
+        return false;
+    }
+    if ty != VIRTIO_BLK_T_IN && ty != VIRTIO_BLK_T_OUT {
+        return false;
+    }
+    if nseg == 0 || nseg > VIRTIO_ASYNC_SEGS || data_sum == 0 || data_sum > 65536 || data_sum % 512 != 0
+    {
+        return false;
+    }
+    let off = match sector.checked_mul(512) {
+        Some(o) => o,
+        None => return false,
+    };
+    let write = ty == VIRTIO_BLK_T_OUT;
+    // VirtIO 1.2 §5.2.6: IN buffers are device-writable, OUT buffers are not.
+    if !segs[..nseg].iter().all(|s| s.2 == !write) {
+        return false;
+    }
+    let Some(idx) = blk_table().iter().position(|e| !e.live) else {
+        return false;
+    };
+    let n = data_sum as usize;
+    let Some((spare_off, disk_bytes)) = crate::mgmt::megaraid::perc_guest_extent() else {
+        return false;
+    };
+    let mut backend = crate::mgmt::block_backend::PercBlockBackend::new();
+    let extent = crate::mgmt::block_backend::DiskExtent {
+        spare_off,
+        disk_bytes,
+        flags: crate::mgmt::disk_store::DISK_FLAG_GUEST_DISK,
+    };
+    let submitted = if write {
+        backend.submit_write_with(extent, off, n, |dst| {
+            copy_segs_from_guest(translate, segs, nseg, dst)
+        })
+    } else {
+        crate::mgmt::block_backend::BlockBackend::submit_read(&mut backend, extent, off, n)
+    };
+    let Ok(token) = submitted else {
+        return false;
+    };
+    let table = blk_table();
+    let mut stored = [(0u64, 0u32, false); VIRTIO_ASYNC_SEGS];
+    stored[..nseg].copy_from_slice(&segs[..nseg]);
+    let s = crate::guest::slot::current();
+    table[idx] = BlkInflight {
+        live: true,
+        slot_gen: crate::guest::slot::slot_gen(s),
+        reset_gen: BLK_RESET_GEN.of(s).load(Ordering::Acquire),
+        desc_head: head,
+        status_gpa,
+        data_segs: stored,
+        seg_n: nseg as u8,
+        total_len: data_sum as u32,
+        is_write: write,
+        token: token.perc,
+        orphan: false,
+        used_gpa,
+        qsize,
+    };
+    INFLIGHT_TOKEN.of(s)[idx].store(pack_blk_token(token.perc), Ordering::Release);
+    INFLIGHT_COUNT.of(s).fetch_add(1, Ordering::AcqRel);
+    true
+}
+
+#[cfg(test)]
+pub fn set_test_perc_async(on: bool) {
+    TEST_PERC_ASYNC.store(on, Ordering::Release);
 }
 static ISO_PTR: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static ISO_LEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
@@ -1850,6 +2219,7 @@ pub fn process_blk_queue_in(
             None
         }
     };
+    with_virtio(|v| v.used_idx = 0);
     let mut used_idx = 0u16;
     let outcome = process_blk_queue(
         qsize,
@@ -1890,6 +2260,7 @@ pub fn process_iso_queue_in(
             None
         }
     };
+    with_iso(|v| v.used_idx = 0);
     let mut used_idx = 0u16;
     let outcome = process_blk_queue(
         qsize,
@@ -2185,6 +2556,10 @@ fn process_blk_queue(
         if bad {
             status = VIRTIO_BLK_S_IOERR;
         } else if ty == VIRTIO_BLK_T_FLUSH {
+            if !wait_blk_writes(translate) {
+                let _ = BLK_DISCARD.swap(false, Ordering::AcqRel);
+                return DrainOutcome::Discarded;
+            }
             // Status is stored in the used ring only after this returns.
             let (flushed, live) =
                 outside_guest_lock(|| virtio_flush_status(readonly || perc_spare));
@@ -2217,6 +2592,21 @@ fn process_blk_queue(
             }
         } else if readonly && ty == VIRTIO_BLK_T_OUT {
             status = VIRTIO_BLK_S_IOERR;
+        } else if (ty == VIRTIO_BLK_T_IN || ty == VIRTIO_BLK_T_OUT)
+            && nseg > 0
+            && !segs[..nseg]
+                .iter()
+                .all(|s| s.2 == (ty == VIRTIO_BLK_T_IN))
+        {
+            status = VIRTIO_BLK_S_IOERR;
+        } else if !perc_spare
+            && !readonly
+            && try_async_blk(
+                translate, ty, sector, &segs, nseg, data_sum, head, status_gpa, used_gpa, qsize,
+            )
+        {
+            *last_avail = last_avail.wrapping_add(1);
+            continue;
         } else if nseg > 0 {
             let mut byte_off = 0usize;
             status = VIRTIO_BLK_S_OK;
@@ -2262,20 +2652,12 @@ fn process_blk_queue(
             }
             in_len = in_len.saturating_add(1);
         }
-        let uslot = (*used_idx as usize) % (qsize as usize);
-        let mut used_elt = [0u8; 8];
-        used_elt[0..4].copy_from_slice(&(u32::from(head)).to_le_bytes());
-        used_elt[4..8].copy_from_slice(&in_len.to_le_bytes());
-        if !write_bytes(translate, used_gpa + 4 + (uslot as u64) * 8, &used_elt) {
+        let Some(next_used) = push_used_ring(translate, used_gpa, qsize, head, in_len, dev_bit)
+        else {
             XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
             break;
-        }
-        if !write_u16(translate, used_gpa + 2, used_idx.wrapping_add(1)) {
-            XLATE_FAIL.fetch_add(1, Ordering::AcqRel);
-            break;
-        }
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        *used_idx = used_idx.wrapping_add(1);
+        };
+        *used_idx = next_used;
         *last_avail = last_avail.wrapping_add(1);
         nreq = nreq.saturating_add(1);
         *last_req = LastReq {
@@ -2306,6 +2688,7 @@ pub(super) fn process_blk_queue_for_test(
     readonly: bool,
     last_req: &mut LastReq,
 ) -> (u32, u16, u16) {
+    with_virtio(|v| v.used_idx = *used_idx);
     match process_blk_queue(
         qsize,
         last_avail,
@@ -2398,6 +2781,7 @@ pub fn drain_queue(translate: impl Fn(u64) -> Option<u64>) -> u32 {
 }
 
 fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
+    let _ = poll_completions(translate);
     let (notified, enabled, qsize, last, used_i, desc, avail, used) =
         with_virtio(|v| take_queue(v));
     if !enabled {
@@ -2446,14 +2830,19 @@ fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
     };
     with_virtio(|v| {
         v.last_avail = last_avail;
-        v.used_idx = used_idx;
         v.seen_avail = avail;
         note_last_req(v, &last_req);
         if nreq > 0 {
             v.isr = 1;
         }
     });
-    if notified || nreq > 0 {
+    if nreq > 0
+        || (notified
+            && INFLIGHT_COUNT
+                .of(crate::guest::slot::current())
+                .load(Ordering::Acquire)
+                == 0)
+    {
         raise_blk(VirtioFn::Disk);
     }
     if written > 0 {
@@ -2496,7 +2885,6 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         };
         with_iso(|v| {
             v.last_avail = last_avail;
-            v.used_idx = used_idx;
             v.seen_avail = avail;
             note_last_req(v, &last_req);
             if nreq > 0 {
@@ -2542,7 +2930,6 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
     };
     with_iso(|v| {
         v.last_avail = last_avail;
-        v.used_idx = used_idx;
         v.seen_avail = avail;
         note_last_req(v, &last_req);
         if nreq > 0 {
@@ -2591,7 +2978,6 @@ fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
     };
     with_spare(|v| {
         v.last_avail = last_avail;
-        v.used_idx = used_idx;
         v.seen_avail = avail;
         note_last_req(v, &last_req);
         if nreq > 0 {

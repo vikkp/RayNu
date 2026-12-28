@@ -1930,6 +1930,8 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
         crate::arch::host_smp::recall_waiting(core)
             || crate::mgmt::guest_pause::frozen(s)
             || ap_halt_wake_ready(s, v)
+            || crate::devices::guest_nvme::has_completed_inflight(s)
+            || crate::devices::guest_virtio_blk::has_completed_inflight(s)
             || ap_halt_timed_out(pause, deadline, start, slice)
     });
     slot::set_current(s);
@@ -2242,6 +2244,11 @@ fn core0_halt_wake(
         }
     }
     if slot::wake_vcpu_pending(s, v) {
+        return true;
+    }
+    if crate::devices::guest_nvme::has_completed_inflight(s)
+        || crate::devices::guest_virtio_blk::has_completed_inflight(s)
+    {
         return true;
     }
     for u in 0..slot::MAX_UNITS {

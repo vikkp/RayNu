@@ -305,6 +305,23 @@ pub unsafe fn leave_firmware() -> Handoff {
         if let Some(base) = frames.alloc_pages(crate::mgmt::megaraid::LIBRARY_DMA_PAGES) {
             crate::mgmt::megaraid::perc_library_dma_store(base);
         }
+        match frames.alloc_pages(crate::mgmt::megaraid::MFI_POOL_TOTAL_PAGES) {
+            Some(base)
+                if base != 0
+                    && base & 0xFFF == 0
+                    && base
+                        .checked_add(crate::mgmt::megaraid::MFI_POOL_TOTAL_PAGES * 4096)
+                        .is_some_and(|end| end <= 0x1_0000_0000) =>
+            {
+                crate::mgmt::megaraid::perc_mfi_pool_store(base);
+                serial::write_str("boot: P3-A perc mfi pool slots=32 phys=0x");
+                write_u64_hex(base);
+                serial::write_byte(b'\n');
+            }
+            _ => {
+                serial::write_line("boot: P3-A perc mfi pool skip");
+            }
+        }
     }
 
     // Leftover DRAM seeds report-RAM for any product guest: ESP ISO **or**

@@ -705,3 +705,172 @@ fn sync_cache10_is_not_a_write() {
     assert!(super::pack_ld_sync_cache10_polled(1, 0).is_none());
     assert!(!super::perc_image_flush());
 }
+
+#[test]
+fn p3a_pool_claim_harvest_timeout_and_fences() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    assert_eq!(super::MFI_POOL_SLOTS, 32);
+    assert_eq!(super::MFI_POOL_PAGES_PER_SLOT, 18);
+    assert_eq!(super::MFI_POOL_TOTAL_PAGES, 576);
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk = 1024 * 1024;
+    let mut tokens = [super::PercToken { slot: 0, gen: 0 }; 32];
+    for i in 0..32 {
+        tokens[i] = super::perc_async_submit_read(spare, disk, (i as u64) * 512, 512).expect("claim");
+    }
+    assert_eq!(
+        super::perc_async_submit_read(spare, disk, 0, 512),
+        Err(super::PercSubmitErr::Full)
+    );
+    // Out-of-order harvest: finish slot 7 before slot 0.
+    super::perc_async_test_complete(tokens[7].slot, true);
+    assert_eq!(
+        super::perc_async_poll(tokens[7]),
+        super::PercPoll::Done { ok: true }
+    );
+    assert!(super::perc_async_finish_and_release(tokens[7], None));
+    assert_eq!(
+        super::perc_async_poll(tokens[0]),
+        super::PercPoll::Pending
+    );
+    // Stale token cannot release the reused slot.
+    let reused = super::perc_async_submit_read(spare, disk, 0, 512).expect("reuse");
+    assert_ne!(reused.gen, tokens[7].gen);
+    assert!(!super::perc_async_finish_and_release(tokens[7], None));
+    super::perc_async_test_complete(reused.slot, true);
+    assert!(super::perc_async_finish_and_release(reused, None));
+
+    // Timeout quarantine: status stays 0xFF, slot is not reused.
+    super::perc_async_test_timeout(tokens[1].slot);
+    assert_eq!(super::perc_async_poll(tokens[1]), super::PercPoll::TimedOut);
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 2);
+    assert!(!super::perc_async_finish_and_release(tokens[1], None));
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 2);
+    super::perc_async_test_complete(tokens[1].slot, true);
+    super::perc_async_reap_orphans();
+    assert_eq!(super::perc_async_test_slot_state(tokens[1].slot), 0);
+
+    // LBA 0 write and a span past the disk are refused.
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 0, &[0u8; 512]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(
+        super::perc_async_submit_read(spare, disk, disk, 512),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(super::perc_async_test_doorbell_writes(), 0);
+    assert!(super::perc_async_test_port_c0_writes() >= 32);
+    assert_eq!(super::MFI_DOORBELL, 0);
+    assert_eq!(super::MFI_INBOUND_LOW_QUEUE_PORT, 0xC0);
+
+    for t in tokens {
+        if super::perc_async_poll(t) == super::PercPoll::Pending {
+            super::perc_async_test_complete(t.slot, true);
+            let _ = super::perc_async_finish_and_release(t, None);
+        }
+    }
+    super::perc_async_test_disarm();
+}
+
+#[test]
+fn p3a_release_zero_copy_and_window_write_chunks() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk_bytes = 64 * 1024;
+    let token = super::perc_async_submit_write_with(spare, disk_bytes, 512, 512, |dst| {
+        dst.fill(0x5A);
+        true
+    })
+    .expect("write_with");
+    super::perc_async_test_complete(token.slot, true);
+    assert!(super::perc_async_finish_with(token, |_| true));
+    assert!(!super::perc_async_finish_and_release(token, None));
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let read = super::perc_async_submit_read(spare, disk_bytes, 512, 512).expect("read");
+    super::perc_async_test_complete(read.slot, true);
+    let mut saw = 0usize;
+    assert!(super::perc_async_finish_with(read, |src| {
+        saw = src.len();
+        true
+    }));
+    assert_eq!(saw, 512);
+
+    let timed = super::perc_async_submit_read(spare, disk_bytes, 1024, 512).expect("timed");
+    super::perc_async_orphan(timed);
+    super::perc_async_test_timeout(timed.slot);
+    assert_eq!(super::perc_async_poll(timed), super::PercPoll::TimedOut);
+    super::perc_async_test_complete(timed.slot, true);
+    super::perc_async_reap_orphans();
+    assert_eq!(super::perc_async_test_orphan_count(), 0);
+    assert_eq!(super::perc_async_test_slot_state(timed.slot), 0);
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let mut backing = vec![0u8; 16 * 1024];
+    super::perc_async_test_set_backing(&mut backing);
+    super::perc_async_test_set_extent(0, super::PERC_IMAGE_BYTES);
+    super::perc_async_test_auto_complete(true);
+    let payload = vec![0x3Cu8; 8192];
+    assert_eq!(super::perc_pool_sync_write(4096, &payload), Some(true));
+    assert_eq!(&backing[4096..4096 + 16], &[0x3C; 16]);
+    assert_eq!(backing[4096 + 8191], 0x3C);
+    super::perc_async_test_disarm();
+}
+
+#[test]
+fn p3a_stale_token_and_window_write_shapes() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk_bytes = 64 * 1024;
+    let first = super::perc_async_submit_read(spare, disk_bytes, 512, 512).expect("first");
+    super::perc_async_test_complete(first.slot, true);
+    assert!(super::perc_async_finish_and_release(first, None));
+    let second = super::perc_async_submit_read(spare, disk_bytes, 1024, 512).expect("reclaim");
+    assert_eq!(second.slot, first.slot);
+    assert_ne!(second.gen, first.gen);
+    super::perc_async_orphan(first);
+    assert!(!super::perc_async_finish_and_release(first, None));
+    assert_eq!(super::perc_async_test_orphan_count(), 0);
+    assert_eq!(super::perc_async_test_slot_state(second.slot), 1);
+    super::perc_async_test_complete(second.slot, true);
+    assert!(super::perc_async_finish_and_release(second, None));
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 4096, &[0u8; 1536]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(
+        super::perc_async_submit_write(0, super::PERC_IMAGE_BYTES, 512, &[0u8; 4096]),
+        Err(super::PercSubmitErr::BadRange)
+    );
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let mut backing = vec![0u8; 16 * 1024];
+    super::perc_async_test_set_backing(&mut backing);
+    super::perc_async_test_set_extent(0, super::PERC_IMAGE_BYTES);
+    super::perc_async_test_auto_complete(true);
+    let unaligned = vec![0xA5u8; 4096];
+    assert_eq!(super::perc_pool_sync_write(512, &unaligned), Some(true));
+    assert!(backing[512..512 + 4096].iter().all(|&b| b == 0xA5));
+    let odd = vec![0x5Cu8; 5120];
+    assert_eq!(super::perc_pool_sync_write(4096, &odd), Some(true));
+    assert!(backing[4096..4096 + 5120].iter().all(|&b| b == 0x5C));
+    super::perc_async_test_disarm();
+}
+
+#[test]
+fn p3a_mfi_context_is_unique_per_slot() {
+    for slot in 0..32usize {
+        let mut frame = [0xFFu8; 64];
+        super::mfi_pool::stamp_mfi_context(&mut frame, slot);
+        let ctx = u32::from_le_bytes(frame[0x08..0x0C].try_into().unwrap());
+        assert_eq!(ctx, (slot as u32) + 1);
+        assert_ne!(ctx, 0);
+        assert_eq!(&frame[0x0C..0x10], &[0, 0, 0, 0]);
+    }
+}
