@@ -543,9 +543,11 @@ pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
         if !ent.live {
             continue;
         }
-        if ent.orphan || ent.slot_gen != gen || ent.reset_gen != reset_gen {
+        let stale = ent.orphan || ent.slot_gen != gen || ent.reset_gen != reset_gen;
+        let poll = crate::mgmt::megaraid::perc_async_poll(ent.token);
+        if stale {
             crate::mgmt::megaraid::perc_async_orphan(ent.token);
-            if crate::mgmt::megaraid::perc_async_is_ready_ro(ent.token) {
+            if !matches!(poll, crate::mgmt::megaraid::PercPoll::Pending) {
                 let _ = crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
             }
             inflight_table()[i].live = false;
@@ -553,7 +555,7 @@ pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
             INFLIGHT_COUNT.of(s).fetch_sub(1, Ordering::AcqRel);
             continue;
         }
-        match crate::mgmt::megaraid::perc_async_poll(ent.token) {
+        match poll {
             crate::mgmt::megaraid::PercPoll::Pending => {}
             crate::mgmt::megaraid::PercPoll::TimedOut => {
                 crate::mgmt::megaraid::perc_async_orphan(ent.token);
@@ -575,12 +577,11 @@ pub fn poll_completions(translate: &impl Fn(u64) -> Option<u64>) -> bool {
             crate::mgmt::megaraid::PercPoll::Done { ok } => {
                 let mut status_ok = ok;
                 if ok && !ent.is_write {
-                    let n = ent.bytes as usize;
-                    let mut tmp = [0u8; MAX_XFER_BYTES];
-                    status_ok = crate::mgmt::megaraid::perc_async_finish_and_release(
-                        ent.token,
-                        Some(&mut tmp[..n]),
-                    ) && copy_to_prps(translate, &ent.prp_segs, ent.seg_n as usize, &tmp[..n]);
+                    let segs = ent.prp_segs;
+                    let seg_n = ent.seg_n as usize;
+                    status_ok = crate::mgmt::megaraid::perc_async_finish_with(ent.token, |src| {
+                        copy_to_prps(translate, &segs, seg_n, src)
+                    });
                 } else {
                     let released =
                         crate::mgmt::megaraid::perc_async_finish_and_release(ent.token, None);
@@ -629,12 +630,30 @@ fn inflight_writes_live() -> bool {
         .any(|e| e.live && e.is_write && !e.orphan)
 }
 
-fn wait_inflight_writes(translate: &impl Fn(u64) -> Option<u64>) {
-    let mut spins = 0u32;
-    while inflight_writes_live() && spins < 50_000_000 {
+fn wait_inflight_writes(translate: &impl Fn(u64) -> Option<u64>) -> Option<DrainStep> {
+    let mut rounds = 0u32;
+    while inflight_writes_live() && rounds < 1_000_000 {
         let _ = poll_completions(translate);
-        core::hint::spin_loop();
-        spins = spins.saturating_add(1);
+        if !inflight_writes_live() {
+            return None;
+        }
+        let s = slot::current();
+        let (_, state) = outside_guest_lock(|| {
+            let mut n = 0u32;
+            while n < 4096 && !has_completed_inflight(s) {
+                core::hint::spin_loop();
+                n = n.saturating_add(1);
+            }
+        });
+        if let Some(step) = io_state_step(state) {
+            return Some(step);
+        }
+        rounds = rounds.saturating_add(1);
+    }
+    if inflight_writes_live() {
+        Some(DrainStep::SlotDiscarded)
+    } else {
+        None
     }
 }
 
@@ -2088,7 +2107,9 @@ fn process_one(
                 if sqe.nsid != 1 {
                     Ok(IoRw::Done(0, 0, 0x0B))
                 } else {
-                    wait_inflight_writes(translate);
+                    if let Some(step) = wait_inflight_writes(translate) {
+                        return step;
+                    }
                     let (ok, state) = outside_guest_lock(backing_flush);
                     if let Some(step) = io_state_step(state) {
                         Err(step)

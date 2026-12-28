@@ -433,6 +433,81 @@ fn p3a_virtio_async_qd_flush_and_reset() {
 }
 
 #[test]
+fn p3a_mixed_async_write_flush_then_sync_used_idx() {
+    reset();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    crate::mgmt::megaraid::perc_async_test_auto_complete(true);
+    let mut disk = vec![0u8; 8192];
+    crate::mgmt::megaraid::perc_async_test_set_backing(&mut disk);
+    crate::mgmt::megaraid::perc_async_test_set_extent(
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        disk.len() as u64,
+    );
+    set_test_perc_async(true);
+
+    let mut guest = vec![0u8; 0x2000];
+    let qsize = 8u16;
+    let desc = 0u64;
+    let avail = 0x400u64;
+    let used = 0x600u64;
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+    // Async OUT sector 1.
+    guest[0x700..0x704].copy_from_slice(&VIRTIO_BLK_T_OUT.to_le_bytes());
+    guest[0x708..0x710].copy_from_slice(&1u64.to_le_bytes());
+    guest[0x800..0x800 + 512].fill(0x5A);
+    put_desc(&mut guest, 0, 0x700, 16, 1, 1);
+    put_desc(&mut guest, 1, 0x800, 512, 1, 2);
+    put_desc(&mut guest, 2, 0xA00, 1, 2, 0);
+    guest[0xA00] = 0xFF;
+    // Flush, then a synchronous GET_ID.
+    guest[0x720..0x724].copy_from_slice(&VIRTIO_BLK_T_FLUSH.to_le_bytes());
+    put_desc(&mut guest, 3, 0x720, 16, 1, 4);
+    put_desc(&mut guest, 4, 0xA01, 1, 2, 0);
+    guest[0xA01] = 0xFF;
+    guest[0x740..0x744].copy_from_slice(&super::VIRTIO_BLK_T_GET_ID.to_le_bytes());
+    put_desc(&mut guest, 5, 0x740, 16, 1, 6);
+    put_desc(&mut guest, 6, 0x900, 20, 1 | 2, 7);
+    put_desc(&mut guest, 7, 0xA02, 1, 2, 0);
+    guest[0xA02] = 0xFF;
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&3u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    guest[avail as usize + 6..avail as usize + 8].copy_from_slice(&3u16.to_le_bytes());
+    guest[avail as usize + 8..avail as usize + 10].copy_from_slice(&5u16.to_le_bytes());
+
+    let before = disk_bytes_written();
+    let mut last = 0u16;
+    let mut ram = vec![0u8; 8192];
+    let _ = process_blk_queue_in(&mut guest, &mut ram, qsize, &mut last, desc, avail, used);
+    assert_eq!(last, 3);
+    assert_eq!(guest[0xA00], VIRTIO_BLK_S_OK);
+    assert_eq!(guest[0xA01], VIRTIO_BLK_S_OK);
+    assert_eq!(guest[0xA02], VIRTIO_BLK_S_OK);
+    assert_eq!(disk[512], 0x5A);
+    assert_eq!(
+        u16::from_le_bytes(guest[used as usize + 2..used as usize + 4].try_into().unwrap()),
+        3
+    );
+    let head0 = u32::from_le_bytes(guest[used as usize + 4..used as usize + 8].try_into().unwrap());
+    let head1 = u32::from_le_bytes(guest[used as usize + 12..used as usize + 16].try_into().unwrap());
+    let head2 = u32::from_le_bytes(guest[used as usize + 20..used as usize + 24].try_into().unwrap());
+    assert_eq!(head0, 0);
+    assert_eq!(head1, 3);
+    assert_eq!(head2, 5);
+    assert_eq!(disk_bytes_written(), before + 512);
+
+    set_test_perc_async(false);
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    reset();
+}
+
+#[test]
 fn blk_queue_out_writes_full_8k() {
     let mut guest = vec![0u8; 0x3200];
     let qsize = 4u16;

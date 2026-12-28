@@ -31,6 +31,7 @@ const _: () = assert!(LIBRARY_DMA_PAGES * 4096 >= (PERC_GUEST_XFER_MAX as u64) +
 pub const SLOT_FREE: u8 = 0;
 pub const SLOT_IN_FLIGHT: u8 = 1;
 pub const SLOT_TIMED_OUT: u8 = 2;
+pub const SLOT_RELEASING: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PercToken {
@@ -94,6 +95,8 @@ static mut TEST_DATA: [[u8; PERC_GUEST_XFER_MAX]; MFI_POOL_SLOTS] = [[0; PERC_GU
 static TEST_BACK_PTR: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 static TEST_BACK_LEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static TEST_AUTO: AtomicBool = AtomicBool::new(false);
 #[cfg(test)]
 static TEST_DOORBELL_WRITES: AtomicU32 = AtomicU32::new(0);
 #[cfg(test)]
@@ -163,6 +166,12 @@ fn read_cmd_status(slot: usize) -> u8 {
     #[cfg(test)]
     {
         if TEST_ARMED.load(Ordering::Acquire) || POOL_BASE.load(Ordering::Acquire) == 0 {
+            if TEST_AUTO.load(Ordering::Acquire)
+                && TEST_STATUS[slot].load(Ordering::Acquire) == MFI_CMD_STATUS_POLL
+                && SLOTS[slot].state.load(Ordering::Acquire) == SLOT_IN_FLIGHT
+            {
+                perc_async_test_complete(slot as u8, true);
+            }
             return TEST_STATUS[slot].load(Ordering::Acquire);
         }
     }
@@ -251,11 +260,50 @@ fn claim_slot() -> Option<PercToken> {
     None
 }
 
+/// Called only by the winner of `SLOT_RELEASING`.
 fn release_slot(i: usize) {
-    SLOTS[i].orphan.store(false, Ordering::Release);
+    if SLOTS[i].orphan.swap(false, Ordering::AcqRel) {
+        ORPHAN_COUNT.fetch_sub(1, Ordering::AcqRel);
+    }
     SLOTS[i].timed.store(false, Ordering::Release);
     SLOTS[i].len.store(0, Ordering::Release);
     SLOTS[i].state.store(SLOT_FREE, Ordering::Release);
+}
+
+/// Win exclusive release of `IN_FLIGHT` or `TIMED_OUT`. A stale generation
+/// cannot free a slot that has already been claimed again.
+fn try_begin_release(i: usize, gen: Option<u32>) -> bool {
+    if let Some(g) = gen {
+        if SLOTS[i].gen.load(Ordering::Acquire) != g {
+            return false;
+        }
+    }
+    let st = SLOTS[i].state.load(Ordering::Acquire);
+    if st != SLOT_IN_FLIGHT && st != SLOT_TIMED_OUT {
+        return false;
+    }
+    if SLOTS[i]
+        .state
+        .compare_exchange(st, SLOT_RELEASING, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    if let Some(g) = gen {
+        if SLOTS[i].gen.load(Ordering::Acquire) != g {
+            SLOTS[i].state.store(st, Ordering::Release);
+            return false;
+        }
+    }
+    true
+}
+
+fn release_owned(i: usize) -> bool {
+    if !try_begin_release(i, None) {
+        return false;
+    }
+    release_slot(i);
+    true
 }
 
 fn reap_completed_timeouts() {
@@ -263,7 +311,10 @@ fn reap_completed_timeouts() {
         if SLOTS[i].state.load(Ordering::Acquire) != SLOT_TIMED_OUT {
             continue;
         }
-        if read_cmd_status(i) != MFI_CMD_STATUS_POLL {
+        if read_cmd_status(i) == MFI_CMD_STATUS_POLL {
+            continue;
+        }
+        if try_begin_release(i, None) {
             release_slot(i);
         }
     }
@@ -303,7 +354,21 @@ pub fn perc_async_submit_write(
     guest_off: u64,
     data: &[u8],
 ) -> Result<PercToken, PercSubmitErr> {
-    submit(spare_off, disk_bytes, guest_off, data.len(), Some(data))
+    perc_async_submit_write_with(spare_off, disk_bytes, guest_off, data.len(), |dst| {
+        dst.copy_from_slice(data);
+        true
+    })
+}
+
+/// Claim a slot and let `fill` write the DMA buffer before the MFA post.
+pub fn perc_async_submit_write_with<F: FnOnce(&mut [u8]) -> bool>(
+    spare_off: u64,
+    disk_bytes: u64,
+    guest_off: u64,
+    len: usize,
+    fill: F,
+) -> Result<PercToken, PercSubmitErr> {
+    submit_write_filled(spare_off, disk_bytes, guest_off, len, fill)
 }
 
 fn submit(
@@ -313,10 +378,33 @@ fn submit(
     len: usize,
     data: Option<&[u8]>,
 ) -> Result<PercToken, PercSubmitErr> {
+    if data.is_some() {
+        return Err(PercSubmitErr::Io);
+    }
+    submit_inner(spare_off, disk_bytes, guest_off, len, false, None::<fn(&mut [u8]) -> bool>)
+}
+
+fn submit_write_filled<F: FnOnce(&mut [u8]) -> bool>(
+    spare_off: u64,
+    disk_bytes: u64,
+    guest_off: u64,
+    len: usize,
+    fill: F,
+) -> Result<PercToken, PercSubmitErr> {
+    submit_inner(spare_off, disk_bytes, guest_off, len, true, Some(fill))
+}
+
+fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
+    spare_off: u64,
+    disk_bytes: u64,
+    guest_off: u64,
+    len: usize,
+    write: bool,
+    fill: Option<F>,
+) -> Result<PercToken, PercSubmitErr> {
     if !perc_async_ready() {
         return Err(PercSubmitErr::NotReady);
     }
-    let write = data.is_some();
     // The 8 GiB window write packer posts 512 or 4096 only. A larger write
     // stays on the synchronous chunked path.
     if write && spare_off == 0 && len > 4096 {
@@ -325,11 +413,6 @@ fn submit(
     let Some(lba) = async_map_lba(spare_off, disk_bytes, guest_off, len, write) else {
         return Err(PercSubmitErr::BadRange);
     };
-    if let Some(buf) = data {
-        if buf.len() != len {
-            return Err(PercSubmitErr::BadRange);
-        }
-    }
     let Some(token) = claim_slot() else {
         return Err(PercSubmitErr::Full);
     };
@@ -338,27 +421,38 @@ fn submit(
     SLOTS[i].guest_off.store(guest_off, Ordering::Release);
     SLOTS[i].is_write.store(write, Ordering::Release);
 
-    #[cfg(test)]
-    {
-        if TEST_ARMED.load(Ordering::Acquire) {
-            if let Some(buf) = data {
-                // SAFETY: host mock buffer is exclusive to this claimed slot.
-                unsafe {
-                    TEST_DATA[i][..len].copy_from_slice(buf);
-                }
+    if write {
+        let Some(fill) = fill else {
+            let _ = release_owned(i);
+            return Err(PercSubmitErr::Io);
+        };
+        let filled = slot_data_mut(i, len).is_some_and(fill);
+        if !filled {
+            let _ = release_owned(i);
+            return Err(PercSubmitErr::Io);
+        }
+        #[cfg(test)]
+        {
+            if TEST_ARMED.load(Ordering::Acquire) {
                 let ptr = TEST_BACK_PTR.load(Ordering::Acquire);
                 let blen = TEST_BACK_LEN.load(Ordering::Acquire);
                 if ptr != 0 && guest_off.saturating_add(len as u64) <= blen {
-                    // SAFETY: test backing stays alive for the test.
+                    // SAFETY: test backing and this slot's mock buffer.
                     unsafe {
                         core::ptr::copy_nonoverlapping(
-                            buf.as_ptr(),
+                            TEST_DATA[i].as_ptr(),
                             (ptr + guest_off) as *mut u8,
                             len,
                         );
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(test)]
+    {
+        if TEST_ARMED.load(Ordering::Acquire) {
             TEST_STATUS[i].store(MFI_CMD_STATUS_POLL, Ordering::Release);
             TEST_PORT_C0_WRITES.fetch_add(1, Ordering::AcqRel);
             let _ = lba;
@@ -368,8 +462,8 @@ fn submit(
 
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        if !post_uefi(i, lba, len, data) {
-            release_slot(i);
+        if !post_uefi(i, spare_off, disk_bytes, lba, len, write) {
+            let _ = release_owned(i);
             return Err(PercSubmitErr::Io);
         }
         Ok(token)
@@ -377,14 +471,59 @@ fn submit(
 
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
-        let _ = (lba, data);
-        release_slot(i);
+        let _ = lba;
+        let _ = release_owned(i);
         Err(PercSubmitErr::NotReady)
     }
 }
 
+fn slot_data_mut(slot: usize, len: usize) -> Option<&'static mut [u8]> {
+    if len == 0 || len > PERC_GUEST_XFER_MAX {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        if TEST_ARMED.load(Ordering::Acquire) || POOL_BASE.load(Ordering::Acquire) == 0 {
+            // SAFETY: claimed slot is exclusive until release.
+            return Some(unsafe { &mut TEST_DATA[slot][..len] });
+        }
+    }
+    let data = data_phys(slot);
+    if data == 0 {
+        return None;
+    }
+    // SAFETY: this slot owns `len` bytes of its DMA pages until release.
+    Some(unsafe { core::slice::from_raw_parts_mut(data as *mut u8, len) })
+}
+
+fn slot_data(slot: usize, len: usize) -> Option<&'static [u8]> {
+    if len == 0 || len > PERC_GUEST_XFER_MAX {
+        return None;
+    }
+    #[cfg(test)]
+    {
+        if TEST_ARMED.load(Ordering::Acquire) || POOL_BASE.load(Ordering::Acquire) == 0 {
+            // SAFETY: claimed slot stays live until the release winner frees it.
+            return Some(unsafe { &TEST_DATA[slot][..len] });
+        }
+    }
+    let data = data_phys(slot);
+    if data == 0 {
+        return None;
+    }
+    // SAFETY: firmware wrote `len` bytes at this slot's DMA pages.
+    Some(unsafe { core::slice::from_raw_parts(data as *const u8, len) })
+}
+
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-fn post_uefi(slot: usize, lba: u64, len: usize, data: Option<&[u8]>) -> bool {
+fn post_uefi(
+    slot: usize,
+    spare_off: u64,
+    disk_bytes: u64,
+    lba: u64,
+    len: usize,
+    write: bool,
+) -> bool {
     let bar = super::PERC_SPARE_BAR.load(Ordering::Acquire);
     let target = super::PERC_SPARE_TARGET.load(Ordering::Acquire);
     let spare = super::PERC_SPARE_BYTES.load(Ordering::Acquire);
@@ -394,35 +533,28 @@ fn post_uefi(slot: usize, lba: u64, len: usize, data: Option<&[u8]>) -> bool {
         return false;
     }
     let blocks = (len / 512) as u32;
-    let packed = if let Some(payload) = data {
-        let (guest_end, spare_base) = super::guest_io_span();
-        if spare_base == 0 {
+    let packed = if write {
+        if spare_off == 0 {
             super::pack_ld_write16_image(spare, target, lba, blocks, data_phys)
         } else {
             super::pack_ld_write16_tail(
-                spare, target, lba, blocks, data_phys, spare_base, guest_end,
+                spare, target, lba, blocks, data_phys, spare_off, disk_bytes,
             )
         }
-        .map(|wr| (wr, Some(payload)))
     } else {
-        super::pack_ld_read16_chunk(target, lba, blocks, data_phys).map(|rd| (rd, None))
+        super::pack_ld_read16_chunk(target, lba, blocks, data_phys)
     };
-    let Some((frame_bytes, payload)) = packed else {
+    let Some(frame_bytes) = packed else {
         return false;
     };
     // SAFETY: this slot's frame and data pages are identity-mapped and stay
-    // below 4 GiB. Sense is the 32 bytes after the payload. Prepared before
-    // PercLock. No doorbell store.
+    // below 4 GiB. The write payload is already in the DMA pages. Sense is
+    // the 32 bytes after the payload. Prepared before PercLock. No doorbell.
     unsafe {
         let fp = frame as *mut u8;
         core::ptr::write_bytes(fp, 0, 4096);
         core::ptr::copy_nonoverlapping(frame_bytes.as_ptr(), fp, frame_bytes.len());
-        if let Some(buf) = payload {
-            core::ptr::copy_nonoverlapping(buf.as_ptr(), data_phys as *mut u8, buf.len());
-            core::ptr::write_bytes((data_phys + buf.len() as u64) as *mut u8, 0, 32);
-        } else {
-            core::ptr::write_bytes((data_phys + len as u64) as *mut u8, 0, 32);
-        }
+        core::ptr::write_bytes((data_phys + len as u64) as *mut u8, 0, 32);
     }
     let Some(desc) = super::pack_mfa_descriptor(frame) else {
         return false;
@@ -468,56 +600,45 @@ pub fn perc_async_is_ready_ro(token: PercToken) -> bool {
 /// Copy a finished read into `dst` when given, then free the slot.
 /// A timed-out slot whose status is still `0xFF` stays quarantined.
 pub fn perc_async_finish_and_release(token: PercToken, dst: Option<&mut [u8]>) -> bool {
+    match dst {
+        Some(out) => perc_async_finish_with(token, |src| {
+            if out.len() < src.len() {
+                return false;
+            }
+            out[..src.len()].copy_from_slice(src);
+            true
+        }),
+        None => perc_async_finish_with(token, |_| true),
+    }
+}
+
+/// After winning release, pass the slot DMA bytes to `f`, then free the slot.
+pub fn perc_async_finish_with<F: FnOnce(&[u8]) -> bool>(token: PercToken, f: F) -> bool {
     let Some(i) = slot_ok(token) else {
         return false;
     };
     let st = read_cmd_status(i);
     if st == MFI_CMD_STATUS_POLL {
-        if SLOTS[i].state.load(Ordering::Acquire) == SLOT_TIMED_OUT
-            || poll_budget_expired(i)
-        {
+        if SLOTS[i].state.load(Ordering::Acquire) == SLOT_TIMED_OUT || poll_budget_expired(i) {
             mark_timeout(i);
             note_orphan(i);
             return false;
         }
         return false;
     }
+    if !try_begin_release(i, Some(token.gen)) {
+        return false;
+    }
     let ok = st == MFI_STAT_OK;
     let len = SLOTS[i].len.load(Ordering::Acquire) as usize;
-    if ok {
-        if let Some(out) = dst {
-            if !SLOTS[i].is_write.load(Ordering::Acquire) && out.len() >= len {
-                core::sync::atomic::fence(Ordering::Acquire);
-                copy_slot_data(i, &mut out[..len]);
-            }
-        }
-    }
-    if SLOTS[i].orphan.load(Ordering::Acquire) {
-        ORPHAN_COUNT.fetch_sub(1, Ordering::AcqRel);
+    let is_write = SLOTS[i].is_write.load(Ordering::Acquire);
+    let mut copied = true;
+    if ok && !is_write {
+        core::sync::atomic::fence(Ordering::Acquire);
+        copied = slot_data(i, len).is_some_and(f);
     }
     release_slot(i);
-    ok
-}
-
-fn copy_slot_data(slot: usize, dst: &mut [u8]) {
-    #[cfg(test)]
-    {
-        if TEST_ARMED.load(Ordering::Acquire) || POOL_BASE.load(Ordering::Acquire) == 0 {
-            // SAFETY: host mock buffer for this slot.
-            unsafe {
-                dst.copy_from_slice(&TEST_DATA[slot][..dst.len()]);
-            }
-            return;
-        }
-    }
-    let data = data_phys(slot);
-    if data == 0 {
-        return;
-    }
-    // SAFETY: firmware wrote `dst.len()` bytes at this slot's data pages.
-    unsafe {
-        core::ptr::copy_nonoverlapping(data as *const u8, dst.as_mut_ptr(), dst.len());
-    }
+    ok && copied
 }
 
 /// Hand a live token to orphan reaping. Does not touch guest memory.
@@ -548,10 +669,12 @@ pub fn perc_async_reap_orphans() {
             }
             continue;
         }
-        if SLOTS[i].orphan.swap(false, Ordering::AcqRel) {
-            ORPHAN_COUNT.fetch_sub(1, Ordering::AcqRel);
+        if st == SLOT_IN_FLIGHT && !SLOTS[i].orphan.load(Ordering::Acquire) {
+            continue;
         }
-        release_slot(i);
+        if try_begin_release(i, None) {
+            release_slot(i);
+        }
     }
 }
 
@@ -620,9 +743,14 @@ fn pool_sync(
     if len == 0 || len % 512 != 0 || off % 512 != 0 {
         return None;
     }
+    let chunk_max = if write_src.is_some() && spare_off == 0 {
+        4096
+    } else {
+        PERC_GUEST_XFER_MAX
+    };
     let mut done = 0usize;
     while done < len {
-        let n = (len - done).min(PERC_GUEST_XFER_MAX);
+        let n = (len - done).min(chunk_max);
         let pos = off + done as u64;
         let submitted = if let Some(src) = write_src {
             perc_async_submit_write(spare_off, disk_bytes, pos, &src[done..done + n])
@@ -676,6 +804,7 @@ pub fn perc_async_test_arm() {
 #[cfg(test)]
 pub fn perc_async_test_disarm() {
     TEST_ARMED.store(false, Ordering::Release);
+    TEST_AUTO.store(false, Ordering::Release);
     TEST_BACK_PTR.store(0, Ordering::Release);
     TEST_BACK_LEN.store(0, Ordering::Release);
     TEST_EXTENT_SET.store(false, Ordering::Release);
@@ -745,6 +874,16 @@ pub fn perc_async_test_doorbell_writes() -> u32 {
 #[cfg(test)]
 pub fn perc_async_test_port_c0_writes() -> u32 {
     TEST_PORT_C0_WRITES.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn perc_async_test_orphan_count() -> u32 {
+    ORPHAN_COUNT.load(Ordering::Acquire)
+}
+
+#[cfg(test)]
+pub fn perc_async_test_auto_complete(on: bool) {
+    TEST_AUTO.store(on, Ordering::Release);
 }
 
 #[cfg(test)]

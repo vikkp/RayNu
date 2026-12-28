@@ -81,6 +81,35 @@ impl PercBlockBackend {
     pub const fn new() -> Self {
         Self
     }
+
+    pub fn finish_with<F: FnOnce(&[u8]) -> bool>(&mut self, token: BlockToken, f: F) -> bool {
+        crate::mgmt::megaraid::perc_async_finish_with(token.perc, f)
+    }
+
+    pub fn submit_write_with<F: FnOnce(&mut [u8]) -> bool>(
+        &mut self,
+        extent: DiskExtent,
+        off: u64,
+        len: usize,
+        fill: F,
+    ) -> Result<BlockToken, BlockErr> {
+        if !extent.allows_write() {
+            return Err(BlockErr::ReadOnly);
+        }
+        if !extent.validate_range(off, len) {
+            return Err(BlockErr::BadRange);
+        }
+        if !perc_async_ready() {
+            return Err(BlockErr::NotReady);
+        }
+        map_submit(crate::mgmt::megaraid::perc_async_submit_write_with(
+            extent.spare_off,
+            extent.disk_bytes,
+            off,
+            len,
+            fill,
+        ))
+    }
 }
 
 impl BlockBackend for PercBlockBackend {

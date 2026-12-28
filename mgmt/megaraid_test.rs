@@ -773,3 +773,49 @@ fn p3a_pool_claim_harvest_timeout_and_fences() {
     }
     super::perc_async_test_disarm();
 }
+
+#[test]
+fn p3a_release_zero_copy_and_window_write_chunks() {
+    super::perc_async_test_disarm();
+    super::perc_async_test_arm();
+    let spare = super::PERC_IMAGE_BYTES;
+    let disk_bytes = 64 * 1024;
+    let token = super::perc_async_submit_write_with(spare, disk_bytes, 512, 512, |dst| {
+        dst.fill(0x5A);
+        true
+    })
+    .expect("write_with");
+    super::perc_async_test_complete(token.slot, true);
+    assert!(super::perc_async_finish_with(token, |_| true));
+    assert!(!super::perc_async_finish_and_release(token, None));
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let read = super::perc_async_submit_read(spare, disk_bytes, 512, 512).expect("read");
+    super::perc_async_test_complete(read.slot, true);
+    let mut saw = 0usize;
+    assert!(super::perc_async_finish_with(read, |src| {
+        saw = src.len();
+        true
+    }));
+    assert_eq!(saw, 512);
+
+    let timed = super::perc_async_submit_read(spare, disk_bytes, 1024, 512).expect("timed");
+    super::perc_async_orphan(timed);
+    super::perc_async_test_timeout(timed.slot);
+    assert_eq!(super::perc_async_poll(timed), super::PercPoll::TimedOut);
+    super::perc_async_test_complete(timed.slot, true);
+    super::perc_async_reap_orphans();
+    assert_eq!(super::perc_async_test_orphan_count(), 0);
+    assert_eq!(super::perc_async_test_slot_state(timed.slot), 0);
+    assert_eq!(super::perc_async_test_free_count(), 32);
+
+    let mut backing = vec![0u8; 16 * 1024];
+    super::perc_async_test_set_backing(&mut backing);
+    super::perc_async_test_set_extent(0, super::PERC_IMAGE_BYTES);
+    super::perc_async_test_auto_complete(true);
+    let payload = vec![0x3Cu8; 8192];
+    assert_eq!(super::perc_pool_sync_write(4096, &payload), Some(true));
+    assert_eq!(&backing[4096..4096 + 16], &[0x3C; 16]);
+    assert_eq!(backing[4096 + 8191], 0x3C);
+    super::perc_async_test_disarm();
+}
