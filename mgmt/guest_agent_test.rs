@@ -180,6 +180,9 @@ fn time_query_and_hello_queue_unix_when_clock_is_set() {
     feed_line("GA1 ACK TIME ok");
     let synced = snapshot(0).time_synced_unix;
     assert!(synced >= 1_800_000_000 && synced < 1_800_000_010, "{synced}");
+    feed_line("GA1 ACK TIME skip");
+    let skipped = snapshot(0).time_synced_unix;
+    assert!(skipped >= 1_800_000_000 && skipped < 1_800_000_010, "{skipped}");
     crate::mgmt::host_clock::clear_for_test();
     slot::set_on(0, false);
     reset_for_test();
@@ -297,6 +300,84 @@ fn hostname_strips_illegal_bytes_and_caps_at_63() {
     let line = format!("GA1 HELLO linux 1 host={long}");
     feed_line(&line);
     assert_eq!(snapshot(0).hostname_len, 63);
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn tx_ring_full_drops_the_whole_frame() {
+    arm_slot0();
+    let fill = [b'A'; 505];
+    super::enqueue_for_test(&fill);
+    assert_eq!(super::tx_len_for_test(), 505);
+    super::enqueue_for_test(b"GA1 TIME 1\n");
+    assert_eq!(super::tx_len_for_test(), 505, "partial frame must not land");
+    let mut n = 0usize;
+    while take_tx_byte().is_some() {
+        n += 1;
+    }
+    assert_eq!(n, 505);
+    assert!(!super::has_tx_bytes());
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn time_sync_does_not_clear_shutdown_in_flight() {
+    arm_slot0();
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    request_shutdown(0).unwrap();
+    assert!(super::shutdown_in_flight());
+    crate::mgmt::host_clock::note_sync(1_800_000_300);
+    request_time_sync(0).unwrap();
+    assert!(super::shutdown_in_flight());
+    crate::mgmt::host_clock::clear_for_test();
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn unsolicited_shutdown_ack_is_ignored() {
+    arm_slot0();
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    feed_line("GA1 ACK SHUTDOWN");
+    assert!(!super::shutdown_in_flight());
+    assert!(!snapshot(0).shutdown_acked);
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn time_ack_err_does_not_record_sync() {
+    arm_slot0();
+    crate::mgmt::host_clock::note_sync(1_800_000_400);
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    feed_line("GA1 ACK TIME err");
+    assert_eq!(snapshot(0).time_synced_unix, 0);
+    feed_line("GA1 ACK TIME skip");
+    assert!(snapshot(0).time_synced_unix >= 1_800_000_400);
+    crate::mgmt::host_clock::clear_for_test();
+    slot::set_on(0, false);
+    reset_for_test();
+}
+
+#[test]
+fn non_ascii_bytes_reject_the_frame() {
+    arm_slot0();
+    feed_line("GA1 HELLO linux 1");
+    let _ = drain_tx();
+    on_guest_tx_byte(b'G');
+    on_guest_tx_byte(b'A');
+    on_guest_tx_byte(b'1');
+    on_guest_tx_byte(b' ');
+    on_guest_tx_byte(0x80);
+    on_guest_tx_byte(b'\n');
+    feed_line("GA1 PING 3");
+    let out = tx_str();
+    assert!(out.contains("GA1 PONG 3\n"), "{out}");
     slot::set_on(0, false);
     reset_for_test();
 }

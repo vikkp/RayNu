@@ -164,6 +164,8 @@ static AGENTS: PerGuest<GuestAgentBank> = per_guest!(GuestAgentBank(core::cell::
     GuestAgentCell::empty()
 )));
 static AGENT_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// Lock-free COM2 TX occupancy. Kept in sync under [`AGENT_LOCK`].
+static TX_PENDING: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 
 fn with_agent_slot<R>(slot: usize, f: impl FnOnce(&mut GuestAgentCell) -> R) -> R {
     let slot = slot % MAX_GUESTS;
@@ -243,17 +245,21 @@ fn tx_push_byte(c: &mut GuestAgentCell, b: u8) -> bool {
     true
 }
 
-fn tx_enqueue(c: &mut GuestAgentCell, bytes: &[u8]) {
-    let mut ok = true;
+fn mark_tx(slot: usize, c: &GuestAgentCell) {
+    TX_PENDING
+        .of(slot % MAX_GUESTS)
+        .store(c.tx_len > 0, Ordering::Release);
+}
+
+fn tx_enqueue(slot: usize, c: &mut GuestAgentCell, bytes: &[u8]) {
+    if bytes.len() > TX_CAP.saturating_sub(c.tx_len) {
+        return;
+    }
     for &b in bytes {
-        if !tx_push_byte(c, b) {
-            ok = false;
-            break;
-        }
+        let _ = tx_push_byte(c, b);
     }
-    if ok {
-        c.tx_frames = c.tx_frames.saturating_add(1);
-    }
+    c.tx_frames = c.tx_frames.saturating_add(1);
+    mark_tx(slot, c);
 }
 
 fn put_u64(buf: &mut [u8], mut v: u64) -> usize {
@@ -279,7 +285,7 @@ fn put_u64(buf: &mut [u8], mut v: u64) -> usize {
     n
 }
 
-fn enqueue_time(c: &mut GuestAgentCell, unix: u64) {
+fn enqueue_time(slot: usize, c: &mut GuestAgentCell, unix: u64) {
     let mut line = [0u8; 40];
     line[..9].copy_from_slice(b"GA1 TIME ");
     let n = put_u64(&mut line[9..], unix);
@@ -287,10 +293,10 @@ fn enqueue_time(c: &mut GuestAgentCell, unix: u64) {
         return;
     }
     line[9 + n] = b'\n';
-    tx_enqueue(c, &line[..10 + n]);
+    tx_enqueue(slot, c, &line[..10 + n]);
 }
 
-fn enqueue_pong(c: &mut GuestAgentCell, seq: &[u8], unix: Option<u64>) {
+fn enqueue_pong(slot: usize, c: &mut GuestAgentCell, seq: &[u8], unix: Option<u64>) {
     let mut line = [0u8; 64];
     line[..9].copy_from_slice(b"GA1 PONG ");
     let mut n = 9;
@@ -304,12 +310,12 @@ fn enqueue_pong(c: &mut GuestAgentCell, seq: &[u8], unix: Option<u64>) {
         n += d;
     }
     line[n] = b'\n';
-    tx_enqueue(c, &line[..n + 1]);
+    tx_enqueue(slot, c, &line[..n + 1]);
 }
 
-fn maybe_queue_time(c: &mut GuestAgentCell) {
+fn maybe_queue_time(slot: usize, c: &mut GuestAgentCell) {
     if let Some(unix) = crate::mgmt::host_clock::wall_unix_now() {
-        enqueue_time(c, unix);
+        enqueue_time(slot, c, unix);
     }
 }
 
@@ -418,7 +424,7 @@ fn sanitize_seq(s: &[u8], dst: &mut [u8; SEQ_CAP]) -> usize {
 
 fn frame_has_control(line: &[u8]) -> bool {
     line.iter()
-        .any(|&b| b < 0x20 && b != b'\t' || b == 0x7F)
+        .any(|&b| b >= 0x7F || (b < 0x20 && b != b'\t'))
 }
 
 fn split_tokens<'a>(line: &'a [u8], out: &mut [&'a [u8]; 8]) -> usize {
@@ -473,15 +479,17 @@ fn note_hello_diag(slot: usize, os: AgentOs) {
     }
 }
 
-fn handle_hello(c: &mut GuestAgentCell, tok: &[&[u8]], slot: usize) {
+fn handle_hello(c: &mut GuestAgentCell, tok: &[&[u8]], slot: usize) -> Option<(usize, AgentOs)> {
     if tok.len() < 4 {
-        return;
+        return None;
     }
     let Some(ver) = parse_u16(tok[3]) else {
-        return;
+        return None;
     };
     let os = parse_os(tok[2]);
-    let first = !c.connected;
+    let now = now_tsc();
+    let hz = tsc_hz();
+    let was_online = cell_online(c, now, hz);
     c.os = os;
     c.version = ver;
     if tok.len() >= 5 {
@@ -490,14 +498,16 @@ fn handle_hello(c: &mut GuestAgentCell, tok: &[&[u8]], slot: usize) {
     c.connected = true;
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
-    tx_enqueue(c, b"GA1 ACK HELLO\n");
-    maybe_queue_time(c);
-    if first {
-        note_hello_diag(slot, os);
+    tx_enqueue(slot, c, b"GA1 ACK HELLO\n");
+    maybe_queue_time(slot, c);
+    if !was_online {
+        Some((slot, os))
+    } else {
+        None
     }
 }
 
-fn handle_ping(c: &mut GuestAgentCell, tok: &[&[u8]]) {
+fn handle_ping(slot: usize, c: &mut GuestAgentCell, tok: &[&[u8]]) {
     if tok.len() < 3 {
         return;
     }
@@ -505,10 +515,10 @@ fn handle_ping(c: &mut GuestAgentCell, tok: &[&[u8]]) {
     let n = sanitize_seq(tok[2], &mut seq);
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
-    enqueue_pong(c, &seq[..n], crate::mgmt::host_clock::wall_unix_now());
+    enqueue_pong(slot, c, &seq[..n], crate::mgmt::host_clock::wall_unix_now());
 }
 
-fn handle_ip(c: &mut GuestAgentCell, tok: &[&[u8]]) {
+fn handle_ip(slot: usize, c: &mut GuestAgentCell, tok: &[&[u8]]) {
     if tok.len() < 3 {
         return;
     }
@@ -544,15 +554,15 @@ fn handle_ip(c: &mut GuestAgentCell, tok: &[&[u8]]) {
     }
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
-    tx_enqueue(c, b"GA1 ACK IP\n");
+    tx_enqueue(slot, c, b"GA1 ACK IP\n");
 }
 
-fn handle_time_q(c: &mut GuestAgentCell) {
+fn handle_time_q(slot: usize, c: &mut GuestAgentCell) {
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
     match crate::mgmt::host_clock::wall_unix_now() {
-        Some(unix) => enqueue_time(c, unix),
-        None => tx_enqueue(c, b"GA1 TIME unavailable\n"),
+        Some(unix) => enqueue_time(slot, c, unix),
+        None => tx_enqueue(slot, c, b"GA1 TIME unavailable\n"),
     }
 }
 
@@ -563,86 +573,122 @@ fn handle_ack(c: &mut GuestAgentCell, tok: &[&[u8]]) {
     touch(c);
     c.rx_frames = c.rx_frames.saturating_add(1);
     if tok[2] == b"SHUTDOWN" {
-        c.shutdown_acked = true;
-        c.pending_cmd = PendingCmd::Shutdown;
+        if c.pending_cmd == PendingCmd::Shutdown {
+            c.shutdown_acked = true;
+        }
     } else if tok[2] == b"REBOOT" {
-        c.reboot_acked = true;
+        if c.pending_cmd == PendingCmd::Reboot {
+            c.reboot_acked = true;
+        }
     } else if tok[2] == b"TIME" {
-        let ok = tok.len() < 4 || tok[3] == b"ok";
-        if ok {
+        let synced = tok.len() < 4 || tok[3] == b"ok" || tok[3] == b"skip";
+        if synced {
             c.time_synced_unix = crate::mgmt::host_clock::wall_unix_now().unwrap_or(0);
         }
     }
 }
 
-fn process_line(c: &mut GuestAgentCell, line: &[u8], slot: usize) {
+fn process_line(c: &mut GuestAgentCell, line: &[u8], slot: usize) -> Option<(usize, AgentOs)> {
     if line.is_empty() || frame_has_control(line) {
-        return;
+        return None;
     }
     let mut tok: [&[u8]; 8] = [&[]; 8];
     let n = split_tokens(line, &mut tok);
     if n < 2 || tok[0] != b"GA1" {
-        return;
+        return None;
     }
     match tok[1] {
         b"HELLO" => handle_hello(c, &tok[..n], slot),
-        b"PING" => handle_ping(c, &tok[..n]),
-        b"IP" => handle_ip(c, &tok[..n]),
-        b"TIME?" => handle_time_q(c),
-        b"ACK" => handle_ack(c, &tok[..n]),
-        _ => {}
+        b"PING" => {
+            handle_ping(slot, c, &tok[..n]);
+            None
+        }
+        b"IP" => {
+            handle_ip(slot, c, &tok[..n]);
+            None
+        }
+        b"TIME?" => {
+            handle_time_q(slot, c);
+            None
+        }
+        b"ACK" => {
+            handle_ack(c, &tok[..n]);
+            None
+        }
+        _ => None,
     }
 }
 
 /// Ingest one COM2 THR byte from the current guest.
 pub fn on_guest_tx_byte(b: u8) {
     let slot = slot::current();
-    with_agent(|c| {
+    let hello = with_agent(|c| {
         if b == b'\r' {
-            return;
+            return None;
         }
         if c.rx_overflow {
             if b == b'\n' {
                 c.rx_overflow = false;
                 c.rx_len = 0;
             }
-            return;
+            return None;
         }
         if b == b'\n' {
             let n = c.rx_len.min(LINE_CAP);
             c.rx_len = 0;
-            // Process in place: `rx_line` is already the frame. Copying 256
-            // bytes onto the stack would be a large temporary.
+            // Copy the completed frame so `process_line` can mutate the cell
+            // without aliasing `rx_line`.
             let mut line = [0u8; LINE_CAP];
             line[..n].copy_from_slice(&c.rx_line[..n]);
-            process_line(c, &line[..n], slot);
-            return;
+            return process_line(c, &line[..n], slot);
         }
         if c.rx_len >= LINE_CAP {
             c.rx_overflow = true;
             c.rx_len = 0;
-            return;
+            return None;
         }
         c.rx_line[c.rx_len] = b;
         c.rx_len += 1;
+        None
     });
+    if let Some((s, os)) = hello {
+        note_hello_diag(s, os);
+    }
 }
 
 /// Next host-to-guest byte for the current slot's COM2 RX FIFO.
 pub fn take_tx_byte() -> Option<u8> {
+    let slot = slot::current();
     with_agent(|c| {
         if c.tx_len == 0 {
+            mark_tx(slot, c);
             return None;
         }
         let b = c.tx_buf[c.tx_head];
         c.tx_head = (c.tx_head + 1) % TX_CAP;
         c.tx_len -= 1;
+        mark_tx(slot, c);
         Some(b)
     })
 }
 
+/// Lock-free: true when the current slot has host-to-guest COM2 bytes.
 pub fn has_tx_bytes() -> bool {
-    with_agent(|c| c.tx_len > 0)
+    TX_PENDING.load(Ordering::Acquire)
+}
+
+/// Put a byte back at the head of the TX ring after a failed COM2 push.
+pub fn unget_tx_byte(b: u8) {
+    let slot = slot::current();
+    with_agent(|c| {
+        if c.tx_len >= TX_CAP {
+            return;
+        }
+        c.tx_head = (c.tx_head + TX_CAP - 1) % TX_CAP;
+        c.tx_buf[c.tx_head] = b;
+        c.tx_len += 1;
+        mark_tx(slot, c);
+    });
 }
 
 fn refuse_if_paused(slot: usize) -> Result<(), AgentRefuse> {
@@ -670,7 +716,7 @@ pub fn request_shutdown(slot: usize) -> Result<(), AgentRefuse> {
     with_agent_slot(slot, |c| {
         c.pending_cmd = PendingCmd::Shutdown;
         c.shutdown_acked = false;
-        tx_enqueue(c, b"GA1 SHUTDOWN\n");
+        tx_enqueue(slot, c, b"GA1 SHUTDOWN\n");
     });
     slot::wake(slot);
     Ok(())
@@ -682,7 +728,7 @@ pub fn request_reboot(slot: usize) -> Result<(), AgentRefuse> {
     with_agent_slot(slot, |c| {
         c.pending_cmd = PendingCmd::Reboot;
         c.reboot_acked = false;
-        tx_enqueue(c, b"GA1 REBOOT\n");
+        tx_enqueue(slot, c, b"GA1 REBOOT\n");
     });
     slot::wake(slot);
     Ok(())
@@ -695,8 +741,10 @@ pub fn request_time_sync(slot: usize) -> Result<u64, AgentRefuse> {
         return Err(AgentRefuse::NoClock);
     };
     with_agent_slot(slot, |c| {
-        c.pending_cmd = PendingCmd::TimeSync;
-        enqueue_time(c, unix);
+        if c.pending_cmd != PendingCmd::Shutdown {
+            c.pending_cmd = PendingCmd::TimeSync;
+        }
+        enqueue_time(slot, c, unix);
     });
     slot::wake(slot);
     Ok(unix)
@@ -712,7 +760,7 @@ pub fn on_b10_resume(slot: usize, pause_delta_tsc: u64) {
             return;
         }
         c.last_seen_tsc = crate::mgmt::guest_pause::shift_tsc_stamp(c.last_seen_tsc, pause_delta_tsc);
-        maybe_queue_time(c);
+        maybe_queue_time(slot, c);
     });
 }
 
@@ -750,19 +798,21 @@ pub fn snapshot(slot: usize) -> AgentSnapshot {
     })
 }
 
-fn clear_cell(c: &mut GuestAgentCell) {
+fn clear_cell(slot: usize, c: &mut GuestAgentCell) {
     *c = GuestAgentCell::empty();
+    mark_tx(slot, c);
 }
 
 /// Clear the current slot.
 pub fn reset() {
-    with_agent(clear_cell);
+    let slot = slot::current();
+    with_agent(|c| clear_cell(slot, c));
 }
 
 /// Clear one slot. Stopped guests must not keep agent state.
 pub fn reset_slot(slot: usize) {
     if slot < MAX_GUESTS {
-        with_agent_slot(slot, clear_cell);
+        with_agent_slot(slot, |c| clear_cell(slot, c));
     }
 }
 
@@ -802,6 +852,17 @@ pub fn reset_for_test() {
     for s in 0..MAX_GUESTS {
         reset_slot(s);
     }
+}
+
+#[cfg(test)]
+pub fn enqueue_for_test(bytes: &[u8]) {
+    let slot = slot::current();
+    with_agent(|c| tx_enqueue(slot, c, bytes));
+}
+
+#[cfg(test)]
+pub fn tx_len_for_test() -> usize {
+    with_agent(|c| c.tx_len)
 }
 
 #[cfg(test)]

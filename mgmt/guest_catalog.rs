@@ -3136,6 +3136,8 @@ mod guest_catalog_test {
         assert!(html.contains("Sync time"));
         assert!(html.contains("/agent/time-sync"));
         assert!(html.contains("running · agent"));
+        assert!(html.contains("PAUSED · agent"));
+        assert!(html.contains("ts.disabled=!!vm.paused"));
         for s in 0..4 {
             crate::guest::slot::set_on(s, false);
         }

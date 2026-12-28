@@ -13,6 +13,8 @@ import time
 PORT = os.environ.get("RAYNU_AGENT_PORT", "/dev/ttyS1")
 PING_SECS = 10
 VERSION = 1
+WRITE_TRIES = 64
+RX_CAP = 4096
 
 
 def open_port(path: str):
@@ -34,7 +36,28 @@ def open_port(path: str):
 
 def write_line(fd: int, line: str) -> None:
     data = (line.rstrip("\r\n") + "\n").encode("ascii", "replace")
-    os.write(fd, data)
+    off = 0
+    for _ in range(WRITE_TRIES):
+        if off >= len(data):
+            return
+        try:
+            n = os.write(fd, data[off:])
+        except BlockingIOError:
+            time.sleep(0.01)
+            continue
+        if n <= 0:
+            time.sleep(0.01)
+            continue
+        off += n
+
+
+def drain_tx(fd: int) -> None:
+    import termios
+
+    try:
+        termios.tcdrain(fd)
+    except OSError:
+        pass
 
 
 def hostname() -> str:
@@ -62,6 +85,8 @@ def ipv4_ok(ip: str) -> bool:
     if any(o < 0 or o > 255 for o in octs):
         return False
     if octs == [0, 0, 0, 0] or octs[0] == 127 or octs == [255, 255, 255, 255]:
+        return False
+    if octs[0] == 169 and octs[1] == 254:
         return False
     return True
 
@@ -114,11 +139,12 @@ def report_ip(fd: int) -> None:
     write_line(fd, f"GA1 IP {body}{extra}")
 
 
-def set_time(unix_s: int) -> None:
+def set_time(unix_s: int) -> str:
     now = int(time.time())
     if abs(now - unix_s) <= 1:
-        return
-    subprocess.call(["date", "-u", "-s", f"@{unix_s}"])
+        return "skip"
+    rc = subprocess.call(["date", "-u", "-s", f"@{unix_s}"])
+    return "ok" if rc == 0 else "err"
 
 
 def power(kind: str) -> None:
@@ -137,15 +163,17 @@ def handle(fd: int, line: str) -> None:
     cmd = parts[1]
     if cmd == "TIME" and len(parts) >= 3 and parts[2] != "unavailable":
         try:
-            set_time(int(parts[2]))
-            write_line(fd, "GA1 ACK TIME ok")
+            status = set_time(int(parts[2]))
+            write_line(fd, f"GA1 ACK TIME {status}")
         except ValueError:
             write_line(fd, "GA1 ACK TIME bad")
     elif cmd == "SHUTDOWN":
         write_line(fd, "GA1 ACK SHUTDOWN")
+        drain_tx(fd)
         power("shutdown")
     elif cmd == "REBOOT":
         write_line(fd, "GA1 ACK REBOOT")
+        drain_tx(fd)
         power("reboot")
     elif cmd == "PONG":
         return
@@ -168,7 +196,7 @@ def main() -> int:
     seq = 0
     try:
         while True:
-            now = time.time()
+            now = time.monotonic()
             if now - last_ping >= PING_SECS:
                 seq += 1
                 write_line(fd, f"GA1 PING {seq}")
@@ -180,6 +208,8 @@ def main() -> int:
                 chunk = b""
             if chunk:
                 buf += chunk
+                if len(buf) > RX_CAP:
+                    buf = b""
                 while b"\n" in buf:
                     raw, buf = buf.split(b"\n", 1)
                     handle(fd, raw.decode("ascii", "replace"))

@@ -200,6 +200,8 @@ static UARTS: PerGuest<GuestUart> = per_guest!(GuestUart(core::cell::UnsafeCell:
     com2: Uart::empty(),
 })));
 static UART_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// One COM2 drain at a time. A second vCPU returns rather than racing `rx_len`.
+static COM2_DRAIN_LOCK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 
 fn with_uart<R>(f: impl FnOnce(&mut Uarts) -> R) -> R {
     while UART_LOCK.swap(true, Ordering::Acquire) {
@@ -221,6 +223,7 @@ pub fn reset() {
     });
     LAST_HOST_RX_TSC.store(0, Ordering::Release);
     stats_reset();
+    COM2_DRAIN_LOCK.store(false, Ordering::Release);
     crate::devices::guest_serial_answer::reset();
     crate::mgmt::guest_agent::reset();
 }
@@ -311,22 +314,51 @@ fn sync_com2_irq(pending: bool) {
     }
 }
 
+struct Com2DrainGuard;
+
+impl Drop for Com2DrainGuard {
+    fn drop(&mut self) {
+        COM2_DRAIN_LOCK.store(false, Ordering::Release);
+    }
+}
+
 /// Move host-to-guest agent bytes into the COM2 RX FIFO.
 ///
 /// `take_tx_byte` runs **outside** `UART_LOCK` so this never inverts with
-/// the guest-agent spinlock.
+/// the guest-agent spinlock. Loopback keeps the FIFO for the 16550 test
+/// path and must not consume agent bytes.
 fn drain_com2_agent() {
+    if COM2_DRAIN_LOCK
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let _guard = Com2DrainGuard;
     loop {
-        let room = with_uart(|u| (u.com2.rx_len as usize) < RX_CAP);
-        if !room {
+        let (room, looped) = with_uart(|u| {
+            (
+                (u.com2.rx_len as usize) < RX_CAP,
+                loopback(&u.com2),
+            )
+        });
+        if looped || !room {
             break;
         }
         let Some(b) = crate::mgmt::guest_agent::take_tx_byte() else {
             break;
         };
-        with_uart(|u| {
-            let _ = rx_push(&mut u.com2, b);
+        let pushed = with_uart(|u| {
+            if loopback(&u.com2) {
+                false
+            } else {
+                rx_push(&mut u.com2, b)
+            }
         });
+        if !pushed {
+            crate::mgmt::guest_agent::unget_tx_byte(b);
+            break;
+        }
     }
     let pending = with_uart(|u| irq_pending_com2(&u.com2));
     sync_com2_irq(pending);
@@ -426,6 +458,18 @@ fn count_com1_write(off: u8, val: u8, dlab_before: bool, thr: bool) {
 /// (`apk` in `n_tty_write`). UART THRE level until stop_tx.
 /// Not `ISO-INSTALL-OK`.
 pub fn reassert_irq() {
+    if !crate::mgmt::guest_agent::has_tx_bytes() {
+        let (com1_pending, com2_pending) =
+            with_uart(|u| (irq_pending(&u.com1), irq_pending_com2(&u.com2)));
+        if com1_pending {
+            bump(&STAT_REASSERT_RAISE);
+            crate::devices::guest_irq::raise_gsi(COM1_IRQ);
+        }
+        if com2_pending {
+            crate::devices::guest_irq::raise_gsi(COM2_IRQ);
+        }
+        return;
+    }
     let pending = with_uart(|u| irq_pending(&u.com1));
     if pending {
         bump(&STAT_REASSERT_RAISE);

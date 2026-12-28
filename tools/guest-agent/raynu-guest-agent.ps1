@@ -5,6 +5,7 @@ $ErrorActionPreference = "Stop"
 $PortName = "COM2"
 $PingSecs = 10
 $Version = 1
+$RxCap = 4096
 
 function Get-SanitizedHost {
     $name = $env:COMPUTERNAME
@@ -27,13 +28,16 @@ function Test-GuestIPv4([string]$Ip) {
     if ($octs[0] -eq 0 -and $octs[1] -eq 0 -and $octs[2] -eq 0 -and $octs[3] -eq 0) { return $false }
     if ($octs[0] -eq 127) { return $false }
     if ($octs[0] -eq 255 -and $octs[1] -eq 255 -and $octs[2] -eq 255 -and $octs[3] -eq 255) { return $false }
+    if ($octs[0] -eq 169 -and $octs[1] -eq 254) { return $false }
     return $true
 }
 
 function Get-GuestIPv4 {
     $found = New-Object System.Collections.Generic.List[string]
     try {
-        $addrs = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+        $nics = [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+            Where-Object { $_.OperationalStatus -eq [System.Net.NetworkInformation.OperationalStatus]::Up }
+        $addrs = $nics |
             ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
             Where-Object { $_.Address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork }
         foreach ($a in $addrs) {
@@ -60,11 +64,16 @@ function Send-Ip($Port) {
 }
 
 function Set-GuestTime([int64]$Unix) {
-    $epoch = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
-    $want = $epoch.AddSeconds($Unix)
-    $now = [DateTime]::UtcNow
-    if ([Math]::Abs(($now - $want).TotalSeconds) -le 1) { return }
-    Set-Date -Date $want.ToLocalTime()
+    try {
+        $epoch = [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+        $want = $epoch.AddSeconds($Unix)
+        $now = [DateTime]::UtcNow
+        if ([Math]::Abs(($now - $want).TotalSeconds) -le 1) { return "skip" }
+        Set-Date -Date $want.ToLocalTime()
+        return "ok"
+    } catch {
+        return "err"
+    }
 }
 
 $port = New-Object System.IO.Ports.SerialPort $PortName, 115200, None, 8, One
@@ -81,14 +90,14 @@ try {
     Write-GaLine $port $hello
     Send-Ip $port
     $seq = 0
-    $lastPing = [DateTime]::UtcNow.AddSeconds(-$PingSecs)
+    $clock = [System.Diagnostics.Stopwatch]::StartNew()
     $buf = ""
     while ($true) {
-        if (([DateTime]::UtcNow - $lastPing).TotalSeconds -ge $PingSecs) {
+        if ($clock.Elapsed.TotalSeconds -ge $PingSecs) {
             $seq++
             Write-GaLine $port "GA1 PING $seq"
             Send-Ip $port
-            $lastPing = [DateTime]::UtcNow
+            $clock.Restart()
         }
         try {
             $chunk = $port.ReadExisting()
@@ -97,6 +106,7 @@ try {
         }
         if ($chunk) {
             $buf += $chunk
+            if ($buf.Length -gt $RxCap) { $buf = "" }
             while ($buf.Contains("`n")) {
                 $idx = $buf.IndexOf("`n")
                 $line = $buf.Substring(0, $idx).TrimEnd("`r")
@@ -108,8 +118,10 @@ try {
                         if ($parts.Count -ge 3 -and $parts[2] -ne "unavailable") {
                             $unix = 0L
                             if ([int64]::TryParse($parts[2], [ref]$unix)) {
-                                Set-GuestTime $unix
-                                Write-GaLine $port "GA1 ACK TIME ok"
+                                $status = Set-GuestTime $unix
+                                Write-GaLine $port "GA1 ACK TIME $status"
+                            } else {
+                                Write-GaLine $port "GA1 ACK TIME bad"
                             }
                         }
                     }

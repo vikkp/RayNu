@@ -514,3 +514,30 @@ fn com2_iir_thre_clears_and_raises_irq3() {
     reset();
     crate::devices::guest_irq::reset();
 }
+
+#[test]
+fn com2_loopback_suppresses_agent_drain() {
+    reset();
+    crate::mgmt::guest_agent::reset_for_test();
+    crate::guest::slot::set_current(0);
+    crate::mgmt::guest_agent::feed_line("GA1 HELLO linux 1");
+    assert!(
+        crate::mgmt::guest_agent::has_tx_bytes(),
+        "HELLO queues ACK bytes"
+    );
+    let _ = pio(0x02FC, false, 0x10);
+    let _ = pio(0x02FD, true, 0);
+    reassert_irq();
+    let (lsr, _, _) = pio(0x02FD, true, 0);
+    assert_eq!(lsr & 1, 0, "loopback must not drain agent bytes into COM2 RX");
+    assert!(crate::mgmt::guest_agent::has_tx_bytes());
+    let _ = pio(0x02FC, false, 0x00);
+    let _ = pio(0x02FD, true, 0);
+    assert!(
+        !crate::mgmt::guest_agent::has_tx_bytes(),
+        "leaving loopback drains the queued ACK"
+    );
+    let (lsr, _, _) = pio(0x02FD, true, 0);
+    assert_ne!(lsr & 1, 0, "COM2 RX FIFO holds the drained ACK");
+    reset();
+}
