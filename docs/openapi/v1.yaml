@@ -161,6 +161,12 @@ paths:
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
+  /perc/guests/1/linux/{mib}/{ram}:
+    post:
+      summary: Create a Linux guest with RAM MiB. Omitted RAM stays 2048.
+  /perc/guests/1/linux/{mib}/{ram}/{cpu}:
+    post:
+      summary: Create a Linux guest with RAM MiB and vCPU count. Omitted values stay 2048 MiB and 1 vCPU.
   /perc/guests/1/start:
     post:
       summary: Start the installed guest

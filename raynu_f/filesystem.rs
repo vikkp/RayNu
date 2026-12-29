@@ -696,13 +696,24 @@ pub fn path_is_grub_cfg(path: &[u8]) -> bool {
     name.eq_ignore_ascii_case(b"grub.cfg")
 }
 
-/// True when the last path component is `grubx64.efi` (any case).
+/// True when the last path component is `grubx64.efi` or SUSE `grub.efi`
+/// (any case).
 pub fn path_is_grubx64(path: &[u8]) -> bool {
     let name = match path.iter().rposition(|&c| c == b'\\' || c == b'/') {
         Some(i) => &path[i + 1..],
         None => path,
     };
-    name.eq_ignore_ascii_case(b"grubx64.efi")
+    name.eq_ignore_ascii_case(b"grubx64.efi") || name.eq_ignore_ascii_case(b"grub.efi")
+}
+
+/// Ubuntu live-server / casper menus name `/casper/` on the kernel line.
+pub fn grub_cfg_is_casper(src: &[u8]) -> bool {
+    bytes_contains(src, b"/casper/")
+}
+
+/// True when at least one `linux` / `linuxefi` line still lacks `console=ttyS0`.
+pub fn grub_cfg_needs_serial(src: &[u8]) -> bool {
+    cfg_line_needs_serial(src)
 }
 
 fn path_tail(path: &[u8]) -> &[u8] {
@@ -763,21 +774,39 @@ fn cfg_line_needs_serial(src: &[u8]) -> bool {
     false
 }
 
-/// Append `console=ttyS0` to each `linux` / `linuxefi` line that lacks it.
+/// Append serial (and, for casper, cloud-init) args to each `linux` /
+/// `linuxefi` line that lacks `console=ttyS0`.
 ///
 /// Returns the amended length, including the original newlines. `None` when
 /// no line changes, or when the result does not fit in `out` (nothing is
 /// written in that case).
 pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
+    amend_grub_cfg_serial_bounded(src, out, out.len().saturating_sub(src.len()))
+}
+
+/// Same as [`amend_grub_cfg_serial`], but growth is also capped by `max_growth`.
+///
+/// When every needing line fits, all of them are patched. When the pad is
+/// tight, as many leading needing lines as fit are patched. `None` only when
+/// no line needs serial, or when not even the first needing line fits.
+pub fn amend_grub_cfg_serial_bounded(src: &[u8], out: &mut [u8], max_growth: usize) -> Option<usize> {
     let arg = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG.as_bytes();
-    let cloud = if crate::mgmt::cloud_init::slot_autoinstall_enabled() {
-        crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG.as_bytes()
+    let casper = grub_cfg_is_casper(src);
+    let cloud = if casper {
+        if crate::mgmt::cloud_init::slot_autoinstall_enabled() {
+            crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG.as_bytes()
+        } else {
+            crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG.as_bytes()
+        }
     } else {
-        crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG.as_bytes()
+        &[]
     };
-    let extra_len = 1 + arg.len() + 1 + cloud.len();
-    let mut n = 0usize;
-    let mut changed = false;
+    let extra_len = if casper {
+        1 + arg.len() + 1 + cloud.len()
+    } else {
+        1 + arg.len()
+    };
+    let mut needing = 0usize;
     let mut i = 0usize;
     while i < src.len() {
         let start = i;
@@ -785,29 +814,33 @@ pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
             i += 1;
         }
         let mut end = i;
-        let has_nl = i < src.len();
         if end > start && src[end - 1] == b'\r' {
             end -= 1;
         }
-        let extra = if line_needs_serial(&src[start..end]) {
-            changed = true;
-            extra_len
-        } else {
-            0
-        };
-        n = n.saturating_add(end - start).saturating_add(extra);
-        if end < i {
-            n = n.saturating_add(1); // CR
+        if line_needs_serial(&src[start..end]) {
+            needing = needing.saturating_add(1);
         }
-        if has_nl {
-            n = n.saturating_add(1);
+        if i < src.len() {
             i += 1;
         }
     }
-    if !changed || n > out.len() {
+    if needing == 0 {
+        return None;
+    }
+    let budget = max_growth.min(out.len().saturating_sub(src.len()));
+    let mut fit = 0usize;
+    while fit < needing {
+        let growth = extra_len.saturating_mul(fit + 1);
+        if growth > budget || src.len().saturating_add(growth) > out.len() {
+            break;
+        }
+        fit += 1;
+    }
+    if fit == 0 {
         return None;
     }
     let mut w = 0usize;
+    let mut left = fit;
     i = 0;
     while i < src.len() {
         let start = i;
@@ -821,15 +854,18 @@ pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
         }
         out[w..w + (end - start)].copy_from_slice(&src[start..end]);
         w += end - start;
-        if line_needs_serial(&src[start..end]) {
+        if left > 0 && line_needs_serial(&src[start..end]) {
             out[w] = b' ';
             w += 1;
             out[w..w + arg.len()].copy_from_slice(arg);
             w += arg.len();
-            out[w] = b' ';
-            w += 1;
-            out[w..w + cloud.len()].copy_from_slice(cloud);
-            w += cloud.len();
+            if casper {
+                out[w] = b' ';
+                w += 1;
+                out[w..w + cloud.len()].copy_from_slice(cloud);
+                w += cloud.len();
+            }
+            left -= 1;
         }
         if end < i {
             out[w] = b'\r';

@@ -314,9 +314,20 @@ pub fn arm_cd_boot() -> bool {
     if first {
         #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
         {
-            crate::boot::serial::write_line_nowait(
-                "boot: M8.8 library CD chosen (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-            );
+            let (name, name_n) = iso_name_or_default();
+            let mut line = [0u8; 128];
+            let prefix = b"boot: M8.8 library CD chosen (";
+            let suffix = b"; bytes unchanged)";
+            let mut n = 0usize;
+            line[n..n + prefix.len()].copy_from_slice(prefix);
+            n += prefix.len();
+            line[n..n + name_n].copy_from_slice(&name[..name_n]);
+            n += name_n;
+            line[n..n + suffix.len()].copy_from_slice(suffix);
+            n += suffix.len();
+            if let Ok(text) = core::str::from_utf8(&line[..n]) {
+                crate::boot::serial::write_line_nowait(text);
+            }
         }
     }
     true
@@ -580,6 +591,19 @@ fn set_iso_name(name: &[u8]) {
 /// Stored upload name. Empty when the client did not send one.
 pub fn held_name() -> ([u8; 64], usize) {
     iso_name_bytes()
+}
+
+/// Upload name for COM2, or `library.iso` when the client sent none.
+pub fn iso_name_or_default() -> ([u8; 64], usize) {
+    let (name, n) = iso_name_bytes();
+    if n == 0 {
+        let mut buf = [0u8; 64];
+        let fallback = b"library.iso";
+        buf[..fallback.len()].copy_from_slice(fallback);
+        (buf, fallback.len())
+    } else {
+        (name, n)
+    }
 }
 
 fn iso_name_bytes() -> ([u8; 64], usize) {
@@ -1378,6 +1402,13 @@ mod iso_library_test {
             UBUNTU_2604_LIVE_SERVER_NAME,
             "ubuntu-26.04-live-server-amd64.iso"
         );
+        let (fallback, fallback_n) = iso_name_or_default();
+        if iso_name_bytes().1 == 0 {
+            assert_eq!(&fallback[..fallback_n], b"library.iso");
+        } else {
+            let (held, held_n) = iso_name_bytes();
+            assert_eq!(&fallback[..fallback_n], &held[..held_n]);
+        }
         note_install_failed();
         assert_eq!(held_bytes(), iso);
         assert!(note_installed_disk_booted());

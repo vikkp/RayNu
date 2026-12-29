@@ -63,6 +63,8 @@ pub const API_V1_PATHS: &[&str] = &[
     "/perc/clone/status",
     "/perc/clone/cancel",
     "/perc/guests/1/linux/{mib}",
+    "/perc/guests/1/linux/{mib}/{ram}",
+    "/perc/guests/1/linux/{mib}/{ram}/{cpu}",
     "/perc/guests/1/start",
     "/perc/guests/2/start",
     "/perc/guests/stop",

@@ -1704,7 +1704,6 @@ pub(super) unsafe fn apply_profile_for_start() {
             let _ = crate::devices::ide_cdrom::present_library();
         }
     } else {
-        crate::vmx::guest_uefi::GUEST_RAM_BYTES.store(0x8000_0000, Ordering::Release);
         crate::devices::guest_hyperv::reset();
         crate::devices::guest_nvme::reset();
         crate::devices::guest_e1000e::reset();

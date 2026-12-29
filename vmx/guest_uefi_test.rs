@@ -4435,6 +4435,13 @@ fn b13c3b_slot_reset_and_windows_bar_trap() {
         .find("ept_trap_programmed_virtio_bars()")
         .expect("bar trap");
     assert!(enable < trap, "Windows start must trap BARs after enable");
+    assert!(
+        !profile_body.contains("GUEST_RAM_BYTES.store(0x8000_0000"),
+        "Linux start must keep armed_ram_mib so RAM above 2 GiB can map ABOVE4G"
+    );
+    assert!(profile_body.contains("guest_hyperv::reset()"));
+    assert!(profile_body.contains("guest_nvme::reset()"));
+    assert!(profile_body.contains("guest_e1000e::reset()"));
 }
 
 #[test]

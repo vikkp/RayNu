@@ -22,7 +22,9 @@ use crate::per_guest;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use super::filesystem::amend_grub_cfg_serial;
+use super::filesystem::{
+    amend_grub_cfg_serial_bounded, grub_cfg_is_casper, grub_cfg_needs_serial,
+};
 
 /// ISO9660 logical sector. RayNu-F publishes the CD with this block size.
 const ISO_SECTOR: usize = 2048;
@@ -30,7 +32,7 @@ const ISO_SECTOR: usize = 2048;
 const VIEW_CAP: usize = 32 * 1024;
 /// Room for several ` console=ttyS0` insertions inside [`VIEW_CAP`].
 const VIEW_SLACK: usize = 1024;
-const SLOTS: usize = 2;
+const SLOTS: usize = 4;
 
 /// What one chunk did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ struct View {
     /// Sizes of the first amended file, for the COM2 line.
     noted_orig: AtomicU32,
     noted_new: AtomicU32,
+    /// True when that first amended file was an Ubuntu casper menu.
+    noted_casper: AtomicBool,
 }
 
 // SAFETY: firmware `ReadBlocks` is BSP-only. Host tests take one thread.
@@ -75,10 +79,25 @@ static VIEW: PerGuest<View> = per_guest!(View {
             new_len: AtomicU32::new(0),
             bytes: UnsafeCell::new([0; VIEW_CAP]),
         },
+        Slot {
+            on: AtomicBool::new(false),
+            off: AtomicU64::new(0),
+            orig: AtomicU32::new(0),
+            new_len: AtomicU32::new(0),
+            bytes: UnsafeCell::new([0; VIEW_CAP]),
+        },
+        Slot {
+            on: AtomicBool::new(false),
+            off: AtomicU64::new(0),
+            orig: AtomicU32::new(0),
+            new_len: AtomicU32::new(0),
+            bytes: UnsafeCell::new([0; VIEW_CAP]),
+        },
     ],
     raw: UnsafeCell::new([0; VIEW_CAP]),
     noted_orig: AtomicU32::new(0),
     noted_new: AtomicU32::new(0),
+    noted_casper: AtomicBool::new(false),
 });
 
 /// Drop remembered extents. `FirmwareState` reset does not clear this.
@@ -91,6 +110,7 @@ pub fn reset_cd_linux_view() {
     }
     VIEW.noted_orig.store(0, Ordering::Release);
     VIEW.noted_new.store(0, Ordering::Release);
+    VIEW.noted_casper.store(false, Ordering::Release);
 }
 
 /// Original and amended size of the first menu file this boot, if any.
@@ -102,6 +122,11 @@ pub fn cd_linux_lens() -> Option<(u32, u32)> {
     } else {
         Some((orig, new_len))
     }
+}
+
+/// True when the first amended library-CD menu was an Ubuntu casper config.
+pub fn cd_linux_casper() -> bool {
+    VIEW.noted_casper.load(Ordering::Acquire)
 }
 
 /// Amend one library-CD `ReadBlocks` buffer in place.
@@ -230,8 +255,12 @@ fn arm_record(
         None => return SectorHit::Skipped,
     };
     let amended = unsafe { &mut *VIEW.slots[slot_idx].bytes.get() };
-    let Some(n) = amend_grub_cfg_serial(&raw[..orig_us], amended) else {
-        return SectorHit::None;
+    let Some(n) = amend_grub_cfg_serial_bounded(&raw[..orig_us], amended, pad) else {
+        return if grub_cfg_needs_serial(&raw[..orig_us]) {
+            SectorHit::Skipped
+        } else {
+            SectorHit::None
+        };
     };
     if n < orig_us || n - orig_us > pad {
         return SectorHit::Skipped;
@@ -244,6 +273,8 @@ fn arm_record(
     if VIEW.noted_orig.load(Ordering::Acquire) == 0 {
         VIEW.noted_orig.store(orig, Ordering::Release);
         VIEW.noted_new.store(new_len, Ordering::Release);
+        VIEW.noted_casper
+            .store(grub_cfg_is_casper(&raw[..orig_us]), Ordering::Release);
     }
     write_len(sector, rec, new_len);
     SectorHit::Amended

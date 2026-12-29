@@ -695,6 +695,42 @@ pub const DISK_BOOT_UBUNTU_GRUB: &[u8] = b"\\EFI\\ubuntu\\grubx64.efi";
 pub const DISK_BOOT_REMOVABLE: &[u8] = b"\\EFI\\BOOT\\BOOTX64.EFI";
 /// Alpine's second ESP path.
 pub const DISK_BOOT_ALPINE_GRUB: &[u8] = b"\\EFI\\alpine\\grubx64.efi";
+/// Installed Debian GRUB.
+pub const DISK_BOOT_DEBIAN_GRUB: &[u8] = b"\\EFI\\debian\\grubx64.efi";
+/// Installed Debian shim.
+pub const DISK_BOOT_DEBIAN_SHIM: &[u8] = b"\\EFI\\debian\\shimx64.efi";
+/// Installed Red Hat GRUB.
+pub const DISK_BOOT_REDHAT_GRUB: &[u8] = b"\\EFI\\redhat\\grubx64.efi";
+/// Installed Red Hat shim.
+pub const DISK_BOOT_REDHAT_SHIM: &[u8] = b"\\EFI\\redhat\\shimx64.efi";
+/// Installed Rocky Linux GRUB.
+pub const DISK_BOOT_ROCKY_GRUB: &[u8] = b"\\EFI\\rocky\\grubx64.efi";
+/// Installed Rocky Linux shim.
+pub const DISK_BOOT_ROCKY_SHIM: &[u8] = b"\\EFI\\rocky\\shimx64.efi";
+/// Installed AlmaLinux GRUB.
+pub const DISK_BOOT_ALMA_GRUB: &[u8] = b"\\EFI\\almalinux\\grubx64.efi";
+/// Installed AlmaLinux shim.
+pub const DISK_BOOT_ALMA_SHIM: &[u8] = b"\\EFI\\almalinux\\shimx64.efi";
+/// Installed CentOS GRUB.
+pub const DISK_BOOT_CENTOS_GRUB: &[u8] = b"\\EFI\\centos\\grubx64.efi";
+/// Installed CentOS shim.
+pub const DISK_BOOT_CENTOS_SHIM: &[u8] = b"\\EFI\\centos\\shimx64.efi";
+/// Installed Fedora GRUB.
+pub const DISK_BOOT_FEDORA_GRUB: &[u8] = b"\\EFI\\fedora\\grubx64.efi";
+/// Installed Fedora shim.
+pub const DISK_BOOT_FEDORA_SHIM: &[u8] = b"\\EFI\\fedora\\shimx64.efi";
+/// Installed openSUSE GRUB (`grubx64.efi`).
+pub const DISK_BOOT_OPENSUSE_GRUBX64: &[u8] = b"\\EFI\\opensuse\\grubx64.efi";
+/// Installed openSUSE GRUB (`grub.efi`).
+pub const DISK_BOOT_OPENSUSE_GRUB: &[u8] = b"\\EFI\\opensuse\\grub.efi";
+/// Installed openSUSE shim.
+pub const DISK_BOOT_OPENSUSE_SHIM: &[u8] = b"\\EFI\\opensuse\\shim.efi";
+/// Installed SLES GRUB (`grubx64.efi`).
+pub const DISK_BOOT_SLES_GRUBX64: &[u8] = b"\\EFI\\sles\\grubx64.efi";
+/// Installed SLES GRUB (`grub.efi`).
+pub const DISK_BOOT_SLES_GRUB: &[u8] = b"\\EFI\\sles\\grub.efi";
+/// Installed SLES shim.
+pub const DISK_BOOT_SLES_SHIM: &[u8] = b"\\EFI\\sles\\shim.efi";
 /// Installed Windows Boot Manager. Checked only on the Windows disk path.
 pub const DISK_BOOT_WIN_BOOTMGFW: &[u8] = b"\\EFI\\Microsoft\\Boot\\bootmgfw.efi";
 
@@ -720,6 +756,78 @@ pub const DISK_BOOT_CANDIDATES: &[DiskBootCandidate] = &[
         publish_file_path: true,
     },
     DiskBootCandidate {
+        path: DISK_BOOT_DEBIAN_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_DEBIAN_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_REDHAT_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_REDHAT_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_ROCKY_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_ROCKY_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_ALMA_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_ALMA_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_CENTOS_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_CENTOS_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_FEDORA_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_FEDORA_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_OPENSUSE_GRUBX64,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_OPENSUSE_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_OPENSUSE_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_SLES_GRUBX64,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_SLES_GRUB,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
+        path: DISK_BOOT_SLES_SHIM,
+        publish_file_path: true,
+    },
+    DiskBootCandidate {
         path: DISK_BOOT_REMOVABLE,
         publish_file_path: false,
     },
@@ -734,6 +842,28 @@ pub fn pick_disk_bootloader(
     mut present: impl FnMut(&[u8]) -> bool,
 ) -> Option<&'static DiskBootCandidate> {
     DISK_BOOT_CANDIDATES.iter().find(|c| present(c.path))
+}
+
+/// `<dir>\grub.cfg` beside `loader`. `\EFI\rocky\shimx64.efi` yields
+/// `\EFI\rocky\grub.cfg`. `None` when `loader` has no directory or `out`
+/// is too small.
+pub fn sibling_grub_cfg_path(loader: &[u8], out: &mut [u8]) -> Option<usize> {
+    let slash = loader.iter().rposition(|&c| c == b'\\' || c == b'/')?;
+    let dir = &loader[..slash];
+    if dir.is_empty() {
+        return None;
+    }
+    let name = b"grub.cfg";
+    let need = dir.len().checked_add(1)?.checked_add(name.len())?;
+    if need > out.len() {
+        return None;
+    }
+    for (i, &c) in dir.iter().enumerate() {
+        out[i] = if c == b'/' { b'\\' } else { c };
+    }
+    out[dir.len()] = b'\\';
+    out[dir.len() + 1..need].copy_from_slice(name);
+    Some(need)
 }
 
 /// Menu file beside the staged loader. An Ubuntu loader looks in
@@ -992,5 +1122,41 @@ mod tests {
         let mem = MemVol(img);
         assert!(find_in_dir(&vol, &mem, 0, b"Microsoft").unwrap().is_dir());
         assert!(find_in_dir(&vol, &mem, 0, b"MICROS~1").unwrap().is_dir());
+    }
+
+    #[test]
+    fn b14_disk_boot_candidates_and_sibling_grub_cfg() {
+        let present = |names: &[&[u8]]| pick_disk_bootloader(|p| names.iter().any(|n| *n == p));
+        let ubuntu = present(&[
+            DISK_BOOT_UBUNTU_GRUB,
+            DISK_BOOT_DEBIAN_GRUB,
+            DISK_BOOT_REMOVABLE,
+        ])
+        .expect("ubuntu");
+        assert_eq!(ubuntu.path, DISK_BOOT_UBUNTU_GRUB);
+        let debian = present(&[DISK_BOOT_DEBIAN_SHIM, DISK_BOOT_REMOVABLE]).expect("debian");
+        assert_eq!(debian.path, DISK_BOOT_DEBIAN_SHIM);
+        assert!(debian.publish_file_path);
+        let rocky = present(&[DISK_BOOT_ROCKY_GRUB]).expect("rocky");
+        assert_eq!(rocky.path, DISK_BOOT_ROCKY_GRUB);
+        let alma = present(&[DISK_BOOT_ALMA_SHIM]).expect("alma");
+        assert_eq!(alma.path, DISK_BOOT_ALMA_SHIM);
+        let redhat = present(&[DISK_BOOT_REDHAT_GRUB]).expect("redhat");
+        assert_eq!(redhat.path, DISK_BOOT_REDHAT_GRUB);
+        let suse = present(&[DISK_BOOT_OPENSUSE_GRUB, DISK_BOOT_OPENSUSE_SHIM]).expect("suse");
+        assert_eq!(suse.path, DISK_BOOT_OPENSUSE_GRUB);
+        let sles = present(&[DISK_BOOT_SLES_SHIM]).expect("sles");
+        assert_eq!(sles.path, DISK_BOOT_SLES_SHIM);
+        let alpine = present(&[DISK_BOOT_REMOVABLE, DISK_BOOT_ALPINE_GRUB]).expect("alpine");
+        assert_eq!(alpine.path, DISK_BOOT_REMOVABLE);
+        assert!(!alpine.publish_file_path);
+
+        let mut out = [0u8; 64];
+        let n = sibling_grub_cfg_path(b"\\EFI\\rocky\\shimx64.efi", &mut out).unwrap();
+        assert_eq!(&out[..n], b"\\EFI\\rocky\\grub.cfg");
+        let n = sibling_grub_cfg_path(b"/EFI/opensuse/shim.efi", &mut out).unwrap();
+        assert_eq!(&out[..n], b"\\EFI\\opensuse\\grub.cfg");
+        assert!(sibling_grub_cfg_path(b"grubx64.efi", &mut out).is_none());
+        assert!(sibling_grub_cfg_path(b"\\EFI\\debian\\grubx64.efi", &mut [0u8; 4]).is_none());
     }
 }

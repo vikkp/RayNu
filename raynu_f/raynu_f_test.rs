@@ -1537,6 +1537,8 @@ fn raynu_f_fat_and_simple_filesystem() {
     assert_eq!(fs.size_of(dup_file), Some(app.len() as u64));
     assert!(super::filesystem::path_is_grubx64(b"\\EFI\\BOOT\\grubx64.efi"));
     assert!(super::filesystem::path_is_grubx64(b"GRUBX64.EFI"));
+    assert!(super::filesystem::path_is_grubx64(b"\\EFI\\opensuse\\grub.efi"));
+    assert!(super::filesystem::path_is_grubx64(b"GRUB.EFI"));
     assert!(!super::filesystem::path_is_grubx64(b"\\EFI\\BOOT\\BOOTX64.EFI"));
     assert!(!super::filesystem::path_is_grubx64(b""));
 
@@ -3026,6 +3028,32 @@ fn grub_load_path_joins_a_relative_open_to_the_ubuntu_shim_dir() {
     st.note_staged_loader(b"\\EFI\\BOOT\\BOOTX64.EFI");
     st.note_grub_open(b"grubx64.efi");
     assert!(!st.grub_open_pending);
+
+    let mut disk = FirmwareState::new();
+    disk.fat_media_id = super::MEDIA_ID_DISK;
+    disk.note_staged_loader(b"\\EFI\\opensuse\\shim.efi");
+    disk.note_grub_open(b"grub.efi");
+    assert!(disk.grub_open_pending);
+    assert_eq!(
+        &disk.grub_open_path[..disk.grub_open_len as usize],
+        b"\\EFI\\opensuse\\grub.efi"
+    );
+    disk.note_staged_loader(b"\\EFI\\sles\\shim.efi");
+    disk.note_grub_open(b"\\EFI\\sles\\grub.efi");
+    assert_eq!(
+        &disk.grub_open_path[..disk.grub_open_len as usize],
+        b"\\EFI\\sles\\grub.efi"
+    );
+    // A too-long opened path falls back to the opened basename, not grubx64.efi.
+    disk.note_staged_loader(b"\\EFI\\opensuse\\shim.efi");
+    let mut long = b"\\EFI\\opensuse\\".to_vec();
+    long.extend(std::iter::repeat(b'a').take(80));
+    long.extend_from_slice(b"\\grub.efi");
+    disk.note_grub_open(&long);
+    assert_eq!(
+        &disk.grub_open_path[..disk.grub_open_len as usize],
+        b"\\EFI\\opensuse\\grub.efi"
+    );
 }
 
 #[test]
@@ -3105,6 +3133,60 @@ fn disk_bootloader_prefers_ubuntu_shim_so_grub_stays_beside_it() {
     assert_eq!(alpine_grub.path, DISK_BOOT_ALPINE_GRUB);
     assert!(!alpine_grub.publish_file_path);
     assert!(present(&[]).is_none());
+
+    use super::fat::{
+        sibling_grub_cfg_path, DISK_BOOT_ALMA_GRUB, DISK_BOOT_ALMA_SHIM, DISK_BOOT_DEBIAN_GRUB,
+        DISK_BOOT_DEBIAN_SHIM, DISK_BOOT_OPENSUSE_GRUB, DISK_BOOT_OPENSUSE_SHIM,
+        DISK_BOOT_REDHAT_GRUB, DISK_BOOT_REDHAT_SHIM, DISK_BOOT_ROCKY_GRUB, DISK_BOOT_ROCKY_SHIM,
+        DISK_BOOT_SLES_GRUB, DISK_BOOT_SLES_SHIM,
+    };
+    let debian = present(&[DISK_BOOT_DEBIAN_GRUB, DISK_BOOT_DEBIAN_SHIM, DISK_BOOT_REMOVABLE])
+        .expect("debian grub");
+    assert_eq!(debian.path, DISK_BOOT_DEBIAN_GRUB);
+    assert!(debian.publish_file_path);
+    let rocky = present(&[DISK_BOOT_ROCKY_SHIM, DISK_BOOT_REMOVABLE]).expect("rocky shim");
+    assert_eq!(rocky.path, DISK_BOOT_ROCKY_SHIM);
+    let alma = present(&[DISK_BOOT_ALMA_GRUB]).expect("alma grub");
+    assert_eq!(alma.path, DISK_BOOT_ALMA_GRUB);
+    let redhat = present(&[DISK_BOOT_REDHAT_SHIM]).expect("redhat shim");
+    assert_eq!(redhat.path, DISK_BOOT_REDHAT_SHIM);
+    let suse = present(&[DISK_BOOT_OPENSUSE_SHIM, DISK_BOOT_REMOVABLE]).expect("opensuse shim");
+    assert_eq!(suse.path, DISK_BOOT_OPENSUSE_SHIM);
+    let sles = present(&[DISK_BOOT_SLES_GRUB]).expect("sles grub");
+    assert_eq!(sles.path, DISK_BOOT_SLES_GRUB);
+    let ubuntu_over_debian = present(&[
+        DISK_BOOT_UBUNTU_GRUB,
+        DISK_BOOT_DEBIAN_GRUB,
+        DISK_BOOT_REMOVABLE,
+    ])
+    .expect("ubuntu still first");
+    assert_eq!(ubuntu_over_debian.path, DISK_BOOT_UBUNTU_GRUB);
+    let debian_over_alpine =
+        present(&[DISK_BOOT_DEBIAN_SHIM, DISK_BOOT_REMOVABLE, DISK_BOOT_ALPINE_GRUB])
+            .expect("debian before removable");
+    assert_eq!(debian_over_alpine.path, DISK_BOOT_DEBIAN_SHIM);
+
+    let mut sib = [0u8; 80];
+    let n = sibling_grub_cfg_path(DISK_BOOT_ROCKY_SHIM, &mut sib).expect("rocky sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\rocky\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_OPENSUSE_SHIM, &mut sib).expect("suse sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\opensuse\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_DEBIAN_GRUB, &mut sib).expect("debian sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\debian\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_ALMA_SHIM, &mut sib).expect("alma sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\almalinux\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_REDHAT_GRUB, &mut sib).expect("redhat sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\redhat\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_SLES_SHIM, &mut sib).expect("sles sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\sles\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_UBUNTU_GRUB, &mut sib).expect("ubuntu sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\ubuntu\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_ALPINE_GRUB, &mut sib).expect("alpine sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\alpine\\grub.cfg");
+    let n = sibling_grub_cfg_path(DISK_BOOT_REMOVABLE, &mut sib).expect("boot sibling");
+    assert_eq!(&sib[..n], b"\\EFI\\BOOT\\grub.cfg");
+    let _ = DISK_BOOT_OPENSUSE_GRUB;
+    let _ = DISK_BOOT_ROCKY_GRUB;
 
     let mut node = [0u8; 64];
     assert!(super::protocol::encode_filepath_device_path(DISK_BOOT_UBUNTU_SHIM, &mut node).is_some());
@@ -3621,11 +3703,11 @@ fn raynu_f_library_grub_cfg_read_view_adds_console() {
     expect.extend_from_slice(suffix.as_bytes());
     expect.extend_from_slice(b"\r\n# linux /skip\nlinux16 /old\n");
     assert_eq!(&out[..n], expect.as_slice());
-    let both = b"linux /a ---\nlinux /b ---\n";
+    let both = b"linux /casper/a ---\nlinux /casper/b ---\n";
     let n = amend_grub_cfg_serial(both, &mut out).unwrap();
-    let mut expect = b"linux /a ---".to_vec();
+    let mut expect = b"linux /casper/a ---".to_vec();
     expect.extend_from_slice(suffix.as_bytes());
-    expect.extend_from_slice(b"\nlinux /b ---");
+    expect.extend_from_slice(b"\nlinux /casper/b ---");
     expect.extend_from_slice(suffix.as_bytes());
     expect.extend_from_slice(b"\n");
     assert_eq!(&out[..n], expect.as_slice());
@@ -5200,4 +5282,81 @@ fn b13d5_windows_memory_map_and_virtual_map() {
         .status,
         0x8000_0000_0000_0011
     );
+}
+
+/// Debian, RHEL-family, and SUSE menus gain only `console=ttyS0`.
+/// Ubuntu casper menus keep the existing cloud-init / autoinstall suffix.
+/// A tight pad patches leading `linux` lines instead of dropping serial.
+#[test]
+fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
+    use super::filesystem::{
+        amend_grub_cfg_serial, amend_grub_cfg_serial_bounded, grub_cfg_is_casper,
+    };
+
+    crate::mgmt::cloud_init::reset_for_test();
+    let debian = b"linux /install.amd/vmlinuz vga=788 --- quiet\n";
+    let rocky =
+        b"linuxefi /images/pxeboot/vmlinuz inst.stage2=hd:LABEL=Rocky-9-5-x86_64-dvd quiet\n";
+    let suse = b"linuxefi /boot/x86_64/loader/linux splash=silent\n";
+    let ubuntu = b"linux /casper/vmlinuz quiet ---\n";
+    assert!(!grub_cfg_is_casper(debian));
+    assert!(!grub_cfg_is_casper(rocky));
+    assert!(!grub_cfg_is_casper(suse));
+    assert!(grub_cfg_is_casper(ubuntu));
+
+    let mut out = [0u8; 1024];
+    let serial = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG;
+    for src in [debian.as_slice(), rocky.as_slice(), suse.as_slice()] {
+        let n = amend_grub_cfg_serial(src, &mut out).unwrap();
+        let text = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(text.contains(serial), "{text}");
+        assert!(!text.contains("cloud-init=disabled"), "{text}");
+        assert!(!text.contains("autoinstall"), "{text}");
+        assert!(!text.contains("casper-md5check"), "{text}");
+        let mut expect = src[..src.len() - 1].to_vec();
+        expect.extend_from_slice(b" ");
+        expect.extend_from_slice(serial.as_bytes());
+        expect.push(b'\n');
+        assert_eq!(&out[..n], expect.as_slice());
+    }
+
+    let n = amend_grub_cfg_serial(ubuntu, &mut out).unwrap();
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(text.contains(serial), "{text}");
+    assert!(
+        text.contains(crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG),
+        "{text}"
+    );
+
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Autoinstall,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(7, spec).unwrap();
+    crate::mgmt::cloud_init::on_accepted_start(7);
+    let n = amend_grub_cfg_serial(ubuntu, &mut out).unwrap();
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(
+        text.contains(crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG),
+        "{text}"
+    );
+    crate::mgmt::cloud_init::reset_for_test();
+
+    let two = b"linux /install.amd/vmlinuz quiet\nlinux /install.amd/vmlinuz quiet\n";
+    let extra = 1 + serial.len();
+    let n = amend_grub_cfg_serial_bounded(two, &mut out, extra).unwrap();
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert_eq!(text.matches(serial).count(), 1, "{text}");
+    assert!(
+        text.starts_with("linux /install.amd/vmlinuz quiet console=ttyS0\n"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("linux /install.amd/vmlinuz quiet\n"),
+        "{text}"
+    );
+    assert!(amend_grub_cfg_serial_bounded(two, &mut out, extra - 1).is_none());
 }
