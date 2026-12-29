@@ -397,7 +397,7 @@ impl HeaderBuf {
         h.push_str(content_type);
         h.push_str("\r\nContent-Length: ");
         h.push_usize(body_len);
-        h.push_str("\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\n");
+        h.push_str("\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n");
         if html {
             h.push_str(
                 "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:\r\n",
@@ -475,6 +475,17 @@ pub fn handle_http_request(
             200,
             "application/javascript; charset=utf-8",
             crate::mgmt::webui::app_js_raw_bytes(),
+            out,
+        );
+    }
+    if parsed.path == "/app.css" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return format_http_response(
+            200,
+            "text/css; charset=utf-8",
+            crate::mgmt::webui::app_css_raw_bytes(),
             out,
         );
     }

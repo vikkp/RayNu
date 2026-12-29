@@ -5,13 +5,16 @@ fn webui_embedded_and_branded() {
     assert!(webui_present());
     assert!(webui_len() > 500);
     assert!(app_js_len() > 100);
+    assert!(app_css_len() > 100);
     assert!(app_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+    assert!(app_css_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_html_wires_api());
     assert!(spa_operator_surface_present());
     let html = include_str!("../assets/webui.html");
     assert!(html.contains("window.__raynu"));
     assert!(html.contains("<script src=\"/app.js\"></script>"));
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"/app.css\"/>"));
     assert_eq!(SECTION_WEBUI, ".aswebui");
     assert!(SECTION_WEBUI.len() <= 8);
 }
@@ -160,6 +163,8 @@ fn bracket_fault(js: &str) -> Option<String> {
 fn app_js_brackets_and_http_headers() {
     let js = include_str!("../assets/app.js");
     assert!(bracket_fault(js).is_none(), "app.js brackets: {:?}", bracket_fault(js));
+    let css = include_str!("../assets/app.css");
+    assert!(css_braces_balanced(css), "app.css braces");
     assert!(js.contains("function canvasCaptured()"));
     assert!(js.contains("if (!canvasCaptured()) return;"));
     assert!(js.contains("if (had) flush(true);"));
@@ -181,12 +186,37 @@ fn app_js_brackets_and_http_headers() {
     assert!(s.contains("HTTP/1.1 200"), "{s}");
     assert!(s.contains("application/javascript"), "{s}");
     assert!(s.contains("X-Content-Type-Options: nosniff"), "{s}");
+    assert!(s.contains("Cache-Control: no-store"), "{s}");
     let n = crate::mgmt::http::handle_http_request(
         &mut table,
         &mut images,
         &mut iso_plan,
         &mut iso_install,
         "POST /app.js HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 400"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /app.css HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 200"), "{s}");
+    assert!(s.contains("Content-Type: text/css; charset=utf-8"), "{s}");
+    assert!(s.contains("Cache-Control: no-store"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "POST /app.css HTTP/1.1\r\n\r\n",
         &mut out,
     )
     .unwrap();
@@ -204,7 +234,47 @@ fn app_js_brackets_and_http_headers() {
     let s = core::str::from_utf8(&out[..n]).unwrap();
     assert!(s.contains("Content-Security-Policy:"), "{s}");
     assert!(s.contains("X-Content-Type-Options: nosniff"), "{s}");
+    assert!(s.contains("Cache-Control: no-store"), "{s}");
     assert!(s.contains("\r\n\r\n"), "headers truncated");
+}
+
+fn css_braces_balanced(css: &str) -> bool {
+    let b = css.as_bytes();
+    let mut i = 0;
+    let mut depth = 0i32;
+    while i < b.len() {
+        if b[i] == b'/' && i + 1 < b.len() && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+            continue;
+        }
+        if b[i] == b'\'' || b[i] == b'"' {
+            let q = b[i];
+            i += 1;
+            while i < b.len() && b[i] != q {
+                if b[i] == b'\\' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            i = (i + 1).min(b.len());
+            continue;
+        }
+        if b[i] == b'{' {
+            depth += 1;
+        } else if b[i] == b'}' {
+            depth -= 1;
+            if depth < 0 {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    depth == 0
 }
 
 fn regex_here(prev: u8) -> bool {

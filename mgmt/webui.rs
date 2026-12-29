@@ -33,6 +33,11 @@ static PE_WEBUI: [u8; include_bytes!("../assets/webui.html").len()] =
 static PE_APP_JS: [u8; include_bytes!("../assets/app.js").len()] =
     *include_bytes!("../assets/app.js");
 
+#[link_section = ".aswebui"]
+#[used]
+static PE_APP_CSS: [u8; include_bytes!("../assets/app.css").len()] =
+    *include_bytes!("../assets/app.css");
+
 static WEBUI_LOADED: AtomicBool = AtomicBool::new(false);
 
 /// Raw PE payload (always linked when `assets/webui.html` is in-tree).
@@ -53,6 +58,16 @@ pub fn app_js_raw_bytes() -> &'static [u8] {
 /// Byte length of the embedded `/app.js`.
 pub fn app_js_len() -> usize {
     PE_APP_JS.len()
+}
+
+/// Raw `/app.css` payload. Served beside the SPA, not inside the HTML.
+pub fn app_css_raw_bytes() -> &'static [u8] {
+    &PE_APP_CSS[..]
+}
+
+/// Byte length of the embedded `/app.css`.
+pub fn app_css_len() -> usize {
+    PE_APP_CSS.len()
 }
 
 /// True when the PE section carries a non-empty SPA with the Web UI marker.
@@ -227,6 +242,7 @@ pub fn spa_operator_surface_present() -> bool {
         && webui_len().saturating_add(256) <= crate::mgmt::http::HTTP_RESPONSE_CAP
         && webui_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
         && app_js_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
+        && app_css_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
 }
 
 /// Host-testable: lazy load + list/start/stop against one guest.

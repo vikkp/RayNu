@@ -137,4 +137,137 @@
       });
     }, true);
   }
+
+  function go(page) {
+    if (R.show) R.show(page);
+    else {
+      var btn = document.querySelector('nav [data-go="' + page + '"]');
+      if (btn) btn.click();
+    }
+  }
+
+  function bindTabs(attr, panelAttr) {
+    document.querySelectorAll("[" + attr + "]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var name = btn.getAttribute(attr);
+        var root = btn.parentNode && btn.parentNode.parentNode;
+        if (!root) return;
+        root.querySelectorAll("[" + attr + "]").forEach(function (el) {
+          el.classList.toggle("on", el.getAttribute(attr) === name);
+        });
+        root.querySelectorAll("[" + panelAttr + "]").forEach(function (el) {
+          el.classList.toggle("on", el.getAttribute(panelAttr) === name);
+        });
+      });
+    });
+  }
+  bindTabs("data-sub", "data-subpg");
+  bindTabs("data-asub", "data-asubpg");
+
+  var createBox = document.getElementById("create-form");
+  var createToggle = document.getElementById("btn-toggle-create");
+  function openCreate() {
+    go("guests");
+    if (createBox) createBox.hidden = false;
+  }
+  if (createToggle && createBox) {
+    createToggle.addEventListener("click", function () {
+      createBox.hidden = !createBox.hidden;
+    });
+  }
+  document.querySelectorAll("[data-jump]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var dest = btn.getAttribute("data-jump");
+      if (dest === "create") openCreate();
+      else go(dest);
+    });
+  });
+
+  var drop = document.getElementById("iso-drop");
+  var file = document.getElementById("f-file");
+  if (drop && file) {
+    function mark(on) { drop.classList.toggle("over", !!on); }
+    drop.addEventListener("dragover", function (e) {
+      e.preventDefault();
+      mark(true);
+    });
+    drop.addEventListener("dragleave", function (e) {
+      if (!drop.contains(e.relatedTarget)) mark(false);
+    });
+    drop.addEventListener("drop", function (e) {
+      e.preventDefault();
+      mark(false);
+      var files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      var assigned = false;
+      try {
+        var dt = new DataTransfer();
+        dt.items.add(files[0]);
+        file.files = dt.files;
+        assigned = !!(file.files && file.files.length > 0);
+      } catch (err) {
+        assigned = false;
+      }
+      var note = drop.querySelector(".empty");
+      if (note) note.textContent = assigned ? files[0].name : "Drop blocked — use Choose File.";
+    });
+    file.addEventListener("change", function () {
+      var note = drop.querySelector(".empty");
+      if (note) note.textContent = (file.files && file.files[0] && file.files[0].name) || "Drop an ISO or choose a file.";
+    });
+    var clearBtn = document.getElementById("btn-clr");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        if (file.files && file.files.length) return;
+        var note = drop.querySelector(".empty");
+        if (note) note.textContent = "Drop an ISO or choose a file.";
+      });
+    }
+  }
+
+  var navVms = document.getElementById("nav-vms");
+  var navCount = document.getElementById("nav-count");
+  R.onSpare = function (b) {
+    var vms = ((b && b.guests) || []).filter(function (vm) { return vm.act !== "ISO"; });
+    if (navCount) navCount.textContent = String(vms.length);
+    if (!navVms) return;
+    navVms.textContent = "";
+    vms.forEach(function (vm) {
+      var row = document.createElement("button");
+      row.type = "button";
+      var dot = document.createElement("span");
+      var st = String(vm.state || "").toLowerCase();
+      var dotCls = "nav-dot";
+      if (vm.paused) dotCls += " wn";
+      else if (st === "running") dotCls += " run";
+      dot.className = dotCls;
+      var host = vm.agent && vm.agent.hostname;
+      var kind = vm.image_type || vm.name || "guest";
+      var size = vm.disk_mib ? (" " + Math.round(vm.disk_mib / 1024) + "G") : "";
+      var text = host || ("#" + vm.id + " " + kind + size);
+      var label = document.createElement("span");
+      label.textContent = text;
+      row.title = text;
+      row.appendChild(dot);
+      row.appendChild(label);
+      row.addEventListener("click", function () { go("guests"); });
+      navVms.appendChild(row);
+    });
+  };
+  R.syncOverview = function () {
+    var pairs = [
+      ["host-addr-using", "ov-addr"],
+      ["port-roles-line", "ov-ports"],
+      ["op-line", "ov-op"],
+      ["cert-line", "ov-cert"],
+      ["fw-line", "ov-fw"]
+    ];
+    pairs.forEach(function (pair) {
+      var src = document.getElementById(pair[0]);
+      var dst = document.getElementById(pair[1]);
+      if (src && dst) dst.textContent = src.textContent;
+    });
+  };
+  R.syncOverview();
+  if (R.getSpare && R.getSpare()) R.onSpare(R.getSpare());
 })();
