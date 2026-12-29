@@ -750,6 +750,8 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if crate::mgmt::cloud_init::remove(off).is_some() {
         crate::mgmt::megaraid::flush_seeds();
     }
+    crate::mgmt::guest_cpu::remove(off);
+    crate::mgmt::megaraid::flush_guest_cpu();
     Ok(())
 }
 
@@ -901,9 +903,20 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
             buf,
             &mut n,
             if e.flags == DISK_FLAG_TEMPLATE {
-                b",\"template\":true}"
+                b",\"template\":true"
             } else {
-                b",\"template\":false}"
+                b",\"template\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if crate::mgmt::disk_clone::is_busy(e.spare_off) {
+                b",\"cloning\":true}"
+            } else {
+                b",\"cloning\":false}"
             },
         ) {
             return 0;
@@ -1903,5 +1916,28 @@ mod tests {
         let _ = crate::mgmt::guest_autostart::clear();
         reset_for_test();
         crate::mgmt::disk_clone::reset_for_test();
+    }
+
+    #[test]
+    fn delete_disk_frees_the_saved_guest_cpu_row() {
+        let _g = guard();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = carve(64).unwrap();
+        let off = disk.spare_off;
+        crate::mgmt::guest_cpu::save_profile(off, 2, true, 4096).unwrap();
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 2);
+        assert!(crate::mgmt::guest_cpu::is_windows(off));
+        delete_disk(off).unwrap();
+        assert!(!disk_known(off));
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 1);
+        assert!(!crate::mgmt::guest_cpu::is_windows(off));
+        assert_eq!(
+            crate::mgmt::guest_cpu::ram_mib(off),
+            crate::mgmt::guest_cpu::DEFAULT_RAM_MIB
+        );
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        reset_for_test();
     }
 }

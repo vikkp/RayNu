@@ -102,9 +102,8 @@ fn rollback_dst(dst_off: u64, dst_has_profile: bool, dst_has_seed: bool) {
         crate::mgmt::guest_cpu::remove(dst_off);
         crate::mgmt::megaraid::flush_guest_cpu();
     }
-    if dst_has_seed && crate::mgmt::cloud_init::remove(dst_off).is_some() {
-        crate::mgmt::megaraid::flush_seeds();
-    } else if dst_has_seed {
+    if dst_has_seed {
+        let _ = crate::mgmt::cloud_init::remove(dst_off);
         crate::mgmt::megaraid::flush_seeds();
     }
 }
@@ -113,19 +112,19 @@ fn log_clone(kind: &str, src: u64, dst: u64, bytes: u64) {
     #[cfg(feature = "uefi-bin")]
     {
         use crate::boot::serial;
-        serial::write_str("boot: B15 clone ");
-        serial::write_str(kind);
+        serial::write_str_nowait("boot: B15 clone ");
+        serial::write_str_nowait(kind);
         if kind != "canceled" {
-            serial::write_str(" src=");
+            serial::write_str_nowait(" src=");
             write_dec(src);
         }
-        serial::write_str(" dst=");
+        serial::write_str_nowait(" dst=");
         write_dec(dst);
         if kind != "canceled" {
-            serial::write_str(" bytes=");
+            serial::write_str_nowait(" bytes=");
             write_dec(bytes);
         }
-        serial::write_line("");
+        serial::write_line_nowait("");
     }
     #[cfg(not(feature = "uefi-bin"))]
     {
@@ -137,7 +136,7 @@ fn log_clone(kind: &str, src: u64, dst: u64, bytes: u64) {
 fn write_dec(v: u64) {
     let mut buf = [0u8; 20];
     let s = crate::boot::raynu_f_flag::fmt_dec(v, &mut buf);
-    crate::boot::serial::write_str(s);
+    crate::boot::serial::write_str_nowait(s);
 }
 
 fn flush_clone() -> bool {
@@ -181,6 +180,12 @@ pub fn start_clone(
     let ram = crate::mgmt::guest_cpu::ram_mib(src_off);
     if seed.is_some() && is_win {
         return Err("windows");
+    }
+    if seed.is_some_and(|s| s.mode == crate::mgmt::cloud_init::SeedMode::Autoinstall) {
+        return Err("clone_autoinstall");
+    }
+    if total_bytes == 0 || total_bytes % MIB != 0 {
+        return Err("align");
     }
     let need_profile = is_win || vcpus != 1 || ram != crate::mgmt::guest_cpu::DEFAULT_RAM_MIB;
     if need_profile && !crate::mgmt::guest_cpu::has_capacity_for(u64::MAX) {
@@ -229,7 +234,7 @@ pub fn start_clone(
 /// Copy up to `max_chunks` of 64 KiB. `CLONE_LOCK` is released around I/O.
 pub fn step_clone_with<F>(max_chunks: usize, mut copy_chunk: F) -> bool
 where
-    F: FnMut(u64, u64, u64, u64, &mut [u8]) -> bool,
+    F: FnMut(u64, u64, u64, u64, &mut [u8]) -> crate::mgmt::megaraid::CloneChunkOutcome,
 {
     let mut stepped = 0usize;
     while stepped < max_chunks {
@@ -262,26 +267,31 @@ where
             remain as usize
         };
         let buf = clone_buf();
-        let ok = copy_chunk(
+        match copy_chunk(
             src_off,
             dst_off,
             total_bytes,
             copied_bytes,
             &mut buf[..chunk],
-        );
-        if !ok {
-            let failed = with_clone(|j| {
-                if j.state == CloneState::Cloning && j.dst_off == dst_off {
-                    j.state = CloneState::Failed;
-                    Some((j.dst_off, j.dst_has_profile, j.dst_has_seed))
-                } else {
-                    None
-                }
-            });
-            if let Some((dst, profile, seed)) = failed {
-                rollback_dst(dst, profile, seed);
+        ) {
+            crate::mgmt::megaraid::CloneChunkOutcome::Busy => {
+                return with_clone(|j| j.state == CloneState::Cloning);
             }
-            return false;
+            crate::mgmt::megaraid::CloneChunkOutcome::Failed => {
+                let failed = with_clone(|j| {
+                    if j.state == CloneState::Cloning && j.dst_off == dst_off {
+                        j.state = CloneState::Failed;
+                        Some((j.dst_off, j.dst_has_profile, j.dst_has_seed))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((dst, profile, seed)) = failed {
+                    rollback_dst(dst, profile, seed);
+                }
+                return false;
+            }
+            crate::mgmt::megaraid::CloneChunkOutcome::Copied => {}
         }
         let done = with_clone(|j| {
             if j.state == CloneState::Cloning && j.dst_off == dst_off {

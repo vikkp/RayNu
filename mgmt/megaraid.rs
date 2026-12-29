@@ -169,28 +169,37 @@ pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
     }
 }
 
+/// Result of one clone chunk copy. `Busy` is transient MFI pool backpressure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloneChunkOutcome {
+    Copied,
+    Busy,
+    Failed,
+}
+
 /// Copy one clone chunk from `src_off` to `dst_off` at `rel_off`.
-/// Async path holds PercLock only for the MFA doorbell. Fallback uses the
-/// sync spare read/write helpers when the MFI pool is unarmed.
+/// The MFI pool is used only for tail extents. Window offsets and an unarmed
+/// pool fall back to the sync spare helpers. PercLock covers the doorbell.
 pub fn perc_extent_copy_chunk(
     src_off: u64,
     dst_off: u64,
     total_bytes: u64,
     rel_off: u64,
     buf: &mut [u8],
-) -> bool {
+) -> CloneChunkOutcome {
     if buf.is_empty() || buf.len() % 512 != 0 || rel_off % 512 != 0 {
-        return false;
+        return CloneChunkOutcome::Failed;
     }
     if rel_off.saturating_add(buf.len() as u64) > total_bytes {
-        return false;
+        return CloneChunkOutcome::Failed;
     }
-    if perc_async_ready() {
-        if !async_copy_wait(
+    if perc_async_ready() && src_off >= PERC_IMAGE_BYTES && dst_off >= PERC_IMAGE_BYTES {
+        match async_copy_wait(
             perc_async_submit_read(src_off, total_bytes, rel_off, buf.len()),
             Some(buf),
         ) {
-            return false;
+            CloneChunkOutcome::Copied => {}
+            other => return other,
         }
         return async_copy_wait(
             perc_async_submit_write(dst_off, total_bytes, rel_off, buf),
@@ -199,23 +208,36 @@ pub fn perc_extent_copy_chunk(
     }
     let src_lba = src_off.saturating_add(rel_off) / 512;
     let dst_lba = dst_off.saturating_add(rel_off) / 512;
-    perc_spare_read(src_lba, buf) && perc_spare_write(dst_lba, buf)
+    if perc_spare_read(src_lba, buf) && perc_spare_write(dst_lba, buf) {
+        CloneChunkOutcome::Copied
+    } else {
+        CloneChunkOutcome::Failed
+    }
 }
 
-fn async_copy_wait(submitted: Result<PercToken, PercSubmitErr>, dst: Option<&mut [u8]>) -> bool {
-    let Ok(token) = submitted else {
-        return false;
+fn async_copy_wait(
+    submitted: Result<PercToken, PercSubmitErr>,
+    dst: Option<&mut [u8]>,
+) -> CloneChunkOutcome {
+    let token = match submitted {
+        Ok(token) => token,
+        Err(PercSubmitErr::Full) => return CloneChunkOutcome::Busy,
+        Err(_) => return CloneChunkOutcome::Failed,
     };
     loop {
         match perc_async_poll(token) {
             PercPoll::Pending => core::hint::spin_loop(),
             PercPoll::TimedOut => {
                 perc_async_orphan(token);
-                return false;
+                return CloneChunkOutcome::Failed;
             }
             PercPoll::Done { ok } => {
                 let copied = perc_async_finish_and_release(token, dst);
-                return ok && copied;
+                return if ok && copied {
+                    CloneChunkOutcome::Copied
+                } else {
+                    CloneChunkOutcome::Failed
+                };
             }
         }
     }

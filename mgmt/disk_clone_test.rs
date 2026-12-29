@@ -37,18 +37,18 @@ fn copy_pair<'a>(
     dst_off: u64,
     src: &'a mut [u8],
     dst: &'a mut [u8],
-) -> impl FnMut(u64, u64, u64, u64, &mut [u8]) -> bool + 'a {
+) -> impl FnMut(u64, u64, u64, u64, &mut [u8]) -> crate::mgmt::megaraid::CloneChunkOutcome + 'a {
     move |s, d, _total, rel, buf| {
         if s != src_off || d != dst_off {
-            return false;
+            return crate::mgmt::megaraid::CloneChunkOutcome::Failed;
         }
         let at = rel as usize;
         if at + buf.len() > src.len() || at + buf.len() > dst.len() {
-            return false;
+            return crate::mgmt::megaraid::CloneChunkOutcome::Failed;
         }
         buf.copy_from_slice(&src[at..at + buf.len()]);
         dst[at..at + buf.len()].copy_from_slice(buf);
-        true
+        crate::mgmt::megaraid::CloneChunkOutcome::Copied
     }
 }
 
@@ -210,7 +210,7 @@ fn clone_busy_blocks_mutate_and_second_start_and_rolls_back() {
     assert!(disk_known(src.spare_off));
 
     let (dst2, _) = start_clone(src.spare_off, None).unwrap();
-    let mut fail = |_s, _d, _t, _r, _b: &mut [u8]| false;
+    let mut fail = |_s, _d, _t, _r, _b: &mut [u8]| crate::mgmt::megaraid::CloneChunkOutcome::Failed;
     assert!(!step_clone_with(1, &mut fail));
     assert!(!disk_known(dst2));
     assert!(disk_known(src.spare_off));
@@ -296,5 +296,75 @@ fn clone_rest_auth_and_status() {
         }
         other => panic!("{other:?}"),
     }
+    setup();
+}
+
+#[test]
+fn clone_busy_chunk_pauses_without_rollback_and_resumes() {
+    setup();
+    let src = carve(64).unwrap();
+    let bytes = src.disk_bytes as usize;
+    let mut src_mem = vec![0u8; bytes];
+    fill_pattern(&mut src_mem, 0x5A);
+    let mut dst_mem = vec![0xFFu8; bytes];
+    let (dst, _) = start_clone(src.spare_off, None).unwrap();
+    let mut paused = 0usize;
+    let mut busy_once = |s, d, total, rel, buf: &mut [u8]| {
+        if paused == 0 {
+            paused = 1;
+            return crate::mgmt::megaraid::CloneChunkOutcome::Busy;
+        }
+        copy_pair(src.spare_off, dst, &mut src_mem, &mut dst_mem)(s, d, total, rel, buf)
+    };
+    assert!(step_clone_with(16, &mut busy_once));
+    assert!(is_busy(src.spare_off));
+    assert!(is_busy(dst));
+    assert!(disk_known(dst));
+    let mut status = [0u8; 256];
+    let n = status_json(&mut status);
+    let text = core::str::from_utf8(&status[..n]).unwrap();
+    assert!(text.contains("\"state\":\"cloning\""), "{text}");
+    assert!(text.contains("\"copied_bytes\":0"), "{text}");
+    run_clone(src.spare_off, dst, &mut src_mem, &mut dst_mem);
+    assert_eq!(src_mem, dst_mem);
+    assert!(disk_known(dst));
+    setup();
+}
+
+#[test]
+fn clone_refuses_autoinstall_seed_and_accepts_cloud_seed() {
+    setup();
+    let src = carve(64).unwrap();
+    let auto = crate::mgmt::cloud_init::validate_seed(
+        "cloneai",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Autoinstall,
+    )
+    .unwrap();
+    assert_eq!(
+        start_clone(src.spare_off, Some(auto)).unwrap_err(),
+        "clone_autoinstall"
+    );
+    let cloud = crate::mgmt::cloud_init::validate_seed(
+        "clonecl",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    let (dst, _) = start_clone(src.spare_off, Some(cloud)).unwrap();
+    assert_eq!(
+        crate::mgmt::cloud_init::get(dst)
+            .unwrap()
+            .spec
+            .hostname_str(),
+        "clonecl"
+    );
+    assert_eq!(
+        crate::mgmt::cloud_init::get(dst).unwrap().spec.mode,
+        crate::mgmt::cloud_init::SeedMode::Cloud
+    );
+    cancel_clone();
     setup();
 }
