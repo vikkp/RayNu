@@ -399,9 +399,6 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
-    if is_cloning_extent(off) {
-        return Err("cloning");
-    }
     if on && (autostarted(off) || shown_autostart(off)) {
         return Err("autostart");
     }
@@ -593,6 +590,10 @@ pub fn delete_large_iso_extent() -> Result<(), &'static str> {
 }
 
 pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
+    carve_with_flags(mib, DISK_FLAG_GUEST_DISK)
+}
+
+fn carve_with_flags(mib: u64, flags: u32) -> Result<DiskEnt, &'static str> {
     if !attached() {
         return Err("unattached");
     }
@@ -620,7 +621,7 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
         let ent = DiskEnt {
             spare_off: off,
             disk_bytes: need,
-            flags: DISK_FLAG_GUEST_DISK,
+            flags,
         };
         let prev = *t;
         let n = t.count as usize;
@@ -647,22 +648,7 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
 
 /// Carve a destination that stays unbootable until [`finish_cloning`].
 pub fn carve_cloning(mib: u64) -> Result<DiskEnt, &'static str> {
-    let mut made = carve(mib)?;
-    with_table(|t| {
-        let n = t.count as usize;
-        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == made.spare_off) else {
-            return Err("missing");
-        };
-        let prev = *t;
-        t.ents[i].flags = DISK_FLAG_CLONING;
-        t.gen = t.gen.wrapping_add(1);
-        if !commit(t) {
-            *t = prev;
-            return Err("commit");
-        }
-        made.flags = DISK_FLAG_CLONING;
-        Ok(made)
-    })
+    carve_with_flags(mib, DISK_FLAG_CLONING)
 }
 
 /// Flip a finished clone destination to a writable guest disk.
@@ -974,9 +960,20 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
             buf,
             &mut n,
             if clone_blocked(e.spare_off) {
-                b",\"cloning\":true}"
+                b",\"cloning\":true"
             } else {
-                b",\"cloning\":false}"
+                b",\"cloning\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if crate::mgmt::disk_clone::is_busy(e.spare_off) {
+                b",\"clone_active\":true}"
+            } else {
+                b",\"clone_active\":false}"
             },
         ) {
             return 0;
