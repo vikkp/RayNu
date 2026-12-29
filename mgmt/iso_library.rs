@@ -594,14 +594,19 @@ pub fn held_name() -> ([u8; 64], usize) {
 }
 
 /// Upload name for COM2, or `library.iso` when the client sent none.
+/// Control bytes and non-ASCII are replaced with `?` so the serial line stays printable.
 pub fn iso_name_or_default() -> ([u8; 64], usize) {
-    let (name, n) = iso_name_bytes();
+    let (mut name, n) = iso_name_bytes();
     if n == 0 {
-        let mut buf = [0u8; 64];
         let fallback = b"library.iso";
-        buf[..fallback.len()].copy_from_slice(fallback);
-        (buf, fallback.len())
+        name[..fallback.len()].copy_from_slice(fallback);
+        (name, fallback.len())
     } else {
+        for b in &mut name[..n] {
+            if !(0x20..=0x7e).contains(b) {
+                *b = b'?';
+            }
+        }
         (name, n)
     }
 }
@@ -1655,6 +1660,23 @@ mod iso_library_test {
             name: [0; 64],
         };
         assert!(!restore_iso_meta(&meta));
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_iso_name_or_default_sanitizes_com2_bytes() {
+        let _iso = super::iso_test_lock();
+        clear_library_for_test();
+        let (empty, empty_n) = iso_name_or_default();
+        assert_eq!(&empty[..empty_n], b"library.iso");
+
+        set_iso_name(b"debian-12.5.0-amd64-netinst.iso");
+        let (ok, ok_n) = iso_name_or_default();
+        assert_eq!(&ok[..ok_n], b"debian-12.5.0-amd64-netinst.iso");
+
+        set_iso_name(b"bad\r\n\0\xffname.iso");
+        let (dirty, dirty_n) = iso_name_or_default();
+        assert_eq!(&dirty[..dirty_n], b"bad????name.iso");
         clear_library_for_test();
     }
 }

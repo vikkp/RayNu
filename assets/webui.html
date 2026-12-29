@@ -735,6 +735,7 @@ if(run)a.disabled=true;if(!run)b.disabled=true;acts.appendChild(a);acts.appendCh
 }
 document.getElementById("btn-save-token").onclick=function(){saveT(T.value||def());setS("Token saved");loadOverview()};
 document.getElementById("btn-refresh").onclick=function(){listVms();loadDs();loadIsoStatus()};
+document.getElementById("f-image").onchange=function(){const t=this.value,r=document.getElementById("f-ram");if(!r)return;const n=+r.value||0;if(t==="windows_iso"&&n<=2048)r.value="4096";if(t==="linux_iso"&&n==4096)r.value="2048"};
 document.getElementById("btn-create").onclick=createVm;
 document.getElementById("btn-lib").onclick=uploadIso;
 document.getElementById("btn-pause").onclick=function(){isoPause=1};

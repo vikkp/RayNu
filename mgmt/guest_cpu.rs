@@ -345,6 +345,23 @@ pub fn on_accepted_start(spare_off: u64) {
     ARMED_RAM_MIB.store(ram_mib(spare_off), Ordering::Release);
 }
 
+/// Saved `(vcpus, windows, ram_mib)` when `spare_off` already has a row.
+pub fn saved_profile(spare_off: u64) -> Option<(u8, bool, u32)> {
+    with(|b| {
+        b.rows[..b.n as usize]
+            .iter()
+            .find(|r| r.spare_off == spare_off)
+            .map(|r| {
+                let ram = if r.ram_mib == 0 {
+                    DEFAULT_RAM_MIB
+                } else {
+                    u32::from(r.ram_mib)
+                };
+                (r.vcpus, r.flags & GUEST_FLAG_WINDOWS != 0, ram)
+            })
+    })
+}
+
 pub fn is_windows(spare_off: u64) -> bool {
     with(|b| {
         b.rows[..b.n as usize]

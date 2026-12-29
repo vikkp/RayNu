@@ -1310,6 +1310,8 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
     }
     let mut window_seed = None;
     let mut window_prior = None;
+    let mut window_profile_prior = None;
+    let mut window_profile_saved = false;
     if let CatalogAction::Linux {
         disk_mib,
         ram_mib,
@@ -1355,6 +1357,23 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
                     return ready(409, b"{\"ok\":false,\"reason\":\"seedfull\"}", None);
                 }
                 window_seed = Some(spec);
+            }
+            if linux_profile_needed(ram_mib, cpu) {
+                if !crate::mgmt::guest_cpu::has_capacity_for(0) {
+                    if window_seed.is_some() {
+                        restore_window_seed(window_prior);
+                    }
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                window_profile_prior = Some(crate::mgmt::guest_cpu::saved_profile(0));
+                if crate::mgmt::guest_cpu::save_profile(0, cpu, false, ram_mib).is_err() {
+                    if window_seed.is_some() {
+                        restore_window_seed(window_prior);
+                    }
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                crate::mgmt::megaraid::flush_guest_cpu();
+                window_profile_saved = true;
             }
         } else if seed.is_some() {
             return ready(409, b"{\"ok\":false,\"reason\":\"nodisk\"}", None);
@@ -1407,20 +1426,33 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
             ready(409, &body[..n], None)
         }
     };
+    let accepted = matches!(
+        decided,
+        GuestCatalogHttp::Ready {
+            status: 200,
+            audit_choice: Some(_),
+            ..
+        }
+    );
+    if window_profile_saved && !accepted {
+        restore_window_profile(window_profile_prior.flatten());
+    }
     if window_seed.is_some() {
-        if matches!(
-            decided,
-            GuestCatalogHttp::Ready {
-                status: 200,
-                audit_choice: Some(_),
-                ..
-            }
-        ) {
+        if accepted {
             return seed_true(decided);
         }
         restore_window_seed(window_prior);
     }
     decided
+}
+
+fn restore_window_profile(prior: Option<(u8, bool, u32)>) {
+    if let Some((cpu, windows, ram_mib)) = prior {
+        let _ = crate::mgmt::guest_cpu::save_profile(0, cpu, windows, ram_mib);
+    } else {
+        crate::mgmt::guest_cpu::remove(0);
+    }
+    crate::mgmt::megaraid::flush_guest_cpu();
 }
 
 fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCatalogHttp {
@@ -1539,12 +1571,17 @@ fn carve_linux_tail_seed(
             let res = crate::guest::slot::with_slot(slot, || {
                 store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
             });
-            if seed.is_some() || profile {
-                if matches!(res, GuestCatalogHttp::Ready { status: 200, .. }) {
-                    return if seed.is_some() { seed_true(res) } else { res };
+            if matches!(
+                res,
+                GuestCatalogHttp::Ready {
+                    status: 200,
+                    audit_choice: Some(_),
+                    ..
                 }
-                rollback_linux_tail(e.spare_off, seed.is_some(), profile);
+            ) {
+                return if seed.is_some() { seed_true(res) } else { res };
             }
+            rollback_linux_tail(e.spare_off, seed.is_some(), profile);
             res
         }
         Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
@@ -4681,6 +4718,123 @@ mod guest_catalog_test {
         crate::mgmt::disk_store::reset_for_test();
         crate::mgmt::guest_cpu::restore(&[0u8; 512]);
         clear_perc_spa_choice_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_plain_linux_tail_rolls_back_when_store_tail_refuses() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+
+        let first = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288", true);
+        match first {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut disks = [(0u64, 0u64); 4];
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let off = disks[0].0;
+
+        let refused = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288", true);
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("chosen"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        assert_eq!(disks[0].0, off);
+
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_window_linux_profile_applies_and_restores_on_refuse() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+
+        crate::mgmt::guest_cpu::save_profile(0, 1, false, 3072).unwrap();
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::apply_spa_choice(true, CHOICE_BOOT);
+        });
+        crate::guest::slot::set_on(0, true);
+        let refused = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/8192/4096/2",
+            true,
+        );
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(t.contains("running"), "{t}");
+                assert!(audit_choice.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            crate::mgmt::guest_cpu::saved_profile(0),
+            Some((1, false, 3072))
+        );
+
+        crate::guest::slot::set_on(0, false);
+        clear_perc_spa_choice_for_test();
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+        });
+        let accepted = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/8192/4096/2",
+            true,
+        );
+        match accepted {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(audit_choice.is_some(), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(0), 4096);
+        assert_eq!(crate::mgmt::guest_cpu::count(0), 2);
+        assert!(!crate::mgmt::guest_cpu::is_windows(0));
+
+        crate::guest::slot::set_on(0, false);
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
         crate::mgmt::iso_library::clear_library_for_test();
     }
 }
