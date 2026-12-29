@@ -271,17 +271,7 @@
   R.syncOverview();
   if (R.getSpare && R.getSpare()) R.onSpare(R.getSpare());
 
-  var topActions = document.querySelector(".top-actions");
   var topLogin = document.getElementById("btn-top-login");
-  if (!topLogin && topActions) {
-    topLogin = document.createElement("button");
-    topLogin.type = "button";
-    topLogin.id = "btn-top-login";
-    topLogin.className = "pri";
-    topLogin.textContent = "Sign in";
-    topLogin.hidden = true;
-    topActions.insertBefore(topLogin, topActions.firstChild);
-  }
   var workspace = document.querySelector(".workspace");
   var strip = document.querySelector(".strip");
   var loginBar = document.getElementById("login-bar");
@@ -293,12 +283,14 @@
     nameLab.textContent = "Operator";
     var nameIn = document.createElement("input");
     nameIn.id = "login-name";
+    nameIn.maxLength = 32;
     nameIn.autocomplete = "username";
     nameLab.appendChild(nameIn);
     var passLab = document.createElement("label");
     passLab.textContent = "Password";
     var passIn = document.createElement("input");
     passIn.id = "login-pass";
+    passIn.maxLength = 64;
     passIn.type = "password";
     passIn.autocomplete = "current-password";
     passLab.appendChild(passIn);
@@ -341,25 +333,34 @@
     });
   }
   var opName = "";
-  R.onOp = function (j) {
-    opName = j && j.set && j.name ? String(j.name) : "";
-    var nameEl = document.getElementById("login-name");
-    if (nameEl && !nameEl.value && opName) nameEl.value = opName;
-  };
-  R.onAuth = function (ok) {
+  var opSet = false;
+  var opLoaded = false;
+  var authOk = null;
+  function syncLoginBar() {
     var bar = document.getElementById("login-bar");
     var btn = document.getElementById("btn-top-login");
-    if (ok) {
+    var show = authOk === false && opSet === true;
+    if (authOk === false && opLoaded && !opSet) show = false;
+    if (bar) bar.hidden = !show;
+    if (btn) btn.hidden = !show;
+    if (authOk === true) {
       var passEl = document.getElementById("login-pass");
       if (passEl) passEl.value = "";
-      if (bar) bar.hidden = true;
-      if (btn) btn.hidden = true;
-      return;
     }
-    if (bar) bar.hidden = false;
-    if (btn) btn.hidden = false;
-    var nameEl = document.getElementById("login-name");
-    if (nameEl && !nameEl.value && opName) nameEl.value = opName;
+    if (show) {
+      var nameEl = document.getElementById("login-name");
+      if (nameEl && !nameEl.value && opName) nameEl.value = opName;
+    }
+  }
+  R.onOp = function (j) {
+    opLoaded = true;
+    opSet = !!(j && j.set);
+    opName = opSet && j.name ? String(j.name) : "";
+    syncLoginBar();
+  };
+  R.onAuth = function (ok) {
+    authOk = !!ok;
+    syncLoginBar();
   };
   if (R.getOp && R.getOp()) R.onOp(R.getOp());
   if (R.getAuth && R.getAuth() !== null) R.onAuth(R.getAuth());
