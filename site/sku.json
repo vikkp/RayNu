@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 78,
+      "lived": 79,
       "in flight": 0,
-      "planned": 56,
+      "planned": 55,
       "total": 134
     }
   },
@@ -253,10 +253,10 @@
         {
           "id": "B12",
           "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Removes the serial install step",
+          "note": "Iron PR #519, regular merge `08e0ed4aac16e1ba5ae2781ca2a52f328b5096c5`. Flashed source `7d3d5b02488e28300886d43feafdbec442ae7df4`. COM2 `build: sha=159b45118839 run=52429895887`. Unsigned SHA-256 `7da24cf31c932ef08216493a21b43a151c59008bb442d0216841d47dda2e2b94`. Signed stick SHA-256 `987457471b48fb6bc3f1d55cf9dfb757c84802432430dfc1e2c31794c954ca6c`, `sbverify` OK. Hands-free Ubuntu 26.04 autoinstall: Host `b12test`, User `vikkp`, Seed `autoinstall`, `vdc` 64 KiB CIDATA, `GuestRestarted` `src=cf9`, `b12test login:`. Passwordless SSH `vikkp@10.99.99.205`. Clear seed removed `00:04.0`. Slot 0 `raynusrv2` stayed up. `lock_wait_max_us=28010`. Audit `chain_ok=true` `total=256`. Evidence `docs/evidence/r640/2026-12-29-159b4511-wave-12-b12-cloud-init-seed-ok.md`. Standalone SeedMode::Cloud (cloud-image first-boot without autoinstall) was verified by host unit tests only (not separately booted on R640 iron). Unseeded Windows Server 2022 (RAUNUSRV3, 4 vCPUs) regression was exercised on Pass-2 boot 5beeaf9dab89 / CI 52408821382 (not re-run on 159b45118839). Zero hypervisor logging of SSH keys on COM2; guest cloud-init printed only the guest-side SSH summary on ttyS0. Wave 12 stays open. `B14`–`B18` stay planned. S1 stays 68 of 68. Final is 79 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,9 +367,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 16,
+          "lived": 17,
           "in flight": 0,
-          "planned": 7,
+          "planned": 6,
           "total": 23
         }
       }
@@ -1750,11 +1750,11 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). Wave 12 stays open. `B12`, `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). Wave 12 stays open. `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 3,
+        "lived": 4,
         "in flight": 0,
-        "planned": 6,
+        "planned": 5,
         "total": 9
       },
       "closed": false
@@ -1917,12 +1917,6 @@
   ],
   "current_wave": "12",
   "next_up": [
-    {
-      "id": "B12",
-      "capability": "cloud-init NoCloud seed (user, SSH key, hostname) from the SPA at create",
-      "status": "planned",
-      "role": "host-first"
-    },
     {
       "id": "B14",
       "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
