@@ -140,6 +140,21 @@ paths:
   /perc/disks/{off}/install:
     post:
       summary: Install the held ISO onto a carved disk
+  /perc/disks/{off}/template:
+    post:
+      summary: Mark a carved guest disk as a read-only template
+  /perc/disks/{off}/untemplate:
+    post:
+      summary: Clear the template flag on a carved guest disk
+  /perc/disks/{off}/clone:
+    post:
+      summary: Clone a carved guest disk. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed on a Linux clone.
+  /perc/clone/status:
+    get:
+      summary: Progress of the in-flight or last guest-disk clone
+  /perc/clone/cancel:
+    post:
+      summary: Cancel the in-flight guest-disk clone and roll the destination back
   /perc/guests:
     get:
       summary: Spare boot policy and link rows. The body includes host_cores, the cores online.

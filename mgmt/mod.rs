@@ -322,6 +322,7 @@ pub mod csprng;
 pub mod fb_console;
 pub mod datastore;
 pub mod disk_store;
+pub mod disk_clone;
 pub mod disk_persist;
 pub mod durable_lun;
 #[cfg(feature = "uefi-bin")]
