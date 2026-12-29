@@ -2371,3 +2371,50 @@ fn cidata_get_id_is_raynu_cidata_once_across_long_and_split_buffers() {
 
     crate::mgmt::cloud_init::reset_for_test();
 }
+
+#[test]
+fn cidata_spare_reads_are_not_hijacked_by_library_iso() {
+    let _iso = crate::mgmt::iso_library::iso_test_lock();
+    crate::mgmt::iso_library::clear_library_for_test();
+    crate::mgmt::cloud_init::reset_for_test();
+    let sector = [0xA5u8; 512];
+    assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector, b"").is_ok());
+    assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector, b"").is_ok());
+    assert!(crate::mgmt::iso_library::choose_held_library());
+    assert!(crate::mgmt::iso_library::present_as_cd());
+
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::guest::slot::with_slot(0, || {
+        crate::mgmt::cloud_init::on_accepted_start(42);
+        assert!(crate::mgmt::cloud_init::slot_seed_present());
+
+        let mut disk = [0x5Au8; 512];
+        let mut cidata = [0u8; 512];
+        assert_eq!(
+            super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 64, &mut cidata, false, true),
+            VIRTIO_BLK_S_OK
+        );
+        assert_eq!(&cidata[1..6], b"CD001");
+        assert_eq!(&cidata[40..46], b"CIDATA");
+        assert_ne!(&cidata[..512], &[0xA5u8; 512]);
+
+        let mut iso = [0x11u8; 512];
+        let iso_status =
+            super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 0, &mut iso, false, false);
+        // Host tests have no spare, so the library path returns IOERR.
+        // The buffer must stay untouched: a disk read would have copied 0x5A.
+        assert_eq!(iso_status, VIRTIO_BLK_S_IOERR);
+        assert_eq!(iso, [0x11u8; 512]);
+        assert_ne!(&iso[1..6], b"CD001");
+    });
+
+    crate::mgmt::cloud_init::reset_for_test();
+    crate::mgmt::iso_library::clear_library_for_test();
+}

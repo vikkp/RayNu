@@ -1927,20 +1927,6 @@ fn blk_sector_rw_with(
         let readonly = !allow_lun || perc_spare;
         return virtio_flush_status(readonly);
     }
-    if !allow_lun && crate::mgmt::iso_library::present_as_cd() {
-        if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
-            return VIRTIO_BLK_S_IOERR;
-        }
-        let off = match sector.checked_mul(SECTOR as u64) {
-            Some(o) => o,
-            None => return VIRTIO_BLK_S_IOERR,
-        };
-        return if crate::mgmt::iso_library::read_at(off, buf) {
-            VIRTIO_BLK_S_OK
-        } else {
-            VIRTIO_BLK_S_IOERR
-        };
-    }
     if perc_spare {
         if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
             return VIRTIO_BLK_S_IOERR;
@@ -1956,6 +1942,20 @@ fn blk_sector_rw_with(
             return VIRTIO_BLK_S_OK;
         }
         return VIRTIO_BLK_S_IOERR;
+    }
+    if !perc_spare && !allow_lun && crate::mgmt::iso_library::present_as_cd() {
+        if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
+            return VIRTIO_BLK_S_IOERR;
+        }
+        let off = match sector.checked_mul(SECTOR as u64) {
+            Some(o) => o,
+            None => return VIRTIO_BLK_S_IOERR,
+        };
+        return if crate::mgmt::iso_library::read_at(off, buf) {
+            VIRTIO_BLK_S_OK
+        } else {
+            VIRTIO_BLK_S_IOERR
+        };
     }
     if allow_lun && crate::mgmt::megaraid::perc_image_boot_latched() {
         let off = match sector.checked_mul(SECTOR as u64) {
