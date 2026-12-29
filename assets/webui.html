@@ -629,7 +629,7 @@ box.appendChild(row);
 if(b.last_stop){const line=document.createElement("div");line.className="meta";line.textContent=(b.last_stop.text||"")+" reason="+(b.last_stop.reason||"")+" rip="+(b.last_stop.rip||"");box.appendChild(line)}
 }
 async function saveCpu(vm,n){if(up)return;const off=rowOff(vm);if(off<0)return;setS("Saving vCPUs…");const res=await api("POST","/perc/cpu/"+off+"/"+n);var cores=b.host_cores||1;var extra="";if(n>1){extra=cores>1?(" Each vCPU runs on its own host core while there are enough ("+cores+" online)."):" They share one host core in this build."}setS(res.ok?("Guest "+vm.id+" starts with "+n+" vCPUs next time."+extra):("vCPUs refused ("+res.status+")"));loadSpare()}
-async function guestStart(vm){if(up)return;const id=vm.id;const path=vm.boot?vm.boot:(id==3||vm.act==="ISO"?"/perc/guests/1/linux/"+num("f-disk",10240):(id===2?"/perc/guests/2/start":"/perc/guests/1/start"));setS("Starting "+id+"…");const res=await api("POST",path);let t="";try{t=await res.text()}catch(e){}setS(!res.ok?("Start refused ("+res.status+")"):t.indexOf("busy")>=0?"Guest stays off":("Booting guest "+id));loadSpare()}
+async function guestStart(vm){if(up)return;const id=vm.id;let ramN=num("f-ram",2048);if(ramN<2048)ramN=2048;if(ramN>16384)ramN=16384;if(ramN%2)ramN-=1;let cpuN=num("f-cpu",1);if(cpuN<1)cpuN=1;const path=vm.boot?vm.boot:(id==3||vm.act==="ISO"?"/perc/guests/1/linux/"+num("f-disk",10240)+"/"+ramN+"/"+cpuN:(id===2?"/perc/guests/2/start":"/perc/guests/1/start"));setS("Starting "+id+"…");const res=await api("POST",path);let t="";try{t=await res.text()}catch(e){}setS(!res.ok?("Start refused ("+res.status+")"):t.indexOf("busy")>=0?"Guest stays off":("Booting guest "+id));loadSpare()}
 function rowPath(vm,tail){const off=vm?rowOff(vm):-1;return off>=0?"/perc/guests/disk/"+off+tail:"/perc/guests"+tail}
 async function guestStop(vm){if(up)return;const id=vm?vm.id:"";setS("Stopping guest "+id+"…");const res=await api("POST",vm?rowPath(vm,"/stop"):"/perc/guests/stop");setS(res.ok?("Guest "+id+" stopped"):("Stop refused ("+res.status+")"));loadSpare()}
 async function guestPause(vm,pause){if(up)return;const id=vm?vm.id:"";setS((pause?"Pausing guest ":"Resuming guest ")+id+"…");const res=await api("POST",vm?rowPath(vm,pause?"/pause":"/resume"):(pause?"/perc/guests/pause":"/perc/guests/resume"));setS(res.ok?("Guest "+id+(pause?" paused":" resumed")):((pause?"Pause":"Resume")+" refused ("+res.status+")"));loadSpare()}
@@ -735,7 +735,7 @@ if(run)a.disabled=true;if(!run)b.disabled=true;acts.appendChild(a);acts.appendCh
 }
 document.getElementById("btn-save-token").onclick=function(){saveT(T.value||def());setS("Token saved");loadOverview()};
 document.getElementById("btn-refresh").onclick=function(){listVms();loadDs();loadIsoStatus()};
-document.getElementById("f-image").onchange=function(){const t=this.value,r=document.getElementById("f-ram");if(!r)return;const n=+r.value||0;if(t==="windows_iso"&&n<=2048)r.value="4096";if(t==="linux_iso"&&n==4096)r.value="2048"};
+document.getElementById("f-image").onchange=function(){const t=this.value,r=document.getElementById("f-ram"),c=document.getElementById("f-cpu");if(r){const n=+r.value||0;if(t==="windows_iso"&&n<=2048)r.value="4096";if(t==="linux_iso"&&n==4096)r.value="2048"}if(c){const n=+c.value||0;if(t==="windows_iso"&&n<=1)c.value="2";if(t==="linux_iso"&&n==2)c.value="1"}};
 document.getElementById("btn-create").onclick=createVm;
 document.getElementById("btn-lib").onclick=uploadIso;
 document.getElementById("btn-pause").onclick=function(){isoPause=1};

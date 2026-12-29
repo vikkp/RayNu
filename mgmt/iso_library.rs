@@ -280,12 +280,8 @@ pub fn adopt_stored_ubuntu(spare_bytes: u64, occupied_end: u64) -> bool {
         return false;
     }
     RECEIVED.store(STORED_UBUNTU_BYTES, Ordering::Release);
-    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-    {
-        crate::boot::serial::write_line_nowait(
-            "boot: M8.8 library ISO waiting (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-        );
-    }
+    set_iso_name(UBUNTU_2604_LIVE_SERVER_NAME.as_bytes());
+    log_library_iso("boot: M8.8 library ISO waiting (");
     true
 }
 
@@ -312,23 +308,7 @@ pub fn arm_cd_boot() -> bool {
     }
     let first = !CD_BOOT.swap(true, Ordering::AcqRel);
     if first {
-        #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-        {
-            let (name, name_n) = iso_name_or_default();
-            let mut line = [0u8; 128];
-            let prefix = b"boot: M8.8 library CD chosen (";
-            let suffix = b"; bytes unchanged)";
-            let mut n = 0usize;
-            line[n..n + prefix.len()].copy_from_slice(prefix);
-            n += prefix.len();
-            line[n..n + name_n].copy_from_slice(&name[..name_n]);
-            n += name_n;
-            line[n..n + suffix.len()].copy_from_slice(suffix);
-            n += suffix.len();
-            if let Ok(text) = core::str::from_utf8(&line[..n]) {
-                crate::boot::serial::write_line_nowait(text);
-            }
-        }
+        log_library_iso("boot: M8.8 library CD chosen (");
     }
     true
 }
@@ -1125,13 +1105,35 @@ fn note_c6_ready(total: u64, dig: &[u8; 32]) {
     }
 }
 
-fn note_library_stored() {
+fn log_library_iso(prefix: &str) {
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        crate::boot::serial::write_line_nowait(
-            "boot: M8.8 library CD stored (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-        );
+        let (name, name_n) = iso_name_or_default();
+        let mut line = [0u8; 160];
+        let suffix = b"; bytes unchanged)";
+        let prefix_b = prefix.as_bytes();
+        if prefix_b.len() + name_n + suffix.len() > line.len() {
+            return;
+        }
+        let mut n = 0usize;
+        line[n..n + prefix_b.len()].copy_from_slice(prefix_b);
+        n += prefix_b.len();
+        line[n..n + name_n].copy_from_slice(&name[..name_n]);
+        n += name_n;
+        line[n..n + suffix.len()].copy_from_slice(suffix);
+        n += suffix.len();
+        if let Ok(text) = core::str::from_utf8(&line[..n]) {
+            crate::boot::serial::write_line_nowait(text);
+        }
     }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = prefix;
+    }
+}
+
+fn note_library_stored() {
+    log_library_iso("boot: M8.8 library CD stored (");
 }
 
 /// `POST /perc/library/{off}/{total}` with a raw body. `None` when this is

@@ -437,6 +437,15 @@ pub fn save_profile(spare_off: u64, vcpus: u8, windows: bool, ram_mib: u32) -> R
     if !(1..=cpu_max()).contains(&vcpus) {
         return Err(());
     }
+    restore_profile(spare_off, vcpus, windows, ram_mib)
+}
+
+/// Restore a previously saved row. Unlike [`save_profile`], this accepts any
+/// count in `1..=MAX_VCPUS` so a fewer-core boot can put the old row back.
+pub fn restore_profile(spare_off: u64, vcpus: u8, windows: bool, ram_mib: u32) -> Result<(), ()> {
+    if !(1..=slot::MAX_VCPUS as u8).contains(&vcpus) {
+        return Err(());
+    }
     if !(2048..=16384).contains(&ram_mib) || ram_mib % 2 != 0 {
         return Err(());
     }

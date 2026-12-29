@@ -1662,7 +1662,7 @@ fn publish_grub_open_path(st: &mut FirmwareState, mem: &dyn GuestMem) -> bool {
     if n == 0 || n > st.grub_open_path.len() {
         return false;
     }
-    let mut buf = [0u8; 96];
+    let mut buf = [0u8; GRUB_PATH_CAP * 2 + 10];
     let Some(bytes) = super::protocol::encode_filepath_device_path(&st.grub_open_path[..n], &mut buf)
     else {
         return false;

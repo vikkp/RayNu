@@ -5347,7 +5347,8 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
 
     let two = b"linux /install.amd/vmlinuz quiet\nlinux /install.amd/vmlinuz quiet\n";
     let extra = 1 + serial.len();
-    let n = amend_grub_cfg_serial_bounded(two, &mut out, extra).unwrap();
+    let (n, partial) = amend_grub_cfg_serial_bounded(two, &mut out, extra).unwrap();
+    assert!(partial);
     let text = core::str::from_utf8(&out[..n]).unwrap();
     assert_eq!(text.matches(serial).count(), 1, "{text}");
     assert!(
@@ -5359,4 +5360,41 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
         "{text}"
     );
     assert!(amend_grub_cfg_serial_bounded(two, &mut out, extra - 1).is_none());
+
+    let cont = b"linux /install.amd/vmlinuz quiet \\\n";
+    let n = amend_grub_cfg_serial(cont, &mut out).unwrap();
+    assert_eq!(
+        &out[..n],
+        b"linux /install.amd/vmlinuz quiet  console=ttyS0\\\n"
+    );
+
+    use super::cd_serial::{amend_library_cd_chunk, reset_cd_linux_view};
+    reset_cd_linux_view();
+    let mut file = b"linux /install.amd/vmlinuz quiet\nlinux /install.amd/vmlinuz quiet\n".to_vec();
+    file.resize(2048 - extra, b' ');
+    let mut iso = vec![0u8; 4096];
+    let name = b"GRUB.CFG;1";
+    let rec_len = 33 + name.len();
+    iso[0] = rec_len as u8;
+    iso[2..6].copy_from_slice(&1u32.to_le_bytes());
+    iso[6..10].copy_from_slice(&1u32.to_be_bytes());
+    iso[10..14].copy_from_slice(&(file.len() as u32).to_le_bytes());
+    iso[14..18].copy_from_slice(&(file.len() as u32).to_be_bytes());
+    iso[32] = name.len() as u8;
+    iso[33..33 + name.len()].copy_from_slice(name);
+    iso[2048..2048 + file.len()].copy_from_slice(&file);
+    let backing = iso.clone();
+    let mut read_at = |off: u64, dst: &mut [u8]| -> bool {
+        let s = off as usize;
+        if s + dst.len() > backing.len() {
+            return false;
+        }
+        dst.copy_from_slice(&backing[s..s + dst.len()]);
+        true
+    };
+    let mut image = backing.clone();
+    let touch = amend_library_cd_chunk(&mut image, 0, &mut read_at);
+    assert!(touch.amended);
+    assert!(touch.skipped);
+    reset_cd_linux_view();
 }

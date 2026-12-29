@@ -781,15 +781,20 @@ fn cfg_line_needs_serial(src: &[u8]) -> bool {
 /// no line changes, or when the result does not fit in `out` (nothing is
 /// written in that case).
 pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
-    amend_grub_cfg_serial_bounded(src, out, out.len().saturating_sub(src.len()))
+    amend_grub_cfg_serial_bounded(src, out, out.len().saturating_sub(src.len())).map(|(n, _)| n)
 }
 
 /// Same as [`amend_grub_cfg_serial`], but growth is also capped by `max_growth`.
 ///
 /// When every needing line fits, all of them are patched. When the pad is
-/// tight, as many leading needing lines as fit are patched. `None` only when
-/// no line needs serial, or when not even the first needing line fits.
-pub fn amend_grub_cfg_serial_bounded(src: &[u8], out: &mut [u8], max_growth: usize) -> Option<usize> {
+/// tight, as many leading needing lines as fit are patched. The bool is true
+/// when only a leading subset fit. `None` only when no line needs serial, or
+/// when not even the first needing line fits.
+pub fn amend_grub_cfg_serial_bounded(
+    src: &[u8],
+    out: &mut [u8],
+    max_growth: usize,
+) -> Option<(usize, bool)> {
     let arg = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG.as_bytes();
     let casper = grub_cfg_is_casper(src);
     let cloud = if casper {
@@ -852,9 +857,16 @@ pub fn amend_grub_cfg_serial_bounded(src: &[u8], out: &mut [u8], max_growth: usi
         if end > start && src[end - 1] == b'\r' {
             end -= 1;
         }
-        out[w..w + (end - start)].copy_from_slice(&src[start..end]);
-        w += end - start;
-        if left > 0 && line_needs_serial(&src[start..end]) {
+        let line = &src[start..end];
+        if left > 0 && line_needs_serial(line) {
+            let mut trim_end = line.len();
+            while trim_end > 0 && (line[trim_end - 1] == b' ' || line[trim_end - 1] == b'\t') {
+                trim_end -= 1;
+            }
+            let cont = trim_end > 0 && line[trim_end - 1] == b'\\';
+            let body_end = if cont { trim_end - 1 } else { line.len() };
+            out[w..w + body_end].copy_from_slice(&line[..body_end]);
+            w += body_end;
             out[w] = b' ';
             w += 1;
             out[w..w + arg.len()].copy_from_slice(arg);
@@ -865,7 +877,14 @@ pub fn amend_grub_cfg_serial_bounded(src: &[u8], out: &mut [u8], max_growth: usi
                 out[w..w + cloud.len()].copy_from_slice(cloud);
                 w += cloud.len();
             }
+            if cont {
+                out[w..w + (line.len() - body_end)].copy_from_slice(&line[body_end..]);
+                w += line.len() - body_end;
+            }
             left -= 1;
+        } else {
+            out[w..w + (end - start)].copy_from_slice(line);
+            w += end - start;
         }
         if end < i {
             out[w] = b'\r';
@@ -877,7 +896,7 @@ pub fn amend_grub_cfg_serial_bounded(src: &[u8], out: &mut [u8], max_growth: usi
             i += 1;
         }
     }
-    Some(w)
+    Some((w, fit < needing))
 }
 
 /// Convert a guest CHAR16 path to ASCII bytes for the FAT lookup.

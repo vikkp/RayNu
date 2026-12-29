@@ -147,6 +147,10 @@ pub fn amend_library_cd_chunk(
         let sec_off = abs_off + sector as u64;
         match consider_sector(&mut chunk[sector..sector + ISO_SECTOR], sec_off, read_at) {
             SectorHit::Amended => touch.amended = true,
+            SectorHit::AmendedPartial => {
+                touch.amended = true;
+                touch.skipped = true;
+            }
             SectorHit::Skipped => touch.skipped = true,
             SectorHit::None => {}
         }
@@ -161,6 +165,7 @@ pub fn amend_library_cd_chunk(
 enum SectorHit {
     None,
     Amended,
+    AmendedPartial,
     Skipped,
 }
 
@@ -187,9 +192,14 @@ fn consider_sector(
             let name = &sector[p + 33..p + 33 + namelen];
             if name_is_menu_cfg(name) {
                 match arm_record(sector, p, read_at) {
-                    SectorHit::Amended => hit = SectorHit::Amended,
+                    SectorHit::Amended => {
+                        if !matches!(hit, SectorHit::AmendedPartial) {
+                            hit = SectorHit::Amended;
+                        }
+                    }
+                    SectorHit::AmendedPartial => hit = SectorHit::AmendedPartial,
                     SectorHit::Skipped => {
-                        if !matches!(hit, SectorHit::Amended) {
+                        if !matches!(hit, SectorHit::Amended | SectorHit::AmendedPartial) {
                             hit = SectorHit::Skipped;
                         }
                     }
@@ -255,7 +265,7 @@ fn arm_record(
         None => return SectorHit::Skipped,
     };
     let amended = unsafe { &mut *VIEW.slots[slot_idx].bytes.get() };
-    let Some(n) = amend_grub_cfg_serial_bounded(&raw[..orig_us], amended, pad) else {
+    let Some((n, partial)) = amend_grub_cfg_serial_bounded(&raw[..orig_us], amended, pad) else {
         return if grub_cfg_needs_serial(&raw[..orig_us]) {
             SectorHit::Skipped
         } else {
@@ -277,7 +287,11 @@ fn arm_record(
             .store(grub_cfg_is_casper(&raw[..orig_us]), Ordering::Release);
     }
     write_len(sector, rec, new_len);
-    SectorHit::Amended
+    if partial {
+        SectorHit::AmendedPartial
+    } else {
+        SectorHit::Amended
+    }
 }
 
 fn write_len(sector: &mut [u8], rec: usize, len: u32) {
