@@ -25,8 +25,12 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg);font-size:14p
 #nav-vms button{font-size:.78rem;padding:.28rem .55rem;color:#d4eceb;justify-content:flex-start;gap:.4rem;overflow:hidden}
 #nav-vms button span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .nav-dot{width:7px;height:7px;border-radius:50%;background:var(--off);display:inline-block;flex:0 0 7px;margin-right:0}
-.nav-dot.run{background:var(--ok)}
-.nav-dot.wn{background:var(--wn)}
+.nav-dot.run{background:#34d399;box-shadow:0 0 0 2px rgba(52,211,153,.22)}
+.nav-dot.wn{background:#fbbf24}
+#login-bar{display:flex;flex-wrap:wrap;gap:.5rem;align-items:end;margin:0 0 .9rem;padding:.7rem .85rem;background:#fffaf4;border:1px solid #e2b48a;border-radius:6px}
+#login-bar[hidden],#btn-top-login[hidden]{display:none}
+#login-bar label{min-width:9rem}
+#btn-top-login{background:var(--accent-deep);border-color:var(--accent-deep);color:#fff}
 .workspace{flex:1;min-width:0;padding:1rem 1.15rem 2rem}
 .strip{display:grid;grid-template-columns:repeat(4,1fr);gap:.7rem;margin:0 0 .9rem}
 .card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 1px 2px rgba(30,26,23,.04)}
