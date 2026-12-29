@@ -1273,6 +1273,7 @@ pub(super) unsafe fn raynu_f_stop(why: &str) -> ! {
     let s = slot::current();
     crate::arch::host_smp::enter_lifecycle(s);
     crate::mgmt::guest_agent::reset();
+    crate::mgmt::cloud_init::clear_slot();
     // Recall sibling APs while devices are still intact. No UART I/O.
     smp_collapse();
     crate::mgmt::fb_console::clear_fb(s);

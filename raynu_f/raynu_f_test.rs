@@ -3630,6 +3630,27 @@ fn raynu_f_library_grub_cfg_read_view_adds_console() {
     expect.extend_from_slice(b"\n");
     assert_eq!(&out[..n], expect.as_slice());
     assert!(amend_grub_cfg_serial(b"set timeout=1\n", &mut out).is_none());
+    crate::mgmt::cloud_init::reset_for_test();
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Autoinstall,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(7, spec).unwrap();
+    crate::mgmt::cloud_init::on_accepted_start(7);
+    let n = amend_grub_cfg_serial(src, &mut out).unwrap();
+    let auto = format!(
+        " {} {}",
+        crate::mgmt::iso_library::LIBRARY_SERIAL_ARG,
+        crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG
+    );
+    let mut expect_auto = b"set timeout=30\nlinux /casper/vmlinuz quiet ---".to_vec();
+    expect_auto.extend_from_slice(auto.as_bytes());
+    expect_auto.extend_from_slice(b"\ninitrd /casper/initrd\n");
+    assert_eq!(&out[..n], expect_auto.as_slice());
+    crate::mgmt::cloud_init::reset_for_test();
 
     let cfg = b"set timeout=30\nlinux /casper/vmlinuz quiet ---\ninitrd /casper/initrd\n";
     let disk = build_fat12_named(b"GRUB    CFG", cfg);

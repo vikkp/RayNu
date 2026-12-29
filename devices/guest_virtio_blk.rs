@@ -956,7 +956,17 @@ pub fn present() -> bool {
                 }
             }
             let spare_bytes = crate::mgmt::megaraid::perc_spare_bytes();
-            if crate::mgmt::megaraid::spare_virtio_offered(
+            if crate::mgmt::cloud_init::slot_seed_present()
+                && !crate::devices::guest_nvme::enabled()
+            {
+                b.spare.visible = true;
+                b.spare.bar0 = GUEST_VIRTIO_SPARE_BAR0_DEFAULT;
+                b.spare.default_bar = GUEST_VIRTIO_SPARE_BAR0_DEFAULT;
+                b.spare.cap_kind = 3;
+                b.spare.queues_armed = true;
+                b.spare.queue_size = QUEUE_MAX;
+                b.spare.readonly = true;
+            } else if crate::mgmt::megaraid::spare_virtio_offered(
                 spare_bytes,
                 crate::mgmt::megaraid::perc_image_boot_latched(),
             ) {
@@ -1400,6 +1410,7 @@ fn features_for(v: &VirtioPci, sel: u32) -> u32 {
 
 fn capacity_sectors_for(v: &VirtioPci) -> u64 {
     let bytes = match v.cap_kind {
+        3 => crate::mgmt::cloud_init::SEED_IMAGE_SECTORS * SECTOR as u64,
         2 => crate::mgmt::megaraid::perc_spare_bytes(),
         1 => ISO_LEN.load(Ordering::Acquire),
         _ if v.readonly => ISO_LEN.load(Ordering::Acquire),
@@ -1916,7 +1927,23 @@ fn blk_sector_rw_with(
         let readonly = !allow_lun || perc_spare;
         return virtio_flush_status(readonly);
     }
-    if !allow_lun && crate::mgmt::iso_library::present_as_cd() {
+    if perc_spare {
+        if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
+            return VIRTIO_BLK_S_IOERR;
+        }
+        if crate::mgmt::cloud_init::slot_seed_present() {
+            return if crate::mgmt::cloud_init::read_slot_sectors(sector, buf) {
+                VIRTIO_BLK_S_OK
+            } else {
+                VIRTIO_BLK_S_IOERR
+            };
+        }
+        if crate::mgmt::megaraid::perc_spare_read(sector, buf) {
+            return VIRTIO_BLK_S_OK;
+        }
+        return VIRTIO_BLK_S_IOERR;
+    }
+    if !perc_spare && !allow_lun && crate::mgmt::iso_library::present_as_cd() {
         if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
             return VIRTIO_BLK_S_IOERR;
         }
@@ -1929,15 +1956,6 @@ fn blk_sector_rw_with(
         } else {
             VIRTIO_BLK_S_IOERR
         };
-    }
-    if perc_spare {
-        if ty != VIRTIO_BLK_T_IN || buf.is_empty() || buf.len() % SECTOR != 0 {
-            return VIRTIO_BLK_S_IOERR;
-        }
-        if crate::mgmt::megaraid::perc_spare_read(sector, buf) {
-            return VIRTIO_BLK_S_OK;
-        }
-        return VIRTIO_BLK_S_IOERR;
     }
     if allow_lun && crate::mgmt::megaraid::perc_image_boot_latched() {
         let off = match sector.checked_mul(SECTOR as u64) {
@@ -2234,6 +2252,47 @@ pub fn process_blk_queue_in(
         &mut LastReq::default(),
         BIT_DISK,
         false,
+    );
+    match outcome {
+        DrainOutcome::Done { written, .. } => written,
+        DrainOutcome::Busy | DrainOutcome::Discarded => 0,
+    }
+}
+
+/// Walk a split virtqueue against the spare / CIDATA function (`00:04.0`).
+pub fn process_spare_queue_in(
+    guest_mem: &mut [u8],
+    disk: &mut [u8],
+    qsize: u16,
+    last_avail: &mut u16,
+    desc_gpa: u64,
+    avail_gpa: u64,
+    used_gpa: u64,
+) -> u32 {
+    let base = guest_mem.as_mut_ptr() as u64;
+    let len = guest_mem.len() as u64;
+    let translate = |gpa: u64| {
+        if gpa < len {
+            Some(base + gpa)
+        } else {
+            None
+        }
+    };
+    with_spare(|v| v.used_idx = 0);
+    let mut used_idx = 0u16;
+    let outcome = process_blk_queue(
+        qsize,
+        last_avail,
+        &mut used_idx,
+        desc_gpa,
+        avail_gpa,
+        used_gpa,
+        disk,
+        &translate,
+        true,
+        &mut LastReq::default(),
+        BIT_SPARE,
+        true,
     );
     match outcome {
         DrainOutcome::Done { written, .. } => written,
@@ -2570,16 +2629,30 @@ fn process_blk_queue(
             status = flushed;
         } else if ty == VIRTIO_BLK_T_GET_ID {
             // virtio GET_ID. Empty serial is OK; IOERR hung some guests.
+            // CIDATA reports `raynu-cidata`.
             status = VIRTIO_BLK_S_OK;
+            let mut id = [0u8; 20];
+            if perc_spare && crate::mgmt::cloud_init::slot_seed_present() {
+                let tag = b"raynu-cidata";
+                id[..tag.len()].copy_from_slice(tag);
+            }
             for &(gpa, len, device_write) in segs[..nseg].iter() {
                 if !device_write || len == 0 {
                     continue;
                 }
                 let mut off = 0u32;
                 while off < len {
-                    let n = (len - off).min(64);
-                    let z = [0u8; 64];
-                    if !write_bytes(translate, gpa + u64::from(off), &z[..n as usize]) {
+                    let n = (len - off).min(20);
+                    let written = in_len as usize;
+                    let mut chunk = [0u8; 20];
+                    if perc_spare
+                        && crate::mgmt::cloud_init::slot_seed_present()
+                        && written < 20
+                    {
+                        let take = (20 - written).min(n as usize);
+                        chunk[..take].copy_from_slice(&id[written..written + take]);
+                    }
+                    if !write_bytes(translate, gpa + u64::from(off), &chunk[..n as usize]) {
                         status = VIRTIO_BLK_S_IOERR;
                         break;
                     }
@@ -2949,7 +3022,8 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
 /// PIC 11 is the same line as the install disk. Not a doorbell.
 fn drain_spare(translate: &impl Fn(u64) -> Option<u64>) {
     let (notified, enabled, qsize, last, used_i, desc, avail, used) = with_spare(|v| take_queue(v));
-    if !enabled || crate::mgmt::megaraid::perc_spare_bytes() < SECTOR as u64 {
+    let seed = crate::mgmt::cloud_init::slot_seed_present();
+    if !enabled || (!seed && crate::mgmt::megaraid::perc_spare_bytes() < SECTOR as u64) {
         if notified {
             raise_blk(VirtioFn::Spare);
         }

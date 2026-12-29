@@ -636,10 +636,11 @@ pub fn handle_http_request(
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
-    match crate::mgmt::guest_catalog::guest_catalog_rest(
+    match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,
         auth_allows(parsed.auth_token),
+        http_body(raw),
     ) {
         crate::mgmt::guest_catalog::GuestCatalogHttp::NotMine => {}
         crate::mgmt::guest_catalog::GuestCatalogHttp::Unauthorized => {

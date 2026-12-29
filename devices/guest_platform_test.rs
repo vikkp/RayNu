@@ -1771,6 +1771,30 @@ fn i8042_kbd_disable_updates_ccb_and_d2_loops_back() {
 }
 
 #[test]
+fn platform_reset_keeps_the_bound_cloud_init_seed() {
+    crate::mgmt::cloud_init::reset_for_test();
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Autoinstall,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::guest::slot::with_slot(0, || {
+        crate::mgmt::cloud_init::on_accepted_start(42);
+        assert!(crate::mgmt::cloud_init::slot_seed_present());
+        reset();
+        assert!(
+            crate::mgmt::cloud_init::slot_seed_present(),
+            "launch reset must keep the seed bound before VMLAUNCH"
+        );
+    });
+    crate::mgmt::cloud_init::reset_for_test();
+    reset();
+}
+
+#[test]
 fn kbc_uefi_numpad_enter_is_return() {
     use crate::guest::slot;
     reset();

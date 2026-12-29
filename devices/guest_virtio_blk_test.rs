@@ -6,7 +6,8 @@ use super::{
     pci_addr_selects_slot0, pci_addr_selects_virtio, pci_addr_selects_virtio_iso,
     pci_addr_selects_virtio_spare, pci_config_addr, pci_config_addr_iso, pci_config_addr_slot0,
     pci_config_addr_spare, pci_enumerated, pci_read_data, pci_write_addr, pci_write_data,
-    pei_host_bridge_did, present, process_blk_queue_in, process_iso_queue_in, queues_armed,
+    pei_host_bridge_did, present, process_blk_queue_in, process_iso_queue_in,
+    process_spare_queue_in, queues_armed,
     has_completed_inflight, poll_completions, raynu_f_disk_read, raynu_f_disk_write, reset,
     reset_keep_disk, set_test_perc_async, take_marker,
     virtio_disk_evidence, virtio_needs_pit_over_uart, GUEST_VIRTIO_BAR0_DEFAULT,
@@ -2234,4 +2235,186 @@ fn perc_spare_flush_is_readonly_and_out_is_rejected() {
         VIRTIO_BLK_S_IOERR
     );
     assert_eq!(disk, vec![0u8; 512]);
+}
+
+#[test]
+fn cidata_seed_reuses_spare_as_readonly_iso() {
+    use crate::devices::ide_cdrom::{
+        present as present_iso, reset as reset_cd, write_placeholder_iso, ISO_SECTOR,
+        MOCK_EFI_ISO_BYTES,
+    };
+    crate::mgmt::cloud_init::reset_for_test();
+    reset();
+    reset_cd();
+    let extra = MOCK_EFI_ISO_BYTES + ISO_SECTOR;
+    let mut iso = vec![0u8; extra];
+    write_placeholder_iso(&mut iso[..MOCK_EFI_ISO_BYTES]);
+    assert!(present_iso(&iso, 9));
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "no seed keeps spare hidden");
+
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::mgmt::cloud_init::on_accepted_start(42);
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_ne!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "seed shows 00:04.0");
+    assert_eq!(
+        super::with_spare(|v| (v.cap_kind, v.readonly, super::capacity_sectors_for(v))),
+        (3, true, 128)
+    );
+    let mut disk = [0u8; 512];
+    let mut pvd = [0u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 64, &mut pvd, false, true),
+        VIRTIO_BLK_S_OK
+    );
+    assert_eq!(&pvd[1..6], b"CD001");
+    assert_eq!(&pvd[40..46], b"CIDATA");
+    let mut wr = [0u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_OUT, 0, &mut wr, false, true),
+        VIRTIO_BLK_S_IOERR
+    );
+    assert_eq!(
+        super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_FLUSH, 0, &mut wr, false, true),
+        VIRTIO_BLK_S_OK
+    );
+    crate::devices::guest_nvme::enable();
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(
+        pci_read_data(0xCFC, 4),
+        0xFFFF_FFFF,
+        "Windows NVMe hides CIDATA"
+    );
+    crate::devices::guest_nvme::reset();
+    crate::mgmt::cloud_init::clear_slot();
+    assert!(present());
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_spare());
+    assert_eq!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF, "clear hides 00:04.0");
+    crate::mgmt::cloud_init::reset_for_test();
+    reset();
+    reset_cd();
+}
+
+#[test]
+fn cidata_get_id_is_raynu_cidata_once_across_long_and_split_buffers() {
+    crate::mgmt::cloud_init::reset_for_test();
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::guest::slot::with_slot(0, || {
+        crate::mgmt::cloud_init::on_accepted_start(42);
+    });
+
+    fn put_desc(mem: &mut [u8], i: u16, addr: u64, len: u32, flags: u16, next: u16) {
+        let o = (i as usize) * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    }
+
+    let mut guest = vec![0u8; 4096];
+    let qsize = 8u16;
+    let desc = 0u64;
+    let avail = 256u64;
+    let used = 512u64;
+    let hdr_gpa = 0x300u64;
+    guest[hdr_gpa as usize..hdr_gpa as usize + 4]
+        .copy_from_slice(&super::VIRTIO_BLK_T_GET_ID.to_le_bytes());
+    let id_gpa = 0x400u64;
+    guest[id_gpa as usize..id_gpa as usize + 32].fill(0xAA);
+    let st_gpa = 0x700u64;
+    guest[st_gpa as usize] = 0xFF;
+    put_desc(&mut guest, 0, hdr_gpa, 16, 1, 1);
+    put_desc(&mut guest, 1, id_gpa, 32, 3, 2);
+    put_desc(&mut guest, 2, st_gpa, 1, 2, 0);
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&1u16.to_le_bytes());
+    guest[avail as usize + 4..avail as usize + 6].copy_from_slice(&0u16.to_le_bytes());
+    let mut last = 0u16;
+    let mut disk = vec![0u8; 512];
+    let _ = process_spare_queue_in(&mut guest, &mut disk, qsize, &mut last, desc, avail, used);
+    assert_eq!(guest[st_gpa as usize], VIRTIO_BLK_S_OK);
+    assert_eq!(&guest[id_gpa as usize..id_gpa as usize + 12], b"raynu-cidata");
+    assert_eq!(&guest[id_gpa as usize + 12..id_gpa as usize + 32], &[0u8; 20]);
+
+    guest[id_gpa as usize..id_gpa as usize + 32].fill(0xAA);
+    guest[st_gpa as usize] = 0xFF;
+    put_desc(&mut guest, 0, hdr_gpa, 16, 1, 1);
+    put_desc(&mut guest, 1, id_gpa, 16, 3, 2);
+    put_desc(&mut guest, 2, id_gpa + 16, 16, 3, 3);
+    put_desc(&mut guest, 3, st_gpa, 1, 2, 0);
+    last = 0;
+    guest[avail as usize + 2..avail as usize + 4].copy_from_slice(&1u16.to_le_bytes());
+    let _ = process_spare_queue_in(&mut guest, &mut disk, qsize, &mut last, desc, avail, used);
+    assert_eq!(guest[st_gpa as usize], VIRTIO_BLK_S_OK);
+    assert_eq!(&guest[id_gpa as usize..id_gpa as usize + 12], b"raynu-cidata");
+    assert_eq!(&guest[id_gpa as usize + 12..id_gpa as usize + 32], &[0u8; 20]);
+
+    crate::mgmt::cloud_init::reset_for_test();
+}
+
+#[test]
+fn cidata_spare_reads_are_not_hijacked_by_library_iso() {
+    let _iso = crate::mgmt::iso_library::iso_test_lock();
+    crate::mgmt::iso_library::clear_library_for_test();
+    crate::mgmt::cloud_init::reset_for_test();
+    let sector = [0xA5u8; 512];
+    assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector, b"").is_ok());
+    assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector, b"").is_ok());
+    assert!(crate::mgmt::iso_library::choose_held_library());
+    assert!(crate::mgmt::iso_library::present_as_cd());
+
+    let spec = crate::mgmt::cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        crate::mgmt::cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    crate::mgmt::cloud_init::save(42, spec).unwrap();
+    crate::guest::slot::with_slot(0, || {
+        crate::mgmt::cloud_init::on_accepted_start(42);
+        assert!(crate::mgmt::cloud_init::slot_seed_present());
+
+        let mut disk = [0x5Au8; 512];
+        let mut cidata = [0u8; 512];
+        assert_eq!(
+            super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 64, &mut cidata, false, true),
+            VIRTIO_BLK_S_OK
+        );
+        assert_eq!(&cidata[1..6], b"CD001");
+        assert_eq!(&cidata[40..46], b"CIDATA");
+        assert_ne!(&cidata[..512], &[0xA5u8; 512]);
+
+        let mut iso = [0x11u8; 512];
+        let iso_status =
+            super::blk_sector_rw_with(&mut disk, VIRTIO_BLK_T_IN, 0, &mut iso, false, false);
+        // Host tests have no spare, so the library path returns IOERR.
+        // The buffer must stay untouched: a disk read would have copied 0x5A.
+        assert_eq!(iso_status, VIRTIO_BLK_S_IOERR);
+        assert_eq!(iso, [0x11u8; 512]);
+        assert_ne!(&iso[1..6], b"CD001");
+    });
+
+    crate::mgmt::cloud_init::reset_for_test();
+    crate::mgmt::iso_library::clear_library_for_test();
 }

@@ -111,6 +111,9 @@ static PERC_IMAGE_GPT_OK: core::sync::atomic::AtomicBool =
 /// [`PERC_IMAGE_GPT_OK`] is set. Install-disk I/O follows this latch.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 static PERC_IMAGE_BOOT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static PERC_IMAGE_BOOT_TEST: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
 
 /// Bytes of the armed read-only spare. Zero when the host READs did not both
 /// return status 0, and always zero in host tests.
@@ -167,16 +170,26 @@ pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
 }
 
 /// True when install-disk I/O should use the copied 8 GiB image on the spare.
-/// Host and QEMU stay false. `00:04.0` does not use this latch.
+/// Host and QEMU stay false unless a host test sets the latch.
+/// `00:04.0` does not use this latch.
 pub fn perc_image_boot_latched() -> bool {
-    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    #[cfg(test)]
+    {
+        PERC_IMAGE_BOOT_TEST.load(core::sync::atomic::Ordering::Acquire)
+    }
+    #[cfg(all(not(test), target_os = "uefi", feature = "uefi-bin"))]
     {
         PERC_IMAGE_BOOT.load(core::sync::atomic::Ordering::Acquire)
     }
-    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    #[cfg(all(not(test), not(all(target_os = "uefi", feature = "uefi-bin"))))]
     {
         false
     }
+}
+
+#[cfg(test)]
+pub fn set_perc_image_boot_latched_for_test(on: bool) {
+    PERC_IMAGE_BOOT_TEST.store(on, core::sync::atomic::Ordering::Release);
 }
 
 /// Whole-spare virtio (`00:04.0` / `vdc`) stays hidden once the 8 GiB image
@@ -2463,6 +2476,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     perc_load_fw_update(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_host_addr(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_port_roles(bar, target, bytes, dcmd_phys, data_phys);
+    perc_load_seeds(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_operator(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_guest_cpu(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_idrac(bar, target, bytes, dcmd_phys, data_phys);
@@ -3125,6 +3139,96 @@ fn perc_load_port_roles(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_
         serial::write_line(" set");
     } else {
         serial::write_line("boot: D12 port roles default");
+    }
+}
+
+/// Read the 16 cloud-init seed slots. A miss leaves that slot empty.
+/// COM2 prints the count only. SSH keys stay off the wire.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_seeds(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
+    use crate::boot::serial;
+    let Some(base) = crate::mgmt::cloud_init::seed_lba(bytes) else {
+        serial::write_line("boot: B12 seed skip lba");
+        return;
+    };
+    let mut n = 0u64;
+    for i in 0..crate::mgmt::cloud_init::SEED_SLOTS {
+        let lba = base + (i as u64) * (crate::mgmt::cloud_init::SEED_SLOT_SECTORS as u64);
+        let Some(a) = read_ld_sector(bar, target, lba, frame_phys, data_phys) else {
+            continue;
+        };
+        let Some(b) = read_ld_sector(bar, target, lba + 1, frame_phys, data_phys) else {
+            continue;
+        };
+        let mut rec = [0u8; 1024];
+        rec[..512].copy_from_slice(&a);
+        rec[512..].copy_from_slice(&b);
+        if crate::mgmt::cloud_init::restore_slot(i, &rec) {
+            n += 1;
+        }
+    }
+    serial::write_str("boot: B12 seed rd lba=");
+    write_dec64(base);
+    serial::write_str(" n=");
+    write_dec64(n);
+    serial::write_byte(b'\n');
+}
+
+#[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+fn perc_load_seeds(_bar: u64, _target: u8, _bytes: u64, _frame_phys: u64, _data_phys: u64) {}
+
+/// Write dirty cloud-init seed slots. PercLock stays outside `SEED_LOCK`.
+/// COM2 never prints the key. A mismatch leaves the slot dirty for retry.
+pub fn flush_seeds() {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_seeds_uefi();
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_seeds_uefi() {
+    use crate::boot::serial;
+    loop {
+        let Some((idx, rec, gen)) = crate::mgmt::cloud_init::copy_dirty() else {
+            return;
+        };
+        // `copy_dirty` has dropped SEED_LOCK. PercLock covers the spare mailbox
+        // only. `ack_dirty` takes SEED_LOCK again, so it stays outside this scope.
+        let matched = {
+            let _perc = crate::mgmt::perc_lock::Guard::lock();
+            let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+            let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+            let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+            let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+            let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+            let Some(base) = crate::mgmt::cloud_init::seed_lba(bytes) else {
+                return;
+            };
+            if bar == 0 || frame == 0 || data == 0 {
+                return;
+            }
+            let lba = base + (idx as u64) * 2;
+            serial::write_str_nowait("boot: B12 seed wr lba=");
+            write_dec64_nowait(lba);
+            let mut a = [0u8; 512];
+            let mut b = [0u8; 512];
+            a.copy_from_slice(&rec[..512]);
+            b.copy_from_slice(&rec[512..]);
+            let ok = write_sector_readback(bar, target, lba, frame, data, &a)
+                && write_sector_readback(bar, target, lba + 1, frame, data, &b);
+            if ok {
+                serial::write_line_nowait(" match");
+            } else {
+                serial::write_line_nowait(" mismatch");
+            }
+            ok
+        };
+        if matched {
+            crate::mgmt::cloud_init::ack_dirty(idx, gen);
+        } else {
+            return;
+        }
     }
 }
 
@@ -5143,6 +5247,7 @@ mod flush_perc_lock_test {
             ("fn flush_port_roles_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_idrac_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_cpu_uefi()", "copy_dirty()", "ack_dirty("),
+            ("fn flush_seeds_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_operator_uefi()", "copy_dirty()", "ack_dirty("),
         ];
         for (sig, staged, ack) in singles {

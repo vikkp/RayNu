@@ -770,7 +770,11 @@ fn cfg_line_needs_serial(src: &[u8]) -> bool {
 /// written in that case).
 pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
     let arg = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG.as_bytes();
-    let cloud = crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG.as_bytes();
+    let cloud = if crate::mgmt::cloud_init::slot_autoinstall_enabled() {
+        crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG.as_bytes()
+    } else {
+        crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG.as_bytes()
+    };
     let extra_len = 1 + arg.len() + 1 + cloud.len();
     let mut n = 0usize;
     let mut changed = false;
