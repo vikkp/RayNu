@@ -191,41 +191,63 @@
       e.preventDefault();
       mark(true);
     });
-    drop.addEventListener("dragleave", function () { mark(false); });
+    drop.addEventListener("dragleave", function (e) {
+      if (!drop.contains(e.relatedTarget)) mark(false);
+    });
     drop.addEventListener("drop", function (e) {
       e.preventDefault();
       mark(false);
       var files = e.dataTransfer && e.dataTransfer.files;
       if (!files || !files.length) return;
+      var assigned = false;
       try {
         var dt = new DataTransfer();
         dt.items.add(files[0]);
         file.files = dt.files;
-      } catch (err) {}
+        assigned = !!(file.files && file.files.length > 0);
+      } catch (err) {
+        assigned = false;
+      }
       var note = drop.querySelector(".empty");
-      if (note) note.textContent = files[0].name;
+      if (note) note.textContent = assigned ? files[0].name : "Drop blocked — use Choose File.";
     });
     file.addEventListener("change", function () {
       var note = drop.querySelector(".empty");
       if (note) note.textContent = (file.files && file.files[0] && file.files[0].name) || "Drop an ISO or choose a file.";
     });
+    var clearBtn = document.getElementById("btn-clr");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        if (file.files && file.files.length) return;
+        var note = drop.querySelector(".empty");
+        if (note) note.textContent = "Drop an ISO or choose a file.";
+      });
+    }
   }
 
   var navVms = document.getElementById("nav-vms");
   var navCount = document.getElementById("nav-count");
   R.onSpare = function (b) {
-    var guests = (b && b.guests) || [];
-    if (navCount) navCount.textContent = String(guests.length);
+    var vms = ((b && b.guests) || []).filter(function (vm) { return vm.act !== "ISO"; });
+    if (navCount) navCount.textContent = String(vms.length);
     if (!navVms) return;
     navVms.textContent = "";
-    guests.forEach(function (vm) {
+    vms.forEach(function (vm) {
       var row = document.createElement("button");
       row.type = "button";
       var dot = document.createElement("span");
       var st = String(vm.state || "").toLowerCase();
-      dot.className = "nav-dot" + (st === "running" ? " run" : "");
+      var dotCls = "nav-dot";
+      if (vm.paused) dotCls += " wn";
+      else if (st === "running") dotCls += " run";
+      dot.className = dotCls;
+      var host = vm.agent && vm.agent.hostname;
+      var kind = vm.image_type || vm.name || "guest";
+      var size = vm.disk_mib ? (" " + Math.round(vm.disk_mib / 1024) + "G") : "";
+      var text = host || ("#" + vm.id + " " + kind + size);
       var label = document.createElement("span");
-      label.textContent = (vm.agent && vm.agent.hostname) || vm.name || ("Guest " + vm.id);
+      label.textContent = text;
+      row.title = text;
       row.appendChild(dot);
       row.appendChild(label);
       row.addEventListener("click", function () { go("guests"); });

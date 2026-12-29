@@ -397,7 +397,7 @@ impl HeaderBuf {
         h.push_str(content_type);
         h.push_str("\r\nContent-Length: ");
         h.push_usize(body_len);
-        h.push_str("\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\n");
+        h.push_str("\r\nConnection: keep-alive\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n");
         if html {
             h.push_str(
                 "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:\r\n",
