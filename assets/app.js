@@ -333,8 +333,11 @@
   if (topLogin) {
     topLogin.addEventListener("click", function () {
       if (loginBar) loginBar.hidden = false;
+      if (loginBar && loginBar.scrollIntoView) loginBar.scrollIntoView({ block: "nearest" });
+      var nameEl = document.getElementById("login-name");
       var passEl = document.getElementById("login-pass");
-      if (passEl && passEl.focus) passEl.focus();
+      if (nameEl && !nameEl.value && nameEl.focus) nameEl.focus();
+      else if (passEl && passEl.focus) passEl.focus();
     });
   }
   var opName = "";
@@ -358,4 +361,6 @@
     var nameEl = document.getElementById("login-name");
     if (nameEl && !nameEl.value && opName) nameEl.value = opName;
   };
+  if (R.getOp && R.getOp()) R.onOp(R.getOp());
+  if (R.getAuth && R.getAuth() !== null) R.onAuth(R.getAuth());
 })();

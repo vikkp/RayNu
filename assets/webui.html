@@ -461,7 +461,7 @@
 <script>
 (function(){
 const L=document.getElementById("vm-list"),I=document.getElementById("img-list"),G=document.getElementById("serial-log"),GL=document.getElementById("guest-log"),S=document.getElementById("status"),T=document.getElementById("f-token"),A="/vms",TK="raynu-v-token",KK="raynu-v-known";
-let known=[],hostOk=0,items=[],isoP="idle",isoN="No ISO yet",listBusy=0,up=0,hold=0,spareBody=null,vnicVm=null,isoPause=0;
+let known=[],hostOk=0,items=[],isoP="idle",isoN="No ISO yet",listBusy=0,up=0,hold=0,spareBody=null,vnicVm=null,isoPause=0,authSt=null,opBody=null;
 function def(){return"raynu-v-bringup"}
 function loadT(){try{const t=sessionStorage.getItem(TK);return t&&t.length?t:def()}catch(e){return def()}}
 function saveT(t){try{sessionStorage.setItem(TK,t)}catch(e){}}
@@ -641,11 +641,11 @@ hostOk=r.ok||hostOk;if(!r.ok)return;
 let b={};try{b=await r.json()}catch(e){}
 paintSpareBody(b);
 }
-function paintSpareBody(b){spareBody=b;capNote(b);paintSpare(b);paintPorts(b);paintBuild(b);paintStop(b);paint();if(window.__raynu&&window.__raynu.onSpare)window.__raynu.onSpare(b)}
+function paintSpareBody(b){spareBody=b;capNote(b);paintSpare(b);paintPorts(b);paintBuild(b);paintStop(b);paint();if(b&&b.guests&&b.guests.length&&(S.textContent==="Empty (create one)"||S.textContent==="Listing…"||S.textContent==="Sign in"))setS("");if(window.__raynu&&window.__raynu.onSpare)window.__raynu.onSpare(b)}
 async function loadOverview(){
 if(up)return;let r;try{r=await api("GET","/host/overview")}catch(e){hostOk=false;paint();return}
 hostOk=true;paint();
-if(r.status===401&&window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(false);if(r.status===200&&window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(true);if(r.status===401){if(!hold)setS("Sign in");loadOp();return}
+if(r.status===401)authSt=false;if(r.status===200)authSt=true;if(r.status===401&&window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(false);if(r.status===200&&window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(true);if(r.status===401){if(!hold)setS("Sign in");loadOp();return}
 if(!r.ok)return
 let j=null;try{j=await r.json()}catch(e){return}
 if(!j)return;
@@ -775,8 +775,8 @@ document.getElementById("g-keys").onkeydown=function(e){if(e.key==="Enter"){e.pr
 window.raynuWebUi={listVms:listVms,startVm:startVm,stopVm:stopVm,createVm:createVm,listImages:listImages,refreshLogs:refreshLogs,sendKeys:sendKeys,powerOff:powerOff,loadSpare:loadSpare};
 async function saveAudit(path,name){setS("Audit…");let res;try{res=await api("GET",path)}catch(e){setS("Audit dropped");return}if(!res.ok){setS("Audit refused ("+res.status+")");return}const blob=await res.blob();const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();setS("Audit saved")}
 async function loadOp(){let r;try{r=await fetch("/auth/operator")}catch(e){return}if(!r.ok)return;let j=null;try{j=await r.json()}catch(e){return}paintOp(j)}
-function paintOp(j){const line=document.getElementById("op-line");if(!line||!j)return;if(j.set){line.textContent="Operator: "+j.name;if((T.value||"")===def()){T.value="";saveT("")}}else line.textContent="Operator: none yet";syncOv();if(window.__raynu&&window.__raynu.onOp)window.__raynu.onOp(j)}
-async function postOp(path,name,pass){if(name==null)name=document.getElementById("op-name").value;if(pass==null)pass=document.getElementById("op-pass").value;if(!name||!pass){setS("Name and password");return}const headers={"Content-Type":"text/plain"};if(path==="/auth/operator")headers.Authorization=auth();const body=name+"\n"+pass;const waits=[300,600,1000,1500,2200];let res=null;for(let attempt=0;attempt<=waits.length;attempt++){try{res=await fetch(path,{method:"POST",headers:headers,body:body});break}catch(e){if(attempt===waits.length){setS("Account dropped");return}setS("Signing in…");await new Promise(function(r){setTimeout(r,waits[attempt])})}}let j=null;try{j=await res.json()}catch(e){}if(res.ok&&j&&j.token){T.value=j.token;saveT(j.token);document.getElementById("op-pass").value="";const barPass=document.getElementById("login-pass");if(barPass)barPass.value="";setS(path==="/auth/login"?"Signed in":"Account saved");if(path==="/auth/login"){loadOverview();loadDs();loadIsoStatus();loadHardware();if(window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(true)}}else setS(res.status===401?"Sign-in refused":"Account refused ("+res.status+")");loadOp()}
+function paintOp(j){const line=document.getElementById("op-line");if(!line||!j)return;opBody=j;if(j.set){line.textContent="Operator: "+j.name;if((T.value||"")===def()){T.value="";saveT("")}}else line.textContent="Operator: none yet";syncOv();if(window.__raynu&&window.__raynu.onOp)window.__raynu.onOp(j)}
+async function postOp(path,name,pass){if(name==null)name=document.getElementById("op-name").value;if(pass==null)pass=document.getElementById("op-pass").value;if(!name||!pass){setS("Name and password");return}const headers={"Content-Type":"text/plain"};if(path==="/auth/operator")headers.Authorization=auth();const body=name+"\n"+pass;const waits=[300,600,1000,1500,2200];let res=null;for(let attempt=0;attempt<=waits.length;attempt++){try{res=await fetch(path,{method:"POST",headers:headers,body:body});break}catch(e){if(attempt===waits.length){setS("Account dropped");return}setS("Signing in…");await new Promise(function(r){setTimeout(r,waits[attempt])})}}let j=null;try{j=await res.json()}catch(e){}if(res.ok&&j&&j.token){T.value=j.token;saveT(j.token);document.getElementById("op-pass").value="";const barPass=document.getElementById("login-pass");if(barPass)barPass.value="";setS(path==="/auth/login"?"Signed in":"Account saved");if(path==="/auth/login"){authSt=true;loadOverview();loadDs();loadIsoStatus();loadHardware();if(window.__raynu&&window.__raynu.onAuth)window.__raynu.onAuth(true)}}else setS(res.status===401?"Sign-in refused":"Account refused ("+res.status+")");loadOp()}
 async function stageUpdate(){if(up)return;const input=document.getElementById("fw-file");const f=input&&input.files&&input.files[0];if(!f){setS("Choose an EFI");return}let buf;try{buf=new Uint8Array(await f.arrayBuffer())}catch(e){setS("Update dropped");return}const chunk=48*1024;up=1;hold=1;setS("Staging…");try{for(let off=0;off<buf.length;off+=chunk){const body=buf.subarray(off,Math.min(off+chunk,buf.length));let res;try{res=await fetch("/host/update/chunk/"+off+"/"+buf.length,{method:"POST",headers:{Authorization:auth(),"Content-Type":"application/octet-stream"},body})}catch(e){setS("Update dropped");return}if(!res.ok){setS("Update refused ("+res.status+")");return}}setS("Staged. The stick is unchanged.")}finally{up=0;hold=0;loadOverview()}}
 async function postUpdate(path){let res;try{res=await api("POST",path)}catch(e){setS("Update dropped");return}setS(res.ok?"Update saved":("Update refused ("+res.status+")"));loadOverview()}
 function paintUpdate(j){const line=document.getElementById("fw-line");if(!line||!j)return;const p=j.pending==null?"none":String(j.pending);var extra="";if(j.revert)extra=" · restore old";else if(j.apply!=null)extra=" · stick "+j.apply;else if(j.swapped)extra=" · old saved";if(j.saved===false)extra+=" · saving";else if(j.saved)extra+=" · saved";line.textContent="Update: active "+j.active+" · pending "+p+" · durable "+(j.durable?"yes":"no")+extra;syncOv()}
@@ -804,7 +804,7 @@ cv.addEventListener("keyup",function(e){onKey(e,1)});
 document.getElementById("btn-cad").onclick=function(){postKbd([29,56,224,83,224,211,184,157])};
 document.getElementById("btn-esc").onclick=function(){postKbd([1,129])};
 document.getElementById("btn-tab").onclick=function(){postKbd([15,143])};
-window.__raynu = { api, auth, setS, num, loadSpare, loadIsoStatus, fbSlot, show: show, getSpare: function(){ return spareBody; }, login: function(name, pass){ return postOp("/auth/login", name, pass); }, isUp: function(){ return up; } };
+window.__raynu = { api, auth, setS, num, loadSpare, loadIsoStatus, fbSlot, show: show, getSpare: function(){ return spareBody; }, getAuth: function(){ return authSt; }, getOp: function(){ return opBody; }, login: function(name, pass){ return postOp("/auth/login", name, pass); }, isUp: function(){ return up; } };
 })();
 </script>
 <script src="/app.js"></script>
