@@ -865,10 +865,15 @@ pub fn amend_grub_cfg_serial_bounded(
             }
             let cont = trim_end > 0 && line[trim_end - 1] == b'\\';
             let body_end = if cont { trim_end - 1 } else { line.len() };
+            let spaced = cont
+                && body_end > 0
+                && (line[body_end - 1] == b' ' || line[body_end - 1] == b'\t');
             out[w..w + body_end].copy_from_slice(&line[..body_end]);
             w += body_end;
-            out[w] = b' ';
-            w += 1;
+            if !spaced {
+                out[w] = b' ';
+                w += 1;
+            }
             out[w..w + arg.len()].copy_from_slice(arg);
             w += arg.len();
             if casper {
@@ -878,6 +883,10 @@ pub fn amend_grub_cfg_serial_bounded(
                 w += cloud.len();
             }
             if cont {
+                if spaced {
+                    out[w] = b' ';
+                    w += 1;
+                }
                 out[w..w + (line.len() - body_end)].copy_from_slice(&line[body_end..]);
                 w += line.len() - body_end;
             }

@@ -5365,7 +5365,7 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
     let n = amend_grub_cfg_serial(cont, &mut out).unwrap();
     assert_eq!(
         &out[..n],
-        b"linux /install.amd/vmlinuz quiet  console=ttyS0\\\n"
+        b"linux /install.amd/vmlinuz quiet console=ttyS0 \\\n"
     );
 
     use super::cd_serial::{amend_library_cd_chunk, reset_cd_linux_view};
