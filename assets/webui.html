@@ -13,28 +13,22 @@
 <small>Bare-Metal Hypervisor
 </small>
 </div>
-<p id="status">
-</p>
+<p id="status"></p>
 <div class="top-actions">
 <div class="drop">
-<button type="button">Settings ▾
-</button>
+<button type="button">Settings ▾</button>
 <div class="box">
 <label>Bearer token
 <input id="f-token" class="token" type="password"/>
 </label>
-<button class="ghost" id="btn-save-token" data-action="save-token">Save token
-</button>
+<button class="ghost" id="btn-save-token" data-action="save-token">Save token</button>
 </div>
 </div>
 <div class="drop">
-<button type="button">Host Actions ▾
-</button>
+<button type="button">Host Actions ▾</button>
 <div class="box">
-<button class="danger" id="btn-poweroff" type="button">Power off host
-</button>
-<button class="danger" id="btn-panic" type="button">Panic dump
-</button>
+<button class="danger" id="btn-poweroff" type="button">Power off host</button>
+<button class="danger" id="btn-panic" type="button">Panic dump</button>
 </div>
 </div>
 </div>
@@ -43,24 +37,16 @@
 <nav class="nav-rail">
 <div class="nav-sec">INVENTORY
 </div>
-<button type="button" data-go="overview" class="on">Overview
-</button>
-<button type="button" data-go="guests">Guests
-<span class="pill" id="nav-count">0
-</span>
-</button>
+<button type="button" data-go="overview" class="on">Overview</button>
+<button type="button" data-go="guests">Guests <span class="pill" id="nav-count">0</span></button>
 <div id="nav-vms">
 </div>
-<button type="button" data-go="storage">Datastore
-</button>
-<button type="button" data-go="media">Install Media
-</button>
+<button type="button" data-go="storage">Datastore</button>
+<button type="button" data-go="media">Install Media</button>
 <div class="nav-sec">OPERATIONS
 </div>
-<button type="button" data-go="activity">Console &amp; Activity
-</button>
-<button type="button" data-go="config">Configure
-</button>
+<button type="button" data-go="activity">Console &amp; Activity</button>
+<button type="button" data-go="config">Configure</button>
 </nav>
 <main class="workspace">
 <div class="strip">
@@ -69,88 +55,65 @@
 </div>
 <b>Host
 </b>
-<span id="t-host">Checking…
-</span>
+<span id="t-host">Checking…</span>
 </div>
 <div class="card">
 <div class="dot" id="d-hv">
 </div>
 <b>RayNu-V
 </b>
-<span id="t-hv">Starting…
-</span>
+<span id="t-hv">Starting…</span>
 </div>
 <div class="card">
 <div class="dot" id="d-guest">
 </div>
 <b>Guest
 </b>
-<span id="t-guest">No guest yet
-</span>
+<span id="t-guest">No guest yet</span>
 </div>
 <div class="card">
 <div class="dot" id="d-iso">
 </div>
 <b>Install media
 </b>
-<span id="t-iso">No ISO yet
-</span>
+<span id="t-iso">No ISO yet</span>
 </div>
 </div>
 <section class="pg on" data-pg="overview">
 <div class="page-head">
-<h2>Overview
-</h2>
+<h2>Overview</h2>
 <div class="toolbar">
-<button class="pri" type="button" data-jump="create">+ New Guest
-</button>
-<button class="ghost" type="button" data-jump="media">Upload ISO
-</button>
-<button class="ghost" type="button" data-jump="activity">Open Console
-</button>
-<button class="ghost" type="button" data-jump="config">Configure
-</button>
+<button class="pri" type="button" data-jump="create">+ New Guest</button>
+<button class="ghost" type="button" data-jump="media">Upload ISO</button>
+<button class="ghost" type="button" data-jump="activity">Open Console</button>
+<button class="ghost" type="button" data-jump="config">Configure</button>
 </div>
 </div>
 <div class="grid2">
 <div class="panel">
-<h3>Host &amp; Compute
-</h3>
-<p class="note" id="build-id">
-</p>
-<p class="note" id="guest-stop">
-</p>
-<p class="note" id="host-clock">Clock: not synced
-</p>
-<p class="note" id="ov-addr">
-</p>
-<p class="note" id="ov-ports">
-</p>
-<p class="note" id="ov-op">
-</p>
-<p class="note" id="ov-cert">
-</p>
-<p class="note" id="ov-fw">
-</p>
+<h3>Host &amp; Compute</h3>
+<p class="note" id="build-id"></p>
+<p class="note" id="guest-stop"></p>
+<p class="note" id="host-clock">Clock: not synced</p>
+<p class="note" id="ov-addr"></p>
+<p class="note" id="ov-ports"></p>
+<p class="note" id="ov-op"></p>
+<p class="note" id="ov-cert"></p>
+<p class="note" id="ov-fw"></p>
 </div>
 <div class="panel">
-<h3>Hardware
-</h3>
-<p class="note" id="hw-sum">Hardware: not loaded
-</p>
-<p class="note" id="hw-mem">
-</p>
+<h3>Hardware</h3>
+<p class="note" id="hw-sum">Hardware: not loaded</p>
+<p class="note" id="hw-mem"></p>
 <details>
 <summary>Lists
 </summary>
-<pre class="note" id="hw-lists">
-</pre>
+<pre class="note" id="hw-lists"></pre>
 </details>
 <details>
 <summary>Events
 </summary>
-<p class="note" id="hw-ev">
-</p>
+<p class="note" id="hw-ev"></p>
 </details>
 <div id="ports" class="empty">Ports: no link sample yet.
 </div>
@@ -159,31 +122,22 @@
 </section>
 <section class="pg" data-pg="guests">
 <div class="page-head">
-<h2>Guests
-</h2>
+<h2>Guests</h2>
 <div class="toolbar">
-<button class="pri" id="btn-toggle-create" type="button">+ Create Guest
-</button>
-<button class="ghost" id="btn-refresh" data-action="list" type="button">Refresh
-</button>
+<button class="pri" id="btn-toggle-create" type="button">+ Create Guest</button>
+<button class="ghost" id="btn-refresh" data-action="list" type="button">Refresh</button>
 </div>
 </div>
-<p class="empty" id="spare-cap">Spare
-</p>
+<p class="empty" id="spare-cap">Spare</p>
 <div class="panel" id="create-form" hidden>
-<h3>Create Guest
-</h3>
+<h3>Create Guest</h3>
 <div class="fgrid">
 <label>Image type
 <select id="f-image">
-<option value="none">none (demo shell)
-</option>
-<option value="linux_iso" selected>Linux ISO
-</option>
-<option value="windows_iso">windows_iso
-</option>
-<option value="generic_uefi">generic_uefi
-</option>
+<option value="none">none (demo shell)</option>
+<option value="linux_iso" selected>Linux ISO</option>
+<option value="windows_iso">windows_iso</option>
+<option value="generic_uefi">generic_uefi</option>
 </select>
 </label>
 <label>CPU
@@ -211,10 +165,8 @@
 </label>
 <label>Seed
 <select id="f-seed-mode">
-<option value="autoinstall" selected>autoinstall
-</option>
-<option value="cloud">cloud
-</option>
+<option value="autoinstall" selected>autoinstall</option>
+<option value="cloud">cloud</option>
 </select>
 </label>
 </div>
@@ -231,8 +183,7 @@
 </label>
 </div>
 </details>
-<button class="pri" id="btn-create" data-action="create" type="button">Create guest
-</button>
+<button class="pri" id="btn-create" data-action="create" type="button">Create guest</button>
 </div>
 <div class="panel">
 <div id="spare-list" class="empty">No spare guest yet.
@@ -240,20 +191,15 @@
 </div>
 <div class="panel" id="vnic" hidden>
 <div id="vnic-head">
-<p id="vnic-who">
-</p>
-<button class="ghost" id="btn-vnic-x" type="button" aria-label="Close">×
-</button>
+<p id="vnic-who"></p>
+<button class="ghost" id="btn-vnic-x" type="button" aria-label="Close">×</button>
 </div>
-<p class="empty" id="n-mac">No NIC saved.
-</p>
+<p class="empty" id="n-mac">No NIC saved.</p>
 <div class="toolbar">
 <label>Mode
 <select id="n-mode">
-<option value="m">Manual
-</option>
-<option value="d">DHCP
-</option>
+<option value="m">Manual</option>
+<option value="d">DHCP</option>
 </select>
 </label>
 <label>IP
@@ -268,12 +214,9 @@
 <label>DNS
 <input id="n-dns" autocomplete="off"/>
 </label>
-<button class="ghost" id="btn-dhcp" type="button">Get from DHCP
-</button>
-<button class="pri" id="btn-nic" type="button">Save
-</button>
-<button class="ghost" id="btn-det" type="button">Detach
-</button>
+<button class="ghost" id="btn-dhcp" type="button">Get from DHCP</button>
+<button class="pri" id="btn-nic" type="button">Save</button>
+<button class="ghost" id="btn-det" type="button">Detach</button>
 </div>
 </div>
 <details class="panel">
@@ -284,81 +227,61 @@
 </details>
 </section>
 <section class="pg" data-pg="storage">
-<h2>Datastore
-</h2>
+<h2>Datastore</h2>
 <div class="panel" id="ds">
-<p id="ds-line" class="empty">No virtual disk attached
-</p>
+<p id="ds-line" class="empty">No virtual disk attached</p>
 <div id="ds-vds">
 </div>
 <div class="toolbar">
 <label>MiB
 <input id="ds-mib" type="number" min="64" value="10240"/>
 </label>
-<button class="pri" id="btn-carve" type="button">Carve disk
-</button>
+<button class="pri" id="btn-carve" type="button">Carve disk</button>
 </div>
 <div id="ds-disks">
 </div>
 </div>
 </section>
 <section class="pg" data-pg="media">
-<h2>Install media
-</h2>
+<h2>Install media</h2>
 <div class="panel">
-<h3>ISO Library
-</h3>
+<h3>ISO Library</h3>
 <div class="dropzone" id="iso-drop">
-<p class="empty">Drop an ISO or choose a file.
-</p>
+<p class="empty">Drop an ISO or choose a file.</p>
 <input id="f-file" type="file" accept=".iso"/>
 </div>
 <div class="toolbar">
-<button class="pri" id="btn-lib" type="button">Upload ISO
-</button>
-<button class="ghost" id="btn-pause" type="button">Pause
-</button>
-<button class="ghost" id="btn-clr" type="button">Clear ISO
-</button>
+<button class="pri" id="btn-lib" type="button">Upload ISO</button>
+<button class="ghost" id="btn-pause" type="button">Pause</button>
+<button class="ghost" id="btn-clr" type="button">Clear ISO</button>
 </div>
 <div id="iso-bar">
 <div id="iso-fill">
 </div>
 </div>
-<p id="iso-sha" class="empty">
-</p>
-<button class="ghost" id="btn-sha" type="button">Copy
-</button>
+<p id="iso-sha" class="empty"></p>
+<button class="ghost" id="btn-sha" type="button">Copy</button>
 </div>
 <details class="panel lab-box">
 <summary>Lab ISO tools
 </summary>
-<p class="empty">extract-boot is lab.
-</p>
+<p class="empty">extract-boot is lab.</p>
 <div class="toolbar">
-<button class="ghost" id="btn-images" data-action="images" type="button">List images
-</button>
-<button class="pri" id="btn-iso-attach" data-action="iso-attach" type="button">Attach CD
-</button>
-<button class="ghost" id="btn-iso-install" data-action="iso-install" type="button">Start installer
-</button>
-<button class="ghost" id="btn-iso-deploy" data-action="iso-deploy" type="button">Lab extract-boot
-</button>
-<button class="ghost" id="btn-iso-firmware" data-action="iso-firmware" type="button">Arm firmware CD
-</button>
+<button class="ghost" id="btn-images" data-action="images" type="button">List images</button>
+<button class="pri" id="btn-iso-attach" data-action="iso-attach" type="button">Attach CD</button>
+<button class="ghost" id="btn-iso-install" data-action="iso-install" type="button">Start installer</button>
+<button class="ghost" id="btn-iso-deploy" data-action="iso-deploy" type="button">Lab extract-boot</button>
+<button class="ghost" id="btn-iso-firmware" data-action="iso-firmware" type="button">Arm firmware CD</button>
 </div>
 <div id="img-list" class="empty">No image list yet.
 </div>
 </details>
 </section>
 <section class="pg" data-pg="activity">
-<h2>Console &amp; Activity
-</h2>
+<h2>Console &amp; Activity</h2>
 <div class="subtabs">
-<button type="button" class="on" data-asub="display">Display &amp; Serial
-</button>
-<button type="button" data-asub="hostlog">Host Log &amp; Audit
-</button>
+<button type="button" class="on" data-asub="display">Display &amp; Serial</button>
+<button type="button" data-asub="hostlog">Host Log &amp; Audit</button>
 </div>
 <div class="asub on" data-asubpg="display">
 <div class="fb-bezel">
@@ -366,79 +289,52 @@
 </canvas>
 </div>
 <div class="toolbar">
-<button class="pri" id="btn-fb" type="button">Connect display
-</button>
-<button class="ghost" id="btn-cad" type="button">Ctrl+Alt+Del
-</button>
-<button class="ghost" id="btn-esc" type="button">Esc
-</button>
-<button class="ghost" id="btn-tab" type="button">Tab
-</button>
-<span id="fb-st" class="empty">Display off
-</span>
+<button class="pri" id="btn-fb" type="button">Connect display</button>
+<button class="ghost" id="btn-cad" type="button">Ctrl+Alt+Del</button>
+<button class="ghost" id="btn-esc" type="button">Esc</button>
+<button class="ghost" id="btn-tab" type="button">Tab</button>
+<span id="fb-st" class="empty">Display off</span>
 </div>
 <div class="toolbar">
 <select id="g-slot">
-<option value="">Console owner
-</option>
-<option value="0">Guest 0
-</option>
-<option value="1">Guest 1
-</option>
-<option value="2">Guest 2
-</option>
-<option value="3">Guest 3
-</option>
+<option value="">Console owner</option>
+<option value="0">Guest 0</option>
+<option value="1">Guest 1</option>
+<option value="2">Guest 2</option>
+<option value="3">Guest 3</option>
 </select>
 <input id="g-keys" autocomplete="off"/>
-<button class="pri" id="btn-keys" data-action="keys" type="button">Send
-</button>
-<button class="ghost" id="btn-guest-log" type="button">Refresh guest
-</button>
+<button class="pri" id="btn-keys" data-action="keys" type="button">Send</button>
+<button class="ghost" id="btn-guest-log" type="button">Refresh guest</button>
 </div>
-<pre id="guest-log" class="empty">GET /logs/guest
-</pre>
+<pre id="guest-log" class="empty">GET /logs/guest</pre>
 </div>
 <div class="asub" data-asubpg="hostlog">
-<h2>Host log
-</h2>
-<p class="empty">Host serial log
-</p>
+<h2>Host log</h2>
+<p class="empty">Host serial log</p>
 <div class="toolbar">
-<button class="ghost" id="btn-logs" data-action="logs" type="button">Refresh host log
-</button>
+<button class="ghost" id="btn-logs" data-action="logs" type="button">Refresh host log</button>
 </div>
-<pre id="serial-log" class="empty">GET /logs/serial
-</pre>
-<h2>Audit
-</h2>
+<pre id="serial-log" class="empty">GET /logs/serial</pre>
+<h2>Audit</h2>
 <div class="toolbar">
-<button class="ghost" id="btn-audit-json" type="button">Audit JSON
-</button>
-<button class="ghost" id="btn-audit-csv" type="button">Audit CSV
-</button>
+<button class="ghost" id="btn-audit-json" type="button">Audit JSON</button>
+<button class="ghost" id="btn-audit-csv" type="button">Audit CSV</button>
 </div>
 </div>
 </section>
 <section class="pg" data-pg="config">
-<h2>Configure
-</h2>
+<h2>Configure</h2>
 <div class="subtabs">
-<button type="button" class="on" data-sub="net">Network &amp; Ports
-</button>
-<button type="button" data-sub="access">Access &amp; TLS
-</button>
-<button type="button" data-sub="idrac">iDRAC
-</button>
-<button type="button" data-sub="fw">Firmware Update
-</button>
+<button type="button" class="on" data-sub="net">Network &amp; Ports</button>
+<button type="button" data-sub="access">Access &amp; TLS</button>
+<button type="button" data-sub="idrac">iDRAC</button>
+<button type="button" data-sub="fw">Firmware Update</button>
 </div>
 <div class="sub on" data-subpg="net">
 <div class="panel" id="host-addr">
-<h3>Host address
-</h3>
-<p class="note" id="host-addr-using">This boot: DHCP
-</p>
+<h3>Host address</h3>
+<p class="note" id="host-addr-using">This boot: DHCP</p>
 <div class="fgrid">
 <label>IP
 <input id="h-ip" autocomplete="off"/>
@@ -457,41 +353,28 @@
 </label>
 </div>
 <div class="toolbar">
-<button class="pri" id="btn-host-addr" type="button">Save address
-</button>
-<button class="ghost" id="btn-host-dhcp" type="button">Use DHCP
-</button>
+<button class="pri" id="btn-host-addr" type="button">Save address</button>
+<button class="ghost" id="btn-host-dhcp" type="button">Use DHCP</button>
 </div>
-<p class="note" id="host-addr-note">Used on the next boot.
-</p>
+<p class="note" id="host-addr-note">Used on the next boot.</p>
 </div>
 <div class="panel" id="port-roles">
-<h3>Port roles
-</h3>
-<p class="note" id="port-roles-line">This boot: dual LOM 3 mgmt / LOM 4 guest.
-</p>
+<h3>Port roles</h3>
+<p class="note" id="port-roles-line">This boot: dual LOM 3 mgmt / LOM 4 guest.</p>
 <div class="toolbar">
-<button class="pri" id="btn-ports-dual" type="button">Dual (LOM 3 mgmt / LOM 4 guest)
-</button>
-<button class="ghost" id="btn-ports-swap" type="button">Dual Swapped (LOM 4 mgmt / LOM 3 guest)
-</button>
-<button class="ghost" id="btn-ports-s0" type="button">Single-port (LOM 3 shared)
-</button>
-<button class="ghost" id="btn-ports-s1" type="button">Single-port (LOM 4 shared)
-</button>
-<button class="ghost" id="btn-ports-reset" type="button">Reset
-</button>
+<button class="pri" id="btn-ports-dual" type="button">Dual (LOM 3 mgmt / LOM 4 guest)</button>
+<button class="ghost" id="btn-ports-swap" type="button">Dual Swapped (LOM 4 mgmt / LOM 3 guest)</button>
+<button class="ghost" id="btn-ports-s0" type="button">Single-port (LOM 3 shared)</button>
+<button class="ghost" id="btn-ports-s1" type="button">Single-port (LOM 4 shared)</button>
+<button class="ghost" id="btn-ports-reset" type="button">Reset</button>
 </div>
-<p class="note" id="port-roles-note">Used on the next boot.
-</p>
+<p class="note" id="port-roles-note">Used on the next boot.</p>
 </div>
 </div>
 <div class="sub" data-subpg="access">
 <div class="panel" id="op-box">
-<h3>Operator
-</h3>
-<p class="note" id="op-line">Operator: checking
-</p>
+<h3>Operator</h3>
+<p class="note" id="op-line">Operator: checking</p>
 <div class="fgrid">
 <label>Name
 <input id="op-name" maxlength="32" autocomplete="username"/>
@@ -501,41 +384,30 @@
 </label>
 </div>
 <div class="toolbar">
-<button class="pri" id="btn-op-login" type="button">Sign in
-</button>
-<button class="ghost" id="btn-op-save" type="button">Save account
-</button>
+<button class="pri" id="btn-op-login" type="button">Sign in</button>
+<button class="ghost" id="btn-op-save" type="button">Save account</button>
 </div>
-<p class="note" id="op-note">A saved account replaces raynu-v-bringup.
-</p>
+<p class="note" id="op-note">A saved account replaces raynu-v-bringup.</p>
 </div>
 <div class="panel" id="host-cert">
-<h3>Certificate
-</h3>
-<p class="note" id="cert-line">Certificate: lab
-</p>
+<h3>Certificate</h3>
+<p class="note" id="cert-line">Certificate: lab</p>
 <label>Certificate PEM
-<textarea id="cert-pem" rows="4" spellcheck="false">
-</textarea>
+<textarea id="cert-pem" rows="4" spellcheck="false"></textarea>
 </label>
 <label>Key PEM
-<textarea id="key-pem" rows="4" spellcheck="false">
-</textarea>
+<textarea id="key-pem" rows="4" spellcheck="false"></textarea>
 </label>
 <div class="toolbar">
-<button class="pri" id="btn-cert" type="button">Save certificate
-</button>
-<button class="ghost" id="btn-cert-lab" type="button">Use lab certificate
-</button>
+<button class="pri" id="btn-cert" type="button">Save certificate</button>
+<button class="ghost" id="btn-cert-lab" type="button">Use lab certificate</button>
 </div>
-<p class="note" id="cert-note">Used on the next connection. TLS 1.3.
-</p>
+<p class="note" id="cert-note">Used on the next connection. TLS 1.3.</p>
 </div>
 </div>
 <div class="sub" data-subpg="idrac">
 <div class="panel">
-<h3>iDRAC
-</h3>
+<h3>iDRAC</h3>
 <div class="fgrid">
 <label>iDRAC
 <input id="idrac-host" placeholder="host" autocomplete="off"/>
@@ -557,38 +429,27 @@
 </label>
 </div>
 <div class="toolbar">
-<button class="pri" id="btn-idrac" type="button">Save iDRAC
-</button>
-<button class="ghost" id="btn-idrac-poll" type="button">Poll now
-</button>
-<button class="ghost" id="btn-idrac-clear" type="button">Clear
-</button>
+<button class="pri" id="btn-idrac" type="button">Save iDRAC</button>
+<button class="ghost" id="btn-idrac-poll" type="button">Poll now</button>
+<button class="ghost" id="btn-idrac-clear" type="button">Clear</button>
 </div>
-<p class="note" id="hw-idrac-note">
-</p>
-<p class="note">Unpinned iDRAC TLS is opportunistic only. Pin the SHA-256 certificate. Persist writes the password on the spare unencrypted until A6. Clear erases that sector.
-</p>
+<p class="note" id="hw-idrac-note"></p>
+<p class="note">Unpinned iDRAC TLS is opportunistic only. Pin the SHA-256 certificate. Persist writes the password on the spare unencrypted until A6. Clear erases that sector.</p>
 </div>
 </div>
 <div class="sub" data-subpg="fw">
 <div class="panel" id="fw-box">
-<h3>Firmware Update
-</h3>
+<h3>Firmware Update</h3>
 <div class="toolbar">
 <label>EFI
 <input id="fw-file" type="file"/>
 </label>
-<button class="pri" id="btn-fw" type="button">Stage update
-</button>
-<button class="ghost" id="btn-fw-back" type="button">Roll back
-</button>
-<button class="ghost" id="btn-fw-keep" type="button">Keep this slot
-</button>
+<button class="pri" id="btn-fw" type="button">Stage update</button>
+<button class="ghost" id="btn-fw-back" type="button">Roll back</button>
+<button class="ghost" id="btn-fw-keep" type="button">Keep this slot</button>
 </div>
-<p class="note" id="fw-line">Update: checking
-</p>
-<p class="note" id="fw-note">Stages the other slot on the spare. Keep this slot arms the next boot to copy it over EFI/BOOT/BOOTX64.EFI and save the previous file as BOOTX64.OLD. The boot after that runs the new image. Roll back then restores BOOTX64.OLD on the following boot. The spare write runs while the guest keeps running. Reboot when the line says saved. The page is the record. A serial console is not required for that. Activity still shows the host log after the page is up.
-</p>
+<p class="note" id="fw-line">Update: checking</p>
+<p class="note" id="fw-note">Stages the other slot on the spare. Keep this slot arms the next boot to copy it over EFI/BOOT/BOOTX64.EFI and save the previous file as BOOTX64.OLD. The boot after that runs the new image. Roll back then restores BOOTX64.OLD on the following boot. The spare write runs while the guest keeps running. Reboot when the line says saved. The page is the record. A serial console is not required for that. Activity still shows the host log after the page is up.</p>
 </div>
 </div>
 </section>
