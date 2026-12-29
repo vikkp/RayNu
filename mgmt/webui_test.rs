@@ -5,6 +5,7 @@ fn webui_embedded_and_branded() {
     assert!(webui_present());
     assert!(webui_len() > 500);
     assert!(app_js_len() > 100);
+    assert!(app_css_len() > 100);
     assert!(app_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(app_css_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
@@ -162,6 +163,17 @@ fn bracket_fault(js: &str) -> Option<String> {
 fn app_js_brackets_and_http_headers() {
     let js = include_str!("../assets/app.js");
     assert!(bracket_fault(js).is_none(), "app.js brackets: {:?}", bracket_fault(js));
+    let css = include_str!("../assets/app.css");
+    let mut css_depth = 0i32;
+    for b in css.bytes() {
+        if b == b'{' {
+            css_depth += 1;
+        } else if b == b'}' {
+            css_depth -= 1;
+            assert!(css_depth >= 0, "app.css closed a brace that was not open");
+        }
+    }
+    assert_eq!(css_depth, 0, "app.css braces");
     assert!(js.contains("function canvasCaptured()"));
     assert!(js.contains("if (!canvasCaptured()) return;"));
     assert!(js.contains("if (had) flush(true);"));

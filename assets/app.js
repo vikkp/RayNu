@@ -232,5 +232,20 @@
       navVms.appendChild(row);
     });
   };
-  if (R.loadSpare) R.loadSpare();
+  R.syncOverview = function () {
+    var pairs = [
+      ["host-addr-using", "ov-addr"],
+      ["port-roles-line", "ov-ports"],
+      ["op-line", "ov-op"],
+      ["cert-line", "ov-cert"],
+      ["fw-line", "ov-fw"]
+    ];
+    pairs.forEach(function (pair) {
+      var src = document.getElementById(pair[0]);
+      var dst = document.getElementById(pair[1]);
+      if (src && dst) dst.textContent = src.textContent;
+    });
+  };
+  R.syncOverview();
+  if (R.getSpare && R.getSpare()) R.onSpare(R.getSpare());
 })();
