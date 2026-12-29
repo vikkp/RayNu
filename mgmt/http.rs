@@ -478,6 +478,17 @@ pub fn handle_http_request(
             out,
         );
     }
+    if parsed.path == "/app.css" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return format_http_response(
+            200,
+            "text/css; charset=utf-8",
+            crate::mgmt::webui::app_css_raw_bytes(),
+            out,
+        );
+    }
     if parsed.is_spa {
         let _ = load_webui();
         let body = webui_raw_bytes();

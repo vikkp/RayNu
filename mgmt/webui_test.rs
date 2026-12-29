@@ -6,12 +6,14 @@ fn webui_embedded_and_branded() {
     assert!(webui_len() > 500);
     assert!(app_js_len() > 100);
     assert!(app_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+    assert!(app_css_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
     assert!(webui_html_wires_api());
     assert!(spa_operator_surface_present());
     let html = include_str!("../assets/webui.html");
     assert!(html.contains("window.__raynu"));
     assert!(html.contains("<script src=\"/app.js\"></script>"));
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"/app.css\"/>"));
     assert_eq!(SECTION_WEBUI, ".aswebui");
     assert!(SECTION_WEBUI.len() <= 8);
 }
@@ -187,6 +189,29 @@ fn app_js_brackets_and_http_headers() {
         &mut iso_plan,
         &mut iso_install,
         "POST /app.js HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 400"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "GET /app.css HTTP/1.1\r\n\r\n",
+        &mut out,
+    )
+    .unwrap();
+    let s = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(s.contains("HTTP/1.1 200"), "{s}");
+    assert!(s.contains("Content-Type: text/css; charset=utf-8"), "{s}");
+    let n = crate::mgmt::http::handle_http_request(
+        &mut table,
+        &mut images,
+        &mut iso_plan,
+        &mut iso_install,
+        "POST /app.css HTTP/1.1\r\n\r\n",
         &mut out,
     )
     .unwrap();
