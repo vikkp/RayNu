@@ -270,4 +270,98 @@
   };
   R.syncOverview();
   if (R.getSpare && R.getSpare()) R.onSpare(R.getSpare());
+
+  var topLogin = document.getElementById("btn-top-login");
+  var workspace = document.querySelector(".workspace");
+  var strip = document.querySelector(".strip");
+  var loginBar = document.getElementById("login-bar");
+  if (!loginBar && workspace) {
+    loginBar = document.createElement("div");
+    loginBar.id = "login-bar";
+    loginBar.hidden = true;
+    var nameLab = document.createElement("label");
+    nameLab.textContent = "Operator";
+    var nameIn = document.createElement("input");
+    nameIn.id = "login-name";
+    nameIn.maxLength = 32;
+    nameIn.autocomplete = "username";
+    nameLab.appendChild(nameIn);
+    var passLab = document.createElement("label");
+    passLab.textContent = "Password";
+    var passIn = document.createElement("input");
+    passIn.id = "login-pass";
+    passIn.maxLength = 64;
+    passIn.type = "password";
+    passIn.autocomplete = "current-password";
+    passLab.appendChild(passIn);
+    var goBtn = document.createElement("button");
+    goBtn.type = "button";
+    goBtn.className = "pri";
+    goBtn.id = "btn-login-go";
+    goBtn.textContent = "Sign in";
+    loginBar.appendChild(nameLab);
+    loginBar.appendChild(passLab);
+    loginBar.appendChild(goBtn);
+    if (strip && strip.nextSibling) workspace.insertBefore(loginBar, strip.nextSibling);
+    else workspace.appendChild(loginBar);
+  }
+  function submitLogin() {
+    var nameEl = document.getElementById("login-name");
+    var passEl = document.getElementById("login-pass");
+    if (R.login) R.login(nameEl ? nameEl.value : "", passEl ? passEl.value : "");
+  }
+  var goBtnEl = document.getElementById("btn-login-go");
+  if (goBtnEl) goBtnEl.addEventListener("click", submitLogin);
+  ["login-name", "login-pass"].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitLogin();
+      }
+    });
+  });
+  if (topLogin) {
+    topLogin.addEventListener("click", function () {
+      if (loginBar) loginBar.hidden = false;
+      if (loginBar && loginBar.scrollIntoView) loginBar.scrollIntoView({ block: "nearest" });
+      var nameEl = document.getElementById("login-name");
+      var passEl = document.getElementById("login-pass");
+      if (nameEl && !nameEl.value && nameEl.focus) nameEl.focus();
+      else if (passEl && passEl.focus) passEl.focus();
+    });
+  }
+  var opName = "";
+  var opSet = false;
+  var opLoaded = false;
+  var authOk = null;
+  function syncLoginBar() {
+    var bar = document.getElementById("login-bar");
+    var btn = document.getElementById("btn-top-login");
+    var show = authOk === false && opSet === true;
+    if (authOk === false && opLoaded && !opSet) show = false;
+    if (bar) bar.hidden = !show;
+    if (btn) btn.hidden = !show;
+    if (authOk === true) {
+      var passEl = document.getElementById("login-pass");
+      if (passEl) passEl.value = "";
+    }
+    if (show) {
+      var nameEl = document.getElementById("login-name");
+      if (nameEl && !nameEl.value && opName) nameEl.value = opName;
+    }
+  }
+  R.onOp = function (j) {
+    opLoaded = true;
+    opSet = !!(j && j.set);
+    opName = opSet && j.name ? String(j.name) : "";
+    syncLoginBar();
+  };
+  R.onAuth = function (ok) {
+    authOk = !!ok;
+    syncLoginBar();
+  };
+  if (R.getOp && R.getOp()) R.onOp(R.getOp());
+  if (R.getAuth && R.getAuth() !== null) R.onAuth(R.getAuth());
 })();
