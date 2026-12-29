@@ -607,6 +607,12 @@ fn try_autostart(elapsed_secs: u32) {
         serial::write_line("boot: B5 autostart skip template");
         return;
     }
+    if crate::mgmt::disk_store::is_cloning_extent(e.spare_off)
+        || crate::mgmt::disk_clone::is_busy(e.spare_off)
+    {
+        serial::write_line("boot: B5 autostart skip cloning");
+        return;
+    }
     let installed = crate::mgmt::megaraid::perc_image_boot_latched();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
     if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(e.spare_off) {

@@ -23,6 +23,7 @@ pub const DISK_FLAG_TEMPLATE: u32 = 1 << 0;
 pub const DISK_FLAG_NVRAM_POOL: u32 = 1 << 1;
 pub const DISK_FLAG_LARGE_ISO: u32 = 1 << 2;
 pub const DISK_FLAG_SNAPSHOT: u32 = 1 << 3;
+pub const DISK_FLAG_CLONING: u32 = 1 << 4;
 /// One 1 MiB pool: 16 slots of 64 KiB.
 pub const NVRAM_POOL_BYTES: u64 = 1024 * 1024;
 pub const NVRAM_SLOT_BYTES: u64 = 64 * 1024;
@@ -32,7 +33,7 @@ fn protected_flags(flags: u32) -> bool {
 }
 
 fn guest_visible(flags: u32) -> bool {
-    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE
+    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE || flags == DISK_FLAG_CLONING
 }
 const MIB: u64 = 1024 * 1024;
 const ALIGN: u64 = MIB;
@@ -362,6 +363,15 @@ pub fn is_template(off: u64) -> bool {
     off != 0 && disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_TEMPLATE)
 }
 
+/// True when `off` is an unfinished clone destination.
+pub fn is_cloning_extent(off: u64) -> bool {
+    off != 0 && disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_CLONING)
+}
+
+fn clone_blocked(off: u64) -> bool {
+    crate::mgmt::disk_clone::is_busy(off) || is_cloning_extent(off)
+}
+
 /// Size of a guest-visible disk. `None` when `off` is 0, missing, or hidden.
 pub fn disk_size(off: u64) -> Option<u64> {
     if off == 0 {
@@ -386,7 +396,10 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if busy(off) {
         return Err("running");
     }
-    if crate::mgmt::disk_clone::is_busy(off) {
+    if clone_blocked(off) {
+        return Err("cloning");
+    }
+    if is_cloning_extent(off) {
         return Err("cloning");
     }
     if on && (autostarted(off) || shown_autostart(off)) {
@@ -607,7 +620,7 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
         let ent = DiskEnt {
             spare_off: off,
             disk_bytes: need,
-            flags: 0,
+            flags: DISK_FLAG_GUEST_DISK,
         };
         let prev = *t;
         let n = t.count as usize;
@@ -630,6 +643,50 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
         disk_bytes: made.disk_bytes,
     });
     Ok(made)
+}
+
+/// Carve a destination that stays unbootable until [`finish_cloning`].
+pub fn carve_cloning(mib: u64) -> Result<DiskEnt, &'static str> {
+    let mut made = carve(mib)?;
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == made.spare_off) else {
+            return Err("missing");
+        };
+        let prev = *t;
+        t.ents[i].flags = DISK_FLAG_CLONING;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        made.flags = DISK_FLAG_CLONING;
+        Ok(made)
+    })
+}
+
+/// Flip a finished clone destination to a writable guest disk.
+pub fn finish_cloning(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_CLONING {
+            return Err("cloning");
+        }
+        let prev = *t;
+        t.ents[i].flags = DISK_FLAG_GUEST_DISK;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
 }
 
 fn sort_table(t: &mut DiskTable) {
@@ -656,7 +713,7 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if is_template(off) {
         return Err("template");
     }
-    if crate::mgmt::disk_clone::is_busy(off) {
+    if clone_blocked(off) {
         return Err("cloning");
     }
     let need = mib.checked_mul(MIB).ok_or("small")?;
@@ -707,6 +764,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     }
     if busy(off) {
         return Err("running");
+    }
+    if is_template(off) {
+        return Err("template");
     }
     if crate::mgmt::disk_clone::is_busy(off) {
         return Err("cloning");
@@ -913,7 +973,7 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
         if !put(
             buf,
             &mut n,
-            if crate::mgmt::disk_clone::is_busy(e.spare_off) {
+            if clone_blocked(e.spare_off) {
                 b",\"cloning\":true}"
             } else {
                 b",\"cloning\":false}"
@@ -1131,6 +1191,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Ok(()) => json_reason(200, "deleted", body),
             Err("protected") => json_reason(409, "protected", body),
             Err("running") => json_reason(409, "running", body),
+            Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
             Err("autostart") => json_reason(409, "autostart", body),
             Err("missing") => json_reason(404, "missing", body),
@@ -1144,7 +1205,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         if is_template(off) {
             return json_reason(409, "template", body);
         }
-        if crate::mgmt::disk_clone::is_busy(off) {
+        if clone_blocked(off) {
             return json_reason(409, "cloning", body);
         }
         if !crate::mgmt::iso_library::library_complete() {

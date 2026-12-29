@@ -487,6 +487,95 @@ fn submit_inner<F: FnOnce(&mut [u8]) -> bool>(
     let Some(lba) = async_map_lba(spare_off, disk_bytes, guest_off, len, write) else {
         return Err(PercSubmitErr::BadRange);
     };
+    submit_mapped(spare_off, disk_bytes, guest_off, len, write, fill, lba)
+}
+
+/// Map a carved extent that may sit below the 8 GiB window. Leaves
+/// [`async_map_lba`] and `tail_guest_to_lba` unchanged.
+fn extent_map_lba(spare_off: u64, disk_bytes: u64, rel_off: u64, len: usize) -> Option<u64> {
+    if spare_off < 2048 * 512 || spare_off % 512 != 0 {
+        return None;
+    }
+    if len == 0 || len > PERC_GUEST_XFER_MAX || len % 512 != 0 || rel_off % 512 != 0 {
+        return None;
+    }
+    let end = rel_off.checked_add(len as u64)?;
+    if end > disk_bytes {
+        return None;
+    }
+    let abs = spare_off.checked_add(rel_off)?;
+    let abs_end = abs.checked_add(len as u64)?;
+    let spare = super::perc_spare_bytes();
+    if spare != 0 && abs_end > spare {
+        return None;
+    }
+    let lba = abs / 512;
+    if lba < 2048 {
+        return None;
+    }
+    Some(lba)
+}
+
+/// Async read of a carved guest extent, including a clean VD below 8 GiB.
+pub fn perc_async_submit_extent_read(
+    spare_off: u64,
+    disk_bytes: u64,
+    rel_off: u64,
+    len: usize,
+) -> Result<PercToken, PercSubmitErr> {
+    if !perc_async_ready() {
+        return Err(PercSubmitErr::NotReady);
+    }
+    let Some(lba) = extent_map_lba(spare_off, disk_bytes, rel_off, len) else {
+        return Err(PercSubmitErr::BadRange);
+    };
+    submit_mapped(
+        spare_off,
+        disk_bytes,
+        rel_off,
+        len,
+        false,
+        None::<fn(&mut [u8]) -> bool>,
+        lba,
+    )
+}
+
+/// Async write of a carved guest extent, including a clean VD below 8 GiB.
+pub fn perc_async_submit_extent_write(
+    spare_off: u64,
+    disk_bytes: u64,
+    rel_off: u64,
+    data: &[u8],
+) -> Result<PercToken, PercSubmitErr> {
+    if !perc_async_ready() {
+        return Err(PercSubmitErr::NotReady);
+    }
+    let Some(lba) = extent_map_lba(spare_off, disk_bytes, rel_off, data.len()) else {
+        return Err(PercSubmitErr::BadRange);
+    };
+    submit_mapped(
+        spare_off,
+        disk_bytes,
+        rel_off,
+        data.len(),
+        true,
+        Some(|dst: &mut [u8]| {
+            dst.copy_from_slice(data);
+            true
+        }),
+        lba,
+    )
+}
+
+fn submit_mapped<F: FnOnce(&mut [u8]) -> bool>(
+    spare_off: u64,
+    disk_bytes: u64,
+    guest_off: u64,
+    len: usize,
+    write: bool,
+    fill: Option<F>,
+    lba: u64,
+) -> Result<PercToken, PercSubmitErr> {
     let Some(token) = claim_slot() else {
         return Err(PercSubmitErr::Full);
     };

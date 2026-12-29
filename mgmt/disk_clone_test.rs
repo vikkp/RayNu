@@ -368,3 +368,146 @@ fn clone_refuses_autoinstall_seed_and_accepts_cloud_seed() {
     cancel_clone();
     setup();
 }
+
+fn inflight_slot() -> u8 {
+    for slot in 0..crate::mgmt::megaraid::MFI_POOL_SLOTS as u8 {
+        if crate::mgmt::megaraid::perc_async_test_slot_state(slot) == 1 {
+            return slot;
+        }
+    }
+    panic!("no in-flight slot");
+}
+
+#[test]
+fn clone_copies_chunk_zero_last_and_flips_cloning_flag() {
+    setup();
+    let src = carve(64).unwrap();
+    let bytes = src.disk_bytes as usize;
+    let mut src_mem = vec![0u8; bytes];
+    fill_pattern(&mut src_mem, 0x91);
+    let mut dst_mem = vec![0xFFu8; bytes];
+    let (dst, _) = start_clone(src.spare_off, None).unwrap();
+    assert!(crate::mgmt::disk_store::is_cloning_extent(dst));
+    let mut order = [0u64; 2048];
+    let mut n = 0usize;
+    while is_busy(src.spare_off) || is_busy(dst) {
+        let mut copy = copy_pair(src.spare_off, dst, &mut src_mem, &mut dst_mem);
+        assert!(step_clone_with(1, |s, d, total, rel, buf| {
+            if n < order.len() {
+                order[n] = rel;
+                n += 1;
+            }
+            copy(s, d, total, rel, buf)
+        }));
+    }
+    assert!(n >= 2, "{n}");
+    assert_ne!(order[0], 0);
+    assert_eq!(order[n - 1], 0);
+    assert_eq!(src_mem, dst_mem);
+    assert!(!crate::mgmt::disk_store::is_cloning_extent(dst));
+    assert!(disk_known(dst));
+    setup();
+}
+
+#[test]
+fn abandoned_cloning_extent_survives_reset_and_can_be_deleted() {
+    setup();
+    let src = carve(64).unwrap();
+    let (dst, _) = start_clone(src.spare_off, None).unwrap();
+    assert!(crate::mgmt::disk_store::is_cloning_extent(dst));
+    crate::mgmt::disk_clone::reset_for_test();
+    assert!(crate::mgmt::disk_store::is_cloning_extent(dst));
+    assert!(disk_known(dst));
+    assert_eq!(grow(dst, 128).unwrap_err(), "cloning");
+    assert_eq!(set_template(dst, true).unwrap_err(), "cloning");
+    assert_eq!(start_clone(dst, None).unwrap_err(), "cloning");
+    let start = crate::mgmt::guest_catalog::guest_catalog_rest(
+        crate::mgmt::api::RestMethod::Post,
+        &format!("/perc/guests/disk/{dst}/start"),
+        true,
+    );
+    match start {
+        crate::mgmt::guest_catalog::GuestCatalogHttp::Ready { status, body, len, .. } => {
+            assert_eq!(status, 409);
+            assert!(core::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let install = crate::mgmt::disk_store::disk_store_rest(
+        crate::mgmt::api::RestMethod::Post,
+        &format!("/perc/disks/{dst}/install"),
+        true,
+    );
+    match install {
+        crate::mgmt::disk_store::StoreHttp::Json { status, len, body } => {
+            assert_eq!(status, 409);
+            assert!(core::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+        }
+        _ => panic!("install"),
+    }
+    let next = crate::mgmt::guest_catalog::guest_catalog_rest(
+        crate::mgmt::api::RestMethod::Post,
+        &format!("/perc/guests/disk/{dst}/boot-next/0"),
+        true,
+    );
+    match next {
+        crate::mgmt::guest_catalog::GuestCatalogHttp::Ready { status, body, len, .. } => {
+            assert_eq!(status, 409);
+            assert!(core::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+        }
+        other => panic!("{other:?}"),
+    }
+    delete_disk(dst).unwrap();
+    assert!(!disk_known(dst));
+    setup();
+}
+
+#[test]
+fn clone_async_pending_full_and_deferred_write_cancel() {
+    setup();
+    let src = carve(64).unwrap();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    crate::mgmt::megaraid::perc_async_test_auto_complete(false);
+    let (dst, total) = start_clone(src.spare_off, None).unwrap();
+    tick_clone();
+    assert!(is_busy(dst));
+    let mut status = [0u8; 256];
+    let n = status_json(&mut status);
+    let text = core::str::from_utf8(&status[..n]).unwrap();
+    assert!(text.contains("\"copied_bytes\":0"), "{text}");
+    crate::mgmt::megaraid::perc_async_test_complete(inflight_slot(), true);
+    tick_clone();
+    assert!(is_busy(dst));
+    assert!(cancel_clone());
+    assert!(is_busy(dst), "write DMA must finish before rollback");
+    assert!(disk_known(dst));
+    crate::mgmt::megaraid::perc_async_test_complete(inflight_slot(), true);
+    tick_clone();
+    assert!(!disk_known(dst));
+    assert!(!is_busy(src.spare_off));
+
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    crate::mgmt::megaraid::perc_async_test_arm();
+    crate::mgmt::megaraid::perc_async_test_auto_complete(false);
+    let mut held = [crate::mgmt::megaraid::PercToken { slot: 0, gen: 0 };
+        crate::mgmt::megaraid::MFI_POOL_SLOTS];
+    for i in 0..crate::mgmt::megaraid::MFI_POOL_SLOTS {
+        held[i] = crate::mgmt::megaraid::perc_async_submit_extent_read(
+            src.spare_off,
+            total,
+            0,
+            512,
+        )
+        .expect("fill");
+    }
+    let (dst2, _) = start_clone(src.spare_off, None).unwrap();
+    tick_clone();
+    assert!(is_busy(dst2));
+    assert!(disk_known(dst2));
+    for token in held {
+        crate::mgmt::megaraid::perc_async_orphan(token);
+    }
+    cancel_clone();
+    crate::mgmt::megaraid::perc_async_test_disarm();
+    setup();
+}

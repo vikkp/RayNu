@@ -177,71 +177,6 @@ pub enum CloneChunkOutcome {
     Failed,
 }
 
-/// Copy one clone chunk from `src_off` to `dst_off` at `rel_off`.
-/// The MFI pool is used only for tail extents. Window offsets and an unarmed
-/// pool fall back to the sync spare helpers. PercLock covers the doorbell.
-pub fn perc_extent_copy_chunk(
-    src_off: u64,
-    dst_off: u64,
-    total_bytes: u64,
-    rel_off: u64,
-    buf: &mut [u8],
-) -> CloneChunkOutcome {
-    if buf.is_empty() || buf.len() % 512 != 0 || rel_off % 512 != 0 {
-        return CloneChunkOutcome::Failed;
-    }
-    if rel_off.saturating_add(buf.len() as u64) > total_bytes {
-        return CloneChunkOutcome::Failed;
-    }
-    if perc_async_ready() && src_off >= PERC_IMAGE_BYTES && dst_off >= PERC_IMAGE_BYTES {
-        match async_copy_wait(
-            perc_async_submit_read(src_off, total_bytes, rel_off, buf.len()),
-            Some(buf),
-        ) {
-            CloneChunkOutcome::Copied => {}
-            other => return other,
-        }
-        return async_copy_wait(
-            perc_async_submit_write(dst_off, total_bytes, rel_off, buf),
-            None,
-        );
-    }
-    let src_lba = src_off.saturating_add(rel_off) / 512;
-    let dst_lba = dst_off.saturating_add(rel_off) / 512;
-    if perc_spare_read(src_lba, buf) && perc_spare_write(dst_lba, buf) {
-        CloneChunkOutcome::Copied
-    } else {
-        CloneChunkOutcome::Failed
-    }
-}
-
-fn async_copy_wait(
-    submitted: Result<PercToken, PercSubmitErr>,
-    dst: Option<&mut [u8]>,
-) -> CloneChunkOutcome {
-    let token = match submitted {
-        Ok(token) => token,
-        Err(PercSubmitErr::Full) => return CloneChunkOutcome::Busy,
-        Err(_) => return CloneChunkOutcome::Failed,
-    };
-    loop {
-        match perc_async_poll(token) {
-            PercPoll::Pending => core::hint::spin_loop(),
-            PercPoll::TimedOut => {
-                perc_async_orphan(token);
-                return CloneChunkOutcome::Failed;
-            }
-            PercPoll::Done { ok } => {
-                let copied = perc_async_finish_and_release(token, dst);
-                return if ok && copied {
-                    CloneChunkOutcome::Copied
-                } else {
-                    CloneChunkOutcome::Failed
-                };
-            }
-        }
-    }
-}
 
 /// True when install-disk I/O should use the copied 8 GiB image on the spare.
 /// Host and QEMU stay false unless a host test sets the latch.
@@ -339,6 +274,20 @@ pub fn perc_image_write(off: u64, buf: &[u8]) -> bool {
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
         let _ = (off, buf);
+        false
+    }
+}
+
+/// Flush the attached spare LD cache. Does not require the 8 GiB image latch.
+/// Host and QEMU return false.
+pub fn perc_spare_flush() -> bool {
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        perc_spare_flush_uefi()
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
         false
     }
 }
@@ -4541,6 +4490,43 @@ fn perc_image_read_aligned(
 static VIRTIO_FLUSH_SYNC_PRINTED: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
+/// SYNCHRONIZE CACHE (10) on the attached spare. Does not require the image latch.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_spare_flush_uefi() -> bool {
+    let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+    let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+    let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+    let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+    let spare = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+    if classify_ld_bytes(spare) != LdClass::Spare || bar == 0 || data == 0 || frame == 0 {
+        return false;
+    }
+    let Some(packed) = pack_ld_sync_cache10_polled(target, data) else {
+        return false;
+    };
+    let Some(desc) = pack_mfa_descriptor(frame) else {
+        return false;
+    };
+    // SAFETY: frame and sense are the spare DMA pages stored at attach.
+    // The CDB is SYNCHRONIZE CACHE (10) for this LD, IMMED clear, no data SGL.
+    unsafe {
+        let dst = frame as *mut u8;
+        core::ptr::write_bytes(dst, 0, 4096);
+        core::ptr::copy_nonoverlapping(packed.as_ptr(), dst, packed.len());
+        core::ptr::write_bytes(data as *mut u8, 0, 32);
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    // SAFETY: one 64-bit store to the low inbound queue port. Not doorbell 0x00.
+    unsafe {
+        core::ptr::write_volatile(
+            (bar + u64::from(MFI_INBOUND_LOW_QUEUE_PORT)) as *mut u64,
+            desc,
+        );
+    }
+    let (st, timed_out) = poll_mfi_status(frame as *mut u8);
+    !timed_out && st == MFI_STAT_OK
+}
+
 /// SYNCHRONIZE CACHE (10) on the latched spare. UBUNTU0 sizes are not posted.
 /// IMMED is clear. The poll returns when firmware leaves the status byte.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
@@ -5278,8 +5264,9 @@ mod mfi_pool;
 
 pub use mfi_pool::{
     perc_async_finish_and_release, perc_async_finish_with, perc_async_is_ready_ro, perc_async_orphan,
-    perc_async_poll, perc_async_ready, perc_async_reap_orphans, perc_async_submit_read,
-    perc_async_submit_write, perc_async_submit_write_with,
+    perc_async_poll, perc_async_ready, perc_async_reap_orphans, perc_async_submit_extent_read,
+    perc_async_submit_extent_write, perc_async_submit_read, perc_async_submit_write,
+    perc_async_submit_write_with,
     perc_guest_extent, perc_mfi_pool_base, perc_mfi_pool_store, PercPoll, PercSubmitErr, PercToken,
     MFI_POOL_PAGES_PER_SLOT, MFI_POOL_SLOTS, MFI_POOL_TOTAL_PAGES,
 };

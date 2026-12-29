@@ -36,6 +36,25 @@ impl CloneState {
 }
 
 #[derive(Clone, Copy)]
+enum CloneIo {
+    Idle,
+    Reading {
+        token: crate::mgmt::megaraid::PercToken,
+        rel_off: u64,
+        len: usize,
+    },
+    WriteReady {
+        rel_off: u64,
+        len: usize,
+    },
+    Writing {
+        token: crate::mgmt::megaraid::PercToken,
+        rel_off: u64,
+        len: usize,
+    },
+}
+
+#[derive(Clone, Copy)]
 struct CloneJob {
     state: CloneState,
     src_off: u64,
@@ -44,6 +63,8 @@ struct CloneJob {
     copied_bytes: u64,
     dst_has_profile: bool,
     dst_has_seed: bool,
+    io: CloneIo,
+    cancel_pending: bool,
 }
 
 impl CloneJob {
@@ -56,6 +77,8 @@ impl CloneJob {
             copied_bytes: 0,
             dst_has_profile: false,
             dst_has_seed: false,
+            io: CloneIo::Idle,
+            cancel_pending: false,
         }
     }
 }
@@ -90,7 +113,34 @@ pub fn is_busy(off: u64) -> bool {
 }
 
 pub fn reset_for_test() {
-    with_clone(|j| *j = CloneJob::idle());
+    let token = with_clone(|j| {
+        let token = match j.io {
+            CloneIo::Reading { token, .. } | CloneIo::Writing { token, .. } => Some(token),
+            _ => None,
+        };
+        *j = CloneJob::idle();
+        token
+    });
+    if let Some(token) = token {
+        crate::mgmt::megaraid::perc_async_orphan(token);
+    }
+}
+
+/// Next copy offset. Chunk 0 is last so a crash never leaves a bootable header
+/// on a half-copied destination.
+fn next_chunk(total: u64, copied: u64) -> Option<(u64, usize)> {
+    if copied >= total || total < CHUNK as u64 || total % CHUNK as u64 != 0 {
+        return None;
+    }
+    let n = total / CHUNK as u64;
+    let done = copied / CHUNK as u64;
+    if done + 1 < n {
+        Some(((done + 1) * CHUNK as u64, CHUNK))
+    } else if done + 1 == n {
+        Some((0, CHUNK))
+    } else {
+        None
+    }
 }
 
 fn rollback_dst(dst_off: u64, dst_has_profile: bool, dst_has_seed: bool) {
@@ -142,7 +192,7 @@ fn write_dec(v: u64) {
 fn flush_clone() -> bool {
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        crate::mgmt::megaraid::perc_image_flush()
+        crate::mgmt::megaraid::perc_spare_flush()
     }
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
@@ -172,8 +222,14 @@ pub fn start_clone(
     if crate::mgmt::disk_store::busy(src_off) {
         return Err("running");
     }
-    if is_busy(src_off) {
+    if is_busy(src_off) || crate::mgmt::disk_store::is_cloning_extent(src_off) {
         return Err("cloning");
+    }
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        if !crate::mgmt::megaraid::perc_async_ready() {
+            return Err("unready");
+        }
     }
     let is_win = crate::mgmt::guest_cpu::is_windows(src_off);
     let vcpus = crate::mgmt::guest_cpu::count(src_off);
@@ -194,7 +250,7 @@ pub fn start_clone(
     if seed.is_some() && !crate::mgmt::cloud_init::has_capacity_for(u64::MAX) {
         return Err("seedfull");
     }
-    let made = crate::mgmt::disk_store::carve(total_bytes / MIB)?;
+    let made = crate::mgmt::disk_store::carve_cloning(total_bytes / MIB)?;
     let dst_off = made.spare_off;
     if need_profile {
         if crate::mgmt::guest_cpu::save_profile(dst_off, vcpus, is_win, ram).is_err() {
@@ -221,6 +277,8 @@ pub fn start_clone(
         j.copied_bytes = 0;
         j.dst_has_profile = need_profile;
         j.dst_has_seed = seed.is_some();
+        j.io = CloneIo::Idle;
+        j.cancel_pending = false;
         false
     });
     if raced {
@@ -257,21 +315,15 @@ where
         else {
             return false;
         };
-        if copied_bytes >= total_bytes {
+        let Some((rel_off, chunk)) = next_chunk(total_bytes, copied_bytes) else {
             return finish_clone(src_off, dst_off, total_bytes, dst_has_profile, dst_has_seed);
-        }
-        let remain = total_bytes - copied_bytes;
-        let chunk = if remain > CHUNK as u64 {
-            CHUNK
-        } else {
-            remain as usize
         };
         let buf = clone_buf();
         match copy_chunk(
             src_off,
             dst_off,
             total_bytes,
-            copied_bytes,
+            rel_off,
             &mut buf[..chunk],
         ) {
             crate::mgmt::megaraid::CloneChunkOutcome::Busy => {
@@ -320,10 +372,11 @@ fn finish_clone(
     if !still {
         return false;
     }
-    if !flush_clone() {
+    if !flush_clone() || crate::mgmt::disk_store::finish_cloning(dst_off).is_err() {
         with_clone(|j| {
             if j.state == CloneState::Cloning && j.dst_off == dst_off {
                 j.state = CloneState::Failed;
+                j.io = CloneIo::Idle;
             }
         });
         rollback_dst(dst_off, dst_has_profile, dst_has_seed);
@@ -332,6 +385,7 @@ fn finish_clone(
     let finished = with_clone(|j| {
         if j.state == CloneState::Cloning && j.dst_off == dst_off {
             j.state = CloneState::Done;
+            j.io = CloneIo::Idle;
             true
         } else {
             false
@@ -345,19 +399,66 @@ fn finish_clone(
 
 /// Cancel an in-flight clone and roll the destination back.
 pub fn cancel_clone() -> bool {
-    let captured = with_clone(|j| {
+    enum CancelNow {
+        No,
+        Defer,
+        Now {
+            dst_off: u64,
+            profile: bool,
+            seed: bool,
+            token: Option<crate::mgmt::megaraid::PercToken>,
+        },
+    }
+    let action = with_clone(|j| {
         if j.state != CloneState::Cloning {
-            return None;
+            return CancelNow::No;
         }
-        j.state = CloneState::Canceled;
-        Some((j.dst_off, j.dst_has_profile, j.dst_has_seed))
+        match j.io {
+            CloneIo::Writing { .. } => {
+                j.cancel_pending = true;
+                CancelNow::Defer
+            }
+            CloneIo::Reading { token, .. } => {
+                j.state = CloneState::Canceled;
+                j.io = CloneIo::Idle;
+                j.cancel_pending = false;
+                CancelNow::Now {
+                    dst_off: j.dst_off,
+                    profile: j.dst_has_profile,
+                    seed: j.dst_has_seed,
+                    token: Some(token),
+                }
+            }
+            CloneIo::Idle | CloneIo::WriteReady { .. } => {
+                j.state = CloneState::Canceled;
+                j.io = CloneIo::Idle;
+                j.cancel_pending = false;
+                CancelNow::Now {
+                    dst_off: j.dst_off,
+                    profile: j.dst_has_profile,
+                    seed: j.dst_has_seed,
+                    token: None,
+                }
+            }
+        }
     });
-    let Some((dst_off, profile, seed)) = captured else {
-        return false;
-    };
-    rollback_dst(dst_off, profile, seed);
-    log_clone("canceled", 0, dst_off, 0);
-    true
+    match action {
+        CancelNow::No => false,
+        CancelNow::Defer => true,
+        CancelNow::Now {
+            dst_off,
+            profile,
+            seed,
+            token,
+        } => {
+            if let Some(token) = token {
+                crate::mgmt::megaraid::perc_async_orphan(token);
+            }
+            rollback_dst(dst_off, profile, seed);
+            log_clone("canceled", 0, dst_off, 0);
+            true
+        }
+    }
 }
 
 fn any_guest_running() -> bool {
@@ -369,16 +470,211 @@ pub fn tick_clone() {
     if !with_clone(|j| j.state == CloneState::Cloning) {
         return;
     }
-    let max_chunks = if any_guest_running() { 2 } else { 16 };
-    #[cfg(feature = "uefi-bin")]
+    let max_steps = if any_guest_running() { 1 } else { 16 };
+    #[cfg(any(feature = "uefi-bin", test))]
     {
-        let _ = step_clone_with(max_chunks, |src, dst, total, rel, buf| {
-            crate::mgmt::megaraid::perc_extent_copy_chunk(src, dst, total, rel, buf)
-        });
+        if crate::mgmt::megaraid::perc_async_ready() {
+            for _ in 0..max_steps {
+                if !tick_clone_once() {
+                    break;
+                }
+            }
+        }
     }
-    #[cfg(not(feature = "uefi-bin"))]
+    #[cfg(not(any(feature = "uefi-bin", test)))]
     {
-        let _ = max_chunks;
+        let _ = max_steps;
+    }
+}
+
+fn fail_clone() {
+    let failed = with_clone(|j| {
+        if j.state != CloneState::Cloning {
+            return None;
+        }
+        j.state = CloneState::Failed;
+        j.io = CloneIo::Idle;
+        j.cancel_pending = false;
+        Some((j.dst_off, j.dst_has_profile, j.dst_has_seed))
+    });
+    if let Some((dst, profile, seed)) = failed {
+        rollback_dst(dst, profile, seed);
+    }
+}
+
+fn cancel_after_write() {
+    let captured = with_clone(|j| {
+        if j.state != CloneState::Cloning {
+            return None;
+        }
+        j.state = CloneState::Canceled;
+        j.io = CloneIo::Idle;
+        j.cancel_pending = false;
+        Some((j.dst_off, j.dst_has_profile, j.dst_has_seed))
+    });
+    if let Some((dst, profile, seed)) = captured {
+        rollback_dst(dst, profile, seed);
+        log_clone("canceled", 0, dst, 0);
+    }
+}
+
+/// One non-blocking clone step. `false` means stop this tick.
+fn tick_clone_once() -> bool {
+    let snap = with_clone(|j| {
+        if j.state != CloneState::Cloning {
+            None
+        } else {
+            Some((
+                j.src_off,
+                j.dst_off,
+                j.total_bytes,
+                j.copied_bytes,
+                j.dst_has_profile,
+                j.dst_has_seed,
+                j.io,
+                j.cancel_pending,
+            ))
+        }
+    });
+    let Some((src_off, dst_off, total_bytes, copied_bytes, dst_has_profile, dst_has_seed, io, cancel_pending)) =
+        snap
+    else {
+        return false;
+    };
+    match io {
+        CloneIo::Idle => {
+            let Some((rel_off, len)) = next_chunk(total_bytes, copied_bytes) else {
+                let _ = finish_clone(src_off, dst_off, total_bytes, dst_has_profile, dst_has_seed);
+                return false;
+            };
+            match crate::mgmt::megaraid::perc_async_submit_extent_read(
+                src_off, total_bytes, rel_off, len,
+            ) {
+                Ok(token) => {
+                    with_clone(|j| {
+                        if j.state == CloneState::Cloning && j.dst_off == dst_off {
+                            j.io = CloneIo::Reading {
+                                token,
+                                rel_off,
+                                len,
+                            };
+                        }
+                    });
+                    true
+                }
+                Err(crate::mgmt::megaraid::PercSubmitErr::Full) => false,
+                Err(_) => {
+                    fail_clone();
+                    false
+                }
+            }
+        }
+        CloneIo::Reading { token, rel_off, len } => {
+            match crate::mgmt::megaraid::perc_async_poll(token) {
+                crate::mgmt::megaraid::PercPoll::Pending => false,
+                crate::mgmt::megaraid::PercPoll::TimedOut => {
+                    crate::mgmt::megaraid::perc_async_orphan(token);
+                    fail_clone();
+                    false
+                }
+                crate::mgmt::megaraid::PercPoll::Done { ok } => {
+                    let buf = clone_buf();
+                    let copied = crate::mgmt::megaraid::perc_async_finish_and_release(
+                        token,
+                        Some(&mut buf[..len]),
+                    );
+                    if !ok || !copied {
+                        fail_clone();
+                        return false;
+                    }
+                    if cancel_pending {
+                        cancel_after_write();
+                        return false;
+                    }
+                    submit_clone_write(dst_off, total_bytes, rel_off, len)
+                }
+            }
+        }
+        CloneIo::WriteReady { rel_off, len } => {
+            submit_clone_write(dst_off, total_bytes, rel_off, len)
+        }
+        CloneIo::Writing { token, len, .. } => {
+            match crate::mgmt::megaraid::perc_async_poll(token) {
+                crate::mgmt::megaraid::PercPoll::Pending => false,
+                crate::mgmt::megaraid::PercPoll::TimedOut => {
+                    crate::mgmt::megaraid::perc_async_orphan(token);
+                    fail_clone();
+                    false
+                }
+                crate::mgmt::megaraid::PercPoll::Done { ok } => {
+                    let finished =
+                        crate::mgmt::megaraid::perc_async_finish_and_release(token, None);
+                    if cancel_pending {
+                        cancel_after_write();
+                        return false;
+                    }
+                    if !ok || !finished {
+                        fail_clone();
+                        return false;
+                    }
+                    let done = with_clone(|j| {
+                        if j.state == CloneState::Cloning && j.dst_off == dst_off {
+                            j.copied_bytes = j.copied_bytes.saturating_add(len as u64);
+                            j.io = CloneIo::Idle;
+                            j.copied_bytes >= j.total_bytes
+                        } else {
+                            false
+                        }
+                    });
+                    if done {
+                        let _ = finish_clone(
+                            src_off,
+                            dst_off,
+                            total_bytes,
+                            dst_has_profile,
+                            dst_has_seed,
+                        );
+                        return false;
+                    }
+                    true
+                }
+            }
+        }
+    }
+}
+
+fn submit_clone_write(dst_off: u64, total_bytes: u64, rel_off: u64, len: usize) -> bool {
+    let buf = clone_buf();
+    match crate::mgmt::megaraid::perc_async_submit_extent_write(
+        dst_off,
+        total_bytes,
+        rel_off,
+        &buf[..len],
+    ) {
+        Ok(token) => {
+            with_clone(|j| {
+                if j.state == CloneState::Cloning && j.dst_off == dst_off {
+                    j.io = CloneIo::Writing {
+                        token,
+                        rel_off,
+                        len,
+                    };
+                }
+            });
+            true
+        }
+        Err(crate::mgmt::megaraid::PercSubmitErr::Full) => {
+            with_clone(|j| {
+                if j.state == CloneState::Cloning && j.dst_off == dst_off {
+                    j.io = CloneIo::WriteReady { rel_off, len };
+                }
+            });
+            false
+        }
+        Err(_) => {
+            fail_clone();
+            false
+        }
     }
 }
 

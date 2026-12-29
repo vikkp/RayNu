@@ -529,6 +529,14 @@ fn cpu_rest(method: RestMethod, route: Result<(u64, u8), ()>, authed: bool) -> G
     let Ok((spare_off, n)) = route else {
         return ready(400, b"{\"ok\":false,\"reason\":\"n\"}", None);
     };
+    if crate::mgmt::disk_store::is_template(spare_off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
+    }
+    if crate::mgmt::disk_clone::is_busy(spare_off)
+        || crate::mgmt::disk_store::is_cloning_extent(spare_off)
+    {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
+    }
     if !(1..=crate::guest::slot::MAX_VCPUS as u8).contains(&n) {
         return ready(400, b"{\"ok\":false,\"reason\":\"n\"}", None);
     }
@@ -1039,7 +1047,9 @@ fn boot_next_rest(method: RestMethod, next: BootNext, authed: bool) -> GuestCata
             if crate::mgmt::disk_store::is_template(spare_off) {
                 return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
             }
-            if crate::mgmt::disk_clone::is_busy(spare_off) {
+            if crate::mgmt::disk_clone::is_busy(spare_off)
+                || crate::mgmt::disk_store::is_cloning_extent(spare_off)
+            {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
             }
             let (tails, n) = discovered_tails();
@@ -1196,6 +1206,21 @@ fn linux_seed_from_body(
     match crate::mgmt::cloud_init::parse_seed_json(
         body,
         crate::mgmt::cloud_init::SeedMode::Autoinstall,
+    ) {
+        Ok(input) => Ok(Some(input.spec)),
+        Err(_) => Err(ready(400, b"{\"ok\":false,\"reason\":\"badseed\"}", None)),
+    }
+}
+
+fn clone_seed_from_body(
+    body: &str,
+) -> Result<Option<crate::mgmt::cloud_init::SeedSpec>, GuestCatalogHttp> {
+    if body.trim().is_empty() {
+        return Ok(None);
+    }
+    match crate::mgmt::cloud_init::parse_seed_json(
+        body,
+        crate::mgmt::cloud_init::SeedMode::Cloud,
     ) {
         Ok(input) => Ok(Some(input.spec)),
         Err(_) => Err(ready(400, b"{\"ok\":false,\"reason\":\"badseed\"}", None)),
@@ -1497,7 +1522,7 @@ fn clone_rest(method: RestMethod, route: CloneRoute, authed: bool, body: &str) -
             if !matches!(method, RestMethod::Post) {
                 return GuestCatalogHttp::BadMethod;
             }
-            let seed = match linux_seed_from_body(body) {
+            let seed = match clone_seed_from_body(body) {
                 Ok(s) => s,
                 Err(e) => return e,
             };
@@ -1588,7 +1613,12 @@ fn seed_rest(method: RestMethod, off: u64, authed: bool, body: &str) -> GuestCat
             if disk_running(off) {
                 return ready(409, b"{\"ok\":false,\"reason\":\"running\"}", None);
             }
-            if crate::mgmt::disk_clone::is_busy(off) {
+            if crate::mgmt::disk_store::is_template(off) {
+                return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
+            }
+            if crate::mgmt::disk_clone::is_busy(off)
+                || crate::mgmt::disk_store::is_cloning_extent(off)
+            {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
             }
             if crate::mgmt::guest_cpu::is_windows(off) {
@@ -1613,7 +1643,12 @@ fn seed_rest(method: RestMethod, off: u64, authed: bool, body: &str) -> GuestCat
             if disk_running(off) {
                 return ready(409, b"{\"ok\":false,\"reason\":\"running\"}", None);
             }
-            if crate::mgmt::disk_clone::is_busy(off) {
+            if crate::mgmt::disk_store::is_template(off) {
+                return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
+            }
+            if crate::mgmt::disk_clone::is_busy(off)
+                || crate::mgmt::disk_store::is_cloning_extent(off)
+            {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
             }
             if crate::mgmt::cloud_init::remove(off).is_some() {
@@ -1630,6 +1665,12 @@ fn start_tail() -> GuestCatalogHttp {
         apply_tail_boot_choice, PercChoiceApply, VmcsGuest, CHOICE_TAIL_BOOT,
     };
     let off = crate::mgmt::megaraid::PERC_IMAGE_BYTES;
+    if crate::mgmt::disk_store::is_template(off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
+    }
+    if crate::mgmt::disk_clone::is_busy(off) || crate::mgmt::disk_store::is_cloning_extent(off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
+    }
     let slot = match slot_for_start(VmcsGuest::Tail(off)) {
         Ok(s) => s,
         Err(body) => return ready(200, body, None),
@@ -1681,7 +1722,9 @@ fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
     if crate::mgmt::disk_store::is_template(spare_off) {
         return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
     }
-    if crate::mgmt::disk_clone::is_busy(spare_off) {
+    if crate::mgmt::disk_clone::is_busy(spare_off)
+        || crate::mgmt::disk_store::is_cloning_extent(spare_off)
+    {
         return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
     }
     let slot = match slot_for_start(crate::mgmt::perc_boot_choice::VmcsGuest::Tail(spare_off)) {
@@ -2197,7 +2240,8 @@ fn write_list_json(
             w.s(",\"image_type\":\"linux_iso\",\"start\":");
         }
         let template = crate::mgmt::disk_store::is_template(disk.spare_off);
-        let cloning = crate::mgmt::disk_clone::is_busy(disk.spare_off);
+        let cloning = crate::mgmt::disk_clone::is_busy(disk.spare_off)
+            || crate::mgmt::disk_store::is_cloning_extent(disk.spare_off);
         w.s(if start && !template && !cloning {
             "true"
         } else {
@@ -3992,5 +4036,98 @@ mod guest_catalog_test {
         crate::mgmt::disk_clone::reset_for_test();
         crate::mgmt::disk_store::reset_for_test();
         crate::mgmt::cloud_init::reset_for_test();
+    }
+
+    #[test]
+    fn b15_clone_seed_defaults_to_cloud_and_refuses_autoinstall() {
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::cloud_init::reset_for_test();
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = crate::mgmt::disk_store::carve(64).unwrap();
+        let omitted = guest_catalog_rest_with_body(
+            RestMethod::Post,
+            &format!("/perc/disks/{}/clone", disk.spare_off),
+            true,
+            r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
+        );
+        match omitted {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let status = guest_catalog_rest(RestMethod::Get, "/perc/clone/status", true);
+        let dst = match status {
+            GuestCatalogHttp::Ready { body, len, .. } => {
+                let text = std::str::from_utf8(&body[..len]).unwrap();
+                text.split("\"dst_off\":")
+                    .nth(1)
+                    .unwrap()
+                    .split(',')
+                    .next()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            crate::mgmt::cloud_init::get(dst).unwrap().spec.mode,
+            crate::mgmt::cloud_init::SeedMode::Cloud
+        );
+        let _ = crate::mgmt::disk_clone::cancel_clone();
+        let auto = guest_catalog_rest_with_body(
+            RestMethod::Post,
+            &format!("/perc/disks/{}/clone", disk.spare_off),
+            true,
+            r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"autoinstall"}"#,
+        );
+        match auto {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                assert_eq!(status, 409);
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("clone_autoinstall"));
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::cloud_init::reset_for_test();
+    }
+
+    #[test]
+    fn b15_start_tail_refuses_template_and_cloning() {
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = crate::mgmt::disk_store::carve(64).unwrap();
+        assert_eq!(disk.spare_off, crate::mgmt::megaraid::PERC_IMAGE_BYTES);
+        crate::mgmt::disk_store::set_template(disk.spare_off, true).unwrap();
+        let templ = guest_catalog_rest(RestMethod::Post, "/perc/guests/2/start", true);
+        match templ {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                assert_eq!(status, 409);
+                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("template"));
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::mgmt::disk_store::set_template(disk.spare_off, false).unwrap();
+        let (_dst, _) = crate::mgmt::disk_clone::start_clone(disk.spare_off, None).unwrap();
+        let cloning = guest_catalog_rest(RestMethod::Post, "/perc/guests/2/start", true);
+        match cloning {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                assert_eq!(status, 409);
+                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = crate::mgmt::disk_clone::cancel_clone();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
     }
 }
