@@ -560,7 +560,7 @@
       if (many && d.controller_id) sub.push(d.controller_id);
       var status = dhStatus(d, false);
       if (d.hotspare) el("small", null, d.hotspare + " spare", status);
-      var pred = d.failure_predicted ? el("span", "dh-pred", "PREDICTED FAIL") : el("span", "dh-fine", "OK");
+      var pred = d.failure_predicted ? el("span", "dh-pred", "PREDICTED FAIL") : dhFailed(d) ? "—" : el("span", "dh-fine", "OK");
       var life = has(d.life_left_pct) ? el("span", dhLowLife(d) ? "dh-state bad" : "", d.life_left_pct + "%") : "—";
       var prog = has(d.rebuild_pct) ? dhBar(d.rebuild_pct, "Rebuild") : dhRebuilding(d) ? "In progress" : "—";
       return {
@@ -576,7 +576,7 @@
       el("h4", "dh-h", "Recent storage events", dhBody);
       var ul = el("ul", "dh-ev", null, dhBody);
       evs.slice().reverse().forEach(function (e) {
-        el("li", null, (e.k === "vd" ? "Virtual disk " : "Drive ") + (e.id || e.a) + ": " + (e.why || "changed"), ul);
+        el("li", null, (e.k === "vd" ? "VD · " : "Drive · ") + (e.id || e.a) + ": " + (e.why || "changed"), ul);
       });
     }
   }
