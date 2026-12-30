@@ -46,6 +46,9 @@ need_file "loi.json"
 need_file "sku.html"
 need_file "sku.js"
 need_file "sku.json"
+need_file "docs.html"
+need_file "docs.js"
+need_file "docs.json"
 need_file "styles.css"
 need_file "main.js"
 need_file "404.html"
@@ -97,6 +100,10 @@ need_text "sku.html" "sku.js" "SKU JSON loader"
 need_text "sku.html" "Shipment 1" "SKU Shipment 1 copy"
 need_text "sku.html" "ADR-021" "SKU catalog source"
 
+need_text "docs.html" 'nav class="site-nav' "Docs page nav"
+need_text "docs.html" "docs.js" "Docs JSON loader"
+need_text "docs.html" "Open Operating Manual" "Docs mast"
+
 need_text "styles.css" "--font-brand" "brand token"
 need_text "styles.css" "--teal:" "teal token"
 need_text "styles.css" ".site-nav {" "nav CSS"
@@ -110,6 +117,11 @@ if [[ ! -f "${ROOT}/wrangler.jsonc" ]]; then
   fail=1
 elif ! grep -q '"directory": "site"' "${ROOT}/wrangler.jsonc"; then
   echo "error: wrangler.jsonc must publish assets.directory = site" >&2
+  fail=1
+fi
+
+# ADR-029: site/docs.json must match docs/customer/*.md.
+if ! "${ROOT}/tools/sync-docs-site.sh" --check; then
   fail=1
 fi
 
