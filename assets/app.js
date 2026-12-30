@@ -585,11 +585,12 @@
     // R.isUp() is true while an ISO or firmware upload owns the link.
     return !R.isUp() && R.getAuth() !== false;
   }
-  function dhLoad() {
+  // force skips the interval gate on explicit navigation.
+  function dhLoad(force) {
     if (dhBusy || !dhAllowed()) return;
     if (!document.querySelector('.pg.on[data-pg="storage"],.pg.on[data-pg="overview"]')) return;
     var now = Date.now();
-    if (dhLast && now - dhLast < (now < dhFastUntil ? 5000 : 10000)) return;
+    if (!force && dhLast && now - dhLast < (now < dhFastUntil ? 5000 : 10000)) return;
     dhLast = now;
     dhBusy = true;
     R.api("GET", "/host/hardware").then(function (res) {
@@ -636,7 +637,7 @@
     dhBadge.title = "Open disk health";
     el("span", "dh-lbl", "Storage", dhBadge);
     el("span", null, "not loaded", dhBadge);
-    dhBadge.addEventListener("click", function () { go("storage"); dhLoad(); });
+    dhBadge.addEventListener("click", function () { go("storage"); dhLoad(true); });
     dhSum.parentNode.insertBefore(dhBadge, dhSum.nextSibling);
   }
   if (dhPage) {
@@ -663,11 +664,11 @@
     dhBody = el("div", null, null, dhPanel);
   }
   if (dhPage || dhBadge) {
-    document.querySelectorAll("[data-go],[data-jump]").forEach(function (b) {
-      b.addEventListener("click", function () { setTimeout(dhLoad, 0); });
+    document.querySelectorAll('[data-go="storage"],[data-go="overview"],[data-jump]').forEach(function (b) {
+      b.addEventListener("click", function () { setTimeout(function () { dhLoad(true); }, 0); });
     });
-    setInterval(dhLoad, 1000);
-    setTimeout(dhLoad, 300);
+    setInterval(function () { dhLoad(false); }, 1000);
+    setTimeout(function () { dhLoad(false); }, 300);
   }
 })();
 
