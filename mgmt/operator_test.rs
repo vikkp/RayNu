@@ -734,3 +734,91 @@ fn enroll_reads_the_host_wall_clock() {
     crate::mgmt::host_clock::clear_for_test();
     assert_eq!(reply.0, 200, "{}", reply.1);
 }
+
+#[test]
+fn passive_checks_leave_the_idle_timer_alone() {
+    use crate::mgmt::api::auth_allows_passive;
+    reset_for_test();
+    assert!(auth_allows_passive(Some(BRINGUP_AUTH_TOKEN)));
+    assert!(!auth_allows_passive(None));
+    assert!(!auth_allows_passive(Some("wrong")));
+
+    let tab = setup();
+    let seen = last_seen_for_test(&tab).unwrap();
+    assert!(!auth_allows_passive(Some(BRINGUP_AUTH_TOKEN)));
+    assert!(!session_matches_passive("nope"));
+    for _ in 0..5 {
+        advance(300);
+        assert!(session_matches_passive(&tab));
+        assert!(auth_allows_passive(Some(&tab)));
+        assert_eq!(last_seen_for_test(&tab), Some(seen));
+    }
+    assert!(logs().is_empty());
+    advance(300);
+    assert!(!session_matches_passive(&tab));
+    assert_eq!(logs(), ["boot: E10 session expired"]);
+    assert_eq!(last_seen_for_test(&tab), None);
+}
+
+#[test]
+fn active_checks_outlive_idle_until_max() {
+    let cli = setup();
+    let start = last_seen_for_test(&cli).unwrap();
+    for i in 1..48 {
+        advance(600);
+        assert!(auth_allows(Some(&cli)));
+        assert_eq!(last_seen_for_test(&cli), Some(start + i * 600));
+    }
+    advance(600);
+    assert!(!auth_allows(Some(&cli)));
+}
+
+#[test]
+fn passive_polls_do_not_beat_active_sessions_in_lru() {
+    let tab = setup();
+    let mut cli = Vec::new();
+    for _ in 1..SESSION_CAP {
+        advance(1);
+        cli.push(login_ok(GOOD));
+    }
+    advance(10);
+    for t in &cli {
+        assert!(auth_allows(Some(t)));
+    }
+    advance(10);
+    assert!(session_matches_passive(&tab));
+    let ninth = login_ok(GOOD);
+    assert!(!auth_allows(Some(&tab)), "the unattended tab goes first");
+    assert!(cli.iter().all(|t| auth_allows(Some(t))));
+    assert!(auth_allows(Some(&ninth)));
+}
+
+#[test]
+fn ack_dirty_scrubs_the_staged_sector() {
+    let tok = setup();
+    let secret = enable_totp(&tok);
+    let (gen, sector) = copy_dirty().unwrap();
+    assert_eq!(sector[91..111], secret);
+    ack_dirty(gen.wrapping_sub(1));
+    assert_eq!(copy_dirty(), Some((gen, sector)), "a stale ack keeps it");
+    ack_dirty(gen);
+    assert!(copy_dirty().is_none());
+    assert_eq!(with_state(|s| s.dirty), [0u8; 512]);
+}
+
+#[test]
+fn disabling_totp_clears_failures() {
+    let tok = setup();
+    let secret = enable_totp(&tok);
+    for _ in 0..4 {
+        call("/auth/login", None, BAD);
+    }
+    assert_eq!(fails(), 4);
+    let body = format!(
+        "{{\"password\":\"{PASS}\",\"code\":\"{}\"}}",
+        code_at(&secret, wall())
+    );
+    assert_eq!(call("/auth/totp/disable", Some(&tok), &body).0, 200);
+    assert_eq!(with_state(|s| (s.fail_count, s.locked_until_s)), (0, 0));
+    assert_eq!(call("/auth/login", None, BAD).0, 401);
+}

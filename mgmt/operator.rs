@@ -509,6 +509,15 @@ pub fn session_matches(token: &str) -> bool {
     })
 }
 
+/// [`session_matches`] for background polls. Expired sessions are still
+/// swept, and a match leaves the idle timer alone.
+pub fn session_matches_passive(token: &str) -> bool {
+    let Some(got) = hex_decode_16(token) else {
+        return false;
+    };
+    with_swept(|s, _| s.find(&got).is_some())
+}
+
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -602,6 +611,7 @@ pub fn ack_dirty(gen: u32) {
     with_state(|s| {
         if s.dirty_gen == gen {
             s.dirty_on = false;
+            volatile_zero(&mut s.dirty);
         }
     });
 }
@@ -937,6 +947,7 @@ fn totp_disable(mut account: Account, body: &str) -> OperatorHttp {
         }
         with_state(|s| {
             s.clear_pending();
+            s.clear_failures();
             s.last_totp_step = 0;
         });
         log_e10("boot: E10 totp disabled");
@@ -1272,6 +1283,22 @@ pub fn prop_operator() -> bool {
 #[cfg(test)]
 pub fn reset_for_test() {
     with_state(|s| *s = State::empty());
+}
+
+#[cfg(test)]
+pub fn advance_for_test(secs: u64) {
+    with_state(|s| s.clock.mono += secs);
+}
+
+#[cfg(test)]
+pub fn last_seen_for_test(token: &str) -> Option<u64> {
+    let got = hex_decode_16(token)?;
+    with_state(|s| s.find(&got).map(|i| s.sessions[i].last_seen_s))
+}
+
+#[cfg(test)]
+pub fn logs_for_test() -> Vec<String> {
+    with_state(|s| s.clock.log.clone())
 }
 
 #[cfg(test)]

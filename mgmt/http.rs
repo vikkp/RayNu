@@ -11,16 +11,17 @@
 //! real TCP listener + browser-shaped exchange.
 
 use super::api::{
-    auth_allows, dispatch_rest, ApiReply, RestMethod, RestRequest, RestResponse, BRINGUP_AUTH_TOKEN,
+    auth_allows, auth_allows_passive, dispatch_rest_authed, ApiReply, RestMethod, RestRequest,
+    RestResponse, BRINGUP_AUTH_TOKEN,
 };
-use super::datastore::{dispatch_store_rest, ImageTable};
-use super::guest_fw::{dispatch_guest_fw_rest, is_guest_fw_path};
+use super::datastore::{dispatch_store_rest_authed, ImageTable};
+use super::guest_fw::{dispatch_guest_fw_rest_authed, is_guest_fw_path};
 use super::iso::{
-    dispatch_iso_attach_locked, dispatch_iso_firmware_locked, dispatch_iso_rest,
-    dispatch_iso_uefi_locked, is_iso_attach_path, is_iso_firmware_path, is_iso_uefi_path,
-    IsoDeployPlan,
+    dispatch_iso_attach_locked_authed, dispatch_iso_firmware_locked_authed,
+    dispatch_iso_rest_authed, dispatch_iso_uefi_locked_authed, is_iso_attach_path,
+    is_iso_firmware_path, is_iso_uefi_path, IsoDeployPlan,
 };
-use super::iso_install::{dispatch_iso_install_rest, InstallToDiskPlan};
+use super::iso_install::{dispatch_iso_install_rest_authed, InstallToDiskPlan};
 use super::webui::{load_webui, webui_raw_bytes};
 use super::VmTable;
 
@@ -79,6 +80,8 @@ pub struct ParsedHttpRequest<'a> {
     pub auth_token: Option<&'a str>,
     /// `GET /` or `GET /index.html` → serve SPA (no auth).
     pub is_spa: bool,
+    /// `X-Raynu-Idle: 1` marks a background poll (E10).
+    pub idle: bool,
 }
 
 /// Extract `Bearer` token from an `Authorization` header value.
@@ -107,6 +110,27 @@ pub fn auth_token_from_headers(headers: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// True when the header block carries `X-Raynu-Idle: 1`.
+pub fn idle_from_headers(headers: &str) -> bool {
+    headers.lines().any(|line| {
+        line.split_once(':').is_some_and(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("x-raynu-idle") && value.trim() == "1"
+        })
+    })
+}
+
+/// Bearer check for one request. A background `GET` leaves the session
+/// idle timer alone. Every other request restarts it.
+fn request_authorized(parsed: &ParsedHttpRequest<'_>) -> bool {
+    if parsed.idle && matches!(parsed.method, RestMethod::Get) {
+        return auth_allows_passive(parsed.auth_token);
+    }
+    if !auth_allows(parsed.auth_token) {
+        return false;
+    }
+    true
 }
 
 /// Body after the header block (`\r\n\r\n` or `\n\n`). Empty when missing.
@@ -151,6 +175,7 @@ pub fn parse_http_request(raw: &str) -> Result<ParsedHttpRequest<'_>, HttpParseE
         path: path_only,
         auth_token,
         is_spa,
+        idle: idle_from_headers(&raw[..raw.len() - http_body(raw).len()]),
     })
 }
 
@@ -522,12 +547,13 @@ pub fn handle_http_request(
         let body = webui_raw_bytes();
         return format_http_html(200, "text/html; charset=utf-8", body, out);
     }
+    let authorize = || request_authorized(&parsed);
     // E4: host serial log tail (Bearer). Not a guest console.
     if parsed.path == "/perc/library/status" {
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut body = [0u8; 512];
@@ -538,7 +564,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut log = [0u8; crate::boot::serial::SERIAL_LOG_CAP];
@@ -550,7 +576,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let snap = crate::audit::report::boot_snapshot();
@@ -584,7 +610,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut log = [0u8; crate::boot::serial::GUEST_TX_CAP];
@@ -599,7 +625,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let Ok(slot) = rest.parse::<usize>() else {
@@ -618,7 +644,7 @@ pub fn handle_http_request(
     match crate::mgmt::perc_boot_choice::perc_choice_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
     ) {
         crate::mgmt::perc_boot_choice::PercChoiceHttp::NotMine => {}
         crate::mgmt::perc_boot_choice::PercChoiceHttp::Unauthorized => {
@@ -657,7 +683,7 @@ pub fn handle_http_request(
     match crate::mgmt::disk_store::disk_store_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
     ) {
         crate::mgmt::disk_store::StoreHttp::NotMine => {}
         crate::mgmt::disk_store::StoreHttp::Unauthorized => {
@@ -679,7 +705,7 @@ pub fn handle_http_request(
     // ADR-021 B18. `/perc/quota/{off}` is served by the guest catalog. The
     // meters of every disk can outgrow its body, so they render in place.
     if parsed.path == crate::mgmt::guest_quota::METERING_PATH {
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         if !matches!(parsed.method, RestMethod::Get) {
@@ -695,7 +721,7 @@ pub fn handle_http_request(
     if matches!(parsed.method, RestMethod::Get)
         && (parsed.path == "/perc/snapshots" || parsed.path == "/perc/snapshot/status")
     {
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         return if parsed.path == "/perc/snapshots" {
@@ -707,7 +733,7 @@ pub fn handle_http_request(
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
         http_body(raw),
     ) {
         crate::mgmt::guest_catalog::GuestCatalogHttp::NotMine => {}
@@ -753,7 +779,7 @@ pub fn handle_http_request(
     match crate::mgmt::host_cert::host_cert_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
         http_body(raw),
     ) {
         crate::mgmt::host_cert::HostCertHttp::NotMine => {}
@@ -772,7 +798,7 @@ pub fn handle_http_request(
     match crate::mgmt::fw_update::host_update_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
     ) {
         crate::mgmt::fw_update::UpdateHttp::NotMine => {}
         crate::mgmt::fw_update::UpdateHttp::Unauthorized => {
@@ -796,7 +822,7 @@ pub fn handle_http_request(
         || parsed.path == "/host/idrac/clear"
         || parsed.path == "/host/hardware/poll"
     {
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         if parsed.path == "/host/hardware" {
@@ -838,7 +864,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut body = [0u8; 64];
@@ -852,7 +878,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let mut body = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
@@ -866,7 +892,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Post) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         crate::mgmt::host_panic::note_request();
@@ -882,7 +908,7 @@ pub fn handle_http_request(
     match crate::mgmt::host_addr::host_addr_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
     ) {
         crate::mgmt::host_addr::HostAddrHttp::NotMine => {}
         crate::mgmt::host_addr::HostAddrHttp::Unauthorized => {
@@ -900,7 +926,7 @@ pub fn handle_http_request(
     match crate::mgmt::port_roles::host_ports_rest(
         parsed.method,
         parsed.path,
-        auth_allows(parsed.auth_token),
+        authorize(),
     ) {
         crate::mgmt::port_roles::HostPortsHttp::NotMine => {}
         crate::mgmt::port_roles::HostPortsHttp::Unauthorized => {
@@ -919,7 +945,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Post) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         crate::mgmt::host_power::note_spa_poweroff();
@@ -941,7 +967,7 @@ pub fn handle_http_request(
     // POST /console/mouse
     // POST /console/mouse/{slot}
     if let Some(kind) = crate::mgmt::fb_console::classify_console(parsed.path) {
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         match kind {
@@ -1007,7 +1033,7 @@ pub fn handle_http_request(
         if !matches!(parsed.method, RestMethod::Post) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
-        if !auth_allows(parsed.auth_token) {
+        if !authorize() {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         let keys = http_body(raw).as_bytes();
@@ -1029,24 +1055,25 @@ pub fn handle_http_request(
         path: parsed.path,
         auth_token: parsed.auth_token,
     };
+    let allowed = authorize();
     let resp: RestResponse = if parsed.path == "/images" || parsed.path.starts_with("/images/") {
-        dispatch_store_rest(images, req)
+        dispatch_store_rest_authed(images, req, allowed)
     } else if parsed.path == "/iso/install"
         || (parsed.path.starts_with("/iso/") && parsed.path.ends_with("/install"))
     {
-        dispatch_iso_install_rest(images, iso_install, req)
+        dispatch_iso_install_rest_authed(images, iso_install, req, allowed)
     } else if is_guest_fw_path(parsed.path) {
-        dispatch_guest_fw_rest(req)
+        dispatch_guest_fw_rest_authed(req, allowed)
     } else if is_iso_uefi_path(parsed.path) {
-        dispatch_iso_uefi_locked(images, req)
+        dispatch_iso_uefi_locked_authed(images, req, allowed)
     } else if is_iso_firmware_path(parsed.path) {
-        dispatch_iso_firmware_locked(images, req)
+        dispatch_iso_firmware_locked_authed(images, req, allowed)
     } else if is_iso_attach_path(parsed.path) {
-        dispatch_iso_attach_locked(images, req)
+        dispatch_iso_attach_locked_authed(images, req, allowed)
     } else if parsed.path == "/iso/deploy" || parsed.path.starts_with("/iso/") {
-        dispatch_iso_rest(images, iso_plan, req)
+        dispatch_iso_rest_authed(images, iso_plan, req, allowed)
     } else {
-        dispatch_rest(table, req)
+        dispatch_rest_authed(table, req, allowed)
     };
     let mut json_buf = [0u8; 320];
     let body = match resp.reply {

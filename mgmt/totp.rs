@@ -96,6 +96,14 @@ impl Sha1 {
         for (c, h) in out.chunks_exact_mut(4).zip(self.h) {
             c.copy_from_slice(&h.to_be_bytes());
         }
+        // The block buffer and state derive from the HMAC key pads.
+        crate::mgmt::csprng::volatile_zero(&mut self.buf);
+        for h in self.h.iter_mut() {
+            // SAFETY: `h` is a valid, exclusive reference into `self.h`.
+            // KANI-TARGET: scrub of a local word; RFC vectors cover `finish`.
+            unsafe { core::ptr::write_volatile(h, 0) };
+        }
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         out
     }
 }

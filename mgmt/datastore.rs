@@ -319,7 +319,16 @@ mod heapless_name {
 
 /// REST dispatch for `/images` (Bearer auth, same mock token as VM API).
 pub fn dispatch_store_rest(store: &mut ImageTable, req: RestRequest<'_>) -> RestResponse {
-    if !auth_allows(req.auth_token) {
+    dispatch_store_rest_authed(store, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_store_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_store_rest_authed(
+    store: &mut ImageTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,
