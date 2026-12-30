@@ -252,7 +252,7 @@ A clone always uses `cloud` mode. The API refuses an `autoinstall` seed for a cl
 
 ### Speed and cancel
 
-One clone runs at a time, in the background. The Guests page shows progress, and both disks show `CLONING`. While other guests run, the copy is paced to keep them responsive. The lab R640 measured about 8.5–9 MiB/s, roughly 25 minutes for 12 GiB. The copy runs faster when no guest is running.
+One clone runs at a time, in the background. The Guests page shows progress, and both disks show `CLONING`. The copy moves data in 64 KiB chunks. While other guests run, it is paced to one step per tick so live guests stay responsive. When no guest is running, it runs faster, at up to 16 steps per tick.
 
 **Cancel** stops the copy and deletes the partial disk with its profile and seed. The source is untouched. A failed copy rolls back the same way.
 
