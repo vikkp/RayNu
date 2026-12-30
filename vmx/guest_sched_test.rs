@@ -1312,3 +1312,50 @@ fn b18_hold_wiring_in_the_park_paths() {
     assert!(core0.contains("guest_sched::switch_out(unit, !guest_sched::is_quota_held(unit), cpu::rdtsc());"));
     assert!(!core0.contains("switch_out(unit, true"));
 }
+
+#[test]
+fn b18_core0_park_ignores_held_siblings_and_resumes_released_ones() {
+    let sched = include_str!("guest_sched.rs");
+    let other = sched
+        .split_once("let other_runnable = (0..MAX_UNITS).any(|u| {")
+        .unwrap()
+        .1
+        .split_once("});")
+        .unwrap()
+        .0;
+    assert!(other.contains("&& !capped(u, now)"));
+    assert!(sched.contains("pub fn is_halted(u: usize) -> bool"));
+    assert!(sched.contains("HALTED.at(slot::unit_slot(u), slot::unit_vcpu(u)).load(Ordering::Acquire)"));
+
+    let launch = include_str!("guest_uefi/launch.rs");
+    let (service, wake) = launch
+        .split_once("unsafe fn core0_service_parked_control")
+        .unwrap()
+        .1
+        .split_once("fn core0_halt_wake")
+        .unwrap();
+    for (src, end) in [(service, "continue;\n        }\n        if crate::arch"), (wake, "return true;")] {
+        let units = src.split_once("for u in 0..slot::MAX_UNITS").unwrap().1;
+        let cond = units.split_once(end).unwrap().0;
+        assert!(cond.contains("guest_sched::quota_allows(u)"), "{cond}");
+        assert!(cond.contains("slot::wake_vcpu_pending(ts, tv)"), "{cond}");
+        assert!(cond.contains("staging_has_frames(ts)"), "{cond}");
+        assert!(cond.contains("|| !guest_sched::is_halted(u)"), "{cond}");
+    }
+}
+
+#[test]
+fn b18_stop_and_pause_clear_the_hold() {
+    let sched = include_str!("guest_sched.rs");
+    let left = sched.split_once("pub unsafe fn on_guest_left()").unwrap().1;
+    assert!(left.contains("clear_quota_hold();"));
+    let home = include_str!("guest_uefi/home.rs");
+    let freeze = home
+        .split_once("unsafe fn freeze_paused_slot")
+        .unwrap()
+        .1
+        .split_once("unsafe fn resume_paused_slot")
+        .unwrap()
+        .0;
+    assert!(freeze.contains("guest_sched::clear_quota_hold();"));
+}

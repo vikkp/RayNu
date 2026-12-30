@@ -802,7 +802,17 @@ mod hw {
         hold_word().load(Ordering::Acquire) == unit + 1
     }
 
-    /// One pass of core 0's park for `unit`. `Release` ends the hold.
+    /// Forget this core's hold.
+    pub fn clear_quota_hold() {
+        hold_word().store(0, Ordering::Release);
+    }
+
+    /// Lock-free: `u` was idle when it left the CPU.
+    pub fn is_halted(u: usize) -> bool {
+        HALTED.at(slot::unit_slot(u), slot::unit_vcpu(u)).load(Ordering::Acquire)
+    }
+
+    /// One pass of core 0's park for `unit`.    /// One pass of core 0's park for `unit`. `Release` ends the hold.
     pub fn quota_hold_step(unit: usize) -> Hold {
         let held = is_quota_held(unit);
         let step = hold_step(held, held && guest_quota::cpu_throttled(unit, cpu::rdtsc()));
@@ -1587,6 +1597,7 @@ mod hw {
                 let other_runnable = (0..MAX_UNITS).any(|u| {
                     u != cu
                         && crate::arch::host_smp::assigned(u) == 0
+                        && !capped(u, now)
                         && runnable(other(u, now), starve)
                 });
                 if super::core0_should_halt_park(
@@ -1817,6 +1828,7 @@ mod hw {
         if was_on {
             guest_quota::cpu_charge(cur_unit(), cpu::rdtsc(), true);
         }
+        clear_quota_hold();
         guest_quota::clear_slot(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);

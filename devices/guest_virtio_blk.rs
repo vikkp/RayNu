@@ -2840,9 +2840,17 @@ fn take_queue(v: &mut VirtioPci) -> (bool, bool, u16, u16, u16, u64, u64, u64) {
 /// (iron `9652262` / `34149809660`: apk overlay froze at virtio `n=1345`
 /// after a disk ISR ACK). virtio drain FLUSH. Not `ISO-INSTALL-OK`.
 pub fn drain_queue(translate: impl Fn(u64) -> Option<u64>) -> u32 {
-    let mut disk_n = drain_disk(&translate);
-    drain_iso(&translate);
-    drain_spare(&translate);
+    let disk_n = drain_blk_queues(&translate);
+    crate::devices::guest_virtio_net::drain(&translate);
+    disk_n
+}
+
+/// Drain the three block queues, then any kick another vCPU posted while
+/// this drain had `GuestLock` dropped.
+fn drain_blk_queues(translate: &impl Fn(u64) -> Option<u64>) -> u32 {
+    let mut disk_n = drain_disk(translate);
+    drain_iso(translate);
+    drain_spare(translate);
     // Eight passes is the cap. A guest that keeps posting kicks cannot
     // hold this core inside the drain, and the mask stays put while
     // another vCPU is still in `outside_guest_lock`.
@@ -2855,16 +2863,15 @@ pub fn drain_queue(translate: impl Fn(u64) -> Option<u64>) -> u32 {
             break;
         }
         if pending & BIT_DISK != 0 {
-            disk_n = disk_n.saturating_add(drain_disk(&translate));
+            disk_n = disk_n.saturating_add(drain_disk(translate));
         }
         if pending & BIT_ISO != 0 {
-            drain_iso(&translate);
+            drain_iso(translate);
         }
         if pending & BIT_SPARE != 0 {
-            drain_spare(&translate);
+            drain_spare(translate);
         }
     }
-    crate::devices::guest_virtio_net::drain(&translate);
     disk_n
 }
 
@@ -2874,9 +2881,7 @@ pub fn redrain_deferred(translate: &impl Fn(u64) -> Option<u64>) {
     if BLK_IN_FLIGHT.load(Ordering::Acquire) || take_deferred(Q_VIRTIO) == 0 {
         return;
     }
-    let _ = drain_disk(translate);
-    drain_iso(translate);
-    drain_spare(translate);
+    let _ = drain_blk_queues(translate);
 }
 
 fn drain_disk(translate: &impl Fn(u64) -> Option<u64>) -> u32 {

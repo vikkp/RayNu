@@ -2195,12 +2195,11 @@ unsafe fn core0_service_parked_control(unit: usize) {
         if !slot::is_on(ts)
             || !slot::vcpu_up(ts, tv)
             || crate::mgmt::guest_pause::frozen(ts)
+            || !guest_sched::quota_allows(u)
             || !(slot::wake_vcpu_pending(ts, tv)
-                || crate::devices::guest_virtio_net::staging_has_frames(ts))
+                || crate::devices::guest_virtio_net::staging_has_frames(ts)
+                || !guest_sched::is_halted(u))
         {
-            continue;
-        }
-        if !guest_sched::quota_allows(u) {
             continue;
         }
         if crate::arch::host_smp::held_slot(0) != Some(ts) {
@@ -2305,8 +2304,10 @@ fn core0_halt_wake(
         if slot::is_on(ts)
             && slot::vcpu_up(ts, tv)
             && !crate::mgmt::guest_pause::frozen(ts)
+            && guest_sched::quota_allows(u)
             && (slot::wake_vcpu_pending(ts, tv)
-                || crate::devices::guest_virtio_net::staging_has_frames(ts))
+                || crate::devices::guest_virtio_net::staging_has_frames(ts)
+                || !guest_sched::is_halted(u))
         {
             return true;
         }

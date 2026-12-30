@@ -2482,3 +2482,66 @@ fn b18_quota_defers_a_request_and_redrains_without_a_kick() {
     assert!(!q::needs_tick(0));
     q::reset_for_test();
 }
+
+#[test]
+fn b18_redrain_serves_a_kick_posted_during_the_drain() {
+    use crate::mgmt::guest_quota::{self as q, GuestQuota};
+    use core::sync::atomic::Ordering;
+    crate::guest::slot::set_current(0);
+    reset();
+    super::BLK_RECHECK_MASK.store(0, Ordering::Release);
+    q::arm_for_test(0, GuestQuota { disk_iops: 10, ..GuestQuota::unlimited(7) });
+    let mut guest = vec![0u8; 4096];
+    let mut disk = vec![0x11u8; 4096];
+    let (avail, used) = (0x200usize, 0x280usize);
+    for i in 0..3usize {
+        let (hdr, st, data) = (0x300 + i * 0x40, 0x320 + i * 0x40, 0x800 + i * 0x200);
+        let ty = if i == 2 { VIRTIO_BLK_T_FLUSH } else { VIRTIO_BLK_T_IN };
+        guest[hdr..hdr + 4].copy_from_slice(&ty.to_le_bytes());
+        guest[st] = 0xEE;
+        let d = i as u16 * 3;
+        let at = d as usize * 16;
+        put_desc(&mut guest, at, hdr as u64, 16, 1, d + 1);
+        put_desc(&mut guest, at + 16, data as u64, 512, 3, d + 2);
+        put_desc(&mut guest, at + 32, st as u64, 1, 2, 0);
+        guest[avail + 4 + i * 2] = d as u8;
+    }
+    guest[avail + 2] = 2;
+    let base = guest.as_mut_ptr();
+    let posted = std::cell::Cell::new(false);
+    let translate = |gpa: u64| {
+        if !posted.get() && gpa == 0xA00 {
+            // Another vCPU kicks while this drain is in flight.
+            posted.set(true);
+            unsafe { base.add(avail + 2).write(3) };
+            let _ = super::drain_disk(&|g: u64| Some(base as u64 + g));
+            assert_ne!(super::BLK_RECHECK_MASK.load(Ordering::Acquire), 0);
+        }
+        (gpa < 4096).then(|| base as u64 + gpa)
+    };
+    super::DISK_HPA.store(disk.as_mut_ptr() as u64, Ordering::Release);
+    super::DISK_LEN.store(4096, Ordering::Release);
+    super::with_virtio(|v| {
+        v.queue_enable = 1;
+        v.queue_size = 16;
+        v.queue_driver = avail as u64;
+        v.queue_device = used as u64;
+    });
+    let _ = super::drain_queue(&translate);
+    assert_eq!(guest[used + 2], 1);
+    q::advance_ms_for_test(100);
+    super::redrain_deferred(&translate);
+    assert!(posted.get());
+    assert_eq!(super::BLK_RECHECK_MASK.load(Ordering::Acquire), 0);
+    assert_eq!(guest[used + 2], 3, "the concurrent kick was served");
+    assert_eq!(guest[0x3A0], VIRTIO_BLK_S_OK);
+    reset();
+    q::reset_for_test();
+
+    let src = include_str!("guest_virtio_blk.rs");
+    let body = |name: &str| src.split_once(name).unwrap().1.split_once("\n}\n").unwrap().0;
+    let drain = body("pub fn drain_queue(");
+    assert!(drain.find("drain_blk_queues(&translate)").unwrap() < drain.find("guest_virtio_net::drain(&translate)").unwrap());
+    assert!(body("fn drain_blk_queues(").contains("BLK_RECHECK_MASK.swap(0"));
+    assert!(body("pub fn redrain_deferred(").contains("let _ = drain_blk_queues(translate);"));
+}
