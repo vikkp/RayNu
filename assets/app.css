@@ -184,3 +184,13 @@ label.snap-check{flex-direction:row;align-items:center;gap:.4rem;padding:.45rem 
 .snap-table .snap-n{font-weight:600}
 .snap-acts{text-align:right}
 .snap-acts button,.snap-prog button{padding:.25rem .6rem;font-size:.8rem;margin-left:.3rem}
+label[hidden],#e10-sec[hidden],#e10-sec [hidden]{display:none}
+#e10-sec{margin-top:.9rem;padding-top:.9rem;border-top:1px solid var(--line)}
+#e10-sec h4{font-size:.82rem;margin:1rem 0 .45rem;color:#3b271b}
+#e10-sec .toolbar{margin:.5rem 0}
+#e10-sec input[type=number]{width:7rem}
+.e10-otp{font-family:var(--mono);letter-spacing:.15em;width:8rem}
+#e10-sec .st{text-transform:none;letter-spacing:.02em}
+.e10-copy{display:flex;gap:.5rem;align-items:end;margin:.5rem 0}
+.e10-copy label{flex:1;min-width:0;max-width:44rem}
+.e10-copy input{font-family:var(--mono);font-size:12px;background:var(--bg)}
