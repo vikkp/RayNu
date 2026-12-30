@@ -1562,7 +1562,7 @@
     guests = R.getSpare().guests || [];
     decorate();
   }
-  setInterval(function () { if (!sending) loadList(false); }, 5000);
+  setInterval(function () { if (!sending && (openOff || active())) loadList(false); }, 5000);
   document.addEventListener("click", function (e) {
     var t = e.target && e.target.closest ? e.target.closest('[data-go="guests"], [data-jump], #nav-vms button') : null;
     if (t) setTimeout(function () { loadList(false); }, 0);
