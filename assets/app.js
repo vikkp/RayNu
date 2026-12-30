@@ -451,7 +451,7 @@
   function unitName(u) {
     var vm = u.off != null ? findVm(String(u.off)) : null;
     var who = vm ? ((vm.agent && vm.agent.hostname) || "#" + vm.id) : "slot " + u.slot;
-    return who + " v" + u.vcpu;
+    return who + " v" + u.vcpu + (u.paused ? " (paused)" : "");
   }
 
   // ---- Overview grid ----
@@ -515,7 +515,7 @@
     i.value = value;
     i.checked = on;
     i.setAttribute("data-k", name + value);
-    i.addEventListener("change", function () { fn(i.checked); });
+    i.addEventListener("change", function () { say(""); fn(i.checked); });
     lab.appendChild(i);
     lab.appendChild(el("span", "", text));
     return lab;
