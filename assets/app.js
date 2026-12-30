@@ -926,7 +926,7 @@
     var pg = page();
     if (inflight || R.isUp() || R.getAuth() === false) return;
     if (pg !== "overview" && pg !== "guests") return;
-    if (Date.now() - lastPoll < 4000) return;
+    if (Date.now() - lastPoll < 3600) return;
     lastPoll = Date.now();
     inflight = true;
     R.api("GET", "/perc/metering").then(function (r) {
@@ -1135,8 +1135,6 @@
     decorate(b);
     poll();
   };
-  document.querySelectorAll("[data-go],[data-jump]").forEach(function (n) {
-    n.addEventListener("click", function () { setTimeout(poll, 0); });
-  });
+  setInterval(poll, 4000);
   if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(); }
 })();
