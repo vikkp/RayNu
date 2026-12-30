@@ -1828,7 +1828,8 @@ pub fn pm_timer_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u32 {
 }
 
 /// Shift Linux PM/HPET/PIT bases by the pause duration. Caller holds
-/// `GuestLock[slot]`. A zero `PIT_NEXT_IRQ_TSC` stays unarmed.
+/// `GuestLock[slot]`. A zero `PIT_NEXT_IRQ_TSC` stays unarmed. An armed
+/// `HPET_BASE_TSC` never lands on its unarmed value 0.
 pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
     if delta == 0
         || slot >= crate::guest::slot::MAX_GUESTS
@@ -1841,9 +1842,9 @@ pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
         .of(slot)
         .store(pm.wrapping_add(delta), Ordering::Release);
     let hpet = HPET_BASE_TSC.of(slot).load(Ordering::Acquire);
-    HPET_BASE_TSC
-        .of(slot)
-        .store(hpet.wrapping_add(delta), Ordering::Release);
+    let next = hpet.wrapping_add(delta);
+    let next = if hpet != 0 && next == 0 { 1 } else { next };
+    HPET_BASE_TSC.of(slot).store(next, Ordering::Release);
     let pit = PIT_START_TSC.of(slot).load(Ordering::Acquire);
     PIT_START_TSC
         .of(slot)
@@ -2706,13 +2707,10 @@ fn hpet_arm_base_if_needed(now: u64) {
 fn hpet_live_raw(now: u64) -> u64 {
     hpet_arm_base_if_needed(now);
     let base = HPET_BASE_TSC.load(Ordering::Acquire);
-    // `arm_linux_clock(0)` is a valid host-test base. A zero base with a
-    // later `now` still counts from 0. `now < base` (pause / skew) must
-    // not wrap. `now == base` is the arm sample and stays 0.
-    if now < base || (base != 0 && now == base) {
-        return 0;
-    }
-    if base == 0 && now == 0 {
+    // Signed half-space distance. A live revert after a host reboot can
+    // shift `base` below zero, and that still counts forward. `now == base`
+    // (the arm sample) and a small negative skew read 0.
+    if (now.wrapping_sub(base) as i64) <= 0 {
         return 0;
     }
     hpet_from_tsc(now, base, hpet_tsc_hz())
@@ -3260,6 +3258,29 @@ mod snap_test {
             assert_eq!(hpet_base_tsc(), 5_000_000);
             reset();
         });
+    }
+
+    #[test]
+    fn hpet_live_raw_compares_across_tsc_wrap() {
+        use crate::boot::raynu_f_flag::{force_tsc_hz_for_test, tsc_hz};
+        let old_hz = tsc_hz();
+        force_tsc_hz_for_test(2_000_000_000);
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            assert_eq!(hpet_live_raw(0), 0);
+            HPET_BASE_TSC.store(0, Ordering::Release);
+            assert_eq!(hpet_live_raw(2_000), 0, "the arm sample");
+            let base = u64::MAX - 999;
+            HPET_BASE_TSC.store(base, Ordering::Release);
+            assert_eq!(hpet_live_raw(base), 0);
+            assert_eq!(hpet_live_raw(base - 500), 0, "small negative skew");
+            assert_eq!(hpet_live_raw(1_000), 100, "2,000 ticks across the wrap");
+            HPET_BASE_TSC.store(10_000, Ordering::Release);
+            assert_eq!(hpet_live_raw(9_000), 0);
+            assert_eq!(hpet_live_raw(12_000), 100);
+            reset();
+        });
+        force_tsc_hz_for_test(old_hz);
     }
 }
 

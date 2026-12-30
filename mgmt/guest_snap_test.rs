@@ -619,6 +619,93 @@ fn live_revert_applies_state_before_flushing_the_tlb() {
 }
 
 #[test]
+fn live_revert_after_host_reboot_keeps_clocks_running() {
+    use crate::boot::raynu_f_flag::{force_tsc_hz_for_test, tsc_hz};
+    use crate::devices::{guest_hyperv as hv, guest_platform as plat};
+    const HZ: u64 = 2_000_000_000;
+    const SEC_HPET: u64 = 100_000_000;
+    const SEC_REF: u64 = 10_000_000;
+    let off = setup_bootable();
+    let mut io = Mem::default();
+    let old_hz = tsc_hz();
+    force_tsc_hz_for_test(HZ);
+    let on = |f: &dyn Fn()| slot::with_vcpu(0, 0, f);
+    let hpet = |now| slot::with_vcpu(0, 0, || plat::hpet_mmio_read_at(0xF0, 8, now));
+    let tref = |now| slot::with_vcpu(0, 0, || hv::time_ref_count_at(now, plat::hpet_base_tsc(), HZ));
+    let fresh = |base: u64| {
+        on(&|| {
+            plat::reset();
+            hv::reset();
+            hv::enable();
+            plat::arm_linux_clock(base);
+            plat::hpet_mmio_write_at(0x10, 8, 1, base);
+        })
+    };
+
+    // Boot 1: the guest has run 600 s when the snapshot is taken.
+    let base1 = 100 * HZ;
+    let pause = base1 + 600 * HZ;
+    let expire = 610 * SEC_REF;
+    boot(off, 0, 1);
+    fresh(base1);
+    on(&|| {
+        hv::wrmsr_simple(hv::HV_MSR_STIMER0_CONFIG, 1 | (1 << 3) | (0xC1 << 4) | (1 << 12));
+        hv::wrmsr_simple(hv::HV_MSR_STIMER0_COUNT, expire);
+        hv::stimer_force_next_for_test(0, expire);
+        hv::clear_last_time_ref_for_test();
+    });
+    assert_eq!((hpet(pause), tref(pause)), (600 * SEC_HPET, 600 * SEC_REF));
+    guest_pause::request_pause(0, true).unwrap();
+    guest_pause::complete_pause(0, pause);
+    let id = start_create(off, "boot1", true).unwrap();
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+
+    // Boot 2: the host has been up for less time than the guest ran.
+    stop(0);
+    clear_perc_spa_choice_for_test();
+    guest_pause::reset_on_start(0);
+    boot(off, 0, 1);
+    fresh(20 * HZ);
+    guest_pause::request_pause(0, true).unwrap();
+    guest_pause::complete_pause(0, 25 * HZ);
+    assert_eq!(start_revert(id, false), Ok("live"));
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    assert_eq!(guest_pause::PAUSE_TSC.of(0).load(Ordering::Acquire), pause);
+    assert_eq!(plat::hpet_base_tsc_of(0), base1);
+
+    // The host resume path leaves clock shifting to the caller.
+    let resume = 30 * HZ;
+    assert!(resume < pause);
+    let delta = guest_pause::complete_resume(0, resume);
+    plat::shift_clocks_for_pause(0, delta);
+    let base2 = plat::hpet_base_tsc_of(0);
+    assert!(base2 > 1 << 63, "base wrapped below zero: {base2:#x}");
+    assert_eq!(base2, resume.wrapping_sub(600 * HZ));
+
+    for k in 0..5 {
+        let now = resume + k * HZ;
+        // Read-only STIMER view first, before `tref` publishes the count.
+        assert_eq!(hv::next_stimer_deadline_tsc_for(0, 0, now), Some(resume + 10 * HZ));
+        assert_eq!(hpet(now), (600 + k) * SEC_HPET);
+        assert_eq!(tref(now), (600 + k) * SEC_REF);
+    }
+    // A sample just before the wrapped base neither jumps nor rewinds.
+    let skew = base2.wrapping_sub(1000);
+    assert_eq!((hpet(skew), tref(skew)), (604 * SEC_HPET, 604 * SEC_REF));
+
+    // A shift that lands exactly on the unarmed sentinel steps off it.
+    plat::shift_clocks_for_pause(0, 0u64.wrapping_sub(base2));
+    assert_eq!(plat::hpet_base_tsc_of(0), 1);
+
+    on(&|| {
+        plat::reset();
+        hv::reset();
+    });
+    force_tsc_hz_for_test(old_hz);
+    teardown();
+}
+
+#[test]
 fn a_paused_guest_stays_paused() {
     let off = setup_bootable();
     let mut io = Mem::default();

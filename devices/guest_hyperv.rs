@@ -584,7 +584,8 @@ pub fn time_ref_count_at(now: u64, base: u64, hz: u64) -> u64 {
     } else {
         base
     };
-    if base == 0 || now < base {
+    // Signed distance: `base` may wrap below zero after a cross-reboot revert.
+    if base == 0 || (now.wrapping_sub(base) as i64) < 0 {
         return LAST_TIME_REF.load(Ordering::Acquire);
     }
     let delta = now.wrapping_sub(base) as u128;
@@ -598,7 +599,7 @@ pub fn time_ref_count_at(now: u64, base: u64, hz: u64) -> u64 {
 /// Read-only time-ref. Does not arm HPET and does not store `LAST_TIME_REF`.
 /// Clamps to the last published count so a deadline never lags `time_ref_count_at`.
 fn time_ref_count_ro(s: usize, now: u64, base: u64, hz: u64) -> u64 {
-    let ticks = if hz == 0 || base == 0 || now < base {
+    let ticks = if hz == 0 || base == 0 || (now.wrapping_sub(base) as i64) < 0 {
         0
     } else {
         let delta = now.wrapping_sub(base) as u128;

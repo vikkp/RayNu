@@ -511,7 +511,6 @@ fn walk_vmx(io: &mut SnapIo<'_>, imgs: &mut Images) {
         io,
         LINUX_EFER_NX_HOLD,
         PREEMPT_NOMINAL_DUE_TSC,
-        LAST_HPET_TSC,
         UART_LCR_COM1,
         UART_LCR_COM2,
         GUEST_MTRR_DEF,
@@ -524,6 +523,8 @@ fn walk_vmx(io: &mut SnapIo<'_>, imgs: &mut Images) {
     if io.loading() {
         crate::boot::serial::set_linux_earlycon_share(share);
         crate::boot::serial::set_linux_high_half(high);
+        // Host-TSC pacing stamps from another boot mean nothing here.
+        LAST_HPET_TSC.store(0, Ordering::Release);
     }
     #[cfg(target_os = "uefi")]
     {
@@ -532,9 +533,11 @@ fn walk_vmx(io: &mut SnapIo<'_>, imgs: &mut Images) {
             PF_LINUX_DELIVER,
             LINUX_HV_SCAN_BUMP,
             LINUX_DELAY_LOOP_SKIP,
-            LINUX_PIT_RESUME_TSC,
             LAST_EFER,
         );
+        if io.loading() {
+            LINUX_PIT_RESUME_TSC.store(0, Ordering::Release);
+        }
         // SAFETY: GuestLock[s] is held and the slot is paused.
         // KANI-TARGET: snapshot runtime-service latches (outside Proven Core).
         let st = unsafe { &mut *RAYNU_F_STATE.p() };
@@ -983,6 +986,7 @@ mod snap_test {
         snap_mock::set_vmcs(s, 0, vf::VM_ENTRY_INTERRUPTION_INFO, 0x8000_0030);
         GUEST_MTRR_DEF.of(s).store(0xC06, Ordering::Release);
         guest_sched::snap_poke_for_test(s, 1, 77);
+        LAST_HPET_TSC.of(s).store(9_000_000, Ordering::Release);
         let mut a = vec![0u8; 1024 * 1024];
         let n = snap_capture(s, &mut a).unwrap();
         // Worst case adds 16 KiB XSAVE per vCPU, two TSO frames, one ATAPI transfer.
@@ -991,10 +995,13 @@ mod snap_test {
         snap_mock::set_vmcs(s, 0, vf::VM_ENTRY_INTERRUPTION_INFO, 0);
         GUEST_MTRR_DEF.of(s).store(0, Ordering::Release);
         guest_sched::snap_poke_for_test(s, 1, 0);
+        LAST_HPET_TSC.of(s).store(400, Ordering::Release);
         assert_eq!(snap_check(s, &a[..n]), Some(true));
         assert_eq!(snap_mock::vmcs(s, 1, vf::GUEST_RIP), 0x1000, "check changes nothing");
+        assert_eq!(LAST_HPET_TSC.of(s).load(Ordering::Acquire), 400);
         assert_eq!(snap_check(s, &a[..n - 1]), Some(false));
         assert_eq!(snap_apply(s, &a[..n], 500, 9), Some(true));
+        assert_eq!(LAST_HPET_TSC.of(s).load(Ordering::Acquire), 0, "host pacing stamp restarts");
         assert_eq!(guest_pause::PAUSE_TSC.of(s).load(Ordering::Acquire), 500);
         assert_eq!(guest_pause::TSC_OFFSET_ACCUM.of(s).load(Ordering::Acquire), 9);
         let mut b = vec![0u8; n];
