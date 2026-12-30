@@ -157,7 +157,7 @@ paths:
       summary: Cancel the in-flight guest-disk clone and roll the destination back
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement.
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib.
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
@@ -251,6 +251,14 @@ paths:
       summary: Save the CPU placement of a stopped disk for the next Start. JSON body mode auto, numa with node, or cores with a core list. The watchdog core is refused.
     delete:
       summary: Reset the CPU placement of a stopped disk to auto
+  /perc/metering:
+    get:
+      summary: Per-disk quotas and resource meters. live covers the current run and is null when stopped. total covers host uptime. totals sums every disk.
+  /perc/quota/{off}:
+    post:
+      summary: Replace the limits of a disk and apply them at once when it runs. JSON body cpu_pct, disk_iops, disk_mbps, net_mbps, ram_cap_mib. 0 or an omitted key is unlimited.
+    delete:
+      summary: Clear every limit of a disk and apply that at once when it runs
   /iso/install:
     post:
       summary: Start an install

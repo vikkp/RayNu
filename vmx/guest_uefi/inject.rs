@@ -72,6 +72,8 @@ pub(super) unsafe fn try_inject_guest_irq() {
     let _ = crate::devices::guest_hyperv::poll_stimer_expiry();
     let _ = crate::devices::guest_nvme::poll_completions(&guest_uefi_gpa_to_hpa);
     let _ = crate::devices::guest_virtio_blk::poll_completions(&guest_uefi_gpa_to_hpa);
+    crate::devices::guest_nvme::redrain_deferred(&guest_uefi_gpa_to_hpa);
+    crate::devices::guest_virtio_blk::redrain_deferred(&guest_uefi_gpa_to_hpa);
     crate::mgmt::megaraid::perc_async_reap_orphans();
     // Paced. Unpaced poll_host_rx() on this resume is per-exit COM2 inb
     // (iron b5e290be chassis off). RayNu-F already uses the paced wrapper.

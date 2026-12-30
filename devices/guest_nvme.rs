@@ -232,6 +232,7 @@ pub fn enable() {
 
 fn bump_reset_gen() {
     NVME_RESET_GEN.fetch_add(1, Ordering::AcqRel);
+    crate::mgmt::guest_quota::drop_deferred(crate::mgmt::guest_quota::Q_NVME_ALL);
 }
 
 fn with_nvme<R>(f: impl FnOnce(&mut Nvme) -> R) -> R {
@@ -369,6 +370,7 @@ enum IoState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrainStep {
     Done,
+    Deferred,
     CtrlReset,
     SlotDiscarded,
 }
@@ -1806,6 +1808,7 @@ fn admin_delete_sq(sqe: Sqe) -> (u32, u8, u8) {
     });
     if out.2 == 0 {
         orphan_inflight(|e| e.sqid as usize == qid);
+        crate::mgmt::guest_quota::drop_deferred(crate::mgmt::guest_quota::q_nvme(qid));
     }
     out
 }
@@ -1949,6 +1952,18 @@ fn io_rw(
         Err((sct, sc)) => return Ok(IoRw::Done(0, sct, sc)),
     };
     let off = slba.saturating_mul(512);
+    if !crate::mgmt::guest_quota::disk_admit(
+        crate::mgmt::guest_quota::q_nvme(sqid as usize),
+        write,
+        bytes as u64,
+    ) {
+        // B18: put the command back at the head of its queue.
+        with_nvme(|n| {
+            let q = &mut n.sq[sqid as usize];
+            q.head = if sq_head == 0 { q.size.saturating_sub(1) } else { sq_head - 1 };
+        });
+        return Err(DrainStep::Deferred);
+    }
     if write {
         if !copy_from_prps(translate, &segs, n, &mut bounce_mut()[..bytes]) {
             return Ok(IoRw::Done(0, 0, 0x04));
@@ -2175,6 +2190,7 @@ pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcom
                 while let Some((sqe, head, cqid)) = fetch_sqe(&translate, q) {
                     match process_one(&translate, q, sqe, head, cqid) {
                         DrainStep::SlotDiscarded => return DrainOutcome::Discarded,
+                        DrainStep::Deferred => break,
                         DrainStep::CtrlReset => {
                             ctrl_reset = true;
                             break;
@@ -2193,6 +2209,28 @@ pub fn drain_sq(qid: u16, translate: impl Fn(u64) -> Option<u64>) -> DrainOutcom
         }
     }
     DrainOutcome::Done
+}
+
+/// B18: drain queues a quota held back, once their tokens refilled.
+pub fn redrain_deferred(translate: &impl Fn(u64) -> Option<u64>) {
+    use crate::mgmt::guest_quota::{q_nvme, take_deferred, Q_NVME_ALL};
+    if NVME_IN_FLIGHT.load(Ordering::Acquire) {
+        return;
+    }
+    let mask = take_deferred(Q_NVME_ALL);
+    if mask == 0 {
+        return;
+    }
+    let mut work = 0u16;
+    for q in 1..MAX_Q {
+        if mask & q_nvme(q) != 0 {
+            work |= 1 << q;
+        }
+    }
+    if work != 0 {
+        NVME_RECHECK_MASK.fetch_or(work, Ordering::AcqRel);
+        let _ = drain_sq(work.trailing_zeros() as u16, translate);
+    }
 }
 
 #[cfg(test)]

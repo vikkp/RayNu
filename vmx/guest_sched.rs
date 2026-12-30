@@ -163,6 +163,53 @@ pub fn pick_on_core(
     )
 }
 
+/// [`pick_on_core`] under B18 CPU caps. A throttled unit is deferred until
+/// its window ends. When `cur` is throttled it gives the CPU up at once,
+/// and `Stay` means no unthrottled unit on `core` is runnable.
+///
+/// INVARIANTS:
+///   - Never returns `Switch(u)` for a throttled `u`.
+///   - With no unit throttled the answer is that of [`pick_on_core`].
+pub fn pick_capped(
+    core: usize,
+    cur: usize,
+    cur_idle: bool,
+    slice_used_tsc: u64,
+    quantum_tsc: u64,
+    starve_tsc: u64,
+    mut other: impl FnMut(usize) -> Other,
+    mut home: impl FnMut(usize) -> usize,
+    mut throttled: impl FnMut(usize) -> bool,
+) -> Pick {
+    let yield_now = cur_idle || throttled(cur);
+    pick_on_core(core, cur, yield_now, slice_used_tsc, quantum_tsc, starve_tsc, |u| {
+        if throttled(u) {
+            Other::default()
+        } else {
+            other(u)
+        }
+    }, &mut home)
+}
+
+/// What core 0's park does on one pass for a unit a CPU cap holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// An ordinary idle park.
+    Free,
+    /// Keep waiting.
+    Wait,
+    /// The window ended. Run the unit.
+    Release,
+}
+
+pub fn hold_step(held: bool, still_throttled: bool) -> Hold {
+    match (held, still_throttled) {
+        (false, _) => Hold::Free,
+        (true, true) => Hold::Wait,
+        (true, false) => Hold::Release,
+    }
+}
+
 /// TSC ticks in `us` microseconds. `tsc_hz == 0` uses `fallback_hz`.
 pub fn us_to_tsc(us: u64, tsc_hz: u64, fallback_hz: u64) -> u64 {
     let hz = if tsc_hz == 0 { fallback_hz } else { tsc_hz };
@@ -387,6 +434,7 @@ mod hw {
     use crate::audit_log;
     use crate::boot::serial;
     use crate::guest::slot::{self, PerGuest, PerVcpu, PerVcpuCell};
+    use crate::mgmt::guest_quota;
     use crate::sched::msr_firewall;
     use crate::vmx::ops;
     use crate::{per_guest, per_vcpu, per_vcpu_cell};
@@ -496,6 +544,10 @@ mod hw {
     static LAUNCHING: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
     /// TSC ticks the vCPU has held the CPU while it shared it.
     static RUN_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+    /// Unit + 1 that a B18 CPU cap holds in this core's park. 0 when none.
+    /// Each core writes its own word.
+    static QUOTA_HOLD: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =
+        [const { AtomicUsize::new(0) }; crate::arch::host_smp::MAX_CORES];
     /// Times the vCPU was given the CPU by a switch.
     static RUNS: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
     /// TSC of the last shared-CPU status line.
@@ -553,6 +605,15 @@ mod hw {
     /// Scheduling clamp for the preemption timer, when more than one guest
     /// is on.
     pub fn clamp_ticks(shift: u32) -> Option<u32> {
+        // B18: a capped lone guest still exits once per quantum, so its
+        // budget is checked and deferred I/O is drained.
+        if !slot::cpu_shared() && guest_quota::needs_tick(slot::current()) && quota_live() {
+            return Some(quantum_ticks(
+                tsc_hz(),
+                super::super::UART_PACE_TSC_HZ_FALLBACK,
+                shift,
+            ));
+        }
         if slot::cpu_shared() {
             Some(quantum_ticks(
                 tsc_hz(),
@@ -674,6 +735,149 @@ mod hw {
         slot::unit(slot::current(), slot::current_vcpu())
     }
 
+    /// Caps apply once the guest OS runs. Firmware keeps its own pace.
+    fn quota_live() -> bool {
+        super::super::raynu_f_os_handoff() && !super::super::raynu_f_running()
+    }
+
+    fn hold_word() -> &'static AtomicUsize {
+        &QUOTA_HOLD[crate::arch::host_smp::this_core().min(crate::arch::host_smp::MAX_CORES - 1)]
+    }
+
+    fn capped(u: usize, now: u64) -> bool {
+        let s = slot::unit_slot(u);
+        guest_quota::slot_capped(s)
+            && slot::with_slot(s, quota_live)
+            && guest_quota::cpu_throttled(u, now)
+    }
+
+    /// [`capped`] for the unit on the CPU.
+    fn cur_capped(cu: usize, now: u64) -> bool {
+        guest_quota::any_cpu_cap() && quota_live() && guest_quota::cpu_throttled(cu, now)
+    }
+
+    fn pick_quota(
+        core: usize,
+        cu: usize,
+        idle: bool,
+        used: u64,
+        quantum: u64,
+        starve: u64,
+        now: u64,
+    ) -> Pick {
+        pick_capped(
+            core,
+            cu,
+            idle,
+            used,
+            quantum,
+            starve,
+            // SAFETY: the caller holds the monitor on the exit path.
+            |u| unsafe { other(u, now) },
+            crate::arch::host_smp::assigned,
+            |u| capped(u, now),
+        )
+    }
+
+    /// One pass of core 0's park for `unit`. `Release` ends the hold.
+    pub fn quota_hold_step(unit: usize) -> Hold {
+        let held = hold_word().load(Ordering::Acquire) == unit + 1;
+        let step = hold_step(held, held && guest_quota::cpu_throttled(unit, cpu::rdtsc()));
+        if step == Hold::Release {
+            hold_word().store(0, Ordering::Release);
+        }
+        step
+    }
+
+    /// While core 0 holds `unit`, finish the park slice, then wake another
+    /// unit on core 0 that may run
+    /// now, so the park's own switch takes it. No `GuestLock` is held, so
+    /// only lock-free state is read.
+    pub fn quota_park_pace(unit: usize, start: u64, pace: u64, slice: u64) {
+        if hold_word().load(Ordering::Acquire) != unit + 1 {
+            return;
+        }
+        // A wake that is already due would otherwise spin this pass.
+        let mut last = cpu::rdtsc();
+        loop {
+            let now = cpu::rdtsc();
+            if now.wrapping_sub(start) >= slice
+                || !guest_quota::cpu_held(unit, now)
+                || crate::arch::host_smp::home_req_pending_any()
+            {
+                break;
+            }
+            if now.wrapping_sub(last) >= pace {
+                crate::mgmt::maybe_tick_standing_spa();
+                crate::devices::guest_virtio_net::poll_wire_to_staging();
+                let _ = serial::drain_guest_tx(4);
+                crate::arch::host_smp::note_core0_exit(0, 0);
+                last = now;
+            }
+            core::hint::spin_loop();
+        }
+        let now = cpu::rdtsc();
+        let starve = us_to_tsc(STARVE_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK);
+        for u in 0..MAX_UNITS {
+            if u == unit || crate::arch::host_smp::assigned(u) != 0 {
+                continue;
+            }
+            let (s, v) = (slot::unit_slot(u), slot::unit_vcpu(u));
+            if !slot::is_on(s)
+                || !slot::vcpu_up(s, v)
+                || crate::mgmt::guest_pause::frozen(s)
+                || crate::arch::host_smp::home_req_pending(s)
+                || capped(u, now)
+            {
+                continue;
+            }
+            let o = Other {
+                on: true,
+                halted: HALTED.at(s, v).load(Ordering::Acquire),
+                work: guest_quota::disk_wake(s)
+                    || (v == 0 && slot::with_slot(s, crate::mgmt::perc_boot_choice::stop_pending)),
+                waited_tsc: now.wrapping_sub(OFF_TSC.at(s, v).load(Ordering::Acquire)),
+                paused: false,
+            };
+            if runnable(o, starve) {
+                slot::wake_vcpu(s, v);
+                return;
+            }
+        }
+    }
+
+    /// `u` may be entered from a park: no CPU cap holds it.
+    pub fn quota_allows(u: usize) -> bool {
+        !guest_quota::cpu_held(u, cpu::rdtsc())
+    }
+
+    /// An AP keeps a held unit parked past one 200 µs slice. Bounded to
+    /// 2 ms so the full checks in `ap_halt_pause` still run.
+    pub fn quota_ap_wait(core: usize, unit: usize, start: u64) {
+        if hold_word().load(Ordering::Acquire) != unit + 1 {
+            return;
+        }
+        let s = slot::unit_slot(unit);
+        let bound = us_to_tsc(QUANTUM_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK);
+        loop {
+            let now = cpu::rdtsc();
+            if !guest_quota::cpu_held(unit, now)
+                || now.wrapping_sub(start) >= bound
+                || crate::arch::host_smp::recall_waiting(core)
+                || crate::mgmt::guest_pause::frozen(s)
+            {
+                return;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Hold `cu` in core 0's park until its window ends.
+    unsafe fn core0_quota_hold(cu: usize) -> ! {
+        hold_word().store(cu + 1, Ordering::Release);
+        super::super::core0_halt_pause(cu)
+    }
+
     /// Bring every unit of `slot` back, then clear up/assigned/home.
     /// Core 0: recall this slot's remote units, then clear them.
     pub unsafe fn recall_slot(slot_n: usize) {
@@ -782,6 +986,7 @@ mod hw {
             now.wrapping_sub(SLICE_START.load(Ordering::Acquire)),
             Ordering::AcqRel,
         );
+        guest_quota::cpu_charge(cur, now, true);
     }
 
     /// Load unit `next` and make it current. Its VMCS becomes current.
@@ -849,6 +1054,7 @@ mod hw {
             );
         }
         SLICE_START.store(now, Ordering::Release);
+        guest_quota::cpu_enter(next, now);
         SWITCHES.fetch_add(1, Ordering::AcqRel);
         RUNS.at(s, v).fetch_add(1, Ordering::AcqRel);
         crate::arch::host_smp::set_home(next, core as u8);
@@ -1083,14 +1289,27 @@ mod hw {
         }
         let cu = cur_unit();
         let now = cpu::rdtsc();
+        hold_word().store(0, Ordering::Release);
         let hz = tsc_hz();
         let fb = super::super::UART_PACE_TSC_HZ_FALLBACK;
         let used = now.wrapping_sub(SLICE_START.load(Ordering::Acquire));
         let quantum = us_to_tsc(QUANTUM_US, hz, fb);
         let starve = us_to_tsc(STARVE_US, hz, fb);
         let home = |u: usize| crate::arch::host_smp::assigned(u);
-        match pick_on_core(core, cu, idle, used, quantum, starve, |u| other(u, now), home) {
+        guest_quota::cpu_charge(cu, now, false);
+        let held = cur_capped(cu, now);
+        let choice = if guest_quota::any_cpu_cap() {
+            pick_quota(core, cu, idle, used, quantum, starve, now)
+        } else {
+            pick_on_core(core, cu, idle, used, quantum, starve, |u| other(u, now), home)
+        };
+        match choice {
             Pick::Stay => {
+                if held {
+                    switch_out(cu, idle, now);
+                    hold_word().store(cu + 1, Ordering::Release);
+                    super::super::ap_halt_pause(core, cu);
+                }
                 if idle {
                     switch_out(cu, true, now);
                     super::super::ap_halt_pause(core, cu);
@@ -1177,6 +1396,14 @@ mod hw {
         if !switch_in(unit, cpu::rdtsc()) {
             super::super::remote_recall_and_park(true);
         }
+        if hold_word().swap(0, Ordering::AcqRel) == unit + 1 {
+            // A CPU cap held this unit. The scheduler waits again or
+            // chooses who runs. An event queued before the hold is kept.
+            if !cur_capped(unit, cpu::rdtsc()) {
+                super::super::inject_after_quota_hold();
+            }
+            resume_on_ap(false);
+        }
         if crate::devices::lapic_virt::apicv_active() {
             super::super::try_inject_guest_irq();
         }
@@ -1242,6 +1469,13 @@ mod hw {
             }
             super::super::pause_core0_idle();
         }
+        hold_word().store(0, Ordering::Release);
+        let charged = cpu::rdtsc();
+        guest_quota::cpu_charge(cu, charged, false);
+        let held = cur_capped(cu, charged);
+        if held && !slot::cpu_shared() {
+            core0_quota_hold(cu);
+        }
         if !slot::cpu_shared() {
             crate::arch::host_smp::maybe_note_single_held(cu);
             // Post-EBS idle HLT on core 0 parks instead of spinning
@@ -1266,7 +1500,11 @@ mod hw {
         beat(slot::current(), now, us_to_tsc(BEAT_US, hz, fb));
         crate::arch::host_smp::maybe_core_line(now, us_to_tsc(BEAT_US, hz, fb));
         let home = |u: usize| crate::arch::host_smp::assigned(u);
-        let mut choice = pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home);
+        let mut choice = if guest_quota::any_cpu_cap() {
+            pick_quota(0, cu, idle, used, quantum, starve, now)
+        } else {
+            pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home)
+        };
         // B17: hand core 0 to a guest that may stay there, so a pinned
         // unit can leave without breaking I4.
         if matches!(choice, Pick::Stay) && crate::arch::host_smp::pinned_off_core0(cu) {
@@ -1276,6 +1514,9 @@ mod hw {
         }
         match choice {
             Pick::Stay => {
+                if held {
+                    core0_quota_hold(cu);
+                }
                 let other_runnable = (0..MAX_UNITS).any(|u| {
                     u != cu
                         && crate::arch::host_smp::assigned(u) == 0
@@ -1475,6 +1716,7 @@ mod hw {
         }
         HALTED.store(false, Ordering::Release);
         SLICE_START.store(cpu::rdtsc(), Ordering::Release);
+        guest_quota::cpu_enter(cur_unit(), cpu::rdtsc());
     }
 
     /// The current slot's guest is leaving the CPU for good (Stop, power
@@ -1505,6 +1747,10 @@ mod hw {
         recall_slot_cores(cur);
         crate::arch::host_smp::clear_slot_units(cur);
         crate::mgmt::guest_pin::clear_slot(cur);
+        if was_on {
+            guest_quota::cpu_charge(cur_unit(), cpu::rdtsc(), true);
+        }
+        guest_quota::clear_slot(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();

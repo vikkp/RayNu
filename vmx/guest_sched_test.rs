@@ -1227,3 +1227,40 @@ fn apicv_switch_in_syncs_rvi_and_reenter_injects_when_apicv() {
     assert!(sync.contains("highest_irr_vec()"));
     assert!(sync.contains("GUEST_INTR_STATUS"));
 }
+
+#[test]
+fn b18_capped_pick_defers_throttled_units() {
+    let busy = |u: usize| Other { on: u < 3, ..Other::default() };
+    let home = |_: usize| 0usize;
+    // The current unit is throttled mid-quantum: the next free unit runs.
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, home, |u| u < 2), Pick::Switch(2));
+    // A throttled sibling is skipped.
+    assert_eq!(pick_capped(0, 0, false, 100, 100, 1000, busy, home, |u| u == 1), Pick::Switch(2));
+    // Every unit throttled: stay, and the caller parks.
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, home, |_| true), Pick::Stay);
+    // A free unit on another core is not taken (I1).
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, |u| usize::from(u != 0), |u| u == 0), Pick::Stay);
+    for (idle, used) in [(false, 0), (false, 100), (true, 0)] {
+        assert_eq!(
+            pick_capped(0, 1, idle, used, 100, 1000, busy, home, |_| false),
+            pick_on_core(0, 1, idle, used, 100, 1000, busy, home)
+        );
+    }
+    assert_eq!(hold_step(false, true), Hold::Free);
+    assert_eq!(hold_step(true, true), Hold::Wait);
+    assert_eq!(hold_step(true, false), Hold::Release);
+}
+
+#[test]
+fn b18_scheduler_wiring() {
+    let s = include_str!("guest_sched.rs");
+    assert!(!s.contains("TSC_OFFSET"));
+    assert!(!include_str!("../mgmt/guest_quota.rs").contains("TSC_OFFSET"));
+    let left = &s[s.find("fn on_guest_left()").unwrap()..];
+    assert!(left.find("clear_slot_units(cur)").unwrap() < left.find("guest_quota::clear_slot(cur)").unwrap());
+    let launch = include_str!("guest_uefi/raynu_f_launch.rs");
+    assert!(launch.find("guest_quota::arm_for_launch(").unwrap() < launch.find("guest_sched::mark_running()").unwrap());
+    let inject = include_str!("guest_uefi/inject.rs");
+    assert!(inject.contains("guest_nvme::redrain_deferred("));
+    assert!(inject.contains("guest_virtio_blk::redrain_deferred("));
+}

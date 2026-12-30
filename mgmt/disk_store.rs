@@ -799,6 +799,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     crate::mgmt::guest_cpu::remove(off);
     crate::mgmt::megaraid::flush_guest_cpu();
     crate::mgmt::guest_pin::forget(off);
+    crate::mgmt::guest_quota::forget(off);
     Ok(())
 }
 
@@ -1214,6 +1215,9 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         }
         if let Some((_need, _online)) = crate::mgmt::guest_cpu::start_refusal(off) {
             return json_reason(409, "cpu", body);
+        }
+        if crate::mgmt::guest_cpu::ram_refusal(off) {
+            return json_reason(409, "ram_cap", body);
         }
         let Some(slot) = crate::mgmt::guest_slots::free_slot() else {
             return json_reason(409, "busy", body);

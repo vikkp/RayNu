@@ -2120,6 +2120,10 @@ pub fn deliver_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     if !read_bytes(translate, desc_gpa, &mut desc) {
         return false;
     }
+    // B18: a policed frame is consumed, so the caller keeps draining.
+    if !crate::mgmt::guest_quota::net_admit(false, eth.len()) {
+        return true;
+    }
     let buf = u64::from_le_bytes(desc[0..8].try_into().unwrap());
     let max = rx_buf_size(rctl);
     let secrc = rctl & (1 << 26) != 0;
@@ -2300,6 +2304,10 @@ fn send_tso_segment(
     packet_retries: &mut u32,
     retry_used: &mut u64,
 ) -> TsoSend {
+    // B18: police once per segment, outside the retry loop.
+    if !crate::mgmt::guest_quota::net_admit(true, seg.len()) {
+        return TsoSend::Sent;
+    }
     let mut seg_retries = 0u32;
     #[cfg(not(test))]
     let hz = {
@@ -2726,7 +2734,9 @@ fn drain_tx_queue(q: usize, translate: &impl Fn(u64) -> Option<u64>) -> DrainOut
                 let snap_gen = slot::slot_gen(s);
                 let reset_gen = E1000E_RESET_GEN.of(s).load(Ordering::Acquire);
                 let frame_len = flen.min(TX_MAX);
-                let ok = send_frame(&tx_buf_mut(q)[..frame_len], &translate);
+                // B18: a policed frame completes like a sent one.
+                let ok = !crate::mgmt::guest_quota::net_admit(true, frame_len)
+                    || send_frame(&tx_buf_mut(q)[..frame_len], &translate);
                 let (slot_ok, rst_ok) = completion_live(s, snap_gen, reset_gen);
                 if !slot_ok {
                     return DrainOutcome::Discarded;

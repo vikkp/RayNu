@@ -623,6 +623,10 @@ fn try_autostart(elapsed_secs: u32) {
         serial::write_line(" online (ADR-024)");
         return;
     }
+    if crate::mgmt::guest_cpu::ram_refusal(e.spare_off) {
+        serial::write_line("boot: B18 autostart skipped: guest RAM is above its ram_cap_mib");
+        return;
+    }
     let disk_bytes =
         crate::mgmt::disk_store::disk_bytes_of(e.spare_off).unwrap_or(e.disk_bytes);
     let applied = if e.kind == CHOICE_TAIL_BOOT {
@@ -694,6 +698,7 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_operator();
         crate::mgmt::megaraid::flush_guest_cpu();
         crate::mgmt::megaraid::flush_guest_pin();
+        crate::mgmt::megaraid::flush_guest_quota();
         crate::mgmt::megaraid::flush_seeds();
         crate::mgmt::disk_clone::tick_clone();
         crate::mgmt::megaraid::flush_host_cert();

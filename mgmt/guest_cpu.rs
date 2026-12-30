@@ -119,6 +119,11 @@ pub fn start_refusal(spare_off: u64) -> Option<(u8, u8)> {
     }
 }
 
+/// B18: the saved RAM of `spare_off` is above its quota ceiling.
+pub fn ram_refusal(spare_off: u64) -> bool {
+    crate::mgmt::guest_quota::admit_ram(spare_off, ram_mib(spare_off)).is_err()
+}
+
 fn ram_ok(ram_mib: u16) -> bool {
     ram_mib == 0 || ((2048..=16384).contains(&ram_mib) && ram_mib % 2 == 0)
 }
@@ -447,6 +452,10 @@ pub fn restore_profile(spare_off: u64, vcpus: u8, windows: bool, ram_mib: u32) -
         return Err(());
     }
     if !(2048..=16384).contains(&ram_mib) || ram_mib % 2 != 0 {
+        return Err(());
+    }
+    // B18 admission. Callers that report a reason ask `admit_ram` first.
+    if crate::mgmt::guest_quota::admit_ram(spare_off, ram_mib).is_err() {
         return Err(());
     }
     let flags = if windows { GUEST_FLAG_WINDOWS } else { 0 };
