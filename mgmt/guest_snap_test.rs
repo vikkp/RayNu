@@ -513,6 +513,42 @@ fn busy_disk_refuses_cpu_autostart_and_seed_edits() {
 }
 
 #[test]
+fn busy_disk_refuses_nic_save_and_detach() {
+    use crate::mgmt::guest_nic;
+    use RestMethod::Post;
+    let off = setup();
+    let other = disk_store::carve(64).unwrap().spare_off;
+    guest_nic::clear_panel_for_test();
+    let save = |o: u64, ip: u8| format!("/perc/nic/{o}/m/10.99.99.{ip}/24/10.99.99.1/1.1.1.1");
+    let detach = |o: u64| format!("/perc/nic/{o}/detach");
+    let ip = || guest_nic::panel_snapshot().get(off).map(|r| r.ipv4[3]);
+    assert_eq!(rest(Post, &save(off, 40), "").0, 200);
+    let guarded = || {
+        assert!(is_busy(off));
+        refused(Post, &save(off, 41), "", 409, "snapshotting");
+        refused(Post, &detach(off), "", 409, "snapshotting");
+        assert_eq!(ip(), Some(40));
+    };
+
+    let mut io = Mem::default();
+    let id = start_create(off, "x", false).unwrap();
+    guarded();
+    assert_eq!(rest(Post, &save(other, 50), "").0, 200);
+    assert_eq!(rest(Post, &detach(other), "").0, 200);
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    start_revert(id, false).unwrap();
+    guarded();
+    cancel_with(&mut io).unwrap();
+
+    assert_eq!(rest(Post, &save(off, 41), "").0, 200);
+    assert_eq!(ip(), Some(41));
+    assert_eq!(rest(Post, &detach(off), "").0, 200);
+    assert_eq!(ip(), None);
+    guest_nic::clear_panel_for_test();
+    teardown();
+}
+
+#[test]
 fn live_snapshot_pauses_drains_captures_and_resumes() {
     let off = setup_bootable();
     let mut io = Mem::default();

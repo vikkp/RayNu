@@ -846,6 +846,9 @@ fn nic_rest(method: RestMethod, route: NicRoute, authed: bool) -> GuestCatalogHt
         NicRoute::Bad => GuestCatalogHttp::BadMethod,
         NicRoute::Discover(spare_off) => discover_nic(spare_off),
         NicRoute::Detach(spare_off) => {
+            if crate::mgmt::guest_snap::is_busy(spare_off) {
+                return ready(409, SNAPSHOTTING, None);
+            }
             if crate::mgmt::guest_nic::panel_detach(spare_off) {
                 crate::mgmt::megaraid::flush_nic_catalog();
                 crate::audit_log!(crate::audit::AuditEvent::GuestNicDetached { spare_off });
@@ -862,6 +865,9 @@ fn nic_rest(method: RestMethod, route: NicRoute, authed: bool) -> GuestCatalogHt
             gateway,
             dns,
         } => {
+            if crate::mgmt::guest_snap::is_busy(spare_off) {
+                return ready(409, SNAPSHOTTING, None);
+            }
             match crate::mgmt::guest_nic::panel_save(
                 spare,
                 crate::mgmt::guest_nic::NicDraft {
