@@ -2116,6 +2116,15 @@ figure[id] {
   border-top: 1px solid var(--docs-line);
 }
 
+.docs-toc__box > summary {
+  list-style: none;
+  cursor: default;
+}
+
+.docs-toc__box > summary::-webkit-details-marker {
+  display: none;
+}
+
 .docs-sec {
   display: block;
   padding: 0.25rem 0 0.25rem 0.75rem;
@@ -2424,6 +2433,28 @@ figure[id] {
   }
 }
 
+@media (max-width: 900px) {
+  .docs-page {
+    padding-top: 0;
+  }
+
+  .docs-page .site-nav {
+    position: sticky;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+    padding: 0.6rem 1rem;
+  }
+
+  .docs-page .site-nav__brand {
+    white-space: nowrap;
+  }
+
+  .docs-page .site-nav__links {
+    flex-wrap: wrap;
+    gap: 0.35rem 0.85rem;
+  }
+}
+
 @media (max-width: 860px) {
   .docs-page {
     --docs-width: calc(100% - 2rem);
@@ -2471,12 +2502,34 @@ figure[id] {
 
   .docs-sidebar > .docs-toc {
     margin-top: 1rem;
-    padding-top: 1rem;
+    padding-top: 0.9rem;
   }
 
-  .docs-toc__list {
-    max-height: 11rem;
-    overflow-y: auto;
+  .docs-toc__box > summary {
+    cursor: pointer;
+    margin: 0;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .docs-toc__box > summary::after {
+    content: "+";
+  }
+
+  .docs-toc__box[open] > summary {
+    margin-bottom: 0.6rem;
+  }
+
+  .docs-toc__box[open] > summary::after {
+    content: "\2212";
+  }
+
+  .docs-h1 {
+    font-size: 1.45rem;
+  }
+
+  .docs-h2 {
+    font-size: 1.2rem;
   }
 
   .docs-table td {

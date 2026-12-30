@@ -281,8 +281,13 @@
   };
 
   const renderToc = () => {
-    const label = el("p", "docs-label", "On this page");
-    toc.replaceChildren(label, sectionList(active, active.toc, "docs-toc__list"));
+    const box = el("details", "docs-toc__box");
+    box.open = !narrow.matches;
+    box.append(
+      el("summary", "docs-label", "On this page"),
+      sectionList(active, active.toc, "docs-toc__list")
+    );
+    toc.replaceChildren(box);
   };
 
   const placeToc = () => {
@@ -297,6 +302,11 @@
       a.classList.toggle("is-active", on);
       if (on) a.setAttribute("aria-current", "location");
       else a.removeAttribute("aria-current");
+      if (on && wide.matches) {
+        const box = toc.getBoundingClientRect();
+        const r = a.getBoundingClientRect();
+        if (r.top < box.top || r.bottom > box.bottom) toc.scrollTop += r.top - box.top - box.height / 3;
+      }
     }
   };
 
@@ -323,7 +333,12 @@
     return cut < 0 ? { slug: raw, anchor: "" } : { slug: raw.slice(0, cut), anchor: raw.slice(cut + 1) };
   };
 
-  const jump = (node) => node.scrollIntoView({ behavior: "instant", block: "start" });
+  const jump = (node) => {
+    const bar = document.querySelector(".site-nav");
+    const offset = (bar ? bar.getBoundingClientRect().height : 52) + 16;
+    const top = node.getBoundingClientRect().top + window.scrollY - offset;
+    window.scrollTo({ top: Math.max(top, 0), behavior: "instant" });
+  };
 
   const apply = (initial) => {
     const { slug, anchor } = parseHash();
@@ -390,6 +405,14 @@
     { passive: true }
   );
   wide.addEventListener("change", placeToc);
+  narrow.addEventListener("change", () => {
+    const box = toc.querySelector("details");
+    if (box) box.open = !narrow.matches;
+  });
+  toc.addEventListener("click", (e) => {
+    if (!narrow.matches && e.target.closest("summary")) e.preventDefault();
+    if (narrow.matches && e.target.closest("a")) toc.querySelector("details").open = false;
+  });
   placeToc();
 
   fetch("docs.json", { cache: "no-cache" })
