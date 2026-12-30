@@ -5505,6 +5505,95 @@ pub fn decode_mmio_insn(bytes: &[u8], insn_len: usize) -> Option<MmioInsn> {
     }
 }
 
+crate::devices::snap_codec::snap_hooks!(b"VBLK");
+
+/// Async PERC commands this slot still owes a completion.
+pub fn inflight_count(s: usize) -> u32 {
+    if s >= crate::guest::slot::MAX_GUESTS {
+        return 0;
+    }
+    INFLIGHT_COUNT.of(s).load(Ordering::Acquire)
+        + u32::from(BLK_IN_FLIGHT.of(s).load(Ordering::Acquire))
+}
+
+fn snap_fn(io: &mut crate::devices::snap_codec::SnapIo<'_>, v: &mut VirtioPci) {
+    use crate::devices::snap_codec::snap_f;
+    // The backing media belongs to the live machine.
+    io.same(v.visible);
+    io.same(v.readonly);
+    io.same(v.cap_kind);
+    io.same(v.default_bar);
+    io.same(v.queues_armed);
+    io.fv(&mut v.queue_size, |n| n > 0 && n <= QUEUE_MAX);
+    snap_f!(io, v.pci_enum, v.pci_addr, v.pci_cmd, v.bar0, v.bar_sizing, v.feat_sel,
+        v.drv_feat_sel, v.drv_feat, v.status, v.queue_sel, v.queue_enable, v.queue_desc,
+        v.queue_driver, v.queue_device, v.last_avail, v.used_idx, v.isr, v.notify_pending,
+        v.seen_avail, v.last_head, v.last_status_gpa, v.last_ty, v.last_sector);
+    v.msix.snap_walk(io);
+}
+
+/// B16: the three virtio-blk functions of the current slot. Backing
+/// pointers stay live, and in-flight commands are dropped on restore.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::snap_a;
+    io.same(DISK_LEN.load(Ordering::Acquire));
+    io.same(QUEUES.load(Ordering::Acquire));
+    io.same(VISIBLE.load(Ordering::Acquire));
+    let iso = ISO_VISIBLE.load(Ordering::Acquire);
+    io.same(iso);
+    io.same(if iso { ISO_LEN.load(Ordering::Acquire) } else { 0 });
+    if io.loading() {
+        bump_blk_reset_gen();
+        BLK_RECHECK_MASK.store(0, Ordering::Release);
+        BLK_DISCARD.store(false, Ordering::Release);
+    }
+    with_box(|b| {
+        io.f(&mut b.pci_addr);
+        snap_fn(io, &mut b.disk);
+        snap_fn(io, &mut b.iso);
+        snap_fn(io, &mut b.spare);
+    });
+    snap_a!(io, PCI_ENUM, PEI_I440FX_DID, BYTES_WRITTEN);
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn virtio_blk_snapshot_round_trips_and_drops_inflight() {
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            assert!(bind_perc_span(1 << 30, 64 << 20, false));
+            present();
+            with_virtio(|v| {
+                v.status = 0x0F;
+                v.queue_desc = 0x9000;
+                v.used_idx = 17;
+                v.msix.set_control(1 << 15);
+            });
+            latch_dxe_virtio_did();
+            let n = crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset_keep_disk,
+            );
+            assert_eq!(with_virtio(|v| v.used_idx), 17);
+            let mut rec = vec![0u8; n];
+            snapshot_save(&mut rec).unwrap();
+            blk_table()[0].live = true;
+            INFLIGHT_COUNT.store(1, Ordering::Release);
+            assert_eq!(inflight_count(2), 1);
+            assert!(snapshot_restore(&rec));
+            assert_eq!(inflight_count(2), 0);
+            with_spare(|v| v.visible = !v.visible);
+            assert!(!snapshot_check(&rec), "media set must match");
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_virtio_blk_test.rs"]
 mod guest_virtio_blk_test;

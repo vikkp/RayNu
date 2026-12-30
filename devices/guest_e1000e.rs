@@ -2865,6 +2865,92 @@ pub fn tx_capture_reset() {
     TEST_TX_HOLD_REM.store(0, Ordering::Release);
 }
 
+crate::devices::snap_codec::snap_hooks!(b"E1KE");
+crate::devices::snap_codec::snap_struct!(MsixEnt { addr, data, masked });
+crate::devices::snap_codec::snap_struct!(TxCtx {
+    ipcss, ipcso, ipcse, tucss, tucso, tucse, is_tcp, is_ip, hdrlen, mss
+});
+crate::devices::snap_codec::snap_struct!(TxQueue {
+    tdba, tdlen, tdh, tdt, tdwbal, tdwbah, tidv, txdctl, tadv, tarc, tx_ctx, tx_len, tx_ixsm,
+    tx_txsm, tx_tse
+});
+crate::devices::snap_codec::snap_struct!(RxQueue { rdba, rdlen, rdh, rdt, rdtr, rxdctl, radv });
+
+/// B16: registers, rings, filters, and any half-assembled TX frame. The
+/// guest driver keeps the MAC it booted with, so another MAC is refused.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::snap_f;
+    let on = enabled();
+    io.same(on);
+    if on {
+        io.same(MAC_CACHED.load(Ordering::Acquire));
+    } else {
+        io.a(&*MAC_CACHED);
+    }
+    let stale_carrier = with_e1000e(|e| {
+        for (i, q) in e.txq.iter_mut().enumerate() {
+            let got = io.fv(q, |q| q.tx_len <= TX_TSO_MAX);
+            if got.tx_len <= TX_TSO_MAX {
+                io.bytes(&mut tx_buf_mut(i)[..got.tx_len]);
+            }
+        }
+        snap_f!(io, e.pci_addr, e.pci_cmd, e.bar0, e.bar3, e.bar0_probing, e.bar3_probing,
+            e.irq_line, e.pmcsr, e.msix_ctrl, e.msix, e.pba, e.devctl, e.lnkctl, e.intx, e.ctrl,
+            e.ctrl_ext, e.eerd, e.mdic, e.icr, e.itr, e.ims, e.iam, e.eiac, e.ivar, e.eitr,
+            e.ledctl, e.manc, e.gcr_ext, e.rctl, e.tctl, e.tipg, e.rxcsum, e.rfctl, e.rxq, e.mrqc,
+            e.reta, e.rssrk, e.vet, e.ait, e.ert, e.wuc, e.wufc, e.fcal, e.fcah, e.fct, e.fcttv,
+            e.fcrtl, e.fcrth, e.ral, e.rah, e.mta, e.eeprom, e.phy, e.extcnf, e.swsm, e.pba_reg,
+            e.gprc, e.gptc, e.gorcl, e.gotcl);
+        (e.phy[1] == 0x796D) != carrier_up()
+    });
+    if io.loading() {
+        bump_reset_gen();
+        E1000E_TX_RECHECK.store(false, Ordering::Release);
+        if on {
+            let s = slot::current();
+            CARRIER_DIRTY[s].store(stale_carrier, Ordering::Release);
+            crate::devices::guest_virtio_net::stage_clear_slot(s);
+        }
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn e1000e_snapshot_round_trips() {
+        slot::with_slot(2, || {
+            reset();
+            enable();
+            with_e1000e(|e| {
+                e.rctl = 0x402;
+                e.rxq[1].rdba = 0x4000;
+                e.rxq[1].rdlen = 256;
+                e.txq[0].tx_len = 5;
+                e.txq[0].tx_ctx.mss = 1400;
+                e.mta[100] = 7;
+            });
+            tx_buf_mut(0)[..5].copy_from_slice(b"frame");
+            let n = crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                || {
+                    reset_runtime();
+                    tx_buf_mut(0)[..5].fill(0);
+                },
+            );
+            assert_eq!(&tx_buf_mut(0)[..5], b"frame");
+            let mut rec = vec![0u8; n];
+            snapshot_save(&mut rec).unwrap();
+            MAC_CACHED.fetch_xor(2, Ordering::AcqRel);
+            assert!(!snapshot_check(&rec), "another MAC is refused");
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_e1000e_test.rs"]
 mod guest_e1000e_test;

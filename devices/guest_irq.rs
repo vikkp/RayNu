@@ -1353,6 +1353,70 @@ fn ioapic_win_write(io: &mut Ioapic, val: u32) {
     }
 }
 
+crate::devices::snap_codec::snap_hooks!(b"IRQC");
+
+fn snap_pic(io: &mut crate::devices::snap_codec::SnapIo<'_>, p: &mut Pic) {
+    crate::devices::snap_codec::snap_f!(
+        io,
+        p.imr,
+        p.irr,
+        p.isr,
+        p.vector,
+        p.init,
+        p.expect_icw4,
+        p.ready,
+        p.read_isr,
+        p.aeoi,
+    );
+}
+
+/// B16: both 8259s and the IOAPIC of the current slot.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    with_irq(|c| {
+        snap_pic(io, &mut c.master);
+        snap_pic(io, &mut c.slave);
+        snap_f!(io, c.ioapic.sel, c.ioapic.id, c.ioapic.redir, c.ioapic.irr);
+    });
+    snap_a!(
+        io,
+        LINUX_DEV_IRQ,
+        PREFER_PIT_ONCE,
+        PREFER_PIT_HOLD,
+        IRQ11_YIELD_PIT,
+        PIC11_SINCE_PIT,
+        FIRMWARE_WIRE,
+        LINUX_IOAPIC_GSI2,
+    );
+    if io.loading() {
+        IOAPIC_EOI_BITMAP_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn irq_snapshot_round_trips() {
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            note_linux_dev_irq();
+            ioapic_write(0, 0x26);
+            ioapic_write(0x10, 0x8031);
+            with_irq(|c| c.master.imr = 0xF8);
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset,
+            );
+            assert!(ioapic_pin_unmasked(11));
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_irq_test.rs"]
 mod guest_irq_test;

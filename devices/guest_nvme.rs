@@ -2285,6 +2285,91 @@ pub fn recheck_mask() -> u16 {
     NVME_RECHECK_MASK.load(Ordering::Acquire)
 }
 
+crate::devices::snap_codec::snap_hooks!(b"NVME");
+crate::devices::snap_codec::snap_struct!(Sq { base, size, head, tail, cqid, active });
+crate::devices::snap_codec::snap_struct!(Cq { base, size, head, tail, phase, iv, ien, active });
+crate::devices::snap_codec::snap_struct!(MsixEnt { addr, data, masked });
+crate::devices::snap_codec::snap_struct!(Aer { cid, sq_head });
+
+/// Async PERC commands this slot still owes a completion.
+pub fn inflight_count(s: usize) -> u32 {
+    if s >= slot::MAX_GUESTS {
+        return 0;
+    }
+    INFLIGHT_COUNT.of(s).load(Ordering::Acquire)
+        + u32::from(NVME_IN_FLIGHT.of(s).load(Ordering::Acquire))
+}
+
+fn snap_ring_ok(active: bool, size: u16, head: u16, tail: u16) -> bool {
+    !active || ((2..=4096).contains(&size) && head < size && tail < size)
+}
+
+/// B16: controller registers, queues, and MSI-X. In-flight commands are
+/// drained before a capture and dropped on restore.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::snap_f;
+    io.same(enabled());
+    if io.loading() {
+        bump_reset_gen();
+        orphan_all_inflight();
+        NVME_RECHECK_MASK.store(0, Ordering::Release);
+    }
+    with_nvme(|n| {
+        io.fv(&mut n.aer_n, |k| k <= 4);
+        for q in n.sq.iter_mut() {
+            io.fv(q, |q| {
+                q.cqid <= MAX_IO_QUEUES && snap_ring_ok(q.active, q.size, q.head, q.tail)
+            });
+        }
+        for q in n.cq.iter_mut() {
+            io.fv(q, |q| q.iv < 4 && snap_ring_ok(q.active, q.size, q.head, q.tail));
+        }
+        snap_f!(io, n.pci_addr, n.pci_cmd, n.bar_lo, n.bar_hi, n.bar0_probing, n.bar1_probing,
+            n.irq_line, n.pmcsr, n.msix_ctrl, n.msix, n.pba, n.intms, n.cc, n.csts, n.aqa, n.asq,
+            n.acq, n.aer, n.feat, n.devctl, n.lnkctl, n.intx);
+    });
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn nvme_snapshot_round_trips_and_drops_inflight() {
+        slot::with_slot(2, || {
+            reset();
+            enable();
+            with_nvme(|n| {
+                n.aqa = 0x003F_003F;
+                n.asq = 0x10000;
+                n.acq = 0x11000;
+                assert!(enable_ctrl(n));
+                n.sq[0].head = 3;
+                n.sq[0].tail = 3;
+                n.msix[1].data = 0x51;
+                n.aer_n = 1;
+            });
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset_runtime,
+            );
+            assert_eq!(aer_pending(), 1);
+            let mut rec = vec![0u8; 2048];
+            let len = snapshot_save(&mut rec).unwrap();
+            INFLIGHT_COUNT.store(1, Ordering::Release);
+            inflight_table()[0].live = true;
+            assert_eq!(inflight_count(2), 1);
+            assert!(snapshot_restore(&rec[..len]));
+            assert_eq!(inflight_count(2), 0);
+            rec[12] = 9; // aer_n past the table
+            assert!(!snapshot_check(&rec[..len]));
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_nvme_test.rs"]
 mod guest_nvme_test;

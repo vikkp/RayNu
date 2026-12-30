@@ -1186,6 +1186,56 @@ pub fn force_simp_occupied_for_test(on: bool) {
     FORCE_SIMP_OCCUPIED.store(on, Ordering::Release);
 }
 
+crate::devices::snap_codec::snap_hooks!(b"HYPV");
+
+/// B16: partition MSRs and every vCPU's SynIC and synthetic timers. The
+/// pages these MSRs name live in guest RAM and travel with it.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::snap_a;
+    io.same(enabled());
+    snap_a!(io, GUEST_OS_ID, HYPERCALL_MSR, LAST_TIME_REF, REF_TSC_MSR, POST_EBS);
+    let s = slot::current();
+    for v in 0..slot::MAX_VCPUS {
+        snap_a!(
+            io,
+            SCONTROL.at(s, v),
+            SIEFP.at(s, v),
+            SIMP.at(s, v),
+            SINT.at(s, v),
+            STIMER_CONFIG.at(s, v),
+            STIMER_COUNT.at(s, v),
+            STIMER_NEXT.at(s, v),
+            STIMER_PENDING_EXPIRE.at(s, v),
+        );
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn hyperv_snapshot_round_trips() {
+        slot::with_vcpu(2, 1, || {
+            reset();
+            enable();
+            note_post_ebs();
+            GUEST_OS_ID.store(0x8100, Ordering::Release);
+            HYPERCALL_MSR.store(0x7001, Ordering::Release);
+            STIMER_NEXT[2].store(99, Ordering::Release);
+            SINT[3].store(0x40, Ordering::Release);
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset_runtime,
+            );
+            assert_eq!(stimer_next_expire(2), 99);
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_hyperv_test.rs"]
 mod guest_hyperv_test;

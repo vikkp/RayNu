@@ -2685,6 +2685,62 @@ pub fn take_marker() -> bool {
     !MARKER.swap(true, Ordering::AcqRel)
 }
 
+crate::devices::snap_codec::snap_hooks!(b"IDEC");
+
+/// B16: PIIX IDE and ATAPI registers. The media stays the live machine's.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    if io.loading() {
+        note_cd_reset();
+    }
+    with_cd(|m| {
+        io.same(m.visible);
+        io.same(m.len);
+        let end = io.fv(&mut m.xfer_end, |e| e <= XFER_CAP);
+        io.fv(&mut m.xfer_off, |o| o <= XFER_CAP);
+        io.fv(&mut m.cdb_got, |n| n <= 12);
+        io.tag(
+            &mut m.xfer,
+            &[AtaXfer::Idle, AtaXfer::Identify, AtaXfer::PacketCdb, AtaXfer::PacketData],
+        );
+        if end <= XFER_CAP {
+            io.bytes(&mut m.data[..end]);
+        }
+        snap_f!(io, m.pci_enum, m.sectors_read, m.catalog_read, m.boot_image_read, m.last_read_lba,
+            m.pci_addr, m.pci_cmd, m.bar0, m.bar1, m.bar2, m.bar3, m.bar4, m.idetim, m.ata_feat,
+            m.ata_count, m.ata_dev, m.ata_err, m.ata_status, m.ata_devctl, m.byte_limit,
+            m.sense_key, m.sense_asc, m.pkt_lba, m.pkt_left);
+        io.bytes(&mut m.ata_lba);
+        io.bytes(&mut m.cdb);
+    });
+    snap_a!(io, PCI_ENUM, SECTORS, CATALOG_READ, BOOT_IMAGE_READ, LAST_READ_LBA, ATA_IO_N);
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn ide_snapshot_round_trips() {
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            with_cd(|m| {
+                m.pci_cmd = 7;
+                m.xfer = AtaXfer::Identify;
+                m.xfer_end = 512;
+                m.data[3] = 9;
+            });
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset,
+            );
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "ide_cdrom_test.rs"]
 mod ide_cdrom_test;
