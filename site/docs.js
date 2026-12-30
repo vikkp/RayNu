@@ -383,7 +383,10 @@
       if (data) renderNav();
     } else if (e.key === "Enter") {
       const first = nav.querySelector(".docs-nav__hits a") || nav.querySelector("a");
-      if (first) location.hash = first.getAttribute("href");
+      if (!first) return;
+      const href = first.getAttribute("href");
+      if (href === location.hash) apply(false);
+      else location.hash = href;
     }
   });
   // A second click on the current hash fires no hashchange.
