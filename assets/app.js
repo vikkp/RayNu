@@ -374,6 +374,12 @@
   };
   if (R.getOp && R.getOp()) R.onOp(R.getOp());
   if (R.getAuth && R.getAuth() !== null) R.onAuth(R.getAuth());
+
+  if (!document.querySelector('script[src="/app2.js"]')) {
+    var app2 = document.createElement("script");
+    app2.src = "/app2.js";
+    document.head.appendChild(app2);
+  }
 })();
 
 // B17 CPU pinning and NUMA placement.

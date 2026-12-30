@@ -238,6 +238,24 @@ fn app_js_brackets_and_http_headers() {
     assert!(s.contains("\r\n\r\n"), "headers truncated");
 }
 
+#[test]
+fn app2_js_fits_cap_and_is_loaded_by_app_js() {
+    assert!(app2_js_len() > 0);
+    assert_eq!(app2_js_len(), app2_js_raw_bytes().len());
+    assert!(app2_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+    let js = include_str!("../assets/app2.js");
+    assert_eq!(app2_js_raw_bytes(), js.as_bytes());
+    assert!(
+        bracket_fault(js).is_none(),
+        "app2.js brackets: {:?}",
+        bracket_fault(js)
+    );
+    assert!(js.contains("window.__raynu"));
+    let loader = include_str!("../assets/app.js");
+    assert!(loader.contains("if (!document.querySelector('script[src=\"/app2.js\"]'))"));
+    assert!(loader.contains(".src = \"/app2.js\";"));
+}
+
 fn css_braces_balanced(css: &str) -> bool {
     let b = css.as_bytes();
     let mut i = 0;

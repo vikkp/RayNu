@@ -35,6 +35,14 @@ static PE_APP_JS: [u8; include_bytes!("../assets/app.js").len()] =
 
 #[link_section = ".aswebui"]
 #[used]
+static PE_APP2_JS: [u8; include_bytes!("../assets/app2.js").len()] =
+    *include_bytes!("../assets/app2.js");
+
+// ADR-029 §1.1: each SPA asset plus 512 bytes of headers fits one reply.
+const _: () = assert!(PE_APP2_JS.len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+
+#[link_section = ".aswebui"]
+#[used]
 static PE_APP_CSS: [u8; include_bytes!("../assets/app.css").len()] =
     *include_bytes!("../assets/app.css");
 
@@ -58,6 +66,16 @@ pub fn app_js_raw_bytes() -> &'static [u8] {
 /// Byte length of the embedded `/app.js`.
 pub fn app_js_len() -> usize {
     PE_APP_JS.len()
+}
+
+/// Raw `/app2.js` payload. `app.js` loads it, so the HTML carries no tag.
+pub fn app2_js_raw_bytes() -> &'static [u8] {
+    &PE_APP2_JS[..]
+}
+
+/// Byte length of the embedded `/app2.js`.
+pub fn app2_js_len() -> usize {
+    PE_APP2_JS.len()
 }
 
 /// Raw `/app.css` payload. Served beside the SPA, not inside the HTML.
@@ -242,6 +260,7 @@ pub fn spa_operator_surface_present() -> bool {
         && webui_len().saturating_add(256) <= crate::mgmt::http::HTTP_RESPONSE_CAP
         && webui_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
         && app_js_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
+        && app2_js_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
         && app_css_len().saturating_add(512) <= crate::mgmt::http::HTTP_RESPONSE_CAP
 }
 
