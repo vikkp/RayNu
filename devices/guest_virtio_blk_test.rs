@@ -2750,3 +2750,26 @@ fn library_iso_wins_over_tools_iso() {
     assert_eq!(buf, [0x11u8; 512]);
     tools_teardown();
 }
+
+#[test]
+fn sync_tools_iso_keeps_an_exposed_installer_iso() {
+    use crate::mgmt::iso_library;
+    use core::sync::atomic::Ordering;
+    let _iso = iso_library::iso_test_lock();
+    tools_setup();
+    iso_library::begin_library(
+        crate::mgmt::megaraid::IRON_LD1_BYTES,
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        1 << 30,
+    )
+    .unwrap();
+    assert!(iso_library::arm_cd_boot());
+    assert!(present());
+    super::ISO_IS_TOOLS.store(true, Ordering::Release);
+    super::sync_tools_iso();
+    assert!(!super::ISO_IS_TOOLS.load(Ordering::Acquire));
+    assert!(iso_visible());
+    assert_eq!(super::with_iso(|v| (v.visible, v.cap_kind)), (true, 1));
+    assert_eq!(mmio_read_iso(0x200, 8), (1 << 30) / 512);
+    tools_teardown();
+}

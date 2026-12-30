@@ -63,7 +63,7 @@ macro_rules! tool {
     };
 }
 
-/// ECMA-119 §9.3 order. Windows CDFS expects sorted directory records.
+/// ECMA-119 §9.3 order of the ISO9660 identifiers.
 static FILES: [ToolFile; 6] = [
     tool!("install-linux.sh", b"INSTLNX.SH;1", 0o555),
     tool!("install-windows.ps1", b"INSTWIN.PS1;1", 0o644),
@@ -77,6 +77,9 @@ static FILES: [ToolFile; 6] = [
         data: README,
     },
 ];
+
+/// `FILES` indices in ascending UTF-16BE order of `name`.
+const JOLIET_ORDER: [usize; 6] = [5, 0, 1, 2, 3, 4];
 
 const fn blocks_of(len: usize) -> u32 {
     len.div_ceil(ISO_BLOCK) as u32
@@ -190,7 +193,8 @@ fn fill_joliet_root(b: &mut [u8; ISO_BLOCK]) {
     let size = ISO_BLOCK as u32;
     let mut at = plain_record(b, 0, JROOT_LBA, size, true, 0);
     at = plain_record(b, at, JROOT_LBA, size, true, 1);
-    for (i, f) in FILES.iter().enumerate() {
+    for i in JOLIET_ORDER {
+        let f = &FILES[i];
         let end = record(b, at, file_lba(i), f.data.len() as u32, false, f.name.len() * 2);
         put_ucs2(b, at + 33, f.name);
         at = close(b, at, end);
@@ -202,16 +206,16 @@ fn fill_descriptor(b: &mut [u8; ISO_BLOCK], joliet: bool) {
     b[0] = if joliet { 2 } else { 1 };
     put(b, 1, b"CD001");
     b[6] = 1;
-    for range in [8..72, 190..813] {
-        if joliet {
+    if joliet {
+        // The three 37-byte file identifiers at 702..813 stay zero.
+        for range in [8..72, 190..702] {
             for i in range.step_by(2) {
-                if i + 1 < 813 {
-                    b[i + 1] = b' ';
-                }
+                b[i + 1] = b' ';
             }
-        } else {
-            b[range].fill(b' ');
         }
+    } else {
+        b[8..72].fill(b' ');
+        b[190..813].fill(b' ');
     }
     let (l, m, root) = if joliet {
         put_ucs2(b, 40, VOLUME_ID);

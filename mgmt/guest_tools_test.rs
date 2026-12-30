@@ -154,9 +154,6 @@ fn joliet_resolves_every_file() {
     let recs = records(block(&img, root));
     assert_eq!(recs.len(), 8);
     assert_eq!((ident(recs[0]), ident(recs[1])), (&[0u8][..], &[1u8][..]));
-    for pair in recs[2..].windows(2) {
-        assert!(ucs2(ident(pair[0])).to_uppercase() < ucs2(ident(pair[1])).to_uppercase());
-    }
     for (name, _, data) in EXPECTED {
         let rec = recs[2..]
             .iter()
@@ -164,6 +161,49 @@ fn joliet_resolves_every_file() {
             .unwrap_or_else(|| panic!("{name} missing"));
         assert_eq!(content(&img, rec), data, "{name}");
     }
+}
+
+#[test]
+fn both_roots_are_in_ascending_identifier_order() {
+    let img = image();
+    for desc in [16, 17] {
+        let root = both32(block(&img, desc), 158);
+        let recs = records(block(&img, root));
+        assert_eq!(recs.len(), 8);
+        for pair in recs[2..].windows(2) {
+            assert!(ident(pair[0]) < ident(pair[1]), "descriptor {desc}");
+        }
+    }
+    let pvd = records(block(&img, both32(block(&img, 16), 158)));
+    assert_eq!(ident(pvd[2]), b"INSTLNX.SH;1");
+    assert_eq!(ident(pvd[7]), b"README.TXT;1");
+    let joliet = records(block(&img, both32(block(&img, 17), 158)));
+    let names: Vec<String> = joliet[2..].iter().map(|r| ucs2(ident(r))).collect();
+    assert_eq!(
+        names,
+        [
+            "README.txt",
+            "install-linux.sh",
+            "install-windows.ps1",
+            "raynu-guest-agent.ps1",
+            "raynu-guest-agent.py",
+            "raynu-guest-agent.service",
+        ]
+    );
+}
+
+#[test]
+fn joliet_padding_keeps_ucs2_pairs_aligned() {
+    let img = image();
+    let svd = block(&img, 17);
+    for range in [8..72, 190..702] {
+        for pair in svd[range].chunks(2) {
+            assert!(pair[0] == 0 && (0x20..0x7F).contains(&pair[1]), "{pair:?}");
+        }
+    }
+    assert!(svd[702..813].iter().all(|&b| b == 0));
+    let pvd = block(&img, 16);
+    assert!(pvd[8..40].iter().chain(&pvd[190..813]).all(|&b| b == b' '));
 }
 
 #[test]

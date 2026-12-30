@@ -1038,15 +1038,22 @@ pub fn sync_tools_iso() {
     if want == ISO_IS_TOOLS.load(Ordering::Acquire) {
         return;
     }
-    with_iso(|v| {
+    let library = crate::mgmt::iso_library::present_as_cd();
+    let changed = with_iso(|v| {
         if want {
             expose_tools_iso(v);
-        } else {
+        } else if v.cap_kind == CAP_TOOLS_ISO && !library {
             *v = VirtioPci::empty();
+        } else {
+            // An installer ISO at `00:03.0` is not ours to hide.
+            return false;
         }
+        true
     });
     ISO_IS_TOOLS.store(want, Ordering::Release);
-    ISO_VISIBLE.store(want, Ordering::Release);
+    if changed {
+        ISO_VISIBLE.store(want, Ordering::Release);
+    }
 }
 
 /// True when the product window revealed read-only ISO virtio at `00:03.0`.
