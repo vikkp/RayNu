@@ -422,7 +422,12 @@ pub fn save_idrac_body(body: &str) -> Result<(), &'static str> {
     cfg.pass[..pass.len()].copy_from_slice(pass.as_bytes());
     cfg.pass_len = pass.len() as u8;
     cfg.cert_pin = pin;
+    let prev = redfish_live::config();
     redfish_live::store_config(cfg, persist);
+    if prev.host != host || prev.port != port {
+        // Another BMC reuses the same Dell ids. Its faults are new.
+        with_ring(|r| r.seen_n = 0);
+    }
     Ok(())
 }
 
@@ -1036,6 +1041,44 @@ mod tests {
         s.drives[2].health = HealthState::Warning;
         note_storage_snapshot(&s);
         assert!(hw_json().contains(r#""why":"health""#));
+        reset_notes_for_test();
+    }
+
+    #[test]
+    fn new_idrac_target_resets_storage_dedup() {
+        reset_notes_for_test();
+        clear_idrac();
+        let save = |host: &str, port: u16, user: &str| {
+            save_idrac_body(&format!("{host}\n{port}\n{user}\nx\n0\n")).unwrap();
+        };
+        let seen = || with_ring(|r| r.seen_n);
+        let mut s = healthy();
+        s.drives[0].failure_predicted = true;
+
+        save("10.1.2.3", 443, "root");
+        note_storage_snapshot(&s);
+        assert_eq!((seen(), count("drive")), (1, 1));
+
+        // Same target, new login: memory stays.
+        save("10.1.2.3", 443, "admin");
+        assert_eq!(seen(), 1);
+        note_storage_snapshot(&s);
+        assert_eq!(count("drive"), 1);
+
+        save("10.1.2.4", 443, "admin");
+        assert_eq!(seen(), 0);
+        note_storage_snapshot(&s);
+        assert_eq!((seen(), count("drive")), (1, 2));
+
+        save("10.1.2.4", 8443, "admin");
+        assert_eq!(seen(), 0);
+        note_storage_snapshot(&s);
+        assert_eq!((seen(), count("drive")), (1, 3));
+
+        clear_idrac();
+        if let Some((gen, _)) = redfish_live::copy_dirty() {
+            redfish_live::ack_dirty(gen);
+        }
         reset_notes_for_test();
     }
 
