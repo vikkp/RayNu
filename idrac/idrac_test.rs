@@ -638,6 +638,116 @@ mod c16 {
         assert_eq!(gets, 1 + 4 + 2 + 6 + 16);
     }
 
+    const AHCI: &str = "AHCI.Embedded.1-1";
+
+    /// Run a walk where `over` may replace the reply for a path.
+    fn run_walk(over: impl Fn(&str) -> Option<(u16, String)>) -> (WalkStep, Box<StorageWalk>, Vec<String>) {
+        let mut w = Box::new(StorageWalk::empty());
+        w.start();
+        let mut seen = Vec::new();
+        loop {
+            let path = w.path().to_string();
+            seen.push(path.clone());
+            let (status, body) = over(&path)
+                .unwrap_or_else(|| (200, serve(&path).unwrap_or_else(|| panic!("unexpected {path}"))));
+            match w.on_response(status, body.as_bytes()) {
+                WalkStep::Next => continue,
+                step => return (step, w, seen),
+            }
+        }
+    }
+
+    fn assert_perc_intact(s: &StorageSnap) {
+        assert!(s.ok);
+        assert_eq!(s.err_len, 0);
+        assert_eq!((s.ctrl_n, s.vol_n, s.drive_n), (1, 3, 6));
+        assert_eq!(s.controllers[0].id.as_str(), CTRL);
+        assert!(s.vol_rows().iter().all(|v| v.controller_id.as_str() == CTRL));
+        assert!(s.drive_rows().iter().all(|d| d.controller_id.as_str() == CTRL));
+    }
+
+    #[test]
+    fn missing_volumes_collection_counts_as_empty() {
+        for code in [404, 501] {
+            let target = format!("{}/Volumes", ctrl_path(AHCI));
+            let (step, w, seen) = run_walk(|p| (p == target).then(|| (code, String::new())));
+            assert_eq!(step, WalkStep::Done);
+            assert!(seen.contains(&target));
+            assert_perc_intact(w.snap());
+
+            // A controller with drives stays, with no volumes.
+            let (step, w, _) = run_walk(|p| {
+                (p == format!("{}/Volumes", ctrl_path(CTRL))).then(|| (code, String::new()))
+            });
+            assert_eq!(step, WalkStep::Done);
+            let s = w.snap();
+            assert!(s.ok);
+            assert_eq!((s.ctrl_n, s.vol_n, s.drive_n), (1, 0, 6));
+        }
+    }
+
+    #[test]
+    fn missing_secondary_controller_is_skipped() {
+        for code in [404, 501] {
+            let (step, w, seen) = run_walk(|p| (p == ctrl_path(AHCI)).then(|| (code, String::new())));
+            assert_eq!(step, WalkStep::Done);
+            assert!(!seen.contains(&format!("{}/Volumes", ctrl_path(AHCI))));
+            assert_perc_intact(w.snap());
+        }
+
+        // Skip the middle candidate. The one after it must take slot 1
+        // and keep its own volumes and drives.
+        let (gone, kept) = ("AHCI.Slot.2-1", "AHCI.Slot.3-1");
+        let (step, w, seen) = run_walk(|p| {
+            let body = if p == STORAGE_PATH {
+                collection(&[ctrl_path(CTRL), ctrl_path(gone), ctrl_path(kept)])
+            } else if p == ctrl_path(gone) {
+                return Some((404, String::new()));
+            } else if p == ctrl_path(kept) {
+                controller(kept, &[format!("{p}/Drives/d0")])
+            } else if p == format!("{}/Volumes", ctrl_path(kept)) {
+                collection(&[format!("{p}/v0")])
+            } else if p.starts_with(&ctrl_path(kept)) {
+                format!(r#"{{"Id":"{}","Status":{{"Health":"OK"}}}}"#, p.rsplit('/').next().unwrap())
+            } else {
+                return None;
+            };
+            Some((200, body))
+        });
+        assert_eq!(step, WalkStep::Done);
+        assert!(!seen.contains(&format!("{}/Volumes", ctrl_path(gone))));
+        let s = w.snap();
+        assert_eq!((s.ctrl_n, s.vol_n, s.drive_n), (2, 4, 7));
+        assert_eq!(s.controllers[0].id.as_str(), CTRL);
+        assert_eq!(s.controllers[1].id.as_str(), kept);
+        assert!(s.controllers[2].id.is_empty());
+        assert_eq!(s.volumes[3].controller_id.as_str(), kept);
+        assert_eq!(s.drives[6].controller_id.as_str(), kept);
+    }
+
+    #[test]
+    fn other_http_errors_still_fail_the_walk() {
+        let (step, _, all) = run_walk(|_| None);
+        assert_eq!(step, WalkStep::Done);
+        assert_eq!(all.len(), 14);
+        for target in &all {
+            let optional = target.ends_with("/Volumes") || *target == ctrl_path(AHCI);
+            for code in [401, 403, 404, 500, 501] {
+                if optional && (code == 404 || code == 501) {
+                    continue;
+                }
+                let (step, w, _) = run_walk(|p| (p == target).then(|| (code, String::from("{}"))));
+                assert_eq!(step, WalkStep::Failed, "{code} on {target}");
+                assert!(!w.snap().ok);
+                assert_eq!(w.snap().ctrl_n, 0);
+                assert_eq!(w.phase(), WalkPhase::Idle);
+            }
+        }
+        let (step, w, _) = run_walk(|p| (p == ctrl_path(CTRL)).then(|| (404, String::new())));
+        assert_eq!(step, WalkStep::Failed);
+        assert_eq!(w.snap().err_bytes(), b"ctrl http 404");
+    }
+
     #[test]
     fn storage_failure_leaves_tier1_alone() {
         tier1_up();
@@ -655,7 +765,7 @@ mod c16 {
                     assert_eq!(w.on_response(200, body.as_bytes()), WalkStep::Next);
                 }
                 let step = match mode {
-                    0 => w.on_response(404, b"{}"),
+                    0 => w.on_response(503, b"{}"),
                     1 => w.fail("timeout", None),
                     _ => w.on_response(200, b"{\"Members\":"),
                 };
@@ -665,7 +775,7 @@ mod c16 {
                 assert_tier1_intact();
                 let s = snapshot().storage;
                 assert!(!s.ok && s.err_len > 0 && s.ctrl_n == 0);
-                let want = ["http 404", "timeout", "parse"][mode];
+                let want = ["http 503", "timeout", "parse"][mode];
                 assert!(line(&s).ends_with(want), "{}", line(&s));
             }
         }

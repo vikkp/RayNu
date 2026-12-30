@@ -1965,10 +1965,13 @@ pub enum WalkStep {
 }
 
 /// Transport-free storage walk. The caller owns the socket and the
-/// per-request timeout. Any failed step ends the walk.
+/// per-request timeout. A failed step ends the walk, except the optional
+/// 404 and 501 replies that [`StorageWalk::on_response`] steps over.
 pub struct StorageWalk {
     phase: WalkPhase,
     ctrls: PathList<CTRL_CAP>,
+    /// Index into `ctrls` in the Controller phase, and into the densely
+    /// packed `snap.controllers` and `vol_colls` after it.
     ctrl_i: usize,
     vol_colls: [RedfishPath; CTRL_CAP],
     vols: PathList<VOL_CAP>,
@@ -2051,9 +2054,27 @@ impl StorageWalk {
     }
 
     /// Consume the response to [`Self::path`].
+    ///
+    /// iDRAC9 can answer 404 or 501 for the `Volumes` link of a chipset
+    /// AHCI, `NonRAID.*`, or `PCIeSSD.*` controller. That reply counts as
+    /// zero volumes. The same reply for a non-RAID controller skips it.
     pub fn on_response(&mut self, status: u16, body: &[u8]) -> WalkStep {
         if self.phase == WalkPhase::Idle {
             return WalkStep::Failed;
+        }
+        if status == 404 || status == 501 {
+            match self.phase {
+                WalkPhase::Volumes => {
+                    self.vols.clear();
+                    self.ctrl_i += 1;
+                    return self.advance();
+                }
+                WalkPhase::Controller if ctrl_rank(last_segment(self.path())) != 0 => {
+                    self.ctrl_i += 1;
+                    return self.advance();
+                }
+                _ => {}
+            }
         }
         if status != 200 {
             return self.fail("http", Some(status));
@@ -2076,7 +2097,7 @@ impl StorageWalk {
                 self.phase = WalkPhase::Controller;
             }
             WalkPhase::Controller => {
-                let i = self.ctrl_i;
+                let i = self.snap.ctrl_n as usize;
                 let before = self.drives.len();
                 let vols = fill_controller(body, &mut self.snap.controllers[i], &mut self.drives)?;
                 self.vol_colls[i] = vols.unwrap_or(FixedStr::empty());
@@ -2123,7 +2144,7 @@ impl StorageWalk {
                     self.phase = WalkPhase::Volumes;
                 }
                 WalkPhase::Volumes => {
-                    if self.ctrl_i >= self.ctrls.len() || self.snap.vol_n as usize >= VOL_CAP {
+                    if self.ctrl_i >= self.snap.ctrl_n as usize || self.snap.vol_n as usize >= VOL_CAP {
                         self.drive_i = 0;
                         self.phase = WalkPhase::Drive;
                     } else if self.vol_colls[self.ctrl_i].is_empty() {
