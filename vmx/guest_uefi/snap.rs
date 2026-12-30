@@ -780,8 +780,8 @@ pub fn snap_write_ram(s: usize, shape: &SnapShape, off: u64, buf: &[u8]) -> Opti
     hw::locked(s, || snap_copy_in(shape, off, buf, snap_gpa_to_hpa))
 }
 
-/// Drop cached translations after guest RAM was replaced. Each vCPU also
-/// runs INVVPID on its next VMLAUNCH.
+/// Drop cached translations after guest RAM and state were replaced. Each
+/// vCPU also runs INVVPID on its next VMLAUNCH.
 pub fn snap_flush_tlb(s: usize) -> Option<()> {
     hw::locked(s, || {
         #[cfg(target_os = "uefi")]
@@ -792,7 +792,11 @@ pub fn snap_flush_tlb(s: usize) -> Option<()> {
             crate::arch::host_smp::invvpid_shootdown(s, slot::MAX_VCPUS, 0xFF);
         }
         #[cfg(not(target_os = "uefi"))]
-        mock::FLUSHES.fetch_add(1, Ordering::AcqRel);
+        {
+            mock::FLUSHES.fetch_add(1, Ordering::AcqRel);
+            let offset = crate::mgmt::guest_pause::TSC_OFFSET_ACCUM.of(s).load(Ordering::Acquire);
+            mock::OFFSET_AT_FLUSH.store(offset, Ordering::Release);
+        }
     })
 }
 
@@ -810,6 +814,7 @@ mod mock {
     pub(super) static INFLIGHT: AtomicU32 = AtomicU32::new(0);
     pub(super) static HOLD: AtomicBool = AtomicBool::new(false);
     pub(super) static FLUSHES: AtomicU32 = AtomicU32::new(0);
+    pub(super) static OFFSET_AT_FLUSH: AtomicU64 = AtomicU64::new(0);
 
     pub(super) fn translate(gpa: u64) -> Option<u64> {
         let base = RAM.p() as u64;
@@ -899,6 +904,11 @@ pub mod snap_mock {
 
     pub fn flushes() -> u32 {
         mock::FLUSHES.load(Ordering::Acquire)
+    }
+
+    /// The B10 TSC offset the slot held at the last flush.
+    pub fn offset_at_flush() -> u64 {
+        mock::OFFSET_AT_FLUSH.load(Ordering::Acquire)
     }
 
     pub fn vmcs(s: usize, v: usize, enc: u64) -> u64 {

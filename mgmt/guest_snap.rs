@@ -1256,9 +1256,10 @@ fn next_phase(job: &mut Job, io: &mut dyn SnapIo) -> bool {
         (SnapOp::Create, _) => complete(job, io),
         (SnapOp::Revert, _) => {
             let payload = &envelope()[ENV_HEADER..ENV_HEADER + job.env.payload_len as usize];
-            if vm::snap_flush_tlb(job.slot).is_none()
-                || vm::snap_apply(job.slot, payload, job.env.pause_tsc, job.env.tsc_offset_accum)
-                    != Some(true)
+            // Flush last so it also covers the EPT BAR traps `snap_apply` sets.
+            if vm::snap_apply(job.slot, payload, job.env.pause_tsc, job.env.tsc_offset_accum)
+                != Some(true)
+                || vm::snap_flush_tlb(job.slot).is_none()
             {
                 return fail(job, io, "state");
             }

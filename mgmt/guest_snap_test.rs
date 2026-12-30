@@ -538,6 +538,30 @@ fn live_snapshot_pauses_drains_captures_and_resumes() {
 }
 
 #[test]
+fn live_revert_applies_state_before_flushing_the_tlb() {
+    let off = setup_bootable();
+    let mut io = Mem::default();
+    boot(off, 0, 1);
+    guest_pause::request_pause(0, true).unwrap();
+    guest_pause::TSC_OFFSET_ACCUM.of(0).store(321, Ordering::Release);
+    let id = start_create(off, "order", true).unwrap();
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    guest_pause::TSC_OFFSET_ACCUM.of(0).store(654, Ordering::Release);
+    let flushes = snap_mock::flushes();
+    assert_eq!(start_revert(id, false), Ok("live"));
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    assert_eq!(snap_mock::flushes(), flushes + 1);
+    assert_eq!(snap_mock::offset_at_flush(), 321, "state was restored before the flush");
+
+    let src = include_str!("guest_snap.rs");
+    let body = src.split_once("fn next_phase(").unwrap().1.split_once("\n}\n").unwrap().0;
+    let apply = body.find("vm::snap_apply(").unwrap();
+    let flush = body.find("vm::snap_flush_tlb(").unwrap();
+    assert!(apply < flush, "the TLB flush must cover the BAR traps snap_apply sets");
+    teardown();
+}
+
+#[test]
 fn a_paused_guest_stays_paused() {
     let off = setup_bootable();
     let mut io = Mem::default();
