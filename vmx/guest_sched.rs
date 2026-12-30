@@ -210,6 +210,24 @@ pub fn hold_step(held: bool, still_throttled: bool) -> Hold {
     }
 }
 
+/// An AP keeps `unit` parked, without reloading its context, while a CPU
+/// cap holds it and no other unit assigned to `core` is ready to run.
+/// `sibling` describes another unit. One that is throttled, frozen, or
+/// handed back to core 0 (I5) is passed as not runnable.
+pub fn hold_continues(
+    core: usize,
+    unit: usize,
+    held: bool,
+    starve_tsc: u64,
+    mut home: impl FnMut(usize) -> usize,
+    mut throttled: impl FnMut(usize) -> bool,
+    mut sibling: impl FnMut(usize) -> Other,
+) -> bool {
+    held && !(0..MAX_UNITS).any(|u| {
+        u != unit && home(u) == core && !throttled(u) && runnable(sibling(u), starve_tsc)
+    })
+}
+
 /// TSC ticks in `us` microseconds. `tsc_hz == 0` uses `fallback_hz`.
 pub fn us_to_tsc(us: u64, tsc_hz: u64, fallback_hz: u64) -> u64 {
     let hz = if tsc_hz == 0 { fallback_hz } else { tsc_hz };
@@ -779,9 +797,14 @@ mod hw {
         )
     }
 
+    /// A CPU cap put `unit` into this core's park.
+    pub fn is_quota_held(unit: usize) -> bool {
+        hold_word().load(Ordering::Acquire) == unit + 1
+    }
+
     /// One pass of core 0's park for `unit`. `Release` ends the hold.
     pub fn quota_hold_step(unit: usize) -> Hold {
-        let held = hold_word().load(Ordering::Acquire) == unit + 1;
+        let held = is_quota_held(unit);
         let step = hold_step(held, held && guest_quota::cpu_throttled(unit, cpu::rdtsc()));
         if step == Hold::Release {
             hold_word().store(0, Ordering::Release);
@@ -851,13 +874,57 @@ mod hw {
         !guest_quota::cpu_held(u, cpu::rdtsc())
     }
 
-    /// An AP keeps a held unit parked past one 200 µs slice. Bounded to
-    /// 2 ms so the full checks in `ap_halt_pause` still run.
-    pub fn quota_ap_wait(core: usize, unit: usize, start: u64) {
-        if hold_word().load(Ordering::Acquire) != unit + 1 {
-            return;
+    /// What a parked core can see of unit `u` without a lock or a side
+    /// effect. Every reason given here is one [`other`] accepts too.
+    fn peek_sibling(u: usize, now: u64) -> Other {
+        let (s, v) = (slot::unit_slot(u), slot::unit_vcpu(u));
+        if !slot::is_on(s) || !slot::vcpu_up(s, v) || crate::arch::host_smp::home_req_pending(s) {
+            return Other::default();
         }
+        if crate::mgmt::guest_pause::frozen(s) {
+            return Other { on: true, paused: true, ..Other::default() };
+        }
+        let halted = HALTED.at(s, v).load(Ordering::Acquire);
+        let work = halted
+            && (slot::wake_vcpu_pending(s, v)
+                || crate::devices::lapic_virt::next_deadline_tsc_at(s, v).is_some_and(|d| now >= d)
+                || crate::devices::guest_hyperv::next_stimer_deadline_tsc_for(s, v, now)
+                    .is_some_and(|d| now >= d)
+                || crate::devices::guest_nvme::has_completed_inflight(s)
+                || crate::devices::guest_virtio_blk::has_completed_inflight(s)
+                || guest_quota::disk_wake(s));
+        Other {
+            on: true,
+            halted,
+            work,
+            waited_tsc: now.wrapping_sub(OFF_TSC.at(s, v).load(Ordering::Acquire)),
+            paused: false,
+        }
+    }
+
+    /// Lock-free: `core` should keep `unit` parked.
+    pub fn ap_quota_still_held(core: usize, unit: usize) -> bool {
+        let held = is_quota_held(unit) && !quota_allows(unit);
+        if !held {
+            return false;
+        }
+        let now = cpu::rdtsc();
+        hold_continues(
+            core,
+            unit,
+            held,
+            us_to_tsc(STARVE_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK),
+            crate::arch::host_smp::assigned,
+            |u| capped(u, now),
+            |u| peek_sibling(u, now),
+        )
+    }
+
+    /// One 2 ms slice of an AP hold, outside the lock. Ends early on a
+    /// recall, a pause, or the end of the window.
+    pub fn quota_ap_wait(core: usize, unit: usize) {
         let s = slot::unit_slot(unit);
+        let start = cpu::rdtsc();
         let bound = us_to_tsc(QUANTUM_US, tsc_hz(), super::super::UART_PACE_TSC_HZ_FALLBACK);
         loop {
             let now = cpu::rdtsc();

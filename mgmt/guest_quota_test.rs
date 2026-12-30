@@ -650,3 +650,51 @@ fn audit_lines_name_the_limits() {
     let n = format_audit(0, &max_quota(0), &q(0), &mut b);
     assert!(core::str::from_utf8(&b[..n]).unwrap().starts_with("RAYNU-V-AUDIT: GuestQuotaCleared off=0 cpu_pct=100"));
 }
+
+#[test]
+fn deferral_covers_datastore_hosts_without_the_window() {
+    let _rig = Rig::new();
+    megaraid::set_perc_image_boot_latched_for_test(false);
+    assert!(disk_store::attached());
+    assert!(product_disk());
+    assert!(defer_allowed(true, false, product_disk()));
+    assert!(!defer_allowed(false, false, true), "before handoff");
+    assert!(!defer_allowed(true, true, true), "firmware");
+    assert!(!defer_allowed(true, false, false));
+
+    // The real gate meters and never defers outside a running OS.
+    arm_for_test(0, GuestQuota { disk_iops: 10, ..q(7) });
+    TEST_REAL_GATE.store(true, Ordering::Relaxed);
+    assert!(!may_defer());
+    assert!(disk_admit(Q_VIRTIO, false, 512) && disk_admit(Q_VIRTIO, false, 512));
+    assert_eq!(live(0).get("disk_rd_ops"), 2);
+    assert!(!needs_tick(0));
+
+    // Whatever may be deferred is re-drained on both inject paths.
+    let inject = include_str!("../vmx/guest_uefi/inject.rs");
+    let unarmed = inject
+        .split_once("if !crate::devices::ide_cdrom::product_iso_window_armed() {")
+        .unwrap()
+        .1
+        .split_once("return;")
+        .unwrap()
+        .0;
+    assert!(unarmed.contains("guest_nvme::redrain_deferred("));
+    assert!(unarmed.contains("guest_virtio_blk::redrain_deferred("));
+}
+
+#[test]
+fn pending_start_checks_armed_ram_for_linux_too() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(10240).unwrap();
+    let off = d.spare_off;
+    guest_cpu::save_profile(off, 2, false, 8192).unwrap();
+    let (st, body) = call(RestMethod::Post, &format!("/perc/guests/disk/{off}/start"), "");
+    assert_eq!(st, 200, "{body}");
+    let s = crate::mgmt::guest_slots::slot_of_row(off).unwrap();
+    assert!(!slot::with_slot(s, guest_cpu::armed_windows));
+    assert_eq!(slot::with_slot(s, guest_cpu::armed_ram_mib), 8192);
+    refused(post(off, r#"{"ram_cap_mib":4096}"#), 409, "ram_exceeds_cap");
+    assert!(get(off).is_unlimited());
+    assert_eq!(post(off, r#"{"ram_cap_mib":8192}"#).0, 200);
+}

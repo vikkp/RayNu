@@ -1264,3 +1264,51 @@ fn b18_scheduler_wiring() {
     assert!(inject.contains("guest_nvme::redrain_deferred("));
     assert!(inject.contains("guest_virtio_blk::redrain_deferred("));
 }
+
+#[test]
+fn b18_ap_hold_lasts_until_expiry_or_a_ready_sibling() {
+    let home = |u: usize| if u < 3 { 1 } else { 2 };
+    let busy = |_: usize| Other { on: true, ..Other::default() };
+    let only = |k: usize| move |u: usize| if u == k { busy(u) } else { off() };
+    let hold = |held, thr: &dyn Fn(usize) -> bool, sib: &dyn Fn(usize) -> Other| {
+        hold_continues(1, 0, held, STARVE, home, thr, sib)
+    };
+    let none = |_: usize| false;
+    assert!(!hold(false, &none, &|_| off()), "the window ended");
+    assert!(hold(true, &none, &only(0)), "alone on the core");
+    assert!(hold(true, &none, &only(5)), "a unit on another core does not count");
+    assert!(!hold(true, &none, &only(1)), "a ready sibling ends the hold");
+    assert!(hold(true, &|u| u == 1, &only(1)), "a throttled sibling does not");
+    assert!(hold(true, &none, &|_| Other { on: true, paused: true, ..Other::default() }));
+    let idle = Other { on: true, halted: true, ..Other::default() };
+    assert!(hold(true, &none, &|_| idle));
+    assert!(!hold(true, &none, &|_| Other { work: true, ..idle }));
+    assert!(!hold(true, &none, &|_| Other { waited_tsc: STARVE, ..idle }));
+}
+
+#[test]
+fn b18_hold_wiring_in_the_park_paths() {
+    let sched = include_str!("guest_sched.rs");
+    assert!(sched.contains("pub fn is_quota_held(unit: usize) -> bool"));
+    assert!(sched.contains("pub fn ap_quota_still_held(core: usize, unit: usize) -> bool"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    let ap = launch.split_once("pub unsafe fn ap_halt_pause").unwrap().1;
+    let (body, rest) = ap
+        .split_once("while guest_sched::ap_quota_still_held(core, unit) {")
+        .unwrap()
+        .1
+        .split_once("\n    }\n")
+        .unwrap();
+    let wait = body.find("ap_quota_wait(core, unit);").unwrap();
+    let recall = body.find("recall_waiting(core)").unwrap();
+    let pause = body.find("guest_pause::pause_pending(s)").unwrap();
+    assert!(wait < recall && recall < pause);
+    assert!(body.contains("REQ_PAUSE"));
+    assert_eq!(body.matches("remote_recall_and_park(true)").count(), 2);
+    assert!(!body.contains("reenter") && !body.contains("switch_in"));
+    assert!(rest.contains("guest_sched::reenter(unit)"));
+
+    let core0 = launch.split_once("pub unsafe fn core0_halt_pause").unwrap().1;
+    assert!(core0.contains("guest_sched::switch_out(unit, !guest_sched::is_quota_held(unit), cpu::rdtsc());"));
+    assert!(!core0.contains("switch_out(unit, true"));
+}

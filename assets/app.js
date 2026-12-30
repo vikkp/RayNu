@@ -922,11 +922,11 @@
     card.hidden = false;
   }
 
-  function poll() {
+  function poll(force) {
     var pg = page();
     if (inflight || R.isUp() || R.getAuth() === false) return;
     if (pg !== "overview" && pg !== "guests") return;
-    if (Date.now() - lastPoll < 3600) return;
+    if (!force && Date.now() - lastPoll < 3600) return;
     lastPoll = Date.now();
     inflight = true;
     R.api("GET", "/perc/metering").then(function (r) {
@@ -1133,8 +1133,14 @@
   R.onSpare = function (b) {
     if (prev) prev(b);
     decorate(b);
+    if (data && page() === "overview") paintCard();
     poll();
   };
+  document.querySelectorAll("[data-go],[data-jump]").forEach(function (n) {
+    n.addEventListener("click", function () {
+      setTimeout(function () { if (data && page() === "overview") paintCard(); poll(true); }, 0);
+    });
+  });
   setInterval(poll, 4000);
   if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(); }
 })();

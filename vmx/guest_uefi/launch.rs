@@ -1910,14 +1910,11 @@ fn ap_halt_wake_ready(s: usize, v: usize) -> bool {
     slot::wake_vcpu_pending(s, v) && slot::take_wake_vcpu(s, v)
 }
 
-/// B18: a unit held by a CPU cap waits longer outside the lock.
+/// B18: one 2 ms slice of a CPU-cap hold, outside the lock.
 #[cfg(target_os = "uefi")]
-unsafe fn ap_quota_wait(core: usize, unit: usize, start: u64) {
-    if guest_sched::quota_allows(unit) {
-        return;
-    }
+unsafe fn ap_quota_wait(core: usize, unit: usize) {
     yield_guest_until(None, || {
-        guest_sched::quota_ap_wait(core, unit, start);
+        guest_sched::quota_ap_wait(core, unit);
         true
     });
 }
@@ -1952,7 +1949,6 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
             || crate::mgmt::guest_quota::disk_wake(s)
             || ap_halt_timed_out(pause, deadline, start, slice)
     });
-    ap_quota_wait(core, unit, start);
     slot::set_current(s);
     slot::set_current_vcpu(v);
     if crate::arch::host_smp::recall_waiting(core) {
@@ -1961,6 +1957,20 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     if crate::mgmt::guest_pause::pause_pending(s) {
         crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
         remote_recall_and_park(true);
+    }
+    // B18: wait out a CPU cap here. Reloading the context every slice
+    // would cost an XRSTOR, an IBPB, and an XSAVE each time.
+    while guest_sched::ap_quota_still_held(core, unit) {
+        ap_quota_wait(core, unit);
+        slot::set_current(s);
+        slot::set_current_vcpu(v);
+        if crate::arch::host_smp::recall_waiting(core) {
+            remote_recall_and_park(true);
+        }
+        if crate::mgmt::guest_pause::pause_pending(s) {
+            crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
+            remote_recall_and_park(true);
+        }
     }
     if lapic_deadline.is_some_and(|d| cpu::rdtsc() >= d) {
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
@@ -1988,7 +1998,7 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
     let slice = hz / 1_000;
     let heartbeat = hz / 20;
     let pace = hz / 20_000;
-    guest_sched::switch_out(unit, true, cpu::rdtsc());
+    guest_sched::switch_out(unit, !guest_sched::is_quota_held(unit), cpu::rdtsc());
     if let Some(held) = crate::arch::host_smp::held_slot(0) {
         crate::arch::host_smp::release_guest(held);
     }

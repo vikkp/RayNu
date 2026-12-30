@@ -63,6 +63,9 @@ pub(super) unsafe fn try_inject_guest_irq() {
     }
     if !crate::devices::ide_cdrom::product_iso_window_armed() {
         INJECT_SKIP[INJECT_SKIP_UNARMED].fetch_add(1, Ordering::AcqRel);
+        // B18 also defers on a datastore host with no product window.
+        crate::devices::guest_nvme::redrain_deferred(&guest_uefi_gpa_to_hpa);
+        crate::devices::guest_virtio_blk::redrain_deferred(&guest_uefi_gpa_to_hpa);
         return;
     }
     crate::devices::guest_platform::poll_hpet_timers();

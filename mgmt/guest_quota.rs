@@ -1155,18 +1155,29 @@ fn disk_ready(s: usize, t: u64) -> bool {
 }
 
 /// Only a guest past firmware handoff has the tick that re-drains a
-/// deferred queue.
+/// deferred queue. A datastore host qualifies without the 8 GiB window.
+pub fn defer_allowed(os_handoff: bool, firmware: bool, product_disk: bool) -> bool {
+    os_handoff && !firmware && product_disk
+}
+
+fn product_disk() -> bool {
+    crate::devices::ide_cdrom::product_iso_window_armed() || crate::mgmt::disk_store::attached()
+}
+
+/// Host tests defer unless this asks for the firmware rule.
+#[cfg(test)]
+static TEST_REAL_GATE: AtomicBool = AtomicBool::new(false);
+
 fn may_defer() -> bool {
     #[cfg(test)]
-    {
-        true
+    if !TEST_REAL_GATE.load(Ordering::Relaxed) {
+        return true;
     }
-    #[cfg(not(test))]
-    {
-        crate::vmx::guest_uefi::raynu_f_os_handoff()
-            && !crate::vmx::guest_uefi::raynu_f_running()
-            && crate::devices::ide_cdrom::product_iso_window_armed()
-    }
+    defer_allowed(
+        crate::vmx::guest_uefi::raynu_f_os_handoff(),
+        crate::vmx::guest_uefi::raynu_f_running(),
+        product_disk(),
+    )
 }
 
 /// Admit and meter one block request of the current slot. `false` leaves
@@ -1290,15 +1301,8 @@ pub fn apply(q: GuestQuota, out: &mut [u8]) -> Result<usize, &'static str> {
     let off = q.spare_off;
     // A Start that was accepted and has not launched yet already holds
     // its RAM size.
-    let pending = crate::mgmt::guest_slots::slot_of_row(off).map(|s| {
-        slot::with_slot(s, || {
-            if crate::mgmt::guest_cpu::armed_windows() {
-                crate::mgmt::guest_cpu::armed_ram_mib()
-            } else {
-                crate::mgmt::guest_cpu::DEFAULT_RAM_MIB
-            }
-        })
-    });
+    let pending = crate::mgmt::guest_slots::slot_of_row(off)
+        .map(|s| slot::with_slot(s, crate::mgmt::guest_cpu::armed_ram_mib));
     let (prev, run) = locked(|b| {
         let run = armed_slot(off);
         let ram = match run {
@@ -1396,6 +1400,7 @@ pub fn reset_for_test() {
     }
     locked(|b| *b = Bank::empty());
     TEST_NOW.store(0, Ordering::Relaxed);
+    TEST_REAL_GATE.store(false, Ordering::Relaxed);
     HOST_BOOT_TSC.store(0, Ordering::Relaxed);
 }
 
