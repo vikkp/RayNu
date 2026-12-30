@@ -1144,3 +1144,425 @@
   setInterval(poll, 4000);
   if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(); }
 })();
+
+
+// B16 guest snapshots.
+(function () {
+  var R = window.__raynu;
+  var box = document.getElementById("spare-list");
+  if (!R || !box) return;
+
+  var ACTIVE = { pausing: "Pausing guest", disk: "Copying disk", state: "Saving device state", memory: "Copying memory" };
+  var WHY = {
+    name: "Use 1 to 12 letters, digits, dots, dashes, or underscores.",
+    json: "The request was not understood.",
+    nodisk: "This disk is no longer in the datastore.",
+    nosnap: "That snapshot no longer exists.",
+    template: "Templates cannot have snapshots.",
+    cloning: "This disk is being cloned.",
+    busy: "Another snapshot job is running.",
+    clone_busy: "A disk clone is running. Try again when it finishes.",
+    stopped: "The guest is stopped or stopping.",
+    running: "Stop the guest first for a disk-only operation.",
+    firmware: "The guest is still in firmware. Try again once the OS is up.",
+    tsc: "This host cannot pause guests.",
+    snapfull: "The host already holds 8 snapshots. Delete one first.",
+    full: "Not enough free datastore space or disk slots.",
+    mismatch: "The guest's memory, vCPUs, or devices differ from this snapshot. Stop the guest to revert the disk only.",
+    corrupt: "The saved memory state failed its checksum. Nothing was changed.",
+    version: "This snapshot was taken by another hypervisor version. Stop the guest to revert the disk only.",
+    revert_irreversible: "The revert is already overwriting the disk and cannot be canceled.",
+    pause_timeout: "The guest did not pause in time.",
+    io: "A datastore I/O error stopped the job.",
+    state: "The guest state could not be captured.",
+    memory: "Guest memory could not be copied.",
+    torn: "The revert stopped partway. The guest stays paused. Revert again or stop it.",
+    catalog: "The snapshot catalog could not be read at boot.",
+    unready: "The storage controller is not ready.",
+    idle: "No snapshot job is running."
+  };
+
+  var guests = [];
+  var snaps = [];
+  var job = null;
+  var openOff = 0;
+  var openVm = null;
+  var listBusy = false;
+  var statBusy = false;
+  var sending = false;
+  var timer = 0;
+  var seq = 0;
+  var listKey = "";
+  var focusEl = null;
+  var wasLive = null;
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function btn(text, cls, fn) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", function () { if (!b.disabled) fn(); });
+    return b;
+  }
+  function allowed() {
+    return !R.isUp() && R.getAuth() !== false;
+  }
+  function onGuests() {
+    return !!document.querySelector('.pg.on[data-pg="guests"]');
+  }
+  function offOf(vm) {
+    var m = String(vm.boot || "").match(/\/disk\/(\d+)\//);
+    return m ? Number(m[1]) : 0;
+  }
+  function isOn(vm) { return !!(vm && (vm.stop || vm.paused)); }
+  function active() { return !!(job && ACTIVE[job.state]); }
+  function why(r, code) { return WHY[r] || ("Refused (" + (r || code) + ")"); }
+  function size(bytes) {
+    var mib = (bytes || 0) / 1048576;
+    return mib >= 1024 ? (mib / 1024).toFixed(1) + " GiB" : Math.round(mib) + " MiB";
+  }
+  function when(unix) {
+    return unix ? new Date(unix * 1000).toLocaleString() : "Time unknown";
+  }
+
+  function call(method, path, body) {
+    return R.api(method, path, body ? JSON.stringify(body) : undefined).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        return { ok: res.ok && j && j.ok !== false, status: res.status, j: j || {} };
+      });
+    });
+  }
+
+  // One drawer, moved under whichever row is open. The guest list is
+  // rebuilt on every poll, so the drawer keeps its own state.
+  var drawer = el("div", "snap-drawer");
+  drawer.id = "snap-drawer";
+  var head = el("div", "snap-head");
+  var title = el("h3", "", "Snapshots");
+  head.appendChild(title);
+  var close = btn("×", "ghost snap-x", function () { toggle(0); });
+  close.setAttribute("aria-label", "Close snapshots");
+  head.appendChild(close);
+
+  var form = el("form", "snap-form");
+  var nameLab = el("label", "", "Name");
+  var nameIn = el("input");
+  nameIn.id = "snap-name";
+  nameIn.maxLength = 12;
+  nameIn.placeholder = "pre-patch";
+  nameIn.autocomplete = "off";
+  nameLab.appendChild(nameIn);
+  var memLab = el("label", "snap-check");
+  var memIn = el("input");
+  memIn.type = "checkbox";
+  memIn.id = "snap-mem";
+  memLab.appendChild(memIn);
+  memLab.appendChild(el("span", "", "Include live memory (pauses briefly)"));
+  var take = el("button", "pri", "Take Snapshot");
+  take.type = "submit";
+  take.id = "snap-take";
+  form.appendChild(nameLab);
+  form.appendChild(memLab);
+  form.appendChild(take);
+  var hint = el("p", "note");
+  hint.id = "snap-hint";
+
+  var prog = el("div", "snap-prog");
+  prog.id = "snap-prog";
+  prog.hidden = true;
+  var progLine = el("div", "snap-prog-line");
+  var progText = el("span");
+  var cancel = btn("Cancel", "ghost", function () {
+    act("POST", "/perc/snapshot/cancel", null, function () { return "Canceling…"; });
+  });
+  cancel.id = "snap-cancel";
+  progLine.appendChild(progText);
+  progLine.appendChild(cancel);
+  var bar = el("div", "snap-bar");
+  bar.setAttribute("role", "progressbar");
+  bar.setAttribute("aria-valuemin", "0");
+  bar.setAttribute("aria-valuemax", "100");
+  var fill = el("div", "snap-fill");
+  bar.appendChild(fill);
+  prog.appendChild(progLine);
+  prog.appendChild(bar);
+
+  var msg = el("p", "snap-msg");
+  msg.id = "snap-msg";
+  msg.setAttribute("role", "status");
+  var list = el("div", "snap-list");
+
+  [head, form, hint, prog, msg, list].forEach(function (n) { drawer.appendChild(n); });
+
+  drawer.addEventListener("focusin", function (e) { focusEl = e.target; });
+  drawer.addEventListener("focusout", function (e) {
+    var t = e.target;
+    setTimeout(function () {
+      if (focusEl === t && t.isConnected && document.activeElement !== t) focusEl = null;
+    }, 0);
+  });
+
+  function say(text, bad) {
+    msg.textContent = text || "";
+    msg.className = bad ? "snap-msg bad" : "snap-msg";
+  }
+
+  function act(method, path, body, done) {
+    if (!allowed() || sending) return;
+    sending = true;
+    seq++;
+    say("");
+    paint();
+    call(method, path, body).then(function (r) {
+      sending = false;
+      seq++;
+      if (r.ok) {
+        say(done(r.j));
+        return loadList(true).then(function () { R.loadSpare(); });
+      }
+      say(why(r.j.reason, r.status), true);
+      paint();
+      loadList(true);
+    }).catch(function () {
+      sending = false;
+      say("The request did not reach the host.", true);
+      paint();
+    });
+  }
+
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (take.disabled) return;
+    var name = nameIn.value.trim();
+    if (!/^[A-Za-z0-9._-]{1,12}$/.test(name)) {
+      say(WHY.name, true);
+      nameIn.focus();
+      return;
+    }
+    act("POST", "/perc/disks/" + openOff + "/snapshots", { name: name, memory: memIn.checked }, function () {
+      nameIn.value = "";
+      return "Taking snapshot " + name + "…";
+    });
+  });
+
+  function revert(s) {
+    var live = s.has_memory && isOn(openVm);
+    var q = "Revert guest " + openVm.id + " to \"" + s.name + "\"? ";
+    if (live) q += "Disk and memory return to that moment. Everything since is lost.";
+    else if (s.has_memory) q += "The guest is stopped, so only the disk is restored and the saved memory is not used. Everything on the disk since then is lost.";
+    else q += "Everything on the disk since then is lost.";
+    if (!window.confirm(q)) return;
+    act("POST", "/perc/snapshots/" + s.id + "/revert", live ? {} : { disk_only: true }, function (j) {
+      return j.mode === "live" ? "Reverting disk and memory…" : "Reverting disk only…";
+    });
+  }
+  function remove(s) {
+    if (!window.confirm("Delete snapshot \"" + s.name + "\"? This cannot be undone.")) return;
+    act("DELETE", "/perc/snapshots/" + s.id, null, function () { return "Deleted " + s.name + "."; });
+  }
+
+  function setJob(j) {
+    var before = active();
+    job = j || null;
+    if (active() && !timer) timer = setInterval(loadStatus, 1000);
+    if (!active() && timer) {
+      clearInterval(timer);
+      timer = 0;
+    }
+    if (before && job && !active()) {
+      var what = job.op === "revert" ? (job.mode === "live" ? "Revert" : "Disk-only revert") : "Snapshot";
+      var text = what + " " + job.state + ".";
+      if (job.state === "done") text = job.op === "revert" ? what + " complete." : "Snapshot saved.";
+      if (job.state === "failed") text = what + " failed: " + why(job.reason, "unknown");
+      R.setS(text);
+      if (job.off === openOff) say(text, job.state === "failed");
+      return true;
+    }
+    return false;
+  }
+
+  function loadList(force) {
+    if (!allowed() || !onGuests() || (listBusy && !force)) return Promise.resolve();
+    listBusy = true;
+    var mine = ++seq;
+    return call("GET", "/perc/snapshots").then(function (r) {
+      if (mine !== seq) return;
+      listBusy = false;
+      if (!r.ok) return;
+      snaps = r.j.snapshots || [];
+      var ended = setJob(r.j.job);
+      paint();
+      if (ended) R.loadSpare();
+    }).catch(function () { if (mine === seq) listBusy = false; });
+  }
+
+  function loadStatus() {
+    if (!active()) { setJob(job); return; }
+    if (!allowed() || !onGuests() || statBusy || sending) return;
+    statBusy = true;
+    var mine = seq;
+    call("GET", "/perc/snapshot/status").then(function (r) {
+      statBusy = false;
+      if (!r.ok || mine !== seq) return;
+      if (setJob(r.j)) {
+        loadList(true);
+        R.loadSpare();
+      }
+      paint();
+    }).catch(function () { statBusy = false; });
+  }
+
+  function paint() {
+    if (!openVm) return;
+    var on = isOn(openVm);
+    var busy = active() || sending;
+    title.textContent = "Snapshots · guest " + openVm.id;
+    if (on !== wasLive) {
+      memIn.checked = on;
+      wasLive = on;
+    }
+    memIn.disabled = !on;
+    if (!on) memIn.checked = false;
+    take.disabled = busy || (on && !memIn.checked);
+    if (!on) hint.textContent = "The guest is stopped. Start it to include live memory.";
+    else if (!memIn.checked) hint.textContent = "Stop the guest to take a disk-only snapshot.";
+    else hint.textContent = "The guest stays paused while its disk and memory are copied.";
+
+    var mineJob = active() && job.off === openOff;
+    prog.hidden = !mineJob;
+    if (active() && !mineJob) hint.textContent = "A snapshot job is running on another guest.";
+    if (mineJob) {
+      var pct = job.total_bytes ? Math.min(100, Math.floor(job.copied_bytes * 100 / job.total_bytes)) : 0;
+      var phase = ACTIVE[job.state];
+      if (job.op === "revert" && job.state === "state") phase = "Checking saved state";
+      progText.textContent = (job.op === "revert" ? "Revert" : "Snapshot") + " · " + phase + " · " +
+        size(job.copied_bytes) + " / " + size(job.total_bytes) + " (" + pct + "%)";
+      fill.style.width = pct + "%";
+      bar.setAttribute("aria-valuenow", String(pct));
+      var locked = job.op === "revert" && (job.state === "disk" || job.state === "memory");
+      cancel.disabled = sending || locked || job.cancelable === false;
+      cancel.title = locked ? "A revert cannot be canceled once it overwrites the disk." : "";
+    }
+
+    var rows = snaps.filter(function (s) { return s.off === openOff; });
+    var key = JSON.stringify([rows, on, busy, active() ? job.snap_id : 0]);
+    if (key === listKey) return;
+    listKey = key;
+    list.textContent = "";
+    if (!rows.length) {
+      list.appendChild(el("p", "empty", "No snapshots for this guest."));
+      return;
+    }
+    var table = el("table", "snap-table");
+    var thead = el("thead");
+    var hr = el("tr");
+    ["Name", "Type", "Size", "Taken", ""].forEach(function (h) { hr.appendChild(el("th", "", h)); });
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var tbody = el("tbody");
+    rows.slice().reverse().forEach(function (s) {
+      var tr = el("tr");
+      tr.appendChild(el("td", "snap-n", s.name));
+      var kind = el("td");
+      kind.appendChild(el("span", s.has_memory ? "snap-badge mem" : "snap-badge", s.has_memory ? "Disk + RAM" : "Disk only"));
+      tr.appendChild(kind);
+      tr.appendChild(el("td", "", size((s.disk_mib + (s.mem_mib || 0)) * 1048576)));
+      tr.appendChild(el("td", "", when(s.created_unix)));
+      var acts = el("td", "snap-acts");
+      var rv = btn(!on && s.has_memory ? "Revert disk" : "Revert", "ghost", function () { revert(s); });
+      rv.disabled = busy || (on && !s.has_memory);
+      if (on && !s.has_memory) rv.title = "Stop the guest to revert a disk-only snapshot.";
+      else if (!on && s.has_memory) rv.title = "The guest is stopped. Only the disk is restored.";
+      var del = btn("Delete", "danger", function () { remove(s); });
+      del.disabled = sending || (active() && job.snap_id === s.id);
+      acts.appendChild(rv);
+      acts.appendChild(del);
+      tr.appendChild(acts);
+      tbody.appendChild(tr);
+    });
+    table.appendChild(tbody);
+    list.appendChild(table);
+  }
+  memIn.addEventListener("change", paint);
+
+  function toggle(off) {
+    openOff = off === openOff ? 0 : off;
+    openVm = null;
+    wasLive = null;
+    listKey = "";
+    focusEl = null;
+    nameIn.value = "";
+    say("");
+    if (drawer.parentNode) drawer.parentNode.removeChild(drawer);
+    decorate();
+    if (openOff) loadList(true);
+  }
+
+  function decorate() {
+    var rows = box.querySelectorAll(":scope > .row");
+    var keep = focusEl;
+    var selA = 0, selB = 0;
+    if (keep === nameIn) {
+      selA = nameIn.selectionStart;
+      selB = nameIn.selectionEnd;
+    }
+    var found = false;
+    guests.forEach(function (vm, i) {
+      var row = rows[i];
+      if (!row || vm.act === "ISO") return;
+      var acts = row.querySelector(".acts");
+      var st = row.querySelector(".st");
+      if (!acts) return;
+      var off = offOf(vm);
+      var b = acts.querySelector(".snap-btn");
+      if (!b) {
+        b = btn("Snapshots", "ghost snap-btn", function () { toggle(off); });
+        acts.insertBefore(b, acts.querySelector("select"));
+        if (vm.snaps > 0 && st) {
+          st.parentNode.insertBefore(el("span", "snap-badge", vm.snaps + (vm.snaps === 1 ? " snap" : " snaps")), st.nextSibling);
+        }
+      }
+      b.disabled = !off || !!vm.template || !!vm.cloning;
+      if (!off) b.title = "Snapshots need a datastore disk.";
+      var open = !!off && off === openOff && !b.disabled;
+      b.classList.toggle("on", open);
+      b.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) {
+        found = true;
+        openVm = vm;
+        if (row.nextSibling !== drawer) box.insertBefore(drawer, row.nextSibling);
+      }
+    });
+    if (!found) {
+      if (drawer.parentNode) drawer.parentNode.removeChild(drawer);
+      if (openOff && guests.length) { openOff = 0; openVm = null; }
+      return;
+    }
+    paint();
+    if (keep && keep.isConnected && document.activeElement !== keep &&
+        (!document.activeElement || document.activeElement === document.body)) {
+      keep.focus({ preventScroll: true });
+      if (keep === nameIn) nameIn.setSelectionRange(selA, selB);
+    }
+  }
+
+  var prevSpare = R.onSpare;
+  R.onSpare = function (b) {
+    if (prevSpare) prevSpare(b);
+    guests = (b && b.guests) || [];
+    decorate();
+  };
+  if (R.getSpare && R.getSpare()) {
+    guests = R.getSpare().guests || [];
+    decorate();
+  }
+  setInterval(function () { if (!sending) loadList(false); }, 5000);
+  document.addEventListener("click", function (e) {
+    var t = e.target && e.target.closest ? e.target.closest('[data-go="guests"], [data-jump], #nav-vms button') : null;
+    if (t) setTimeout(function () { loadList(false); }, 0);
+  });
+})();

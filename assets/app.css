@@ -156,3 +156,31 @@ footer.note{margin-top:1rem}
 #spare-list .row[data-quota]{grid-template-columns:3rem minmax(13rem,1fr) auto}
 #spare-list .row[data-quota] .acts{justify-content:flex-end;max-width:52rem}
 @media(max-width:900px){#spare-list .row[data-quota]{grid-template-columns:2rem 1fr}#spare-list .row[data-quota] .acts{grid-column:1/-1;justify-content:flex-start}}
+.snap-badge{display:inline-block;margin:.2rem 0 0 .35rem;padding:.08rem .45rem;border-radius:999px;border:1px solid #d9c9bc;background:#f7f1eb;color:#6b4a33;font-size:.68rem;white-space:nowrap}
+.snap-badge.mem{border-color:#9fcfcb;background:#e6f4f3;color:var(--top)}
+.snap-table .snap-badge{margin:0}
+button.ghost.snap-btn.on{border-color:var(--accent);background:#fdf3eb}
+.snap-drawer{margin:0 0 .6rem;padding:.8rem 1rem 1rem;background:#fcfaf8;border:1px solid var(--line);border-top:2px solid var(--accent);border-radius:0 0 6px 6px}
+.snap-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.5rem}
+.snap-head h3{margin:0}
+.snap-x{padding:.1rem .5rem;line-height:1.2}
+.snap-form{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:flex-end}
+.snap-form #snap-name{width:11rem}
+label.snap-check{flex-direction:row;align-items:center;gap:.4rem;padding:.45rem 0;font-size:.85rem;letter-spacing:0;text-transform:none;color:var(--ink)}
+.snap-check input{min-width:0;accent-color:var(--accent-deep)}
+.snap-check input:disabled+span{color:var(--off)}
+.snap-prog{margin:.7rem 0;padding:.55rem .7rem;background:#fff;border:1px solid var(--line);border-radius:4px}
+.snap-prog[hidden]{display:none}
+.snap-prog-line{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;font-size:.85rem}
+.snap-bar{height:8px;margin-top:.45rem;background:#e6ddd5;border-radius:4px;overflow:hidden}
+.snap-fill{height:100%;width:0;background:var(--accent);transition:width .3s}
+.snap-msg{margin:.5rem 0 0;font-size:.85rem;color:var(--ok)}
+.snap-msg.bad{color:var(--bad)}
+.snap-msg:empty{display:none}
+.snap-list{margin-top:.7rem;overflow-x:auto}
+.snap-table{width:100%;border-collapse:collapse;font-size:.85rem;background:#fff}
+.snap-table th{text-align:left;font-size:.68rem;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);font-weight:600}
+.snap-table th,.snap-table td{padding:.4rem .55rem;border-bottom:1px solid var(--line);white-space:nowrap}
+.snap-table .snap-n{font-weight:600}
+.snap-acts{text-align:right}
+.snap-acts button,.snap-prog button{padding:.25rem .6rem;font-size:.8rem;margin-left:.3rem}
