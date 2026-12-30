@@ -640,6 +640,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 
 [[package]]
+name = "raynu-cli"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "hmac",
+ "p256",
+ "r640-hypervisor",
+ "rcgen",
+ "rsa",
+ "rustls",
+ "rustls-pki-types",
+ "sha2",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
