@@ -27,7 +27,7 @@ pub const GLOBALS: &[Flag] = &[
     opt(
         "host",
         "url",
-        "Hypervisor URL, e.g. https://10.99.99.223 (env RAYNU_HOST)",
+        "Hypervisor URL, e.g. https://10.99.99.223:8443 (env RAYNU_HOST)",
     ),
     opt(
         "profile",

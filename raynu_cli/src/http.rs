@@ -622,10 +622,14 @@ impl Client {
             }
         }
         let e = last.unwrap_or_else(|| io::Error::other("no address"));
-        Err(io_error(
-            &format!("connecting to {}", self.target.url()),
-            &e,
-        ))
+        let mut err = io_error(&format!("connecting to {}", self.target.url()), &e);
+        if self.target.tls && !self.target.explicit_port {
+            err.msg.push_str(&format!(
+                "\n  RayNu-V usually listens on port 8443: try --host {}:8443",
+                self.target.url()
+            ));
+        }
+        Err(err)
     }
 
     pub fn send(&self, req: &Request) -> Result<Response> {

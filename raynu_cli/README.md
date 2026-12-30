@@ -12,13 +12,14 @@ cargo build --release -p raynu-cli
 ## Getting started
 
 ```bash
-raynu login --host https://10.99.99.223 --pin-sha256 <sha256-of-host-cert> --user admin
+raynu login --host https://10.99.99.223:8443 --pin-sha256 <sha256-of-host-cert> --user admin
 raynu host overview
 raynu guest list
 raynu --json disk list | jq .
 ```
 
-`raynu <command> --help` describes each command.
+`raynu <command> --help` describes each command. An `https://` URL without a
+port uses 443, so include `:8443` for a standard RayNu-V host.
 
 ## Trust
 
