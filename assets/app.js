@@ -474,7 +474,7 @@
       var cells = el("div", "pin-cells");
       coresOn(n.id).forEach(function (c) {
         var us = c.units || [];
-        var cls = "pin-cell" + (c.watchdog ? " wd" : us.length ? (us[0].paused ? " paused" : " busy") : "");
+        var cls = "pin-cell" + (c.watchdog ? " wd" : us.length ? (us.every(function (u) { return u.paused; }) ? " paused" : " busy") : "");
         var cell = el("div", cls);
         cell.appendChild(el("b", "", "c" + c.core));
         var what = c.watchdog ? "watchdog" : us.length ? us.map(unitName).join(", ") : "idle";

@@ -1212,6 +1212,7 @@ mod hw {
             super::super::pause_core0_idle();
         }
         if !slot::cpu_shared() {
+            crate::arch::host_smp::maybe_note_single_held(cu);
             // Post-EBS idle HLT on core 0 parks instead of spinning
             // VMRESUME → HLT. Firmware and pre-EBS stay on enter_guest.
             if super::core0_should_halt_park(
@@ -1472,6 +1473,7 @@ mod hw {
         let before = crate::arch::host_smp::queue_counts();
         recall_slot_cores(cur);
         crate::arch::host_smp::clear_slot_units(cur);
+        crate::mgmt::guest_pin::clear_slot(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();

@@ -1312,3 +1312,29 @@ fn b17_rebalance_never_leaves_a_pin_mask() {
         assert_eq!(assigned(b17_slot::unit(1, 1)), 3);
     });
 }
+
+#[test]
+fn b17_sole_anchor_stays_beside_several_pinned_units() {
+    with_two_nodes(|| {
+        b17_guest(0, PinMode::Auto, 0, &[0]);
+        b17_guest(1, PinMode::Numa(1), 0, &[0]);
+        b17_guest(2, PinMode::Cores(0x0010), 0, &[0]);
+        let auto = b17_slot::unit(0, 0);
+        assert!(keep_as_anchor(auto));
+
+        assign_unit(b17_slot::unit(2, 0), 4);
+        b17_guest(3, PinMode::Auto, 0, &[0]);
+        assert!(!keep_as_anchor(auto));
+    });
+}
+
+#[test]
+fn b17_scheduler_notes_a_lone_held_unit_and_clears_on_leave() {
+    let sched = include_str!("../vmx/guest_sched.rs");
+    let lone = sched.split_once("if !slot::cpu_shared() {").unwrap().1;
+    let lone = lone.split_once("core0_halt_pause(cu)").unwrap().0;
+    assert!(lone.contains("maybe_note_single_held(cu)"));
+    let left = sched.split_once("pub unsafe fn on_guest_left()").unwrap().1;
+    let clear = left.find("guest_pin::clear_slot(cur)").unwrap();
+    assert!(clear < left.find("slot::set_on(cur, false)").unwrap());
+}

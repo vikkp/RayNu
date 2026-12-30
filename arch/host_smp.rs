@@ -2667,23 +2667,27 @@ pub fn pinned_off_core0(unit: usize) -> bool {
     !slot_allows(crate::guest::slot::unit_slot(unit), 0)
 }
 
-/// Whether `offload` should leave `unit` on core 0 as the I4 anchor so a
-/// pinned unit sharing core 0 can leave instead.
+/// Whether `offload` should leave `unit` on core 0 as the I4 anchor. True
+/// when it is the only unit there allowed on core 0 and at least one unit
+/// pinned elsewhere shares core 0 with it.
 pub fn keep_as_anchor(unit: usize) -> bool {
     use crate::guest::slot;
     if pinned_off_core0(unit) {
         return false;
     }
-    let mut others = 0;
+    let mut other_allowed = 0;
     let mut pinned = false;
     for u in 0..slot::MAX_UNITS {
         if u == unit || assigned(u) != 0 || !unit_live(u) {
             continue;
         }
-        others += 1;
-        pinned |= pinned_off_core0(u);
+        if pinned_off_core0(u) {
+            pinned = true;
+        } else {
+            other_allowed += 1;
+        }
     }
-    pinned && others == 1
+    pinned && other_allowed == 0
 }
 
 fn unit_live(u: usize) -> bool {
@@ -2775,6 +2779,22 @@ pub unsafe fn fetch_anchor(unit: usize) -> Option<usize> {
     }
     set_home(other, NO_CORE);
     Some(other)
+}
+
+/// [`note_held_on_core0`] for the only vCPU on the host. That path returns
+/// before [`fetch_anchor`] is reached.
+#[cfg(target_os = "uefi")]
+pub fn maybe_note_single_held(unit: usize) {
+    if cores_online() <= 1 || !pinned_off_core0(unit) {
+        return;
+    }
+    let s = crate::guest::slot::unit_slot(unit);
+    if s >= HELD_NOTED.len() || HELD_NOTED[s].load(Ordering::Relaxed) {
+        return;
+    }
+    if bsp_rebalance_ok(s) {
+        note_held_on_core0(unit);
+    }
 }
 
 /// One line per launch when I4 keeps a pinned unit on core 0.
