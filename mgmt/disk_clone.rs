@@ -153,6 +153,7 @@ fn rollback_dst(dst_off: u64, dst_has_profile: bool, dst_has_seed: bool) {
         return;
     }
     let _ = crate::mgmt::disk_store::delete_disk(dst_off);
+    crate::mgmt::guest_tools::forget(dst_off);
     if dst_has_profile {
         crate::mgmt::guest_cpu::remove(dst_off);
         crate::mgmt::megaraid::flush_guest_cpu();
@@ -297,6 +298,8 @@ pub fn start_clone(
         rollback_dst(dst_off, need_profile, seed.is_some());
         return Err("busy");
     }
+    crate::mgmt::guest_tools::forget(src_off);
+    crate::mgmt::guest_tools::forget(dst_off);
     log_clone("start", src_off, dst_off, total_bytes);
     Ok((dst_off, total_bytes))
 }

@@ -1691,6 +1691,9 @@ pub(super) unsafe fn store_ap_vmcs_pages(slot_n: usize, mut next: impl FnMut() -
 
 #[cfg(target_os = "uefi")]
 pub(super) unsafe fn apply_profile_for_start() {
+    // ADR-029 §3.1: first boot, Start and guest reboot all pass here.
+    crate::devices::ide_cdrom::clear_tools(slot::current());
+    crate::mgmt::guest_tools::arm_for_launch();
     let ram = crate::mgmt::guest_cpu::armed_ram_mib();
     crate::vmx::guest_uefi::GUEST_RAM_BYTES.store(u64::from(ram) * 1024 * 1024, Ordering::Release);
     if crate::mgmt::guest_cpu::armed_windows() {
@@ -1702,12 +1705,15 @@ pub(super) unsafe fn apply_profile_for_start() {
         ept_trap_programmed_virtio_bars();
         if crate::mgmt::iso_library::present_as_cd() {
             let _ = crate::devices::ide_cdrom::present_library();
+        } else if crate::mgmt::guest_tools::slot_mounted() {
+            let _ = crate::devices::ide_cdrom::present_tools();
         }
     } else {
         crate::devices::guest_hyperv::reset();
         crate::devices::guest_nvme::reset();
         crate::devices::guest_e1000e::reset();
     }
+    crate::devices::guest_virtio_blk::sync_tools_iso();
 }
 
 /// B17: arm this slot's pin policy once its RAM is known.

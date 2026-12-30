@@ -1019,3 +1019,137 @@ fn identify_word80_and_mmc_toc_event_disc_info() {
     assert_eq!(&disc[3..7], &[1, 1, 1, 1]);
     reset();
 }
+
+fn tools_cmd(op: u8, out: &mut [u8]) -> bool {
+    let mut cdb = [0u8; 12];
+    cdb[0] = op;
+    match op {
+        0x03 | 0x12 => cdb[4] = out.len() as u8,
+        0x28 => {
+            cdb[5] = 16;
+            cdb[8] = 1;
+        }
+        0xA8 => {
+            cdb[5] = 16;
+            cdb[9] = 1;
+        }
+        0x4A => {
+            cdb[1] = 1;
+            cdb[4] = 0x10;
+            cdb[8] = 8;
+        }
+        _ => cdb[8] = out.len() as u8,
+    }
+    let _ = ata_io(0x01F4, false, 1, 0xFF);
+    let _ = ata_io(0x01F5, false, 1, 0xFF);
+    let _ = ata_io(0x01F7, false, 1, 0xA0);
+    for chunk in cdb.chunks(2) {
+        let _ = ata_io(0x01F0, false, 2, u64::from(chunk[0]) | (u64::from(chunk[1]) << 8));
+    }
+    if ata_io(0x01F7, true, 1, 0) as u8 & 0x01 != 0 {
+        return false;
+    }
+    for pair in out.chunks_mut(2) {
+        let w = ata_io(0x01F0, true, 2, 0);
+        pair[0] = w as u8;
+        pair[1] = (w >> 8) as u8;
+    }
+    true
+}
+
+fn tools_sense(op: u8) -> (u8, u8) {
+    assert!(!tools_cmd(op, &mut []), "{op:#x} must fail");
+    let mut sense = [0u8; 18];
+    assert!(tools_cmd(0x03, &mut sense));
+    (sense[2] & 0x0F, sense[12])
+}
+
+fn tools_event() -> (u8, u8) {
+    let mut ev = [0u8; 8];
+    assert!(tools_cmd(0x4A, &mut ev));
+    (ev[4], ev[5])
+}
+
+fn arm_tools_cd() {
+    use crate::mgmt::guest_tools;
+    reset();
+    crate::mgmt::iso_library::clear_library_for_test();
+    guest_tools::reset_for_test();
+    assert!(present_placeholder());
+    crate::devices::guest_hyperv::enable();
+    assert!(guest_tools::arm(42));
+    guest_tools::arm_for_slot(42);
+    assert!(super::present_tools());
+}
+
+fn disarm_tools_cd() {
+    crate::mgmt::guest_tools::reset_for_test();
+    disarm_windows_library_cd();
+}
+
+#[test]
+fn tools_cd_serves_raynutools_and_changes_media_live() {
+    use crate::mgmt::guest_tools::{slot_mounted, TOOLS_ISO_BLOCKS};
+    let _iso = crate::mgmt::iso_library::iso_test_lock();
+    arm_tools_cd();
+    assert!(super::windows_tools_cd());
+    assert!(!linux_ata_floating_bus(true));
+    assert_eq!(retained_len(), MOCK_EFI_ISO_BYTES, "product window switch untouched");
+    assert_eq!(pci_cfg_read(0x10, 4), 0);
+
+    let mut cap = [0u8; 8];
+    assert!(tools_cmd(0x25, &mut cap));
+    assert_eq!(cap[..4], (TOOLS_ISO_BLOCKS - 1).to_be_bytes());
+    let mut toc = [0u8; 20];
+    assert!(tools_cmd(0x43, &mut toc));
+    assert_eq!(toc[16..20], TOOLS_ISO_BLOCKS.to_be_bytes());
+    for op in [0x28, 0xA8] {
+        let mut pvd = [0u8; 2048];
+        assert!(tools_cmd(op, &mut pvd));
+        assert_eq!(&pvd[40..50], b"RAYNUTOOLS");
+    }
+    assert!(!super::library_read_pending());
+    let _ = host_read10(20).unwrap();
+    let _ = host_read10(22).unwrap();
+    assert!(!eltorito_catalog_read() && !eltorito_boot_image_read());
+    assert_eq!(tools_event(), (0, 2));
+
+    assert!(super::eject_tools_live(0));
+    assert!(!slot_mounted());
+    assert!(!linux_ata_floating_bus(true), "empty tray stays responsive");
+    assert_eq!(tools_event(), (3, 0));
+    assert_eq!(tools_event(), (0, 0));
+    assert_eq!(tools_sense(0x00), (0x06, 0x28));
+    for op in [0x00, 0x25, 0x28, 0xA8, 0x43] {
+        assert_eq!(tools_sense(op), (0x02, 0x3A));
+    }
+
+    assert!(super::insert_tools_live(0));
+    assert!(slot_mounted());
+    assert_eq!(tools_sense(0x00), (0x06, 0x28));
+    assert_eq!(tools_event(), (2, 2));
+    assert_eq!(tools_event(), (0, 2));
+    assert!(tools_cmd(0x00, &mut []));
+    assert!(tools_cmd(0x25, &mut cap));
+    assert_eq!(cap[..4], (TOOLS_ISO_BLOCKS - 1).to_be_bytes());
+
+    assert!(super::eject_tools_live(0));
+    reset();
+    assert!(!super::windows_tools_cd() && !super::tools_tray_visible(0));
+    assert!(!super::insert_tools_live(0));
+    assert!(!super::eject_tools_live(99));
+    disarm_tools_cd();
+}
+
+#[test]
+fn library_iso_wins_over_tools_cd() {
+    let _iso = arm_windows_library_cd();
+    let lib = retained_len();
+    crate::mgmt::guest_tools::set_slot_mounted(0, true);
+    assert!(!super::present_tools());
+    assert!(!super::windows_tools_cd());
+    assert_eq!(retained_len(), lib);
+    let _ = tools_cmd(0x28, &mut []);
+    assert!(super::take_library_read().is_some(), "read goes to the library");
+    disarm_tools_cd();
+}

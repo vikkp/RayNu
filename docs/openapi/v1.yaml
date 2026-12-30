@@ -193,7 +193,7 @@ paths:
       summary: Delete a snapshot and free its datastore extent
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib. A guest row with snapshots carries snaps.
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib. A guest row with snapshots carries snaps. A running row carries slot. A row with RayNu Tools armed carries tools true.
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
@@ -255,6 +255,12 @@ paths:
       summary: Attach or replace the cloud-init seed on a stopped Linux disk
     delete:
       summary: Clear the cloud-init seed on a stopped Linux disk
+  /perc/guests/disk/{off}/tools/mount:
+    post:
+      summary: Mount the embedded RayNu Tools ISO on this disk's guest. Returns mounted, live, and pending_reboot. 404 nodisk. 409 template, cloning, or full.
+  /perc/guests/disk/{off}/tools/unmount:
+    post:
+      summary: Eject the RayNu Tools ISO from this disk's guest. Returns mounted, live, and pending_reboot.
   /perc/boot:
     get:
       summary: Latched spare boot choice
