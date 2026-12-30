@@ -536,8 +536,9 @@ pub fn snap_xcr0_ok(xcr0: u64, mask: u64) -> bool {
         && group(0x6_0000)
 }
 
-/// `XRSTOR` accepts this standard-form image (Intel SDM Vol. 1 §13.8.1):
-/// no reserved MXCSR bit, XSTATE_BV inside XCR0, and header bytes 8..24 zero.
+/// `XRSTOR` accepts this standard-form image (Intel SDM Vol. 1 §13.4.2,
+/// §13.8.1): no reserved MXCSR bit, XSTATE_BV inside XCR0, and the rest of
+/// the 64-byte XSAVE header (bytes 520..576) zero.
 pub fn snap_xsave_ok(img: &[u8], mask: u64) -> bool {
     if img.len() < 576 {
         return false;
@@ -547,7 +548,7 @@ pub fn snap_xsave_ok(img: &[u8], mask: u64) -> bool {
     bv.copy_from_slice(&img[512..520]);
     mxcsr & 0xFFFF_0000 == 0
         && u64::from_le_bytes(bv) & !mask == 0
-        && img[520..536].iter().all(|&b| b == 0)
+        && img[520..576].iter().all(|&b| b == 0)
 }
 
 crate::devices::snap_codec::snap_hooks!(b"SCHD");
@@ -656,6 +657,14 @@ mod snap_test {
         img[512] = 0;
         img[527] = 0x80;
         assert!(!snap_xsave_ok(&img, 7));
+        img[527] = 0;
+        for i in [536, 575] {
+            img[i] = 1;
+            assert!(!snap_xsave_ok(&img, 7), "reserved header byte {i}");
+            img[i] = 0;
+        }
+        img[576] = 1;
+        assert!(snap_xsave_ok(&img, 7), "extended state starts after the header");
     }
 }
 
