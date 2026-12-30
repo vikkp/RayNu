@@ -1,0 +1,37 @@
+# ADR-021 E13: operator CLI for the RayNu-V REST API. Runs on the operator's
+# macOS / Linux machine. Host-only; never linked into r640-hypervisor.efi.
+
+[package]
+name = "raynu-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Operator CLI client for the RayNu-V REST API"
+license = "BUSL-1.1"
+publish = false
+
+[lib]
+name = "raynu_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "raynu"
+path = "src/main.rs"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-pki-types = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+r640-hypervisor = { path = ".." }
+# `mgmt/tls12.rs` is `cfg(any(test, feature = "uefi-bin"))`, so the library
+# built as a dependency does not export `Tls12Listen`. The integration test
+# compiles that same source itself and needs the crates it uses.
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+hmac = { version = "0.12", default-features = false }
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic", "ecdsa"] }
+rsa = { version = "0.9", default-features = false, features = ["sha2"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("uefi-bin"))'] }
