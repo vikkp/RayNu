@@ -274,7 +274,7 @@
           "status": "in flight",
           "ships": "Final",
           "ref": "ADR-014",
-          "note": "PR #521 (cursor/wave-12-b14-linux-distros, d6883aab): Nindak Pass-4 GO; openSUSE Leap 15.6 and Debian 13 verified on R640 iron; Rocky 9.9 pending.",
+          "note": "PR #521 (cursor/wave-12-b14-linux-distros, d6883aab): Nindak Pass-4 GO for R640 UEFI Secure Boot flash; R640 iron verification underway (Debian 13, openSUSE Leap 15.6, Rocky 9.9).",
           "wave": "12"
         },
         {
@@ -1750,7 +1750,7 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). Wave 12 stays open. `B14`, `B16`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). Wave 12 stays open: `B10`–`B13` and `B15` are lived; `B14` and `B16`–`B18` are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
         "lived": 5,
         "in flight": 4,
