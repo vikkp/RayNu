@@ -1997,6 +1997,10 @@ figure[id] {
   margin-bottom: 0.6rem;
 }
 
+.docs-mast__brand {
+  white-space: nowrap;
+}
+
 .docs-mast__lede {
   max-width: 46rem;
   margin: 0;
@@ -2434,7 +2438,7 @@ figure[id] {
 }
 
 @media (max-width: 900px) {
-  .docs-page {
+  body.docs-page {
     padding-top: 0;
   }
 
