@@ -230,7 +230,7 @@ fn every_command_parses_and_maps() {
         let spec = COMMANDS.iter().find(|s| s.cmd == i.cmd).unwrap();
         assert_eq!(
             r.confirm.is_some(),
-            spec.flags.iter().any(|f| f.name == "yes"),
+            spec.flags.iter().any(|f| f.name == "yes") && *line != "vd attach 1",
             "{line}"
         );
         seen.insert(i.cmd);
@@ -261,6 +261,9 @@ fn destructive_set() {
         "host addr clear",
         "host idrac clear",
         "iso clear",
+        "vd attach",
+        "disk install",
+        "guest boot reinstall",
     ]
     .into();
     assert_eq!(d, want);

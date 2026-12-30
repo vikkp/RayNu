@@ -124,8 +124,15 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
         "vd list" => get("/perc/vds"),
         "vd attach" => {
             let id = ranged("id", inv.arg(0), 0, 255)?;
-            let force = if inv.has("force") { "/force" } else { "" };
-            post(format!("/perc/vds/{id}/attach{force}"))
+            // Without /force the firmware refuses a disk with foreign data.
+            if inv.has("force") {
+                danger(
+                    format!("/perc/vds/{id}/attach/force"),
+                    format!("Force-attach virtual disk {id} and overwrite any foreign data on it?"),
+                )
+            } else {
+                post(format!("/perc/vds/{id}/attach"))
+            }
         }
         "disk list" => get("/perc/disks"),
         "disk create" => post(format!("/perc/disks/create/{}", num("mib", inv.arg(0))?)),
@@ -141,7 +148,13 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
                 format!("Delete disk {o}?"),
             )
         }
-        "disk install" => post(format!("/perc/disks/{}/install", off()?)),
+        "disk install" => {
+            let o = off()?;
+            danger(
+                format!("/perc/disks/{o}/install"),
+                format!("Install onto disk {o} and overwrite its contents?"),
+            )
+        }
         "disk template" => post(format!("/perc/disks/{}/template", off()?)),
         "disk untemplate" => post(format!("/perc/disks/{}/untemplate", off()?)),
         "disk clone" => post(format!("/perc/disks/{}/clone", off()?)),
@@ -204,7 +217,10 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
         "guest power reboot" => post(guest_path(opt, "power/reboot")?),
         "guest boot status" => get("/perc/boot"),
         "guest boot installed" => post("/perc/boot/installed"),
-        "guest boot reinstall" => post("/perc/boot/reinstall"),
+        "guest boot reinstall" => danger(
+            "/perc/boot/reinstall",
+            "Reinstall and wipe the installed image?",
+        ),
         "guest boot-next set" => {
             let delay = match inv.opt_arg(1) {
                 Some(d) => ranged("delay", d, 0, 65535)?,

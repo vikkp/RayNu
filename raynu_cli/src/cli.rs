@@ -268,7 +268,10 @@ pub const COMMANDS: &[Spec] = &[
     spec(
         "vd attach",
         "id",
-        &[sw("force", "Attach even if the disk holds foreign data")],
+        &[
+            sw("force", "Attach even if the disk holds foreign data"),
+            YES,
+        ],
         "Attach a virtual disk as the datastore",
     ),
     spec("disk list", "", &[], "List disks"),
@@ -278,7 +281,7 @@ pub const COMMANDS: &[Spec] = &[
     spec(
         "disk install",
         "off",
-        &[],
+        CONFIRM,
         "Install from the library ISO onto a disk",
     ),
     spec("disk template", "off", &[], "Mark a disk as a template"),
@@ -390,7 +393,7 @@ pub const COMMANDS: &[Spec] = &[
     ),
     spec("guest boot status", "", &[], "Show the boot choice"),
     spec("guest boot installed", "", &[], "Boot the installed image"),
-    spec("guest boot reinstall", "", &[], "Reinstall the image"),
+    spec("guest boot reinstall", "", CONFIRM, "Reinstall the image"),
     spec(
         "guest boot-next set",
         "off|1 [delay-secs]",
