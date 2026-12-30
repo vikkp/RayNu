@@ -372,6 +372,88 @@ fn clone_blocked(off: u64) -> bool {
     crate::mgmt::disk_clone::is_busy(off) || is_cloning_extent(off)
 }
 
+/// A disk with snapshots, or inside a snapshot job, keeps its shape.
+fn snap_guard(off: u64) -> Result<(), &'static str> {
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return Err("snapshotting");
+    }
+    if crate::mgmt::guest_snap::has_snapshots(off) {
+        return Err("has_snapshots");
+    }
+    Ok(())
+}
+
+/// Carve the hidden extent that holds one B16 snapshot.
+pub fn carve_snapshot(size_mib: u64) -> Result<DiskEnt, &'static str> {
+    carve_with_flags(size_mib, DISK_FLAG_SNAPSHOT)
+}
+
+/// Size of the snapshot extent at `off`. `None` for any other extent.
+pub fn snapshot_size(off: u64) -> Option<u64> {
+    disk_ent_of(off)
+        .filter(|e| e.flags == DISK_FLAG_SNAPSHOT)
+        .map(|e| e.disk_bytes)
+}
+
+/// Offsets of every snapshot extent.
+pub fn snapshot_extents() -> ([u64; DATASTORE_DISK_MAX], usize) {
+    with_table(|t| {
+        let mut out = [0u64; DATASTORE_DISK_MAX];
+        let mut n = 0;
+        for e in &t.ents[..t.count as usize] {
+            if e.flags == DISK_FLAG_SNAPSHOT {
+                out[n] = e.spare_off;
+                n += 1;
+            }
+        }
+        (out, n)
+    })
+}
+
+/// Drop one snapshot extent. Refuses every other kind of extent.
+pub fn delete_snapshot(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    let Some(ent) = disk_ent_of(off) else {
+        return Err("missing");
+    };
+    if ent.flags != DISK_FLAG_SNAPSHOT {
+        return Err("not_snapshot");
+    }
+    if extent_lba0(off).is_none() {
+        return Err("lba0");
+    }
+    if !crate::mgmt::megaraid::perc_zero_extent_header(off) {
+        return Err("zero");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_SNAPSHOT {
+            return Err("not_snapshot");
+        }
+        let prev = *t;
+        t.ents.copy_within(i + 1..n, i);
+        t.ents[n - 1] = DiskEnt {
+            spare_off: 0,
+            disk_bytes: 0,
+            flags: 0,
+        };
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    Ok(())
+}
+
 /// Size of a guest-visible disk. `None` when `off` is 0, missing, or hidden.
 pub fn disk_size(off: u64) -> Option<u64> {
     if off == 0 {
@@ -399,6 +481,7 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    snap_guard(off)?;
     if on && (autostarted(off) || shown_autostart(off)) {
         return Err("autostart");
     }
@@ -702,6 +785,7 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    snap_guard(off)?;
     let need = mib.checked_mul(MIB).ok_or("small")?;
     let cap = ceiling().ok_or("ceiling")?;
     let grown = with_table(|t| {
@@ -748,6 +832,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if off == 0 {
         return Err("protected");
     }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return Err("snapshotting");
+    }
     if busy(off) {
         return Err("running");
     }
@@ -756,6 +843,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     }
     if crate::mgmt::disk_clone::is_busy(off) {
         return Err("cloning");
+    }
+    if crate::mgmt::guest_snap::has_snapshots(off) {
+        return Err("has_snapshots");
     }
     if autostarted(off) {
         return Err("autostart");
@@ -1078,9 +1168,12 @@ pub enum StoreHttp {
 /// `GET /perc/disks`, `POST /perc/disks/create/{mib}`, `POST /perc/disks/{off}/grow/{mib}`,
 /// `POST /perc/disks/{off}/delete`, `POST /perc/disks/{off}/install`,
 /// `POST /perc/disks/{off}/template`, `POST /perc/disks/{off}/untemplate`.
-/// `POST /perc/disks/{off}/clone` is owned by the guest catalog.
+/// `POST /perc/disks/{off}/clone` and `POST /perc/disks/{off}/snapshots`
+/// are owned by the guest catalog.
 pub fn disk_store_rest(method: RestMethod, path: &str, auth: bool) -> StoreHttp {
-    if path.starts_with("/perc/disks/") && path.ends_with("/clone") {
+    if path.starts_with("/perc/disks/")
+        && (path.ends_with("/clone") || path.ends_with("/snapshots"))
+    {
         return StoreHttp::NotMine;
     }
     let mine = path == "/perc/vds"
@@ -1192,6 +1285,8 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("running") => json_reason(409, "running", body),
             Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
+            Err("has_snapshots") => json_reason(409, "has_snapshots", body),
+            Err("snapshotting") => json_reason(409, "snapshotting", body),
             Err("autostart") => json_reason(409, "autostart", body),
             Err("missing") => json_reason(404, "missing", body),
             Err(_) => json_reason(409, "refused", body),
@@ -1206,6 +1301,12 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         }
         if clone_blocked(off) {
             return json_reason(409, "cloning", body);
+        }
+        if crate::mgmt::guest_snap::is_busy(off) {
+            return json_reason(409, "snapshotting", body);
+        }
+        if snapshot_size(off).is_some() {
+            return json_reason(409, "protected_extent", body);
         }
         if !crate::mgmt::iso_library::library_complete() {
             return json_reason(409, "noiso", body);
@@ -1268,6 +1369,8 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("running") => json_reason(409, "running", body),
             Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
+            Err("has_snapshots") => json_reason(409, "has_snapshots", body),
+            Err("snapshotting") => json_reason(409, "snapshotting", body),
             Err("shrink") => json_reason(400, "shrink", body),
             Err("nospace") => json_reason(409, "nospace", body),
             Err(_) => json_reason(409, "refused", body),

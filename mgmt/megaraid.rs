@@ -4994,6 +4994,7 @@ fn perc_bind_disk_store(bar: u64, target: u8, bytes: u64, frame: u64, data: u64)
     } else {
         1024 * 1024
     };
+    let mut table_read = true;
     match read_ld_sector(bar, target, lba, frame, data) {
         Some(sector) => {
             if let Some(table) = crate::mgmt::disk_store::decode_table(&sector) {
@@ -5008,15 +5009,80 @@ fn perc_bind_disk_store(bar: u64, target: u8, bytes: u64, frame: u64, data: u64)
                 write_dec64(start_off);
                 serial::write_line("");
             } else {
+                table_read = false;
                 perc_adopt_gpt_disks(bar, target, bytes, frame, data, start);
             }
         }
         None => {
+            table_read = false;
             crate::mgmt::disk_store::adopt_found_with_start(start, &[]);
             serial::write_line("boot: C4 disk table rd skip");
         }
     }
     perc_load_iso_meta(bar, target, bytes, frame, data);
+    perc_load_guest_snap(bar, target, bytes, frame, data, table_read);
+}
+
+/// Read the B16 snapshot catalog once the disk table is bound. Without a
+/// decoded table a saved catalog is left alone.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_guest_snap(bar: u64, target: u8, bytes: u64, frame: u64, data: u64, table_read: bool) {
+    use crate::boot::serial;
+    let Some(lba) = crate::mgmt::guest_snap::snap_lba(bytes) else {
+        serial::write_line_nowait("boot: B16 snap skip lba");
+        return;
+    };
+    let sector = read_ld_sector(bar, target, lba, frame, data);
+    let usable = sector.filter(|s| table_read || &s[..8] != b"RAYNUSNP");
+    let n = crate::mgmt::guest_snap::restore(usable.as_ref());
+    serial::write_str_nowait("boot: B16 snap rd lba=");
+    write_dec64_nowait(lba);
+    if crate::mgmt::guest_snap::locked_out() {
+        serial::write_line_nowait(" unreadable (snapshots off)");
+        return;
+    }
+    serial::write_str_nowait(" n=");
+    write_dec64_nowait(n as u64);
+    serial::write_line_nowait("");
+}
+
+/// Write the staged B16 snapshot catalog. PercLock stays outside `SNAP_LOCK`.
+pub fn flush_guest_snap() {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_guest_snap_uefi();
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        if let Some((gen, _)) = crate::mgmt::guest_snap::copy_dirty() {
+            crate::mgmt::guest_snap::ack_dirty(gen);
+        }
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_guest_snap_uefi() {
+    use crate::boot::serial;
+    let Some((gen, sector)) = crate::mgmt::guest_snap::copy_dirty() else {
+        return;
+    };
+    let matched = {
+        let _perc = crate::mgmt::perc_lock::Guard::lock();
+        let Some((bar, target, frame, data, bytes)) = datastore_dma() else {
+            return;
+        };
+        let Some(lba) = crate::mgmt::guest_snap::snap_lba(bytes) else {
+            return;
+        };
+        serial::write_str_nowait("boot: B16 snap wr lba=");
+        write_dec64_nowait(lba);
+        let ok = write_sector_readback(bar, target, lba, frame, data, &sector);
+        serial::write_line_nowait(if ok { " match" } else { " mismatch (staged, not acked)" });
+        ok
+    };
+    if matched {
+        crate::mgmt::guest_snap::ack_dirty(gen);
+    }
 }
 
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
@@ -5509,6 +5575,7 @@ mod flush_perc_lock_test {
             ("fn flush_guest_pin_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_quota_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_seeds_uefi()", "copy_dirty()", "ack_dirty("),
+            ("fn flush_guest_snap_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_operator_uefi()", "copy_dirty()", "ack_dirty("),
         ];
         for (sig, staged, ack) in singles {

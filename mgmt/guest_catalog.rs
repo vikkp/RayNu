@@ -48,6 +48,14 @@ const GUEST_DISK_SEED_PATH: &str = "/perc/guests/disk/{off}/seed";
 const DISK_CLONE_PATH: &str = "/perc/disks/{off}/clone";
 const CLONE_STATUS_PATH: &str = "/perc/clone/status";
 const CLONE_CANCEL_PATH: &str = "/perc/clone/cancel";
+/// OpenAPI contract paths (B16). Firmware matches the id forms by prefix.
+const SNAP_LIST_PATH: &str = "/perc/snapshots";
+const SNAP_STATUS_PATH: &str = "/perc/snapshot/status";
+const SNAP_CANCEL_PATH: &str = "/perc/snapshot/cancel";
+const SNAP_CREATE_PATH: &str = "/perc/disks/{off}/snapshots";
+const SNAP_REVERT_PATH: &str = "/perc/snapshots/{id}/revert";
+const SNAP_DELETE_PATH: &str = "/perc/snapshots/{id}";
+const SNAPSHOTTING: &[u8] = b"{\"ok\":false,\"reason\":\"snapshotting\"}";
 const LINUX_PREFIX: &str = "/perc/guests/1/linux/";
 /// OpenAPI contract path (B12). Firmware matches [`LINUX_PREFIX`].
 const LINUX_CREATE_PATH: &str = "/perc/guests/1/linux/{mib}";
@@ -326,6 +334,9 @@ pub fn guest_catalog_rest_with_body(
     authed: bool,
     body: &str,
 ) -> GuestCatalogHttp {
+    if let Some(snap) = parse_snap_route(path) {
+        return snap_rest(method, snap, authed, body);
+    }
     if path == crate::mgmt::guest_pin::TOPOLOGY_PATH {
         return topology_rest(method, authed);
     }
@@ -1285,6 +1296,9 @@ fn pause_or_resume(
         Ok(s) => s,
         Err(body) => return ready(409, body, None),
     };
+    if crate::mgmt::guest_snap::holds_slot(slot) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     let running = crate::mgmt::guest_slots::view(slot).on();
     let result = if pause {
         crate::mgmt::guest_pause::request_pause(slot, running)
@@ -1854,6 +1868,110 @@ fn clone_rest(method: RestMethod, route: CloneRoute, authed: bool, body: &str) -
     }
 }
 
+enum SnapRoute {
+    List,
+    Status,
+    Cancel,
+    Create(u64),
+    Revert(u32),
+    Delete(u32),
+}
+
+fn parse_snap_route(path: &str) -> Option<SnapRoute> {
+    let _ = (SNAP_CREATE_PATH, SNAP_REVERT_PATH, SNAP_DELETE_PATH);
+    match path {
+        SNAP_LIST_PATH => return Some(SnapRoute::List),
+        SNAP_STATUS_PATH => return Some(SnapRoute::Status),
+        SNAP_CANCEL_PATH => return Some(SnapRoute::Cancel),
+        _ => {}
+    }
+    if let Some(rest) = path.strip_prefix("/perc/disks/") {
+        return parse_u64_token(rest.strip_suffix("/snapshots")?).map(SnapRoute::Create);
+    }
+    let rest = path.strip_prefix("/perc/snapshots/")?;
+    // An id past u32 names no snapshot.
+    let id = |t: &str| parse_u64_token(t).map(|v| u32::try_from(v).unwrap_or(0));
+    match rest.strip_suffix("/revert") {
+        Some(t) => id(t).map(SnapRoute::Revert),
+        None => id(rest).map(SnapRoute::Delete),
+    }
+}
+
+fn snap_refuse(reason: &'static str) -> GuestCatalogHttp {
+    let mut buf = [0u8; 64];
+    let mut w = JsonBuf::new(&mut buf);
+    w.s("{\"ok\":false,\"reason\":\"");
+    w.s(reason);
+    w.s("\"}");
+    let n = if w.fit { w.n } else { 0 };
+    let status = match reason {
+        "name" | "json" => 400,
+        "nosnap" => 404,
+        _ => 409,
+    };
+    ready(status, &buf[..n], None)
+}
+
+fn snap_rest(method: RestMethod, route: SnapRoute, authed: bool, body: &str) -> GuestCatalogHttp {
+    use crate::mgmt::guest_snap as snap;
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    let mut buf = [0u8; 96];
+    let mut w = JsonBuf::new(&mut buf);
+    match (route, method) {
+        (SnapRoute::List, RestMethod::Get) => {
+            let mut list = [0u8; snap::LIST_CAP];
+            let n = snap::list_json(&mut list);
+            return ready(200, &list[..n], None);
+        }
+        (SnapRoute::Status, RestMethod::Get) => {
+            let mut st = [0u8; snap::STATUS_CAP];
+            let n = snap::status_json(&mut st);
+            return ready(200, &st[..n], None);
+        }
+        (SnapRoute::Cancel, RestMethod::Post) => {
+            return match snap::cancel() {
+                Ok(()) => ready(200, b"{\"ok\":true,\"canceled\":true}", None),
+                Err(e) => snap_refuse(e),
+            };
+        }
+        (SnapRoute::Create(off), RestMethod::Post) => {
+            match snap::parse_create(body).and_then(|(name, mem)| snap::start_create(off, name, mem)) {
+                Ok(id) => {
+                    w.s("{\"ok\":true,\"snap_id\":");
+                    w.u(u64::from(id));
+                    w.s("}");
+                }
+                Err(e) => return snap_refuse(e),
+            }
+        }
+        (SnapRoute::Revert(id), RestMethod::Post) => {
+            match snap::parse_revert(body).and_then(|d| snap::start_revert(id, d)) {
+                Ok(mode) => {
+                    w.s("{\"ok\":true,\"snap_id\":");
+                    w.u(u64::from(id));
+                    w.s(",\"mode\":\"");
+                    w.s(mode);
+                    w.s("\"}");
+                }
+                Err(e) => return snap_refuse(e),
+            }
+        }
+        (SnapRoute::Delete(id), RestMethod::Delete) => {
+            if let Err(e) = snap::delete(id) {
+                return snap_refuse(e);
+            }
+            w.s("{\"ok\":true,\"deleted\":");
+            w.u(u64::from(id));
+            w.s("}");
+        }
+        _ => return GuestCatalogHttp::BadMethod,
+    }
+    let n = if w.fit { w.n } else { 0 };
+    ready(200, &buf[..n], None)
+}
+
 fn parse_seed_route(path: &str) -> Option<u64> {
     let _ = GUEST_DISK_SEED_PATH;
     let rest = path.strip_prefix("/perc/guests/disk/")?;
@@ -1970,6 +2088,9 @@ fn start_tail() -> GuestCatalogHttp {
     if crate::mgmt::disk_clone::is_busy(off) || crate::mgmt::disk_store::is_cloning_extent(off) {
         return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
     }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     let slot = match slot_for_start(VmcsGuest::Tail(off)) {
         Ok(s) => s,
         Err(body) => return ready(200, body, None),
@@ -2027,6 +2148,9 @@ fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
     {
         return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
     }
+    if crate::mgmt::guest_snap::is_busy(spare_off) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     let slot = match slot_for_start(crate::mgmt::perc_boot_choice::VmcsGuest::Tail(spare_off)) {
         Ok(s) => s,
         Err(body) => return ready(200, body, None),
@@ -2070,6 +2194,9 @@ fn stop_guest(row: Option<u64>) -> GuestCatalogHttp {
         Ok(s) => s,
         Err(body) => return ready(409, body, None),
     };
+    if crate::mgmt::guest_snap::holds_slot(slot) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     let asked =
         crate::guest::slot::with_slot(slot, || crate::mgmt::perc_boot_choice::request_guest_stop());
     if asked {
@@ -2555,7 +2682,8 @@ fn write_list_json(
         let template = crate::mgmt::disk_store::is_template(disk.spare_off);
         let cloning = crate::mgmt::disk_clone::is_busy(disk.spare_off)
             || crate::mgmt::disk_store::is_cloning_extent(disk.spare_off);
-        w.s(if start && !template && !cloning {
+        let snapping = crate::mgmt::guest_snap::is_busy(disk.spare_off);
+        w.s(if start && !template && !cloning && !snapping {
             "true"
         } else {
             "false"
@@ -2566,6 +2694,11 @@ fn write_list_json(
         w.s(if template { "true" } else { "false" });
         if cloning {
             w.s(",\"cloning\":true");
+        }
+        let snaps = crate::mgmt::guest_snap::count_for(disk.spare_off);
+        if snaps > 0 {
+            w.s(",\"snaps\":");
+            w.u(snaps as u64);
         }
         if active {
             w.s(",\"paused\":");
@@ -4735,6 +4868,17 @@ mod guest_catalog_test {
                 slot::set_vcpu_up(s, v, true);
                 host_smp::assign_unit(slot::unit(s, v), 10 + v);
             }
+        // B16: the most rows that can carry `"snaps"`.
+        crate::mgmt::guest_snap::reset_for_test();
+        for i in 0..crate::mgmt::guest_snap::MAX_SNAPS {
+            let mut row = crate::mgmt::guest_snap::SnapRow::EMPTY;
+            row.guest_off = disks[i].spare_off;
+            row.snap_off = (1 << 40) + (i as u64) * (1 << 20);
+            row.disk_mib = 64;
+            row.vcpus = 1;
+            row.name_len = 1;
+            row.name[0] = b's';
+            crate::mgmt::guest_snap::insert_for_test(row);
         }
 
         let mut buf = [0u8; CATALOG_BODY_CAP];
@@ -4750,6 +4894,8 @@ mod guest_catalog_test {
         assert!(n > 0 && n < CATALOG_BODY_CAP, "{n} {full}");
         assert!(full.ends_with('}'), "{full}");
         assert_eq!(full.matches("\"name\":\"disk\"").count(), 16, "{full}");
+        assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
+        assert!(n + 1024 < CATALOG_BODY_CAP, "catalog headroom {n}");
         assert!(full.contains("\"name\":\"alpine\""), "{full}");
         assert!(full.contains("\"act\":\"ISO\""), "{full}");
         assert!(full.contains("\"agent\":{\"online\":true"), "{full}");
@@ -4803,6 +4949,7 @@ mod guest_catalog_test {
             crate::mgmt::host_overview::OVERVIEW_BODY_CAP
         );
 
+        crate::mgmt::guest_snap::reset_for_test();
         for s in 0..4 {
             host_smp::clear_slot_units(s);
             crate::guest::slot::set_on(s, false);

@@ -155,9 +155,27 @@ paths:
   /perc/clone/cancel:
     post:
       summary: Cancel the in-flight guest-disk clone and roll the destination back
+  /perc/snapshots:
+    get:
+      summary: List guest snapshots and the current snapshot job
+  /perc/snapshot/status:
+    get:
+      summary: Snapshot job state, operation, mode, progress, and failure reason
+  /perc/snapshot/cancel:
+    post:
+      summary: Cancel the snapshot job. Refused once a revert has begun overwriting the disk.
+  /perc/disks/{off}/snapshots:
+    post:
+      summary: Take a snapshot. JSON body name and optional memory. Disk-only needs a stopped guest; memory needs a running or paused guest.
+  /perc/snapshots/{id}/revert:
+    post:
+      summary: Revert a guest to a snapshot. Optional JSON body disk_only restores only the disk of a stopped guest.
+  /perc/snapshots/{id}:
+    delete:
+      summary: Delete a snapshot and free its datastore extent
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib.
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib. A guest row with snapshots carries snaps.
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.

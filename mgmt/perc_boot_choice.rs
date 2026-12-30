@@ -613,6 +613,10 @@ fn try_autostart(elapsed_secs: u32) {
         serial::write_line("boot: B5 autostart skip cloning");
         return;
     }
+    if crate::mgmt::guest_snap::is_busy(e.spare_off) {
+        serial::write_line("boot: B5 autostart skip snapshotting");
+        return;
+    }
     let installed = crate::mgmt::megaraid::perc_image_boot_latched();
     let spare = crate::mgmt::megaraid::perc_spare_bytes();
     if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(e.spare_off) {
@@ -701,6 +705,8 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_guest_quota();
         crate::mgmt::megaraid::flush_seeds();
         crate::mgmt::disk_clone::tick_clone();
+        crate::mgmt::guest_snap::tick_snap();
+        crate::mgmt::megaraid::flush_guest_snap();
         crate::mgmt::megaraid::flush_host_cert();
         let now = crate::arch::cpu::rdtsc();
         let elapsed = (now.wrapping_sub(wait_start) / hz) as u32;

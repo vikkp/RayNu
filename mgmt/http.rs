@@ -676,6 +676,18 @@ pub fn handle_http_request(
             crate::mgmt::guest_quota::METERING_BODY_CAP,
             crate::mgmt::guest_catalog::metering_json,
         );
+    // ADR-021 B16: the polled snapshot reads render in place.
+    if matches!(parsed.method, RestMethod::Get)
+        && (parsed.path == "/perc/snapshots" || parsed.path == "/perc/snapshot/status")
+    {
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        return if parsed.path == "/perc/snapshots" {
+            render_json_in_place(out, crate::mgmt::guest_snap::LIST_CAP, crate::mgmt::guest_snap::list_json)
+        } else {
+            render_json_in_place(out, crate::mgmt::guest_snap::STATUS_CAP, crate::mgmt::guest_snap::status_json)
+        };
     }
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,

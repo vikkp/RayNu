@@ -163,6 +163,13 @@ fn decode(v: u8) -> Option<PowerAsk> {
     }
 }
 
+/// B16 snapshot walk of the power-button ask.
+pub(crate) fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    io.av8(&ASK, |v| v <= REBOOT);
+    io.av8(&PHASE, |v| v <= DONE);
+    io.av8(&SCI, |v| v <= 2);
+}
+
 pub fn clear() {
     #[cfg(test)]
     let _g = test_lock();

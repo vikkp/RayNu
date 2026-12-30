@@ -235,6 +235,21 @@ pub fn request_pause(slot: usize, running: bool) -> Result<(), PauseRefuse> {
     Ok(())
 }
 
+/// Drop a Pause that has not landed. B16 calls this on core 0, which is
+/// the only core that completes a pause.
+pub fn withdraw_pause(slot: usize) {
+    if slot < MAX_GUESTS {
+        let _ = STATE
+            .of(slot)
+            .compare_exchange(ST_PAUSING, ST_RUNNING, Ordering::AcqRel, Ordering::Acquire);
+    }
+}
+
+#[cfg(test)]
+pub fn set_pausing_for_test(slot: usize) {
+    store(slot, PauseState::Pausing);
+}
+
 /// Latch Resume. Host tests apply the TSC math and return to Running.
 pub fn request_resume(slot: usize, running: bool) -> Result<(), PauseRefuse> {
     let _ = decide_resume(state_of(slot), running)?;
