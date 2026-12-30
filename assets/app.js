@@ -760,3 +760,383 @@
   });
   if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(true); }
 })();
+
+// B18 per-guest quotas and resource metering.
+(function () {
+  var R = window.__raynu;
+  if (!R || !R.api) return;
+  var list = document.getElementById("spare-list");
+  var overview = document.querySelector('[data-pg="overview"]');
+  var data = null, inflight = false, lastPoll = 0;
+  var drawer = null, edit = null;
+
+  var FIELDS = [
+    ["cpu_pct", "CPU cap %", 10, 100],
+    ["disk_iops", "Disk IOPS", 10, 100000],
+    ["disk_mbps", "Disk MiB/s", 1, 2000],
+    ["net_mbps", "Network Mbps", 1, 10000],
+    ["ram_cap_mib", "RAM cap MiB", 2048, 16384]
+  ];
+  var WHY = {
+    template: "This disk is a template. Clear the template flag first.",
+    cloning: "This disk is being cloned. Try again when the clone ends.",
+    nodisk: "This disk is no longer listed.",
+    quotafull: "All 16 quota slots are in use. Clear another guest's quotas first.",
+    ram_exceeds_cap: "This guest is running with more RAM than that cap. Stop it first or raise the cap.",
+    ram_cap: "The guest's RAM is above its RAM cap."
+  };
+  FIELDS.forEach(function (f) {
+    WHY[f[0]] = f[1] + " must be " + f[2] + " to " + f[3] + ", or 0 for unlimited.";
+  });
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function btn(cls, text, fn, key) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    if (key) b.setAttribute("data-q", key);
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function page() {
+    var p = document.querySelector(".pg.on");
+    return p ? p.getAttribute("data-pg") : "";
+  }
+  function offOf(vm) {
+    var m = String(vm.boot || "").match(/\/disk\/(\d+)\//);
+    if (m) return m[1];
+    return vm.id === 1 ? "0" : "";
+  }
+  function locked(vm) { return !!(vm.template || vm.cloning); }
+  function guests() { var b = R.getSpare && R.getSpare(); return (b && b.guests) || []; }
+  function findVm(off) {
+    return guests().filter(function (vm) { return vm.act !== "ISO" && offOf(vm) === off; })[0];
+  }
+  function meterOf(off) {
+    return ((data && data.guests) || []).filter(function (g) { return String(g.off) === off; })[0];
+  }
+  function nameOf(off) {
+    var vm = findVm(off);
+    if (!vm) return "@" + Math.round(Number(off) / 1048576) + " MiB";
+    var host = vm.agent && vm.agent.hostname;
+    return "#" + vm.id + " " + (host || vm.image_type || "guest");
+  }
+  function ramText(mib) { return mib % 1024 === 0 ? (mib / 1024) + "G" : mib + "M"; }
+  function pill(q) {
+    var p = [];
+    if (!q) return "";
+    if (q.cpu_pct) p.push("CPU " + q.cpu_pct + "%");
+    if (q.disk_iops) p.push(q.disk_iops + " IOPS");
+    if (q.disk_mbps) p.push("Disk " + q.disk_mbps + "M");
+    if (q.net_mbps) p.push("Net " + q.net_mbps + "M");
+    if (q.ram_cap_mib) p.push("RAM " + ramText(q.ram_cap_mib));
+    return p.join(" · ");
+  }
+  function pillTitle(q) {
+    return FIELDS.filter(function (f) { return q[f[0]]; }).map(function (f) { return f[1] + ": " + q[f[0]]; }).join(", ");
+  }
+  function bytes(n) {
+    var u = ["B", "KiB", "MiB", "GiB", "TiB"], i = 0;
+    n = n || 0;
+    while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+    return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + u[i];
+  }
+  function count(n) {
+    n = n || 0;
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + "G";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e4) return (n / 1e3).toFixed(1) + "k";
+    return String(n);
+  }
+  function dur(s) {
+    s = Math.floor(s || 0);
+    if (s < 60) return s + "s";
+    if (s < 3600) return Math.floor(s / 60) + "m " + (s % 60) + "s";
+    return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+  }
+  function hours(ms) { return ((ms || 0) / 3600000).toFixed(2); }
+  function throttle(m) {
+    var p = [];
+    if (m.cpu_throttle_events) p.push("CPU " + dur(m.cpu_throttled_ms / 1000));
+    if (m.disk_throttled) p.push("Disk " + count(m.disk_throttled));
+    if (m.net_throttled) p.push("Net " + count(m.net_throttled));
+    return p.join(" · ") || "None";
+  }
+
+  // ---- Overview card ----
+  var card = null, cardBody = null, cardNote = null;
+  if (overview) {
+    card = el("div", "panel q-card");
+    card.id = "q-metering";
+    card.hidden = true;
+    var head = el("div", "q-head");
+    head.appendChild(el("h3", "", "Resource Metering (FinOps)"));
+    cardNote = el("span", "q-sub");
+    head.appendChild(cardNote);
+    card.appendChild(head);
+    cardBody = el("div", "q-scroll");
+    card.appendChild(cardBody);
+    overview.appendChild(card);
+  }
+  function cells(tr, m, ram) {
+    [dur(m.uptime_s), hours(m.run_ms), ram ? ramText(ram) : "–", hours(m.gib_ms),
+      count(m.disk_rd_ops + m.disk_wr_ops) + " ops · " + bytes(m.disk_rd_bytes + m.disk_wr_bytes),
+      bytes(m.net_tx_bytes) + " / " + bytes(m.net_rx_bytes), throttle(m)
+    ].forEach(function (t) { tr.appendChild(el("td", "", t)); });
+  }
+  function paintCard() {
+    if (!card || !data) return;
+    cardNote.textContent = "Since host boot, " + dur(data.host_uptime_s) + " ago";
+    cardBody.textContent = "";
+    var rows = data.guests || [];
+    if (!rows.length) {
+      cardBody.appendChild(el("p", "empty", "No guest disks to meter yet."));
+      card.hidden = false;
+      return;
+    }
+    var t = el("table", "q-table"), hr = el("tr");
+    ["Guest", "Uptime", "CPU hours", "RAM", "GiB-hours", "Disk I/O", "Net TX / RX", "Throttled"].forEach(function (h) {
+      hr.appendChild(el("th", "", h));
+    });
+    var th = el("thead"); th.appendChild(hr); t.appendChild(th);
+    var tb = el("tbody");
+    rows.forEach(function (g) {
+      var tr = el("tr"), who = el("td");
+      who.appendChild(el("span", "nav-dot" + (g.running ? " run" : "")));
+      who.appendChild(el("span", "", nameOf(String(g.off))));
+      who.title = g.running ? "Running" : "Stopped";
+      tr.appendChild(who);
+      cells(tr, g.total || {}, (g.total || {}).ram_mib);
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+    var tf = el("tfoot"), fr = el("tr");
+    fr.appendChild(el("td", "", "All guests"));
+    cells(fr, data.totals || {}, (data.totals || {}).ram_mib);
+    tf.appendChild(fr); t.appendChild(tf);
+    cardBody.appendChild(t);
+    card.hidden = false;
+  }
+
+  function poll() {
+    var pg = page();
+    if (inflight || R.isUp() || R.getAuth() === false) return;
+    if (pg !== "overview" && pg !== "guests") return;
+    if (Date.now() - lastPoll < 4000) return;
+    lastPoll = Date.now();
+    inflight = true;
+    R.api("GET", "/perc/metering").then(function (r) {
+      return r.ok ? r.json() : null;
+    }).then(function (j) {
+      if (!j || !j.ok) return;
+      data = j;
+      paintCard();
+      paintStrip();
+    }).catch(function () {}).then(function () { inflight = false; });
+  }
+
+  // ---- Drawer ----
+  function paintStrip() {
+    var s = drawer && drawer.querySelector(".q-strip");
+    if (!s) return;
+    s.textContent = "";
+    var g = meterOf(edit.off);
+    if (!g) { s.appendChild(el("span", "q-sub", "Waiting for metering data…")); return; }
+    var m = g.live || g.total || {};
+    s.appendChild(el("span", "q-scope", g.live ? "This run" : "Since host boot"));
+    [["Uptime", dur(m.uptime_s)],
+      ["CPU", dur(m.run_ms / 1000)],
+      ["RAM", m.ram_mib ? m.ram_mib + " MiB" : "–"],
+      ["Disk R/W", bytes(m.disk_rd_bytes) + " / " + bytes(m.disk_wr_bytes)],
+      ["Disk ops", count(m.disk_rd_ops + m.disk_wr_ops)],
+      ["Net TX/RX", bytes(m.net_tx_bytes) + " / " + bytes(m.net_rx_bytes)],
+      ["Throttled", throttle(m)]
+    ].forEach(function (c) {
+      var d = el("div", "q-stat");
+      d.appendChild(el("b", "", c[0]));
+      d.appendChild(el("span", "", c[1]));
+      s.appendChild(d);
+    });
+  }
+  function close() {
+    if (drawer && drawer.parentNode) drawer.parentNode.removeChild(drawer);
+    drawer = null;
+    edit = null;
+    focusKey = "";
+  }
+  function say(msg, ok) {
+    var m = drawer && drawer.querySelector(".q-msg");
+    if (!m) return;
+    m.textContent = msg;
+    m.className = "q-msg" + (ok ? " ok" : "");
+  }
+  function fill(q) {
+    FIELDS.forEach(function (f) { edit.inputs[f[0]].value = q && q[f[0]] ? String(q[f[0]]) : ""; });
+  }
+  function busy(on) {
+    edit.busy = on;
+    edit.save.disabled = on;
+    edit.clear.disabled = on;
+  }
+  function send(method, body) {
+    if (!edit || edit.busy) return;
+    if (R.isUp()) { say("Wait for the ISO upload to finish."); return; }
+    var cur = edit;
+    busy(true);
+    say("Saving…", true);
+    R.api(method, "/perc/quota/" + cur.off, body ? JSON.stringify(body) : undefined).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (edit === cur) busy(false);
+        if (r.ok && j.ok) {
+          var text = pill(j.quota);
+          var done = text ? (j.live ? "Saved and applied to the running guest." : "Saved for the next Start.") : "All limits cleared.";
+          R.setS("Guest " + cur.id + " quotas: " + (text || "unlimited"));
+          if (edit === cur) { fill(j.quota); say(done, true); }
+          return R.loadSpare();
+        }
+        var why = WHY[j.reason] || (r.status === 401 ? "Sign in again to change quotas." : "The host refused these limits (" + (j.reason || r.status) + ").");
+        if (edit === cur) say(why);
+      });
+    }).catch(function () {
+      if (edit === cur) { busy(false); say("The host did not answer. Try again."); }
+    });
+  }
+  function save() {
+    var body = {};
+    for (var i = 0; i < FIELDS.length; i++) {
+      var f = FIELDS[i], inp = edit.inputs[f[0]], raw = inp.value.trim();
+      var v = raw === "" ? 0 : Number(raw);
+      var bad = (inp.validity && inp.validity.badInput) || !/^\d*$/.test(raw) || (v !== 0 && (v < f[2] || v > f[3]));
+      inp.setAttribute("aria-invalid", bad ? "true" : "false");
+      if (bad) { say(WHY[f[0]]); inp.focus(); return; }
+      body[f[0]] = v;
+    }
+    send("POST", body);
+  }
+  function hint(vm) {
+    var h = drawer.querySelector(".q-hint");
+    var ram = vm.ram_mib || 2048;
+    var text = (vm.stop ? "Changes apply to this running guest at once. " : "Limits apply from the next Start. ") +
+      "Leave a field empty for unlimited. This guest uses " + ram + " MiB RAM.";
+    var cap = vm.quota && vm.quota.ram_cap_mib;
+    if (!vm.stop && cap && ram > cap) text += " Start is refused until the RAM cap is at least " + ram + ".";
+    h.textContent = text;
+  }
+  function open(vm) {
+    var off = offOf(vm);
+    var same = edit && edit.off === off;
+    close();
+    if (same) return;
+    edit = { off: off, id: vm.id, inputs: {}, busy: false };
+    drawer = el("div", "q-drawer");
+    drawer.setAttribute("role", "group");
+    drawer.setAttribute("aria-label", "Quotas for guest " + vm.id);
+    var head = el("div", "q-head");
+    head.appendChild(el("h3", "", "Resource quotas · Guest " + vm.id));
+    var x = btn("ghost", "×", close, "x");
+    x.setAttribute("aria-label", "Close");
+    head.appendChild(x);
+    drawer.appendChild(head);
+    drawer.appendChild(el("div", "q-strip"));
+    var grid = el("div", "fgrid q-fields");
+    FIELDS.forEach(function (f) {
+      var lab = el("label", "", f[1]);
+      var inp = el("input");
+      inp.type = "number";
+      inp.min = "0";
+      inp.max = String(f[3]);
+      inp.step = "1";
+      inp.placeholder = "Unlimited";
+      inp.setAttribute("data-q", f[0]);
+      inp.addEventListener("input", function () { inp.removeAttribute("aria-invalid"); say(""); });
+      inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); save(); } });
+      edit.inputs[f[0]] = inp;
+      lab.appendChild(inp);
+      lab.appendChild(el("small", "", f[2] + "–" + f[3]));
+      grid.appendChild(lab);
+    });
+    drawer.appendChild(grid);
+    drawer.appendChild(el("p", "note q-hint"));
+    var bar = el("div", "toolbar q-bar");
+    edit.save = btn("pri", "Save", save, "save");
+    edit.clear = btn("ghost", "Clear All", function () {
+      FIELDS.forEach(function (f) { edit.inputs[f[0]].removeAttribute("aria-invalid"); });
+      send("DELETE");
+    }, "clear");
+    bar.appendChild(edit.save);
+    bar.appendChild(edit.clear);
+    var msg = el("span", "q-msg");
+    msg.setAttribute("role", "status");
+    bar.appendChild(msg);
+    drawer.appendChild(bar);
+    drawer.addEventListener("keydown", function (e) { if (e.key === "Escape") close(); });
+    fill(vm.quota);
+    paintStrip();
+    attach();
+    poll();
+  }
+  function attach() {
+    if (!drawer || !list) return;
+    var vm = findVm(edit.off);
+    if (!vm || locked(vm)) { close(); return; }
+    hint(vm);
+    var row = list.querySelector('[data-quota="' + edit.off + '"]');
+    if (row && row.nextSibling !== drawer) list.insertBefore(drawer, row.nextSibling);
+  }
+
+  // The guest list is rebuilt on every poll. Give focus back to the
+  // control that had it once the drawer is reattached.
+  var focusKey = "";
+  document.addEventListener("focusin", function (e) {
+    focusKey = (drawer && drawer.contains(e.target) && e.target.getAttribute("data-q")) || "";
+  });
+  document.addEventListener("pointerdown", function (e) {
+    if (!drawer || !drawer.contains(e.target)) focusKey = "";
+  });
+
+  function decorate(b) {
+    if (!list) return;
+    var g = (b && b.guests) || [];
+    var rows = list.querySelectorAll(":scope > .row");
+    if (rows.length !== g.length) return;
+    g.forEach(function (vm, i) {
+      var row = rows[i], off = offOf(vm);
+      if (vm.act === "ISO" || off === "" || row.hasAttribute("data-quota")) return;
+      row.setAttribute("data-quota", off);
+      var st = row.querySelector(".st"), acts = row.querySelector(".acts");
+      var text = pill(vm.quota);
+      if (st && text) {
+        var badge = el("span", "q-pill", text);
+        badge.title = pillTitle(vm.quota);
+        st.parentNode.appendChild(badge);
+      }
+      if (acts) {
+        var b2 = btn("ghost", "Quotas", function () { open(findVm(off) || vm); });
+        b2.disabled = locked(vm);
+        if (b2.disabled) b2.title = WHY[vm.template ? "template" : "cloning"];
+        acts.appendChild(b2);
+      }
+    });
+    var k = focusKey;
+    attach();
+    if (k && drawer && document.activeElement === document.body) {
+      var n = drawer.querySelector('[data-q="' + k + '"]');
+      if (n) n.focus();
+    }
+  }
+
+  var prev = R.onSpare;
+  R.onSpare = function (b) {
+    if (prev) prev(b);
+    decorate(b);
+    poll();
+  };
+  document.querySelectorAll("[data-go],[data-jump]").forEach(function (n) {
+    n.addEventListener("click", function () { setTimeout(poll, 0); });
+  });
+  if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(); }
+})();
