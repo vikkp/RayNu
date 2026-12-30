@@ -94,6 +94,8 @@ pub struct Seen {
     pub path: String,
     pub head: String,
     pub body: Vec<u8>,
+    /// Index of the connection that carried this request, from 1.
+    pub conn: usize,
 }
 
 impl Seen {
@@ -106,6 +108,7 @@ impl Seen {
             path: parts.next().unwrap().into(),
             body: raw[end + 4..].to_vec(),
             head,
+            conn: 0,
         }
     }
     pub fn header(&self, k: &str) -> Option<&str> {
@@ -130,6 +133,8 @@ pub enum Act {
     Reply(Vec<u8>),
     Edit(Box<dyn FnOnce(Vec<u8>) -> Vec<u8>>),
     Hang,
+    /// Dispatch, reply, then close without announcing it.
+    PassThenClose,
 }
 
 type Hook = Box<dyn FnMut(&Seen) -> Act + Send>;
@@ -146,6 +151,7 @@ pub fn http(status: u16, body: &str) -> Vec<u8> {
 struct State {
     seen: Vec<Seen>,
     hook: Option<Hook>,
+    conns: usize,
 }
 
 fn dispatch(raw: &[u8]) -> Vec<u8> {
@@ -166,43 +172,66 @@ fn dispatch(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-fn handle(st: &Mutex<State>, raw: &[u8]) -> Option<Vec<u8>> {
-    let seen = Seen::parse(raw);
+fn opened(st: &Mutex<State>) {
+    st.lock().unwrap().conns += 1;
+}
+
+/// Reply bytes and whether to close afterwards.
+fn handle(st: &Mutex<State>, raw: &[u8]) -> Option<(Vec<u8>, bool)> {
+    let mut seen = Seen::parse(raw);
     let act = {
         let mut s = st.lock().unwrap();
+        seen.conn = s.conns;
         s.seen.push(seen.clone());
         match s.hook.as_mut() {
             Some(h) => h(&seen),
             None => Act::Pass,
         }
     };
-    match act {
-        Act::Pass => Some(dispatch(raw)),
-        Act::Drop => None,
+    // Mirrors `wrap_session_try_exchange`: upload routes stay open even
+    // when the client asked to close.
+    let upload =
+        raw.starts_with(b"POST /perc/library/") || raw.starts_with(b"POST /host/update/chunk/");
+    let close = !upload && mgmt::tls_coexist::http_request_wants_close(raw);
+    let reply = match act {
+        Act::Pass => dispatch(raw),
+        Act::PassThenClose => return Some((dispatch(raw), true)),
+        Act::Drop => return None,
         Act::DropAfter => {
             dispatch(raw);
-            None
+            return None;
         }
-        Act::Reply(r) => Some(r),
-        Act::Edit(f) => Some(f(dispatch(raw))),
+        Act::Reply(r) => r,
+        Act::Edit(f) => f(dispatch(raw)),
         Act::Hang => {
             std::thread::sleep(Duration::from_millis(1500));
-            None
+            return None;
         }
-    }
+    };
+    Some((reply, close))
 }
 
 fn serve_plain(st: &Mutex<State>, mut sock: TcpStream) {
+    opened(st);
     let mut buf = Vec::new();
     let mut tmp = [0u8; 16384];
-    while mgmt::tls_coexist::first_request_len(&buf).is_none() {
-        match sock.read(&mut tmp) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+    loop {
+        let len = loop {
+            if let Some(len) = mgmt::tls_coexist::first_request_len(&buf) {
+                break len;
+            }
+            match sock.read(&mut tmp) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            }
+        };
+        let raw: Vec<u8> = buf.drain(..len).collect();
+        let Some((r, close)) = handle(st, &raw) else {
+            return;
+        };
+        if sock.write_all(&r).is_err() || close {
+            return;
         }
-    }
-    if let Some(r) = handle(st, &buf) {
-        let _ = sock.write_all(&r);
     }
 }
 
@@ -210,27 +239,36 @@ fn serve_tls(st: &Mutex<State>, tls: &mut crate::mgmt::tls12::Tls12Listen, mut s
     tls.reset();
     let mut tmp = [0u8; 16384];
     let mut out = vec![0u8; mgmt::tls_coexist::COEXIST_TLS_TX_N];
-    while tls.take_http().is_none() {
-        let n = match sock.read(&mut tmp) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => n,
+    let mut counted = false;
+    loop {
+        while tls.take_http().is_none() {
+            let n = match sock.read(&mut tmp) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => n,
+            };
+            tls.feed_tcp(&tmp[..n]);
+            let w = tls.drain_tcp(&mut out);
+            if w > 0 && sock.write_all(&out[..w]).is_err() {
+                return;
+            }
+            if tls.handshake_failed() {
+                return;
+            }
+        }
+        if !counted {
+            // A request arrived, so this handshake completed.
+            opened(st);
+            counted = true;
+        }
+        let raw = tls.take_http().unwrap().to_vec();
+        tls.clear_http();
+        let Some((r, close)) = handle(st, &raw) else {
+            return;
         };
-        tls.feed_tcp(&tmp[..n]);
-        let w = tls.drain_tcp(&mut out);
-        if w > 0 && sock.write_all(&out[..w]).is_err() {
+        let w = tls.wrap_http(&r, &mut out);
+        if sock.write_all(&out[..w]).is_err() || close {
             return;
         }
-        if tls.handshake_failed() {
-            return;
-        }
-    }
-    let raw = tls.take_http().unwrap().to_vec();
-    let Some(r) = handle(st, &raw) else { return };
-    let w = tls.wrap_http(&r, &mut out);
-    let _ = sock.write_all(&out[..w]);
-    // The firmware keeps upload connections open despite `Connection: close`.
-    if raw.starts_with(b"POST /perc/library/") || raw.starts_with(b"POST /host/update/chunk/") {
-        while matches!(sock.read(&mut tmp), Ok(n) if n > 0) {}
     }
 }
 
@@ -347,6 +385,11 @@ impl Server {
 
     pub fn take(&self) -> Vec<Seen> {
         std::mem::take(&mut self.state.lock().unwrap().seen)
+    }
+
+    /// Connections served so far; for TLS, completed handshakes.
+    pub fn connections(&self) -> usize {
+        self.state.lock().unwrap().conns
     }
 
     pub fn last(&self) -> Seen {

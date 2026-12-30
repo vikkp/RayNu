@@ -3,11 +3,11 @@
 use crate::cli::{self, Invocation, Parsed};
 use crate::config::{config_path, env_get, Config, Env, Profile, REDACTED};
 use crate::error::{Error, Result, EXIT_OK};
-use crate::http::{Client, Method, Request, Response};
+use crate::http::{Client, KeepAliveSession, Method, Request, Response};
 use crate::json::Json;
 use crate::render::{self, clean};
 use crate::settings::{self, Settings};
-use crate::upload::{self, Api, IsoMode, IsoUpload};
+use crate::upload::{self, Api, IsoMode, IsoUpload, Sessions};
 use crate::{logs, routes, tls, tty};
 use std::cell::RefCell;
 use std::io::{BufRead, Read, Write};
@@ -142,27 +142,45 @@ struct Typed<'c>(&'c Client);
 
 impl Api for Typed<'_> {
     fn call(&self, req: &Request) -> Result<Response> {
-        let resp = check_status(req, self.0.send(req)?)?;
-        if let Ok(j) = Json::parse_bytes(&resp.body) {
-            let why = if j.bool_of("ok") == Some(false) {
-                Some(reason_of(&resp))
-            } else if req.method == Method::Post && j.bool_of("busy") == Some(true) {
-                Some("busy: no free guest slot".to_string())
-            } else {
-                None
-            };
-            if let Some(why) = why {
-                let mut e = Error::api(format!(
-                    "{} {} refused: {why}",
-                    req.method.as_str(),
-                    req.path
-                ));
-                e.body = Some(resp.body);
-                return Err(e);
-            }
-        }
-        Ok(resp)
+        check_typed(req, self.0.send(req)?)
     }
+}
+
+impl Sessions for Typed<'_> {
+    fn keep_alive(&self) -> Box<dyn Api + '_> {
+        Box::new(TypedSession(self.0.keep_alive()))
+    }
+}
+
+struct TypedSession<'c>(KeepAliveSession<'c>);
+
+impl Api for TypedSession<'_> {
+    fn call(&self, req: &Request) -> Result<Response> {
+        check_typed(req, self.0.send(req)?)
+    }
+}
+
+fn check_typed(req: &Request, resp: Response) -> Result<Response> {
+    let resp = check_status(req, resp)?;
+    if let Ok(j) = Json::parse_bytes(&resp.body) {
+        let why = if j.bool_of("ok") == Some(false) {
+            Some(reason_of(&resp))
+        } else if req.method == Method::Post && j.bool_of("busy") == Some(true) {
+            Some("busy: no free guest slot".to_string())
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            let mut e = Error::api(format!(
+                "{} {} refused: {why}",
+                req.method.as_str(),
+                req.path
+            ));
+            e.body = Some(resp.body);
+            return Err(e);
+        }
+    }
+    Ok(resp)
 }
 
 struct App<'r, 'a> {
@@ -318,7 +336,12 @@ impl App<'_, '_> {
             "host update upload" => {
                 let img = upload::load_firmware(inv.arg(0))?;
                 let c = self.authed()?;
-                let r = upload::upload_firmware(&Typed(&c), &img, &mut self.err)?;
+                let r = upload::upload_firmware(
+                    &Typed(&c),
+                    &img,
+                    self.ctx.retry_backoff,
+                    &mut self.err,
+                )?;
                 self.emit(&r)
             }
             "iso upload" => {
@@ -442,6 +465,8 @@ impl App<'_, '_> {
                     clean(&user)
                 );
             }
+            // Never echo a login response body; it may carry a token.
+            e.body = None;
             e
         })?;
         let j = resp.json()?;
@@ -476,16 +501,20 @@ impl App<'_, '_> {
             },
         );
         cfg.save(&path)?;
-        if self.inv.global.json {
-            return self.emit(&resp);
-        }
+        let host = s.target.url();
         let msg = format!(
-            "Logged in to {} as {} (profile '{}')\n",
-            s.target.url(),
+            "Logged in to {host} as {} (profile '{}')\n",
             clean(&name),
             s.profile_name
         );
-        self.out(msg.as_bytes())
+        // The token stays in the config file, out of terminals and CI logs.
+        let j = Json::object()
+            .with("ok", true)
+            .with("profile", s.profile_name)
+            .with("host", host)
+            .with("user", name)
+            .with("token", REDACTED);
+        self.emit_local(j, &msg)
     }
 
     fn logout(&mut self) -> Result<()> {

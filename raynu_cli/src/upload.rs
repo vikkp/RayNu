@@ -22,6 +22,12 @@ pub trait Api {
     fn call(&self, req: &Request) -> Result<Response>;
 }
 
+/// Opens a persistent connection for a run of upload requests.
+pub trait Sessions {
+    /// An `Api` that reuses one connection until it is dropped.
+    fn keep_alive(&self) -> Box<dyn Api + '_>;
+}
+
 /// Same filter the firmware applies to `X-Raynu-Filename`.
 pub fn sanitize_name(name: &str) -> String {
     let base = name.rsplit('/').next().unwrap_or(name);
@@ -179,7 +185,7 @@ pub struct IsoUpload<'a> {
     pub backoff: Duration,
 }
 
-pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Result<Response> {
+pub fn upload_iso(api: &dyn Sessions, up: &IsoUpload<'_>, err: &mut dyn Write) -> Result<Response> {
     let path = up.path;
     let (mut file, total) = open(path)?;
     if total == 0 {
@@ -205,6 +211,10 @@ pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Res
     }
     let io = |e| Error::io(format!("cannot read {path}"), e);
 
+    // One TLS handshake for the status query and every chunk. The firmware
+    // holds upload connections open (`mgmt/host_nic_listen.rs`).
+    let session = api.keep_alive();
+    let api = &*session;
     let (st, st_resp) = status(api)?;
     let sha = hex(&sha256_stream(&mut file).map_err(io)?);
     let mut off = match plan(&st, &name, total, &sha, up.mode)? {
@@ -349,22 +359,62 @@ pub fn load_firmware(path: &str) -> Result<Vec<u8>> {
     Ok(img)
 }
 
-pub fn upload_firmware(api: &dyn Api, img: &[u8], err: &mut dyn Write) -> Result<Response> {
+pub fn upload_firmware(
+    api: &dyn Sessions,
+    img: &[u8],
+    backoff: Duration,
+    err: &mut dyn Write,
+) -> Result<Response> {
     let total = img.len();
+    if total == 0 {
+        return Err(Error::general("empty firmware image"));
+    }
+    let session = api.keep_alive();
     let mut progress = Progress {
         out: err,
         label: "firmware upload",
         total: total as u64,
         last: None,
     };
-    let mut last = None;
-    for (i, chunk) in img.chunks(CHUNK).enumerate() {
-        let off = i * CHUNK;
-        let req = Request::post(format!("/host/update/chunk/{off}/{total}")).body(OCTET, chunk);
-        last = Some(api.call(&req)?);
-        progress.show((off + chunk.len()) as u64);
+    let mut restarts = 0u32;
+    'attempt: loop {
+        let mut off = 0;
+        loop {
+            let end = (off + CHUNK).min(total);
+            let req = Request::post(format!("/host/update/chunk/{off}/{total}"))
+                .body(OCTET, &img[off..end]);
+            match session.call(&req) {
+                Ok(resp) => {
+                    progress.show(end as u64);
+                    if end == total {
+                        return Ok(resp);
+                    }
+                    off = end;
+                }
+                // `accept_chunk` only takes the next offset and reports no
+                // progress, so a lost reply is recovered by starting over.
+                // Offset 0 discards whatever was staged.
+                Err(e) if e.is_transient() => {
+                    if restarts == MAX_RETRIES {
+                        return Err(Error::network(format!(
+                            "firmware upload failed after {MAX_RETRIES} retries: {}; check `raynu host update status` and rerun the command",
+                            e.msg
+                        )));
+                    }
+                    restarts += 1;
+                    let _ = writeln!(
+                        progress.out,
+                        "{}; restarting firmware upload, retry {restarts}/{MAX_RETRIES}",
+                        e.msg
+                    );
+                    std::thread::sleep(backoff * restarts);
+                    progress.last = None;
+                    continue 'attempt;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
-    last.ok_or_else(|| Error::general("empty firmware image"))
 }
 
 #[cfg(test)]

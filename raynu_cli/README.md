@@ -38,7 +38,14 @@ Flags override environment variables, which override the profile:
 it was saved for.
 
 Passwords come from `--password-stdin`, `RAYNU_PASSWORD` (or
-`RAYNU_IDRAC_PASSWORD`), or a hidden prompt.
+`RAYNU_IDRAC_PASSWORD`), or a hidden prompt. The session token is kept only
+in the config file; `raynu --json login` prints it as `<redacted>`.
+
+## Uploads
+
+`raynu iso upload` and `raynu host update upload` send every chunk over one
+keep-alive connection. After a dropped connection an ISO upload resumes from
+the server's offset and a firmware upload restarts from the beginning.
 
 ## Exit codes
 

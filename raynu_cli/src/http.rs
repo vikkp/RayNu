@@ -218,6 +218,15 @@ pub fn redact_header(k: &str, v: &str) -> String {
 
 /// Serialize a request. Returns the wire bytes and the redacted head.
 pub fn encode_request(t: &Target, req: &Request, token: Option<&str>) -> Result<(Vec<u8>, String)> {
+    encode(t, req, token, "close")
+}
+
+fn encode(
+    t: &Target,
+    req: &Request,
+    token: Option<&str>,
+    connection: &str,
+) -> Result<(Vec<u8>, String)> {
     validate_path(&req.path)?;
     let has = |name: &str| {
         req.headers
@@ -227,7 +236,7 @@ pub fn encode_request(t: &Target, req: &Request, token: Option<&str>) -> Result<
     let mut headers: Vec<(String, String)> = vec![
         ("Host".into(), t.host_header()),
         ("User-Agent".into(), USER_AGENT.into()),
-        ("Connection".into(), "close".into()),
+        ("Connection".into(), connection.into()),
     ];
     if let Some(tok) = token {
         if !has("authorization") {
@@ -375,6 +384,37 @@ impl Reader<'_> {
 }
 
 pub fn read_response(src: &mut dyn Read) -> Result<Response> {
+    read_framed(src).map(|(r, _)| r)
+}
+
+/// Whether the connection may carry another request after `resp`.
+fn reusable(version: &str, resp: &Response, leftover: bool) -> bool {
+    let all = |name: &'static str| {
+        resp.headers
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    };
+    let has_token = |tok: &str| {
+        all("connection")
+            .flat_map(|v| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case(tok))
+    };
+    if leftover || has_token("close") || (version == "HTTP/1.0" && !has_token("keep-alive")) {
+        return false;
+    }
+    let te: Vec<&str> = all("transfer-encoding").collect();
+    let cl: Vec<&str> = all("content-length").collect();
+    // Ambiguous framing: never trust where the next response starts.
+    match (te.as_slice(), cl.as_slice()) {
+        ([], [_] | []) => true,
+        ([t], []) => t.eq_ignore_ascii_case("chunked"),
+        _ => false,
+    }
+}
+
+/// Read one response and report whether the stream can be reused.
+fn read_framed(src: &mut dyn Read) -> Result<(Response, bool)> {
     let mut r = Reader {
         src,
         buf: Vec::new(),
@@ -418,8 +458,10 @@ pub fn read_response(src: &mut dyn Read) -> Result<Response> {
             body: Vec::new(),
         };
         if status == 204 || status == 304 {
-            return Ok(resp);
+            let keep = reusable(version, &resp, !r.avail().is_empty());
+            return Ok((resp, keep));
         }
+        let mut framed = true;
         let chunked = resp
             .header("transfer-encoding")
             .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
@@ -455,6 +497,7 @@ pub fn read_response(src: &mut dyn Read) -> Result<Response> {
             // Stop here: the firmware may keep the connection open.
             r.take(n, &mut body)?;
         } else {
+            framed = false;
             loop {
                 body.extend_from_slice(r.avail());
                 r.pos = r.buf.len();
@@ -467,7 +510,8 @@ pub fn read_response(src: &mut dyn Read) -> Result<Response> {
             }
         }
         resp.body = body;
-        return Ok(resp);
+        let keep = framed && reusable(version, &resp, !r.avail().is_empty());
+        return Ok((resp, keep));
     }
 }
 
@@ -632,44 +676,160 @@ impl Client {
         Err(err)
     }
 
-    pub fn send(&self, req: &Request) -> Result<Response> {
-        let (wire, log) = encode_request(&self.target, req, self.token.as_deref())?;
-        self.trace(&log);
+    fn open(&self) -> Result<Conn> {
         let mut sock = Timed {
             sock: self.connect()?,
             deadline: Instant::now() + self.timeout,
         };
-        let resp = match &self.tls {
-            None => exchange(&mut sock, &wire)?,
-            Some(setup) => {
-                let name = tls::server_name(&self.target.host)?;
-                let mut conn = rustls::ClientConnection::new(setup.config.clone(), name)
-                    .map_err(|e| Error::tls(format!("TLS setup failed: {e}")))?;
-                while conn.is_handshaking() {
-                    if let Err(e) = conn.complete_io(&mut sock) {
-                        if let Some(t) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>())
-                        {
-                            return Err(setup.explain(&self.target.host, t));
-                        }
-                        return Err(io_error(
-                            &format!("during TLS handshake with {}", self.target.url()),
-                            &e,
-                        ));
-                    }
-                }
-                if let Some(v) = conn.protocol_version() {
-                    self.trace(&format!("* {v:?}\n"));
-                }
-                let mut stream = rustls::Stream::new(&mut conn, &mut sock);
-                exchange(&mut stream, &wire)?
-            }
+        let Some(setup) = &self.tls else {
+            return Ok(Conn(Stream::Plain(sock)));
         };
+        let name = tls::server_name(&self.target.host)?;
+        let mut conn = rustls::ClientConnection::new(setup.config.clone(), name)
+            .map_err(|e| Error::tls(format!("TLS setup failed: {e}")))?;
+        while conn.is_handshaking() {
+            if let Err(e) = conn.complete_io(&mut sock) {
+                if let Some(t) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+                    return Err(setup.explain(&self.target.host, t));
+                }
+                return Err(io_error(
+                    &format!("during TLS handshake with {}", self.target.url()),
+                    &e,
+                ));
+            }
+        }
+        if let Some(v) = conn.protocol_version() {
+            self.trace(&format!("* {v:?}\n"));
+        }
+        Ok(Conn(Stream::Tls(Box::new(rustls::StreamOwned::new(
+            conn, sock,
+        )))))
+    }
+
+    fn trace_status(&self, resp: &Response) {
         self.trace(&format!("< HTTP/1.1 {} {}\n", resp.status, resp.reason));
+    }
+
+    pub fn send(&self, req: &Request) -> Result<Response> {
+        let (wire, log) = encode_request(&self.target, req, self.token.as_deref())?;
+        self.trace(&log);
+        let (resp, _) = exchange(&mut self.open()?.0, &wire)?;
+        self.trace_status(&resp);
         Ok(resp)
+    }
+
+    /// A session that carries consecutive requests over one connection.
+    pub fn keep_alive(&self) -> KeepAliveSession<'_> {
+        KeepAliveSession {
+            client: self,
+            conn: RefCell::new(None),
+        }
     }
 }
 
-fn exchange<S: Read + Write>(s: &mut S, wire: &[u8]) -> Result<Response> {
+enum Stream {
+    Plain(Timed),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, Timed>>),
+}
+
+impl Stream {
+    fn timed(&mut self) -> &mut Timed {
+        match self {
+            Stream::Plain(t) => t,
+            Stream::Tls(s) => &mut s.sock,
+        }
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Stream::Plain(t) => t.read(buf),
+            Stream::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Stream::Plain(t) => t.write(buf),
+            Stream::Tls(s) => s.write(buf),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Stream::Plain(t) => t.flush(),
+            Stream::Tls(s) => s.flush(),
+        }
+    }
+}
+
+struct Conn(Stream);
+
+impl Conn {
+    /// An idle connection should have nothing to read. EOF, an error, or
+    /// stray bytes mean the server has closed it or is out of step.
+    fn idle_alive(&self) -> bool {
+        let sock = match &self.0 {
+            Stream::Plain(t) => &t.sock,
+            Stream::Tls(s) => &s.sock.sock,
+        };
+        if sock.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let alive =
+            matches!(sock.peek(&mut [0u8; 1]), Err(e) if e.kind() == io::ErrorKind::WouldBlock);
+        sock.set_nonblocking(false).is_ok() && alive
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        // A plain FIN, as on every other request. The firmware treats a TLS
+        // close_notify as a failed handshake and logs a warning.
+        let _ = self.0.timed().sock.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// Persistent HTTP/1.1 connection for a run of requests. The connection
+/// opens on first use, is replaced after any transport error, and closes
+/// when the session is dropped.
+pub struct KeepAliveSession<'c> {
+    client: &'c Client,
+    conn: RefCell<Option<Conn>>,
+}
+
+impl KeepAliveSession<'_> {
+    pub fn send(&self, req: &Request) -> Result<Response> {
+        let c = self.client;
+        let (wire, log) = encode(&c.target, req, c.token.as_deref(), "keep-alive")?;
+        c.trace(&log);
+        // Taken out so that any error below drops the connection.
+        let cached = self.conn.borrow_mut().take();
+        let mut conn = match cached.filter(|c| c.idle_alive()) {
+            Some(mut conn) => {
+                c.trace("* reusing connection\n");
+                conn.0.timed().deadline = Instant::now() + c.timeout;
+                conn
+            }
+            None => c.open()?,
+        };
+        let (resp, keep) = exchange(&mut conn.0, &wire)?;
+        c.trace_status(&resp);
+        if keep {
+            *self.conn.borrow_mut() = Some(conn);
+        }
+        Ok(resp)
+    }
+
+    pub fn close(&self) {
+        self.conn.borrow_mut().take();
+    }
+}
+
+/// Returns the response and whether the stream can carry another request.
+fn exchange<S: Read + Write>(s: &mut S, wire: &[u8]) -> Result<(Response, bool)> {
     if let Err(e) = s.write_all(wire).and_then(|_| s.flush()) {
         let err = io_error("sending request", &e);
         // A server that rejects early may answer and close mid-write.
@@ -678,12 +838,12 @@ fn exchange<S: Read + Write>(s: &mut S, wire: &[u8]) -> Result<Response> {
             io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
         ) {
             if let Ok(r) = read_response(s) {
-                return Ok(r);
+                return Ok((r, false));
             }
         }
         return Err(err);
     }
-    read_response(s)
+    read_framed(s)
 }
 
 #[cfg(test)]
@@ -750,6 +910,122 @@ mod tests {
         assert!(encode_request(&t, &Request::get("/x"), Some("a\r\nb")).is_err());
         assert!(encode_request(&t, &Request::get("/x").header("A", "b\r\nC: d"), None).is_err());
         assert_eq!(redact_header("Cookie", "a=b"), "Cookie: <redacted>");
+    }
+
+    #[test]
+    fn reuse_rules() {
+        let keep = |raw: &str| read_framed(&mut raw.as_bytes()).unwrap().1;
+        assert!(keep(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\n{}"
+        ));
+        assert!(keep(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+        ));
+        assert!(keep(
+            "HTTP/1.0 200 OK\r\nContent-Length: 0\r\nConnection: Keep-Alive\r\n\r\n"
+        ));
+        for no in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: Close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive, close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\nbody",
+            "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n",
+        ] {
+            assert!(!keep(no), "{no:?}");
+        }
+    }
+
+    /// Serve scripted replies. `None` closes the connection without replying.
+    fn scripted(
+        script: Vec<Option<(&'static str, u64)>>,
+    ) -> (Client, std::thread::JoinHandle<Vec<usize>>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let t = Target::parse(&format!("http://{}", l.local_addr().unwrap())).unwrap();
+        let h = std::thread::spawn(move || {
+            let mut conns = Vec::new();
+            let mut cur: Option<TcpStream> = None;
+            let mut n = 0;
+            for step in script {
+                let mut buf = Vec::new();
+                loop {
+                    let s = cur.get_or_insert_with(|| {
+                        n += 1;
+                        l.accept().unwrap().0
+                    });
+                    let mut b = [0u8; 1024];
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => cur = None,
+                        Ok(k) => {
+                            buf.extend_from_slice(&b[..k]);
+                            if buf.ends_with(b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                assert!(String::from_utf8_lossy(&buf).contains("Connection: keep-alive"));
+                conns.push(n);
+                match step {
+                    Some((reply, delay)) => {
+                        std::thread::sleep(Duration::from_millis(delay));
+                        let s = cur.as_mut().unwrap();
+                        s.write_all(reply.as_bytes()).unwrap();
+                        if !reply.contains("Content-Length") && !reply.contains("chunked") {
+                            cur = None;
+                        }
+                    }
+                    None => cur = None,
+                }
+            }
+            // The client must close when the session ends.
+            if let Some(mut s) = cur {
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                assert_eq!(s.read(&mut [0u8; 1]).unwrap(), 0);
+            }
+            conns
+        });
+        let c = Client::new(
+            t,
+            None,
+            Duration::from_millis(600),
+            &Trust::System,
+            Versions::Any,
+        )
+        .unwrap();
+        (c, h)
+    }
+
+    #[test]
+    fn keep_alive_session() {
+        const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}";
+        const CHUNKED: &str =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        const CLOSE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        const EOF: &str = "HTTP/1.1 200 OK\r\n\r\n{}";
+        // Three 250 ms replies exceed the 600 ms timeout in total, so each
+        // exchange needs its own deadline.
+        let (c, h) = scripted(vec![
+            Some((OK, 250)),
+            Some((CHUNKED, 250)),
+            Some((OK, 250)),
+            None,
+            Some((CLOSE, 0)),
+            Some((EOF, 0)),
+            Some((OK, 0)),
+        ]);
+        let s = c.keep_alive();
+        let get = || s.send(&Request::get("/x"));
+        for _ in 0..3 {
+            assert_eq!(get().unwrap().body, b"{}");
+        }
+        assert!(get().unwrap_err().is_transient());
+        for _ in 0..3 {
+            assert_eq!(get().unwrap().body, b"{}");
+        }
+        drop(s);
+        assert_eq!(h.join().unwrap(), [1, 1, 1, 1, 2, 3, 4]);
     }
 
     #[test]

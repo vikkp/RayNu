@@ -287,7 +287,10 @@ fn profiles_and_auth_errors() {
     let o = c
         .run(&format!("--json --host {} --profile lab login", s.url))
         .ok();
-    let token = o.json().str_of("token").unwrap().to_string();
+    let token = Config::load(&s.config()).unwrap().profiles["lab"]
+        .token
+        .clone()
+        .unwrap();
     c.run(&format!("--host {} login", s.url)).ok();
     // A second login rotates the firmware session.
     c.run("--profile lab host clock").code(3);
@@ -312,6 +315,34 @@ fn profiles_and_auth_errors() {
     assert!(o.err.contains("chmod 600"));
 }
 
+#[test]
+fn json_login_redacts_token() {
+    let s = Server::plain();
+    add_operator();
+    let o = s
+        .bare()
+        .stdin("correct-horse\n")
+        .run(&format!(
+            "--json --verbose --host {} --profile lab login --password-stdin",
+            s.url
+        ))
+        .ok();
+    let token = Config::load(&s.config()).unwrap().profiles["lab"]
+        .token
+        .clone()
+        .unwrap();
+    assert!(fw::operator::session_matches(&token));
+    assert_eq!(
+        o.out,
+        format!(
+            "{{\"ok\":true,\"profile\":\"lab\",\"host\":\"{}\",\"user\":\"admin\",\"token\":\"<redacted>\"}}\n",
+            s.url
+        )
+    );
+    assert_eq!(o.json().str_of("token"), Some("<redacted>"));
+    assert!(!o.out.contains(&token) && !o.err.contains(&token));
+}
+
 // ---------- uploads ----------
 
 #[test]
@@ -326,8 +357,15 @@ fn iso_upload_over_tls() {
     assert_eq!(j.bool_of("done"), Some(true));
     assert_eq!(j.str_of("sha256"), Some(fingerprint(&data).as_str()));
     assert!(o.err.contains("100%"), "{}", o.err);
-    let posts: Vec<Seen> = s
-        .take()
+    // The status query and all three chunks share one TLS handshake.
+    assert_eq!(s.connections(), 1);
+    let seen = s.take();
+    assert_eq!(seen[0].path, "/perc/library/status");
+    assert!(seen
+        .iter()
+        .all(|r| r.header("Connection") == Some("keep-alive")));
+    let posts: Vec<Seen> = seen
+        .into_iter()
         .into_iter()
         .filter(|r| r.method == "POST")
         .collect();
@@ -339,11 +377,128 @@ fn iso_upload_over_tls() {
         );
         assert_eq!(r.header("X-Raynu-Filename"), Some("testimage.iso"));
         assert_eq!(r.header("Content-Type"), Some("application/octet-stream"));
-        assert_eq!(r.header("Connection"), Some("close"));
         assert!(r.body.len() <= CHUNK);
     }
     assert_eq!(fw::iso_library::held_sha256(), Some(sha256(&data)));
     assert!(c.run("iso status").ok().out.contains("testimage.iso"));
+    assert_eq!(s.last().header("Connection"), Some("close"));
+}
+
+fn trace(s: &Server) -> Vec<(usize, String)> {
+    s.take().into_iter().map(|r| (r.conn, r.path)).collect()
+}
+
+#[test]
+fn iso_upload_reconnects_after_mid_stream_drop() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let c = s.cli().env("RAYNU_PIN_SHA256", &fingerprint(&cert));
+    let data = iso(4 * CHUNK, 5);
+    let path = s.file("drop.iso", &data);
+    let chunk = |i: usize| format!("/perc/library/{}/{}", i * CHUNK, data.len());
+    let status = "/perc/library/status".to_string();
+
+    // The second chunk lands, then the connection dies before the reply.
+    let victim = chunk(1);
+    let mut dropped = false;
+    s.hook(move |r| {
+        if r.path == victim && !dropped {
+            dropped = true;
+            Act::DropAfter
+        } else {
+            Act::Pass
+        }
+    });
+    let o = c.run(&format!("--json iso upload {path}")).ok();
+    assert!(o.err.contains("retry 1/3"), "{}", o.err);
+    assert!(o
+        .err
+        .contains(&format!("verified sha256 {}", fingerprint(&data))));
+    assert_eq!(o.json().str_of("sha256"), Some(fingerprint(&data).as_str()));
+    assert_eq!(
+        trace(&s),
+        [
+            (1, status.clone()),
+            (1, chunk(0)),
+            (1, chunk(1)),
+            (2, status.clone()),
+            (2, chunk(2)),
+            (2, chunk(3)),
+        ]
+    );
+    assert_eq!(fw::iso_library::held_sha256(), Some(sha256(&data)));
+
+    // The server closes an idle connection right after the first chunk.
+    let victim = chunk(0);
+    s.hook(move |r| {
+        if r.path == victim {
+            Act::PassThenClose
+        } else {
+            Act::Pass
+        }
+    });
+    c.run(&format!("iso upload {path} --force")).ok();
+    let t = trace(&s);
+    assert_eq!(t.last().unwrap(), &(4, chunk(3)));
+    assert_eq!(fw::iso_library::held_sha256(), Some(sha256(&data)));
+}
+
+#[test]
+fn firmware_upload_over_tls_reuses_and_recovers() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let c = s
+        .cli()
+        .env("RAYNU_PIN_SHA256", &fingerprint(&cert))
+        .versions(Versions::Tls12Only);
+    let img = pe(3 * CHUNK);
+    let path = s.file("fw.bin", &img);
+    let chunk = |i: usize| format!("/host/update/chunk/{}/{}", i * CHUNK, img.len());
+
+    c.run(&format!("host update upload {path}")).ok();
+    assert_eq!(s.connections(), 1);
+    assert!(s
+        .take()
+        .iter()
+        .all(|r| r.header("Connection") == Some("keep-alive")));
+    assert_eq!(fw::fw_update::record().sha[1], sha256(&img));
+
+    // A lost reply on the last chunk restarts from offset 0.
+    let victim = chunk(2);
+    let mut dropped = false;
+    s.hook(move |r| {
+        if r.path == victim && !dropped {
+            dropped = true;
+            Act::DropAfter
+        } else {
+            Act::Pass
+        }
+    });
+    let o = c.run(&format!("host update upload {path}")).ok();
+    assert!(o.err.contains("retry 1/3"), "{}", o.err);
+    let want: Vec<(usize, String)> = (2..4)
+        .flat_map(|n| (0..3).map(move |i| (n, i)))
+        .map(|(n, i)| (n, chunk(i)))
+        .collect();
+    assert_eq!(trace(&s), want);
+    assert_eq!(fw::fw_update::record().pending, Some(1));
+    assert_eq!(fw::fw_update::record().sha[1], sha256(&img));
+
+    let victim = chunk(1);
+    s.hook(move |r| {
+        if r.path == victim {
+            Act::Drop
+        } else {
+            Act::Pass
+        }
+    });
+    let o = c.run(&format!("host update upload {path}")).code(4);
+    assert!(
+        o.err.contains("after 3 retries") && o.err.contains("host update status"),
+        "{}",
+        o.err
+    );
+    assert_eq!(s.seen().iter().filter(|r| r.path == chunk(0)).count(), 4);
 }
 
 #[test]
@@ -581,6 +736,9 @@ fn destructive_guard() {
         "host addr clear",
         "host idrac clear",
         "iso clear",
+        "vd attach 1 --force",
+        "guest boot reinstall",
+        "disk install 1048576",
     ] {
         let o = c.run(cmd).code(2);
         assert!(o.err.contains("--yes"), "{}", o.err);
@@ -595,6 +753,57 @@ fn destructive_guard() {
     assert!(fw::host_power::spa_poweroff_latched());
     c.run("host panic --yes").ok();
     assert!(fw::host_panic::requested());
+}
+
+#[test]
+fn wipe_guards() {
+    let s = Server::plain();
+    let c = s.cli();
+    let guarded = |cmd: &str, path: &str| {
+        s.take();
+        let o = c.run(cmd).code(2);
+        assert!(o.err.contains("--yes"), "{}", o.err);
+        c.clone().tty().stdin("n\n").run(cmd).code(1);
+        assert!(
+            s.seen().is_empty(),
+            "{cmd} sent a request without confirmation"
+        );
+        let o = c.run(&format!("--json {cmd} --yes")).ok();
+        let r = s.last();
+        assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", path));
+        o.json()
+    };
+
+    fw::megaraid::store_discovered(&[vd(1, false)]);
+    c.run("vd attach 1").ok();
+    fw::disk_store::reset_for_test();
+    fw::megaraid::store_discovered(&[vd(1, true)]);
+    guarded("vd attach 1 --force", "/perc/vds/1/attach/force");
+    assert!(fw::disk_store::attached());
+
+    fw::disk_store::restore_table(fw::disk_store::DiskTable::empty(
+        fw::megaraid::PERC_IMAGE_BYTES,
+    ));
+    let off = fw::disk_store::carve(10240).unwrap().spare_off;
+    fw::iso_library::accept_upload(0, 1024, &[0x11; 1024], b"a.iso").unwrap();
+    let j = guarded(
+        &format!("disk install {off}"),
+        &format!("/perc/disks/{off}/install"),
+    );
+    assert_eq!(j.str_of("reason"), Some("install"));
+
+    // The image latch this route needs cannot be set outside firmware tests.
+    let o = c.run("guest boot reinstall --yes").code(5);
+    assert!(o.err.contains("noimage"), "{}", o.err);
+    s.hook(|r| {
+        if r.path == "/perc/boot/reinstall" {
+            Act::Reply(http(200, r#"{"ok":true,"choice":"reinstall"}"#))
+        } else {
+            Act::Pass
+        }
+    });
+    let j = guarded("guest boot reinstall", "/perc/boot/reinstall");
+    assert_eq!(j.str_of("choice"), Some("reinstall"));
 }
 
 // ---------- storage and guests ----------
@@ -618,7 +827,7 @@ fn vd_and_disks() {
     assert!(c.run("vd list").ok().out.contains("TARGET_ID"));
     let o = c.run("--json vd attach 1").code(5);
     assert_eq!(o.json().str_of("reason"), Some("foreign_os"));
-    c.run("vd attach 1 --force").ok();
+    c.run("vd attach 1 --force --yes").ok();
 
     let off = c
         .run("--json disk create 64")
@@ -636,7 +845,7 @@ fn vd_and_disks() {
     c.run(&format!("disk template {off}")).ok();
     assert!(fw::disk_store::is_template(off));
     c.run(&format!("disk untemplate {off}")).ok();
-    let o = c.run(&format!("disk install {off}")).code(5);
+    let o = c.run(&format!("disk install {off} --yes")).code(5);
     assert!(o.err.contains("noiso"));
 
     c.run(&format!("disk clone {off}")).ok();
