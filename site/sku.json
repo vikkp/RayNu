@@ -26,8 +26,8 @@
     },
     "Final": {
       "lived": 80,
-      "in flight": 0,
-      "planned": 54,
+      "in flight": 8,
+      "planned": 46,
       "total": 134
     }
   },
@@ -271,10 +271,10 @@
         {
           "id": "B14",
           "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-014",
-          "note": "Typed ISO path",
+          "note": "PR #521 (cursor/wave-12-b14-linux-distros, d6883aab): Nindak Pass-4 GO; openSUSE Leap 15.6 and Debian 13 verified on R640 iron; Rocky 9.9 pending.",
           "wave": "12"
         },
         {
@@ -289,28 +289,28 @@
         {
           "id": "B16",
           "capability": "Snapshots of guest disk and memory; revert",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "Branch cursor/wave-12-b16-snapshots (991b508e): Nindak Pass-2 GO for R640 UEFI Secure Boot flash.",
           "wave": "12"
         },
         {
           "id": "B17",
           "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "SRAT/SLIT already parsed (M0)",
+          "note": "PR #527 (cursor/wave-12-b17-cpu-pin-numa, 81881768): Nindak Pass-2 GO for R640 UEFI Secure Boot flash.",
           "wave": "12"
         },
         {
           "id": "B18",
           "capability": "Per-guest resource limits and quotas",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "[A]",
-          "note": "Metered for FinOps rows (G5)",
+          "note": "Branch cursor/wave-12-b18-quotas-metering (fc262b7b): Nindak Pass-2 GO for R640 UEFI Secure Boot flash; pairs with G5.",
           "wave": "12"
         },
         {
@@ -368,8 +368,8 @@
         },
         "Final": {
           "lived": 18,
-          "in flight": 0,
-          "planned": 5,
+          "in flight": 4,
+          "planned": 1,
           "total": 23
         }
       }
@@ -490,10 +490,10 @@
         {
           "id": "C13",
           "capability": "Disk snapshots and clones at the datastore layer",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Pairs with B16",
+          "note": "Branch cursor/wave-12-b16-snapshots (991b508e): datastore DISK_FLAG_SNAPSHOT extents pair with B16 (B15 clones lived); Nindak Pass-2 GO for R640 flash.",
           "wave": "13"
         },
         {
@@ -517,10 +517,10 @@
         {
           "id": "C16",
           "capability": "Disk health on the page: VD state, rebuild, predictive failure",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-005 Tier 2",
-          "note": "Redfish OEM schemas",
+          "note": "Branch cursor/wave-13-c16-disk-health (d490d1eb): Nindak Pass-1 GO for R640 UEFI Secure Boot flash (iDRAC9 Redfish OEM storage health).",
           "wave": "13"
         },
         {
@@ -560,8 +560,8 @@
         },
         "Final": {
           "lived": 9,
-          "in flight": 0,
-          "planned": 10,
+          "in flight": 2,
+          "planned": 8,
           "total": 19
         }
       }
@@ -910,10 +910,10 @@
         {
           "id": "E13",
           "capability": "CLI client for the REST API (runs on the operator's machine, not the host)",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Host stays shell-less",
+          "note": "Branch cursor/wave-14-e13-cli (38523506): Nindak Pass-2 GO for R640 live HTTPS verification (raynu operator CLI; host stays shell-less).",
           "wave": "14"
         },
         {
@@ -962,8 +962,8 @@
         },
         "Final": {
           "lived": 9,
-          "in flight": 0,
-          "planned": 8,
+          "in flight": 1,
+          "planned": 7,
           "total": 17
         }
       }
@@ -1127,10 +1127,10 @@
         {
           "id": "G5",
           "capability": "FinOps metering: per-guest CPU-hours, GiB-hours, I/O",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "[A]",
-          "note": "",
+          "note": "Branch cursor/wave-12-b18-quotas-metering (fc262b7b): GET /perc/metering FinOps counters pair with B18; Nindak Pass-2 GO for R640 flash.",
           "wave": "16"
         },
         {
@@ -1161,8 +1161,8 @@
         },
         "Final": {
           "lived": 4,
-          "in flight": 0,
-          "planned": 3,
+          "in flight": 1,
+          "planned": 2,
           "total": 7
         }
       }
@@ -1753,8 +1753,8 @@
       "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). Wave 12 stays open. `B14`, `B16`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
         "lived": 5,
-        "in flight": 0,
-        "planned": 4,
+        "in flight": 4,
+        "planned": 0,
         "total": 9
       },
       "closed": false
@@ -1778,8 +1778,8 @@
       "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 10,
+        "in flight": 2,
+        "planned": 8,
         "total": 10
       },
       "closed": false
@@ -1805,8 +1805,8 @@
       "why": "TPM measured boot is the only iron row.",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 12,
+        "in flight": 1,
+        "planned": 11,
         "total": 12
       },
       "closed": false
@@ -1852,8 +1852,8 @@
       "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005).",
       "counts": {
         "lived": 0,
-        "in flight": 0,
-        "planned": 7,
+        "in flight": 1,
+        "planned": 6,
         "total": 7
       },
       "closed": false
@@ -1920,25 +1920,25 @@
     {
       "id": "B14",
       "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
       "id": "B16",
       "capability": "Snapshots of guest disk and memory; revert",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
       "id": "B17",
       "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     },
     {
       "id": "B18",
       "capability": "Per-guest resource limits and quotas",
-      "status": "planned",
+      "status": "in flight",
       "role": "host-first"
     }
   ],
