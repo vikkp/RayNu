@@ -406,6 +406,7 @@ fn write_online(online: usize, use_n: usize) {
     crate::boot::serial::write_str(" of ");
     write_dec(use_n as u64);
     crate::boot::serial::write_line(" (ADR-024; not ISO-INSTALL-OK)");
+    super::emit_numa_line(online);
 }
 
 fn read_table(pa: u64) -> [u64; 512] {

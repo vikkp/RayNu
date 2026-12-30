@@ -1234,7 +1234,15 @@ mod hw {
         beat(slot::current(), now, us_to_tsc(BEAT_US, hz, fb));
         crate::arch::host_smp::maybe_core_line(now, us_to_tsc(BEAT_US, hz, fb));
         let home = |u: usize| crate::arch::host_smp::assigned(u);
-        match pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home) {
+        let mut choice = pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home);
+        // B17: hand core 0 to a guest that may stay there, so a pinned
+        // unit can leave without breaking I4.
+        if matches!(choice, Pick::Stay) && crate::arch::host_smp::pinned_off_core0(cu) {
+            if let Some(anchor) = crate::arch::host_smp::fetch_anchor(cu) {
+                choice = Pick::Switch(anchor);
+            }
+        }
+        match choice {
             Pick::Stay => {
                 let other_runnable = (0..MAX_UNITS).any(|u| {
                     u != cu
@@ -1485,7 +1493,8 @@ mod hw {
             cur,
             slot::is_on,
             crate::mgmt::guest_pause::frozen,
-        );
+        )
+        .map(|n| crate::arch::host_smp::home_slot_after_leave(cur, n));
         if next.is_none()
             && slot::first_on_except(cur).is_none()
             && !crate::devices::ide_cdrom::product_iso_window_armed()

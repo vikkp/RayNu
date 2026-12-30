@@ -1044,3 +1044,271 @@ fn p2b_invvpid_shootdown_barrier() {
     set_test_core(0);
     set_cores_online_for_test(1);
 }
+
+// ---- B17 -------------------------------------------------------------------
+
+use crate::guest::slot as b17_slot;
+use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
+
+const TWO: [u8; MAX_CORES] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1];
+const ALL16: u16 = 0x7fff;
+
+fn b17_quiesce() {
+    for s in 0..b17_slot::MAX_GUESTS {
+        clear_slot_units(s);
+        b17_slot::set_on(s, false);
+    }
+    while take_home_req().is_some() {}
+    crate::mgmt::guest_pause::reset_for_test();
+    guest_pin::reset_for_test();
+}
+
+/// Run `f` on a 16-core, two-node host and restore the globals.
+fn with_two_nodes(f: impl FnOnce()) {
+    let prev = crate::idrac::hw_topo::with_topo(|t| *t);
+    b17_quiesce();
+    crate::idrac::hw_topo::install_for_test(fx::two_node_srat());
+    set_two_node_topo_for_test(16, true);
+    f();
+    b17_quiesce();
+    reset_topo_for_test();
+    crate::idrac::hw_topo::install_for_test(prev);
+}
+
+fn b17_guest(s: usize, mode: PinMode, hpa: u64, cores: &[usize]) {
+    let off = 1000 + s as u64;
+    guest_pin::put(off, mode).unwrap();
+    guest_pin::on_accepted_start(s, off, hpa);
+    b17_slot::set_on(s, true);
+    for (v, &c) in cores.iter().enumerate() {
+        b17_slot::set_vcpu_up(s, v, true);
+        assign_unit(b17_slot::unit(s, v), c);
+    }
+}
+
+#[test]
+fn b17_masks_exclude_the_watchdog() {
+    assert_eq!(placeable_core_mask(1), 0x0001);
+    assert_eq!(placeable_core_mask(2), 0x0001);
+    assert_eq!(placeable_core_mask(16), ALL16);
+    with_two_nodes(|| {
+        assert_eq!(node_count(), 2);
+        assert_eq!(node_core_mask(0, 16), 0x00ff);
+        assert_eq!(node_core_mask(1, 16), 0x7f00);
+        assert_eq!(node_core_mask(2, 16), 0);
+        assert_eq!((core_package(9), core_numa(9), apic_id_of(9)), (1, 1, 0x52));
+        assert_eq!(core_numa(99), 0);
+        let mut b = [0u8; 192];
+        let n = format_numa_line(16, &mut b);
+        assert_eq!(&b[..n], b"boot: B17 numa nodes=2 n0_mask=0x00ff n1_mask=0x7f00 wd=15 src=srat");
+    });
+    let mut b = [0u8; 192];
+    let n = format_numa_line(1, &mut b);
+    assert_eq!(&b[..n], b"boot: B17 numa nodes=1 n0_mask=0x0001 wd=none src=package");
+}
+
+#[test]
+fn b17_core_topo_prefers_srat_and_falls_back_to_packages() {
+    use crate::idrac::hw_topo::{ApicAffinity, HwTopology};
+    let cpus = [cpu(0x40, 5, 0, 0, true), cpu(0x42, 5, 1, 0, false), cpu(0x02, 3, 0, 0, false)];
+    let mut ids = [0u32; MAX_CORES];
+    let n = select_cores(&cpus, true, &mut ids);
+    let t = build_core_topo(&cpus, &ids, n, &HwTopology::empty());
+    assert!(!t.srat);
+    assert_eq!(t.nodes, 2);
+    assert_eq!(&t.package[..3], &[5, 3, 5]);
+    assert_eq!(&t.numa[..3], &[1, 0, 1]);
+
+    let mut srat = fx::two_node_srat();
+    for (i, (id, node)) in [(0x40, 0), (0x42, 0), (0x02, 1)].into_iter().enumerate() {
+        srat.apics[i] = ApicAffinity { apic_id: id, node };
+    }
+    srat.apic_count = 3;
+    let t = build_core_topo(&cpus, &ids, n, &srat);
+    assert!(t.srat);
+    assert_eq!(&t.numa[..3], &[0, 1, 0]);
+    srat.apic_count = 2;
+    assert!(!build_core_topo(&cpus, &ids, n, &srat).srat);
+}
+
+#[test]
+fn b17_auto_prefers_the_ram_node_then_spills() {
+    let mut loads = [0u8; MAX_CORES];
+    loads[0] = 1;
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(1), &TWO), Some(8));
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(0), &TWO), Some(1));
+    loads[8] = 1;
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(1), &TWO), Some(9));
+    loads[8..15].fill(1);
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(1), &TWO), Some(1));
+    loads[1..8].fill(1);
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(1), &TWO), Some(8));
+    // A memory-only node has no cores to prefer.
+    assert_eq!(pick_core_with_policy(&loads, 16, ALL16, Some(3), &TWO), Some(pick_core(&loads, 16)));
+}
+
+#[test]
+fn b17_one_node_matches_pick_core() {
+    let one = [0u8; MAX_CORES];
+    let mut seed = 7u32;
+    for online in 1..=16 {
+        for _ in 0..40 {
+            let mut loads = [0u8; MAX_CORES];
+            for l in loads.iter_mut() {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                *l = ((seed >> 16) % 4) as u8;
+            }
+            let all = placeable_core_mask(online);
+            for pref in [None, Some(0)] {
+                assert_eq!(pick_core_with_policy(&loads, online, all, pref, &one), Some(pick_core(&loads, online)));
+                assert_eq!(
+                    offload_dest_with_policy(0, true, &loads, online, None, pref, &one),
+                    offload_dest(0, true, &loads, online)
+                );
+                assert_eq!(
+                    place_vcpu_with_policy(1, &loads, online, None, pref, &one),
+                    place_vcpu(1, &loads, online)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn b17_explicit_masks_are_never_left() {
+    let mut loads = [0u8; MAX_CORES];
+    loads[8..16].fill(3);
+    loads[11] = 2;
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x7f00, None, &TWO), Some(11));
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x00ff, None, &TWO), Some(1));
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x000c, None, &TWO), Some(2));
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x0001, None, &TWO), Some(0));
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x0003, None, &TWO), Some(1));
+    loads[1] = 1;
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x0003, None, &TWO), Some(0));
+    // Watchdog, offline, and empty masks have no candidate.
+    assert_eq!(pick_core_with_policy(&loads, 16, 0x8000, None, &TWO), None);
+    assert_eq!(pick_core_with_policy(&loads, 16, 0xc000, None, &TWO), Some(14));
+    assert_eq!(pick_core_with_policy(&loads, 8, 0x0100, None, &TWO), None);
+    assert_eq!(pick_core_with_policy(&loads, 16, 0, None, &TWO), None);
+    for mask in (1u32..0x10000).step_by(257) {
+        let mask = mask as u16;
+        if let Some(c) = pick_core_with_policy(&loads, 16, mask, None, &TWO) {
+            assert!(mask & (1 << c) != 0 && c != 15);
+        }
+    }
+}
+
+#[test]
+fn b17_pinned_offload_keeps_i4() {
+    let pin = Some(0x0300);
+    let mut loads = [0u8; MAX_CORES];
+    loads[0] = 1;
+    // The only unit on core 0 stays there.
+    assert_eq!(offload_dest_with_policy(0, true, &loads, 16, pin, None, &TWO), None);
+    loads[0] = 2;
+    assert_eq!(offload_dest_with_policy(0, false, &loads, 16, pin, None, &TWO), None);
+    assert_eq!(offload_dest_with_policy(0, true, &loads, 16, pin, None, &TWO), Some(8));
+    loads[8] = 2;
+    loads[9] = 3;
+    assert_eq!(offload_dest_with_policy(0, true, &loads, 16, pin, None, &TWO), Some(8));
+    // A pin that includes core 0 keeps the load rule.
+    assert_eq!(offload_dest_with_policy(0, true, &loads, 16, Some(0x0301), None, &TWO), None);
+    assert_eq!(offload_dest_with_policy(0, true, &loads, 16, Some(0x0001), None, &TWO), None);
+    assert_eq!(place_vcpu_with_policy(0, &loads, 16, pin, None, &TWO), 0);
+    assert_eq!(place_vcpu_with_policy(1, &loads, 16, pin, None, &TWO), 8);
+}
+
+#[test]
+fn b17_single_guest_pinned_off_core0_keeps_one_anchor() {
+    with_two_nodes(|| {
+        b17_guest(0, PinMode::Cores(0x0300), fx::NODE0_HPA, &[0]);
+        let bsp = b17_slot::unit(0, 0);
+        assert!(pinned_off_core0(bsp));
+        assert_eq!(ap_core_for(0, 1, &queue_counts(), 16), 8);
+        b17_slot::set_vcpu_up(0, 1, true);
+        assign_unit(b17_slot::unit(0, 1), 8);
+        assert_eq!(ap_core_for(0, 2, &queue_counts(), 16), 9);
+        // No other guest can anchor core 0, so vCPU 0 stays and the
+        // scheduler keeps a unit that drives the SPA.
+        assert_eq!(anchor_candidate(bsp), None);
+        let pin = guest_pin::slot_policy(0).mask;
+        assert_eq!(offload_dest_with_policy(0, true, &queue_counts(), 16, pin, None, &TWO), None);
+        assert!(crate::vmx::guest_uefi::has_runnable_unit_on_core0());
+
+        let mut b = [0u8; 96];
+        let n = format_place_line(0, 1, 8, &mut b);
+        assert_eq!(&b[..n], b"boot: B17 place slot=0 vcpu=1 core=8 numa=1 ram_numa=0 mode=cores");
+    });
+}
+
+#[test]
+fn b17_another_guest_takes_over_as_anchor() {
+    with_two_nodes(|| {
+        b17_guest(0, PinMode::Auto, fx::NODE0_HPA, &[2, 3]);
+        b17_guest(1, PinMode::Numa(1), fx::NODE0_HPA, &[0]);
+        b17_guest(2, PinMode::Cores(0x0010), 0, &[4]);
+        let pinned = b17_slot::unit(1, 0);
+        let auto = b17_slot::unit(0, 0);
+        assert_eq!(anchor_candidate(pinned), Some(auto));
+        assert_eq!(anchor_candidate(auto), None);
+        post_home_req(0, REQ_SERVICE);
+        assert_eq!(anchor_candidate(pinned), None);
+        clear_home_req_if(0, REQ_SERVICE);
+        // After the leave of slot 3, core 0 goes to the auto guest.
+        assert_eq!(home_slot_after_leave(3, 1), 0);
+        assert_eq!(home_slot_after_leave(3, 0), 0);
+        assert_eq!(home_slot_after_leave(0, 1), 1);
+
+        assign_unit(auto, 0);
+        assert!(keep_as_anchor(auto));
+        assert!(!keep_as_anchor(pinned));
+        let pin = guest_pin::slot_policy(1).mask;
+        assert_eq!(offload_dest_with_policy(0, true, &queue_counts(), 16, pin, None, &TWO), Some(8));
+        assign_unit(pinned, 8);
+        assert!(!keep_as_anchor(auto));
+    });
+}
+
+#[test]
+fn b17_auto_follows_ram_then_siblings() {
+    with_two_nodes(|| {
+        b17_guest(0, PinMode::Auto, fx::NODE1_HPA, &[0]);
+        assert_eq!(ap_core_for(0, 1, &queue_counts(), 16), 8);
+        b17_guest(1, PinMode::Auto, 0, &[10]);
+        assert_eq!(ap_core_for(1, 1, &queue_counts(), 16), 8);
+        let mut full = queue_counts();
+        full[8..15].fill(1);
+        assign_unit(b17_slot::unit(1, 0), 0);
+        b17_slot::set_vcpu_up(0, 1, true);
+        assign_unit(b17_slot::unit(0, 1), 5);
+        full[5] = 1;
+        full[1] = 1;
+        assert_eq!(ap_core_for(0, 2, &full, 16), 2);
+    });
+}
+
+#[test]
+fn b17_rebalance_never_leaves_a_pin_mask() {
+    with_two_nodes(|| {
+        b17_guest(1, PinMode::Cores(0x000c), 0, &[0, 2, 2, 2]);
+        b17_guest(2, PinMode::Auto, 0, &[6, 5, 5]);
+        let mut before = queue_counts();
+        before[9] = 1;
+        rebalance_after_release(&before);
+        // The busier donor is pinned, so the auto guest fills core 9.
+        assert_eq!(queue_counts()[2], 3);
+        assert_eq!(assigned(b17_slot::unit(2, 1)), 9);
+
+        let mut before = queue_counts();
+        before[11] = 1;
+        rebalance_after_release(&before);
+        assert_eq!(queue_counts()[11], 0);
+        assert_eq!(queue_counts()[2], 3);
+
+        let mut before = queue_counts();
+        before[3] = 1;
+        rebalance_after_release(&before);
+        assert_eq!(assigned(b17_slot::unit(1, 1)), 3);
+    });
+}

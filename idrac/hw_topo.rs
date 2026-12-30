@@ -11,6 +11,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// Dell R640 has 24 DIMM slots. Sixteen would drop a full population.
 pub const HW_DIMM_CAP: usize = 32;
 pub const HW_NUMA_CAP: usize = 8;
+/// APIC id to NUMA node rows kept from SRAT (ADR-021 B17).
+pub const HW_APIC_CAP: usize = 64;
+/// SRAT memory affinity ranges kept (ADR-021 B17).
+pub const HW_MEM_RANGE_CAP: usize = 16;
 
 const SMBIOS_CAP: usize = 64 * 1024;
 const SRAT_CAP: usize = 16 * 1024;
@@ -57,6 +61,31 @@ impl NumaDomain {
     }
 }
 
+/// One enabled SRAT processor affinity row. `node` indexes `numa`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApicAffinity {
+    pub apic_id: u32,
+    pub node: u8,
+}
+
+/// One enabled SRAT memory affinity range. `domain` is the raw proximity id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemRange {
+    pub base: u64,
+    pub len: u64,
+    pub domain: u32,
+}
+
+impl MemRange {
+    pub const fn empty() -> Self {
+        Self {
+            base: 0,
+            len: 0,
+            domain: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct HwTopology {
     pub smbios_ok: bool,
@@ -73,6 +102,10 @@ pub struct HwTopology {
     pub numa_count: usize,
     pub slit_n: u8,
     pub slit: [[u8; HW_NUMA_CAP]; HW_NUMA_CAP],
+    pub apics: [ApicAffinity; HW_APIC_CAP],
+    pub apic_count: usize,
+    pub mem: [MemRange; HW_MEM_RANGE_CAP],
+    pub mem_count: usize,
 }
 
 impl HwTopology {
@@ -92,8 +125,69 @@ impl HwTopology {
             numa_count: 0,
             slit_n: 0,
             slit: [[0; HW_NUMA_CAP]; HW_NUMA_CAP],
+            apics: [ApicAffinity { apic_id: 0, node: 0 }; HW_APIC_CAP],
+            apic_count: 0,
+            mem: [MemRange::empty(); HW_MEM_RANGE_CAP],
+            mem_count: 0,
         }
     }
+
+    /// Compact index of a raw SRAT proximity domain.
+    pub fn node_of_domain(&self, domain: u32) -> Option<u8> {
+        self.numa[..self.numa_count.min(HW_NUMA_CAP)]
+            .iter()
+            .position(|d| d.domain_id == domain)
+            .map(|i| i as u8)
+    }
+
+    pub fn node_for_apic(&self, apic_id: u32) -> Option<u8> {
+        self.apics[..self.apic_count.min(HW_APIC_CAP)]
+            .iter()
+            .find(|a| a.apic_id == apic_id)
+            .map(|a| a.node)
+    }
+
+    pub fn node_for_hpa(&self, hpa: u64) -> Option<u8> {
+        self.mem[..self.mem_count.min(HW_MEM_RANGE_CAP)]
+            .iter()
+            .find(|r| hpa >= r.base && hpa - r.base < r.len)
+            .and_then(|r| self.node_of_domain(r.domain))
+    }
+
+    /// SLIT rows are indexed by the raw proximity domain (ACPI 6.5 §5.2.17).
+    pub fn distance(&self, from: u8, to: u8) -> Option<u8> {
+        if !self.slit_ok {
+            return None;
+        }
+        let count = self.numa_count.min(HW_NUMA_CAP);
+        let raw = |i: u8| -> Option<usize> {
+            let i = usize::from(i);
+            let d = if count == 0 {
+                i
+            } else if i < count {
+                self.numa[i].domain_id as usize
+            } else {
+                return None;
+            };
+            (d < usize::from(self.slit_n).min(HW_NUMA_CAP)).then_some(d)
+        };
+        Some(self.slit[raw(from)?][raw(to)?])
+    }
+}
+
+/// Compact NUMA node of an APIC id, from the SRAT captured at boot.
+pub fn numa_domain_for_apic(apic_id: u32) -> Option<u8> {
+    with_topo(|t| t.node_for_apic(apic_id))
+}
+
+/// Compact NUMA node that owns host physical address `hpa`.
+pub fn numa_domain_for_hpa(hpa: u64) -> Option<u8> {
+    with_topo(|t| t.node_for_hpa(hpa))
+}
+
+/// SLIT distance between two compact NUMA nodes.
+pub fn slit_distance(from: u8, to: u8) -> Option<u8> {
+    with_topo(|t| t.distance(from, to))
 }
 
 struct Cell(core::cell::UnsafeCell<HwTopology>);
@@ -334,6 +428,8 @@ pub fn parse_srat(table: &[u8], out: &mut HwTopology) {
     out.srat_ok = false;
     out.numa = [NumaDomain::empty(); HW_NUMA_CAP];
     out.numa_count = 0;
+    out.apic_count = 0;
+    out.mem_count = 0;
     if table.len() < 48 || &table[0..4] != b"SRAT" {
         return;
     }
@@ -352,20 +448,22 @@ pub fn parse_srat(table: &[u8], out: &mut HwTopology) {
                     | (u32::from(b[9]) << 8)
                     | (u32::from(b[10]) << 16)
                     | (u32::from(b[11]) << 24);
-                bump_cpu(out, domain);
+                bump_cpu(out, domain, u32::from(b[3]));
             }
         } else if typ == 1 && len >= 40 {
             let flags = u32::from_le_bytes(b[28..32].try_into().unwrap());
             if flags & 1 != 0 {
                 let domain = u32::from_le_bytes(b[2..6].try_into().unwrap());
                 let length = u64::from_le_bytes(b[16..24].try_into().unwrap());
-                add_ram(out, domain, length / (1024 * 1024));
+                let base = u64::from_le_bytes(b[8..16].try_into().unwrap());
+                add_ram(out, domain, base, length);
             }
         } else if typ == 2 && len >= 24 {
             let flags = u32::from_le_bytes(b[12..16].try_into().unwrap());
             if flags & 1 != 0 {
                 let domain = u32::from_le_bytes(b[4..8].try_into().unwrap());
-                bump_cpu(out, domain);
+                let apic = u32::from_le_bytes(b[8..12].try_into().unwrap());
+                bump_cpu(out, domain, apic);
             }
         }
         off += len;
@@ -388,15 +486,31 @@ fn domain_slot(out: &mut HwTopology, id: u32) -> Option<usize> {
     Some(i)
 }
 
-fn bump_cpu(out: &mut HwTopology, id: u32) {
+fn bump_cpu(out: &mut HwTopology, id: u32, apic_id: u32) {
     if let Some(i) = domain_slot(out, id) {
         out.numa[i].cpu_count = out.numa[i].cpu_count.saturating_add(1);
+        if out.apic_count < HW_APIC_CAP && out.node_for_apic(apic_id).is_none() {
+            out.apics[out.apic_count] = ApicAffinity {
+                apic_id,
+                node: i as u8,
+            };
+            out.apic_count += 1;
+        }
     }
 }
 
-fn add_ram(out: &mut HwTopology, id: u32, mib: u64) {
+fn add_ram(out: &mut HwTopology, id: u32, base: u64, len: u64) {
     if let Some(i) = domain_slot(out, id) {
+        let mib = len / (1024 * 1024);
         out.numa[i].ram_mib = out.numa[i].ram_mib.saturating_add(mib);
+        if len != 0 && out.mem_count < HW_MEM_RANGE_CAP {
+            out.mem[out.mem_count] = MemRange {
+                base,
+                len,
+                domain: id,
+            };
+            out.mem_count += 1;
+        }
     }
 }
 

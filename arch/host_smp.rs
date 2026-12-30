@@ -17,6 +17,12 @@
 //! - I4. Core 0 keeps a unit whenever a slot is on. vCPU 0 leaves core 0
 //!   only after Linux is up, and only when another unit stays.
 //! - I5. A slot handed back to core 0 is not picked until that hand-off is taken.
+//!
+//! B17 pins narrow where a vCPU may go and never relax I1–I5. When the only
+//! runnable unit on core 0 is pinned elsewhere and no other guest can take
+//! its place, that unit stays on core 0. `pause_core0_idle` is not a
+//! substitute: it assumes every slot is frozen and does not stage wire
+//! traffic or adopt a live slot for reset and leave.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
@@ -681,15 +687,24 @@ pub fn rebalance_after_release(before: &[u8; MAX_CORES]) {
         if before[vacated] == 0 || after[vacated] != 0 {
             continue;
         }
-        let Some(donor) = pick_rebalance(&after, vacated, watchdog) else {
-            continue;
+        let mut counts = after;
+        let found = loop {
+            let Some(donor) = pick_rebalance(&counts, vacated, watchdog) else {
+                break None;
+            };
+            // Core 0's VMCS is current on this path. `offload` moves an excess
+            // core-0 unit on the next `Pick::Switch`, after that VMCS is saved.
+            if donor == 0 {
+                break None;
+            }
+            match live_donor_unit(donor, vacated) {
+                Some(unit) => break Some((donor, unit)),
+                // Every unit there is pinned elsewhere. Try the next donor.
+                None if donor_has_pin(donor) => counts[donor] = 0,
+                None => break None,
+            }
         };
-        // Core 0's VMCS is current on this path. `offload` moves an excess
-        // core-0 unit on the next `Pick::Switch`, after that VMCS is saved.
-        if donor == 0 {
-            continue;
-        }
-        let Some(unit) = live_donor_unit(donor) else {
+        let Some((donor, unit)) = found else {
             continue;
         };
         let _life = LifecycleGuard::enter(crate::guest::slot::unit_slot(unit));
@@ -702,15 +717,29 @@ pub fn rebalance_after_release(before: &[u8; MAX_CORES]) {
         wake_core(vacated);
         after[donor] = after[donor].saturating_sub(1);
         after[vacated] = after[vacated].saturating_add(1);
+        emit_place(crate::guest::slot::unit_slot(unit), crate::guest::slot::unit_vcpu(unit), vacated);
     }
 }
 
+fn donor_has_pin(donor: usize) -> bool {
+    use crate::guest::slot;
+    (0..slot::MAX_UNITS).any(|u| {
+        assigned(u) == donor
+            && unit_live(u)
+            && crate::mgmt::guest_pin::slot_policy(slot::unit_slot(u)).mask.is_some()
+    })
+}
+
 /// A launched vCPU on `donor`. vCPU 0 moves only once Linux is up and no
-/// home or AP request is waiting, the same rule as [`offload`].
-fn live_donor_unit(donor: usize) -> Option<usize> {
+/// home or AP request is waiting, the same rule as [`offload`]. A pinned
+/// unit moves only inside its mask.
+fn live_donor_unit(donor: usize, target: usize) -> Option<usize> {
     use crate::guest::slot;
     for s in 0..slot::MAX_GUESTS {
         if !slot::is_on(s) || crate::mgmt::guest_pause::frozen(s) {
+            continue;
+        }
+        if !slot_allows(s, target) {
             continue;
         }
         for v in 0..slot::MAX_VCPUS {
@@ -1305,7 +1334,21 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
         }
     }
     loads[0] = loads[0].saturating_add(extra_core0_load);
-    let Some(core) = offload_dest(v, v != 0 || eligible_bsp, &loads, cores_online()) else {
+    if extra_core0_load == 0 && keep_as_anchor(unit) {
+        return;
+    }
+    let online = cores_online();
+    let pin = crate::mgmt::guest_pin::slot_policy(s).mask;
+    let pref = if pin.is_none() { pref_for(s, v, &loads, online) } else { None };
+    let Some(core) = offload_dest_with_policy(
+        v,
+        v != 0 || eligible_bsp,
+        &loads,
+        online,
+        pin,
+        pref,
+        &core_numa_table(),
+    ) else {
         return;
     };
     if !crate::vmx::guest_uefi::vmclear_current_vmcs() {
@@ -1318,6 +1361,7 @@ unsafe fn offload_inner(unit: usize, extra_core0_load: u8) {
     assign_unit(unit, core);
     poke_core(core);
     emit_offload(s, v, core);
+    emit_place(s, v, core);
 }
 
 /// vCPU core 0 should enter for `slot_n`.
@@ -2323,6 +2367,492 @@ pub fn place_vcpu(vcpu: usize, loads: &[u8], online: usize) -> usize {
     }
 }
 
+// ---- B17: topology and policy placement (ADR-021 B17) ---------------------
+
+/// Package and compact NUMA node of each core, indexed like `APIC_IDS`.
+/// Written by core 0 in `probe_pre_ebs`.
+static CORE_PACKAGE: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(0) }; MAX_CORES];
+static CORE_NUMA: [AtomicU8; MAX_CORES] = [const { AtomicU8::new(0) }; MAX_CORES];
+static NODE_COUNT: AtomicU8 = AtomicU8::new(1);
+static NUMA_FROM_SRAT: AtomicBool = AtomicBool::new(false);
+/// One "held on core 0" line per slot and launch.
+static HELD_NOTED: [AtomicBool; crate::guest::slot::MAX_GUESTS] =
+    [const { AtomicBool::new(false) }; crate::guest::slot::MAX_GUESTS];
+
+const _: () = assert!(MAX_CORES <= 16);
+
+/// Per-core package and node for the selected cores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoreTopo {
+    pub package: [u8; MAX_CORES],
+    pub numa: [u8; MAX_CORES],
+    pub nodes: u8,
+    pub srat: bool,
+}
+
+/// Map the first `n` selected cores to nodes. SRAT wins when it names every
+/// core. Otherwise each package is a node, numbered in ascending order.
+pub fn build_core_topo(
+    cpus: &[CpuInfo],
+    ids: &[u32; MAX_CORES],
+    n: usize,
+    topo: &crate::idrac::hw_topo::HwTopology,
+) -> CoreTopo {
+    let n = n.min(MAX_CORES);
+    let mut out = CoreTopo {
+        package: [0; MAX_CORES],
+        numa: [0; MAX_CORES],
+        nodes: 1,
+        srat: false,
+    };
+    let mut raw = [0u32; MAX_CORES];
+    for c in 0..n {
+        raw[c] = cpus
+            .iter()
+            .find(|i| i.enabled && i.apic_id == ids[c])
+            .map_or(0, |i| i.package);
+        out.package[c] = raw[c].min(255) as u8;
+    }
+    if n > 0 && topo.srat_ok && ids[..n].iter().all(|&id| topo.node_for_apic(id).is_some()) {
+        for c in 0..n {
+            out.numa[c] = topo.node_for_apic(ids[c]).unwrap_or(0);
+        }
+        out.nodes = topo.numa_count.clamp(1, crate::idrac::hw_topo::HW_NUMA_CAP) as u8;
+        out.srat = true;
+        return out;
+    }
+    let cap = (crate::idrac::hw_topo::HW_NUMA_CAP - 1) as u8;
+    for c in 0..n {
+        let mut rank = 0u8;
+        for k in 0..n {
+            if raw[k] < raw[c] && !raw[..k].contains(&raw[k]) {
+                rank += 1;
+            }
+        }
+        out.numa[c] = rank.min(cap);
+        out.nodes = out.nodes.max(out.numa[c] + 1);
+    }
+    out
+}
+
+fn store_core_topo(t: &CoreTopo) {
+    for c in 0..MAX_CORES {
+        CORE_PACKAGE[c].store(t.package[c], Ordering::Release);
+        CORE_NUMA[c].store(t.numa[c], Ordering::Release);
+    }
+    NODE_COUNT.store(t.nodes.max(1), Ordering::Release);
+    NUMA_FROM_SRAT.store(t.srat, Ordering::Release);
+}
+
+/// Two sockets of `online / 2` cores each, for host tests.
+#[cfg(test)]
+pub fn set_two_node_topo_for_test(online: usize, srat: bool) {
+    let mut t = CoreTopo { package: [0; MAX_CORES], numa: [0; MAX_CORES], nodes: 2, srat };
+    for c in 0..MAX_CORES {
+        let node = u8::from(c >= online / 2);
+        t.package[c] = node;
+        t.numa[c] = node;
+        APIC_IDS[c].store(if node == 0 { c as u32 * 2 } else { 0x40 + c as u32 * 2 }, Ordering::Release);
+    }
+    store_core_topo(&t);
+    set_cores_online(online);
+}
+
+#[cfg(test)]
+pub fn reset_topo_for_test() {
+    store_core_topo(&CoreTopo { package: [0; MAX_CORES], numa: [0; MAX_CORES], nodes: 1, srat: false });
+    for id in &APIC_IDS {
+        id.store(0, Ordering::Release);
+    }
+    set_cores_online(1);
+}
+
+pub fn core_package(core: usize) -> u8 {
+    CORE_PACKAGE.get(core).map_or(0, |v| v.load(Ordering::Acquire))
+}
+
+pub fn core_numa(core: usize) -> u8 {
+    CORE_NUMA.get(core).map_or(0, |v| v.load(Ordering::Acquire))
+}
+
+pub fn apic_id_of(core: usize) -> u32 {
+    apic_id(core)
+}
+
+pub fn node_count() -> u8 {
+    NODE_COUNT.load(Ordering::Acquire).max(1)
+}
+
+pub fn numa_from_srat() -> bool {
+    NUMA_FROM_SRAT.load(Ordering::Acquire)
+}
+
+fn core_numa_table() -> [u8; MAX_CORES] {
+    core::array::from_fn(core_numa)
+}
+
+fn bit(core: usize) -> u16 {
+    if core < MAX_CORES {
+        1 << core
+    } else {
+        0
+    }
+}
+
+/// Every online core except the watchdog.
+pub fn placeable_core_mask(online: usize) -> u16 {
+    let wd = watchdog_core(online);
+    (0..online.min(MAX_CORES))
+        .filter(|&c| Some(c) != wd)
+        .fold(0, |m, c| m | bit(c))
+}
+
+fn node_mask_in(node: u8, online: usize, core_numa: &[u8; MAX_CORES]) -> u16 {
+    let all = placeable_core_mask(online);
+    (0..MAX_CORES)
+        .filter(|&c| core_numa[c] == node)
+        .fold(0, |m, c| m | bit(c))
+        & all
+}
+
+/// Placeable cores on `node`. The watchdog is excluded.
+pub fn node_core_mask(node: u8, online: usize) -> u16 {
+    node_mask_in(node, online, &core_numa_table())
+}
+
+/// [`pick_core`] over the cores in `mask`.
+fn lightest_in(loads: &[u8], mask: u16) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for c in 0..loads.len().min(MAX_CORES) {
+        if mask & bit(c) == 0 {
+            continue;
+        }
+        match best {
+            Some(b) if loads[c] > loads[b] || (loads[c] == loads[b] && b != 0) => {}
+            _ => best = Some(c),
+        }
+    }
+    best
+}
+
+/// Core for one vCPU under a placement policy.
+///
+/// Candidates are online, not the watchdog, and in `allowed_mask`. `None`
+/// when no candidate exists. An explicit mask takes its lightest core.
+/// The full placeable mask is `Auto`: an idle or no-busier non-zero core
+/// on `pref_numa`, else the lightest non-zero core elsewhere. With one
+/// node, or no preference, the answer is [`pick_core`]'s.
+pub fn pick_core_with_policy(
+    loads: &[u8],
+    online: usize,
+    allowed_mask: u16,
+    pref_numa: Option<u8>,
+    core_numa: &[u8; MAX_CORES],
+) -> Option<usize> {
+    let n = online.min(loads.len()).min(MAX_CORES);
+    let all = placeable_core_mask(n);
+    let mask = allowed_mask & all;
+    if mask == 0 {
+        return None;
+    }
+    let Some(pref) = pref_numa.filter(|_| mask == all) else {
+        return lightest_in(loads, mask);
+    };
+    let remote = mask & !1;
+    let local = remote & node_mask_in(pref, n, core_numa);
+    if local == 0 || local == remote {
+        return lightest_in(loads, mask);
+    }
+    let near = lightest_in(loads, local)?;
+    let any = lightest_in(loads, remote)?;
+    Some(if loads[near] <= loads[any] { near } else { any })
+}
+
+/// [`offload_dest`] under a policy. `pin` is the explicit mask, if any.
+///
+/// I4 holds for every policy: the last unit on core 0 stays. A unit whose
+/// pin excludes core 0 moves into its mask whenever another unit remains,
+/// even onto a busy core. `Auto` keeps the load rule of [`offload_dest`].
+pub fn offload_dest_with_policy(
+    vcpu: usize,
+    eligible_bsp: bool,
+    loads: &[u8],
+    online: usize,
+    pin: Option<u16>,
+    pref_numa: Option<u8>,
+    core_numa: &[u8; MAX_CORES],
+) -> Option<usize> {
+    if online <= 1 || loads.is_empty() || vcpu >= crate::guest::slot::MAX_VCPUS {
+        return None;
+    }
+    if vcpu == 0 && !eligible_bsp {
+        return None;
+    }
+    let n = online.min(loads.len()).min(MAX_CORES);
+    let all = placeable_core_mask(n);
+    let c = match pin {
+        Some(mask) => {
+            if loads[0] < 2 {
+                return None;
+            }
+            let c = pick_core_with_policy(loads, n, mask & !1, None, core_numa)?;
+            if mask & 1 != 0 && loads[c].saturating_add(1) >= loads[0] {
+                return None;
+            }
+            return Some(c);
+        }
+        None => pick_core_with_policy(loads, n, all, pref_numa, core_numa)?,
+    };
+    (c != 0 && loads[c].saturating_add(1) < loads[0]).then_some(c)
+}
+
+/// [`place_vcpu`] under a policy. vCPU 0 starts on core 0 (I4).
+pub fn place_vcpu_with_policy(
+    vcpu: usize,
+    loads: &[u8],
+    online: usize,
+    pin: Option<u16>,
+    pref_numa: Option<u8>,
+    core_numa: &[u8; MAX_CORES],
+) -> usize {
+    if vcpu == 0 || online <= 1 {
+        return 0;
+    }
+    let n = online.min(loads.len()).min(MAX_CORES);
+    match pin {
+        Some(mask) => pick_core_with_policy(loads, n, mask, None, core_numa).unwrap_or(0),
+        None => pick_core_with_policy(loads, n, placeable_core_mask(n), pref_numa, core_numa)
+            .unwrap_or_else(|| pick_core(loads, online)),
+    }
+}
+
+/// Node an `Auto` vCPU prefers: the guest's RAM node while it has an idle
+/// core, else the node a sibling vCPU already runs on.
+fn pref_for(s: usize, v: usize, loads: &[u8], online: usize) -> Option<u8> {
+    use crate::guest::slot;
+    let ram = crate::mgmt::guest_pin::slot_policy(s).pref_numa;
+    if node_count() <= 1 {
+        return None;
+    }
+    let idle = |node: u8| {
+        let m = node_core_mask(node, online) & !1;
+        (1..MAX_CORES.min(loads.len())).any(|c| m & bit(c) != 0 && loads[c] == 0)
+    };
+    if ram.is_some_and(idle) {
+        return ram;
+    }
+    let sibling = (0..slot::MAX_VCPUS)
+        .filter(|&o| o != v && slot::vcpu_up(s, o))
+        .map(|o| assigned(slot::unit(s, o)))
+        .find(|&c| c != 0)
+        .map(core_numa);
+    sibling.or(ram)
+}
+
+/// True when `s` may run on `core` under its armed pin.
+pub fn slot_allows(s: usize, core: usize) -> bool {
+    crate::mgmt::guest_pin::slot_policy(s)
+        .mask
+        .is_none_or(|m| m & bit(core) != 0)
+}
+
+/// Core for a vCPU of slot `s` that is coming up.
+pub fn ap_core_for(s: usize, v: usize, loads: &[u8], online: usize) -> usize {
+    let pin = crate::mgmt::guest_pin::slot_policy(s).mask;
+    place_vcpu_with_policy(v, loads, online, pin, pref_for(s, v, loads, online), &core_numa_table())
+}
+
+/// The unit is pinned and core 0 is outside its mask.
+pub fn pinned_off_core0(unit: usize) -> bool {
+    !slot_allows(crate::guest::slot::unit_slot(unit), 0)
+}
+
+/// Whether `offload` should leave `unit` on core 0 as the I4 anchor so a
+/// pinned unit sharing core 0 can leave instead.
+pub fn keep_as_anchor(unit: usize) -> bool {
+    use crate::guest::slot;
+    if pinned_off_core0(unit) {
+        return false;
+    }
+    let mut others = 0;
+    let mut pinned = false;
+    for u in 0..slot::MAX_UNITS {
+        if u == unit || assigned(u) != 0 || !unit_live(u) {
+            continue;
+        }
+        others += 1;
+        pinned |= pinned_off_core0(u);
+    }
+    pinned && others == 1
+}
+
+fn unit_live(u: usize) -> bool {
+    use crate::guest::slot;
+    let s = slot::unit_slot(u);
+    slot::is_on(s) && slot::vcpu_up(s, slot::unit_vcpu(u)) && !crate::mgmt::guest_pause::frozen(s)
+}
+
+/// Remote unit that can take over as core 0's anchor so `unit`, the only
+/// unit on core 0 and pinned elsewhere, may leave. Only a unit of another
+/// guest that allows core 0 and sits alone on its core qualifies.
+pub fn anchor_candidate(unit: usize) -> Option<usize> {
+    use crate::guest::slot;
+    if !pinned_off_core0(unit) || !unit_live(unit) {
+        return None;
+    }
+    let counts = queue_counts();
+    if counts[0] != 1 {
+        return None;
+    }
+    let me = slot::unit_slot(unit);
+    let ok = |u: usize| {
+        let s = slot::unit_slot(u);
+        let c = assigned(u);
+        s != me
+            && c != 0
+            && c < MAX_CORES
+            && counts[c] == 1
+            && unit_live(u)
+            && slot_allows(s, 0)
+            && !home_req_pending(s)
+    };
+    // An Auto guest first, vCPU 0 before its siblings.
+    (0..slot::MAX_UNITS)
+        .filter(|&u| ok(u))
+        .min_by_key(|&u| {
+            let pinned = crate::mgmt::guest_pin::slot_policy(slot::unit_slot(u)).mask.is_some();
+            (pinned, slot::unit_vcpu(u), u)
+        })
+}
+
+/// Slot core 0 should run after `cur` leaves. Prefers a guest that may
+/// stay on core 0. `fallback` when none may.
+pub fn home_slot_after_leave(cur: usize, fallback: usize) -> usize {
+    use crate::guest::slot;
+    if slot_allows(fallback, 0) {
+        return fallback;
+    }
+    (0..slot::MAX_GUESTS)
+        .find(|&s| {
+            s != cur
+                && slot::is_on(s)
+                && !crate::mgmt::guest_pause::frozen(s)
+                && slot_allows(s, 0)
+        })
+        .unwrap_or(fallback)
+}
+
+/// Bring a replacement anchor to core 0 for `unit`. Returns that unit once
+/// it is on core 0's queue. Rate limited so a failing handoff cannot spin.
+///
+/// # Safety
+/// Core 0 holds the guest lock of `unit`, whose VMCS is current.
+#[cfg(target_os = "uefi")]
+pub unsafe fn fetch_anchor(unit: usize) -> Option<usize> {
+    use crate::guest::slot;
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if cores_online() <= 1 || !pinned_off_core0(unit) {
+        return None;
+    }
+    let s = slot::unit_slot(unit);
+    if !bsp_rebalance_ok(s) {
+        return None;
+    }
+    let now = cpu::rdtsc();
+    let gap = crate::boot::raynu_f_flag::tsc_hz().max(1_000_000) / 4;
+    let last = LAST.load(Ordering::Relaxed);
+    if last != 0 && now.wrapping_sub(last) < gap {
+        return None;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    let Some(other) = anchor_candidate(unit) else {
+        note_held_on_core0(unit);
+        return None;
+    };
+    recall_unit(other);
+    if assigned(other) != 0 || !unit_live(other) {
+        return None;
+    }
+    set_home(other, NO_CORE);
+    Some(other)
+}
+
+/// One line per launch when I4 keeps a pinned unit on core 0.
+#[cfg(target_os = "uefi")]
+fn note_held_on_core0(unit: usize) {
+    use core::fmt::Write;
+    let s = crate::guest::slot::unit_slot(unit);
+    if s >= HELD_NOTED.len() || HELD_NOTED[s].swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut b = [0u8; 128];
+    let mut w = crate::mgmt::guest_pin::Buf::new(&mut b);
+    let _ = write!(
+        w,
+        "boot: B17 hold slot={s} vcpu={} core=0 reason=i4-anchor mode={}",
+        crate::guest::slot::unit_vcpu(unit),
+        crate::mgmt::guest_pin::slot_policy(s).mode
+    );
+    crate::boot::serial::write_line_nowait(w.text());
+}
+
+/// Forget the per-launch note for `s`.
+pub fn reset_held_note(s: usize) {
+    if let Some(f) = HELD_NOTED.get(s) {
+        f.store(false, Ordering::Relaxed);
+    }
+}
+
+pub fn format_place_line(s: usize, v: usize, core: usize, out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let p = crate::mgmt::guest_pin::slot_policy(s);
+    let mut w = crate::mgmt::guest_pin::Buf::new(out);
+    let _ = write!(w, "boot: B17 place slot={s} vcpu={v} core={core} numa={} ram_numa=", core_numa(core));
+    let _ = match p.ram_numa {
+        Some(n) => write!(w, "{n}"),
+        None => w.write_str("none"),
+    };
+    let _ = write!(w, " mode={}", p.mode);
+    w.done()
+}
+
+/// COM2 line for a placement that a pin or NUMA preference shaped.
+pub fn emit_place(s: usize, v: usize, core: usize) {
+    if node_count() <= 1 && crate::mgmt::guest_pin::slot_policy(s).mask.is_none() {
+        return;
+    }
+    let mut b = [0u8; 96];
+    let n = format_place_line(s, v, core, &mut b);
+    if let Ok(line) = core::str::from_utf8(&b[..n]) {
+        crate::boot::serial::write_line_nowait(line);
+    }
+}
+
+pub fn format_numa_line(online: usize, out: &mut [u8]) -> usize {
+    use core::fmt::Write;
+    let nodes = node_count();
+    let mut w = crate::mgmt::guest_pin::Buf::new(out);
+    let _ = write!(w, "boot: B17 numa nodes={nodes}");
+    for n in 0..nodes {
+        let _ = write!(w, " n{n}_mask=0x{:04x}", node_core_mask(n, online));
+    }
+    let _ = match watchdog_core(online) {
+        Some(c) => write!(w, " wd={c}"),
+        None => w.write_str(" wd=none"),
+    };
+    let _ = w.write_str(if numa_from_srat() { " src=srat" } else { " src=package" });
+    w.done()
+}
+
+#[cfg(feature = "uefi-bin")]
+fn emit_numa_line(online: usize) {
+    let mut b = [0u8; 192];
+    let n = format_numa_line(online, &mut b);
+    if let Ok(line) = core::str::from_utf8(&b[..n]) {
+        crate::boot::serial::write_line(line);
+    }
+}
+
 /// Read MP Services and reserve per-core blocks. Does not start a core.
 ///
 /// # Safety
@@ -2415,6 +2945,9 @@ pub unsafe fn probe_pre_ebs() {
         LOW_BASE.store(0, Ordering::Release);
     }
     USE.store(use_n, Ordering::Release);
+    let known = if mp_ok && selected >= 1 { use_n } else { 0 };
+    let topo = crate::idrac::hw_topo::with_topo(|t| build_core_topo(&infos[..ninfo], &ids, known, t));
+    store_core_topo(&topo);
     write_summary(logical, enabled_n, core_keys, packages, threads_skipped, x2, use_n);
 }
 

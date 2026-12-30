@@ -1711,6 +1711,20 @@ pub(super) unsafe fn apply_profile_for_start() {
     }
 }
 
+/// B17: arm this slot's pin policy once its RAM is known.
+#[cfg(target_os = "uefi")]
+pub(super) fn arm_pin_for_start() {
+    let s = slot::current();
+    let above = ABOVE4G_HPA.load(Ordering::Acquire);
+    let above_pages = (ABOVE4G_BYTES.load(Ordering::Acquire) >> 21).min(8192);
+    let samples = (0..REPORT_RAM_ARRAY)
+        .map(|i| REPORT_RAM_HPA[i].load(Ordering::Acquire))
+        .chain((0..above_pages).filter(|_| above != 0).map(|i| above + (i << 21)));
+    let hpa = crate::mgmt::guest_pin::dominant_ram_hpa(samples, RAM_HPA.load(Ordering::Acquire));
+    crate::arch::host_smp::reset_held_note(s);
+    crate::mgmt::guest_pin::arm_for_launch(s, hpa);
+}
+
 pub fn reset_limit(windows: bool) -> u32 {
     if windows {
         8
@@ -2312,7 +2326,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
             }
         }
     }
-    let core = crate::arch::host_smp::place_vcpu(v, &loads, online);
+    let core = crate::arch::host_smp::ap_core_for(s, v, &loads, online);
     if core == 0 || ops::vmclear(vmcs).is_err() {
         crate::arch::host_smp::assign_unit(u, 0);
         if core != 0 {
@@ -2330,6 +2344,7 @@ pub(super) unsafe fn place_running_vcpu(s: usize, v: usize, vmcs: u64) {
     serial::write_str_nowait(" on host core ");
     write_dec_nowait(core as u64);
     serial::write_line_nowait(" (ADR-024; not ISO-INSTALL-OK)");
+    crate::arch::host_smp::emit_place(s, v, core);
 }
 
 #[cfg(target_os = "uefi")]
