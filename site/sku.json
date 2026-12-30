@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 79,
+      "lived": 80,
       "in flight": 0,
-      "planned": 55,
+      "planned": 54,
       "total": 134
     }
   },
@@ -280,10 +280,10 @@
         {
           "id": "B15",
           "capability": "Templates and clone (create from an existing guest disk)",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "Iron PR #522, regular merge `7b3573dbd4ee5c29019b6bf8e0fe45371dee8e6a`. Flashed source `a77ce75c2e43d48d914f2b28e789c60c783475d3`. COM2 `build: sha=b259501e489d run=52647490851`, matching `refs/pull/522/merge` `b259501e489de45abdf8f31b472f2a7bd13c9bd1`. Unsigned SHA-256 `fb4ad1570623a21cf8983a66aa76adf161b9eee07aed54cc73263b6928e05b88`. Signed stick SHA-256 `52269f526bf10782dfe5b36d94466d53376ee9b70070ce7e3cef636d62e9648e`, `sbverify` OK. TEMPLATE on disk #5 (`off=73015492608`) survived reboot (`C4 disk table rd n=6`, `B12 seed rd n=1`). Cloned disk #6 (`off=85900394496`, seed `b15clone`) booted beside `raynusrv2` at `10.99.99.206`. CIDATA `vdb` carried `#cloud-config` for `b15clone`. Live `B15 clone start` then `B15 clone canceled` rolled back `off=98785296384`. Audit `chain_ok=true` `total=87`. Evidence `docs/evidence/r640/2026-12-29-b259501e-wave-12-b15-templates-clone-ok.md`. The full 12 GiB async clone copy completed on b0669576b290 (b5519a41); reboot persistence of TEMPLATE + cloned disk + seed, 5th-tail catalog discovery/boot, concurrent SeedMode::Cloud CIDATA verification, and live B15 clone start -> B15 clone canceled rollback ran on final Pass-3 SHA a77ce75c (b259501e489d). Because the source template disk (#5, b12test) was an already-installed Ubuntu 26.04 disk rather than a cloud-init-cleaned cloud image, its OS hostname remained b12test on boot while /dev/vdb (00:04.0 CIDATA) was mounted and verified to carry #cloud-config for b15clone. Windows template/clone guest_cpu profile copy and 00:04.0 hiding were verified by host unit tests only (not separately cloned on R640 iron). Wave 12 stays open. `B14`, `B16`–`B18` stay planned. S1 stays 68 of 68. Final is 80 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,9 +367,9 @@
           "total": 11
         },
         "Final": {
-          "lived": 17,
+          "lived": 18,
           "in flight": 0,
-          "planned": 6,
+          "planned": 5,
           "total": 23
         }
       }
@@ -1750,11 +1750,11 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). Wave 12 stays open. `B14`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). Wave 12 stays open. `B14`, `B16`–`B18` stay planned. Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 4,
+        "lived": 5,
         "in flight": 0,
-        "planned": 5,
+        "planned": 4,
         "total": 9
       },
       "closed": false
@@ -1920,12 +1920,6 @@
     {
       "id": "B14",
       "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-      "status": "planned",
-      "role": "host-first"
-    },
-    {
-      "id": "B15",
-      "capability": "Templates and clone (create from an existing guest disk)",
       "status": "planned",
       "role": "host-first"
     },
