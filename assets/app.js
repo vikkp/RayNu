@@ -555,6 +555,11 @@
     h.textContent = excludesCore0()
       ? "Host core 0 always runs one vCPU. If no other guest can take that place, one vCPU of this guest stays on core 0."
       : "Applies from the next Start.";
+    var gone = edit.mode === "cores" ? edit.gone || [] : [];
+    if (gone.length) {
+      h.textContent = (gone.length > 1 ? "Saved cores " + ranges(gone) + " are" : "Saved core " + gone[0] + " is") +
+        " unavailable on this boot and will be dropped when you save. " + h.textContent;
+    }
   }
   function build() {
     drawer.textContent = "";
@@ -656,6 +661,12 @@
           var first = topo.nodes.filter(function (n) { return usable(n.id).length; })[0];
           if (first) cur.node = first.id;
         }
+        if (cur.mode === "cores") {
+          // A saved core with no checkbox here could not be cleared.
+          var ok = (topo.cores || []).filter(function (c) { return !c.watchdog; }).map(function (c) { return c.core; });
+          cur.gone = cur.cores.filter(function (c) { return ok.indexOf(c) < 0; });
+          cur.cores = cur.cores.filter(function (c) { return ok.indexOf(c) >= 0; });
+        }
       }
       build();
     }
@@ -724,10 +735,18 @@
   R.onSpare = function (b) {
     if (prev) prev(b);
     decorate(b);
+    // Hostnames come from the guest list, so repaint even when the
+    // topology text is unchanged.
+    if (topo && page() === "overview") paintGrid();
     poll(false);
   };
   document.querySelectorAll("[data-go],[data-jump]").forEach(function (n) {
-    n.addEventListener("click", function () { setTimeout(function () { poll(true); }, 0); });
+    n.addEventListener("click", function () {
+      setTimeout(function () {
+        if (topo && page() === "overview") paintGrid();
+        poll(true);
+      }, 0);
+    });
   });
   if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(true); }
 })();
