@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `LIBRARY_HTTP_CHUNK` in `mgmt/iso_library.rs`.
 pub const CHUNK: usize = 64 * 1024;
@@ -48,19 +48,25 @@ struct Progress<'a> {
     out: &'a mut dyn Write,
     label: &'static str,
     total: u64,
-    last: Option<u64>,
+    last: Option<(u64, Instant)>,
 }
 
 impl Progress<'_> {
     fn show(&mut self, done: u64) {
         let pct = (u128::from(done) * 100 / u128::from(self.total.max(1))) as u64;
-        // One line per 10% keeps large uploads quiet in logs.
+        // One line per 10%, or every 10 s on a slow transfer.
         let step = pct / 10;
-        if self.last == Some(step) {
-            return;
+        if let Some((prev, at)) = self.last {
+            if prev == step && at.elapsed() < Duration::from_secs(10) {
+                return;
+            }
         }
-        self.last = Some(step);
-        let _ = writeln!(self.out, "{}: {pct:3}% ({done}/{} bytes)", self.label, self.total);
+        self.last = Some((step, Instant::now()));
+        let _ = writeln!(
+            self.out,
+            "{}: {pct:3}% ({done}/{} bytes)",
+            self.label, self.total
+        );
     }
 }
 
@@ -106,9 +112,15 @@ pub enum Plan {
 }
 
 pub fn plan(st: &LibStatus, name: &str, total: u64, sha: &str, mode: IsoMode) -> Result<Plan> {
-    let held = if st.name.is_empty() { "<unnamed>" } else { &st.name };
+    let held = if st.name.is_empty() {
+        "<unnamed>"
+    } else {
+        &st.name
+    };
     match (st.state.as_str(), mode) {
-        ("none", IsoMode::Resume) => Err(Error::general("nothing to resume: the ISO library is empty")),
+        ("none", IsoMode::Resume) => Err(Error::general(
+            "nothing to resume: the ISO library is empty",
+        )),
         ("none", _) => Ok(Plan::Start),
         (_, IsoMode::Force) => Ok(Plan::ClearFirst),
         ("partial", _) => {
@@ -143,13 +155,17 @@ fn verify(local: &str, remote: Option<&str>) -> Result<()> {
             "SHA-256 mismatch after upload: local {local}, server {}",
             crate::render::clean(r)
         ))),
-        _ => Err(Error::general("server did not report a SHA-256 for the uploaded ISO")),
+        _ => Err(Error::general(
+            "server did not report a SHA-256 for the uploaded ISO",
+        )),
     }
 }
 
 fn open(path: &str) -> Result<(File, u64)> {
     let f = File::open(path).map_err(|e| Error::io(format!("cannot open {path}"), e))?;
-    let m = f.metadata().map_err(|e| Error::io(format!("cannot stat {path}"), e))?;
+    let m = f
+        .metadata()
+        .map_err(|e| Error::io(format!("cannot stat {path}"), e))?;
     if !m.is_file() {
         return Err(Error::general(format!("{path} is not a regular file")));
     }
@@ -183,7 +199,9 @@ pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Res
     };
     let name = sanitize_name(&raw_name);
     if name.is_empty() {
-        return Err(Error::usage("ISO name needs at least one of [A-Za-z0-9._-]; pass --name"));
+        return Err(Error::usage(
+            "ISO name needs at least one of [A-Za-z0-9._-]; pass --name",
+        ));
     }
     let io = |e| Error::io(format!("cannot read {path}"), e);
 
@@ -208,7 +226,12 @@ pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Res
 
     let mut buf = vec![0u8; CHUNK];
     let mut failures = 0u32;
-    let mut progress = Progress { out: err, label: "iso upload", total, last: None };
+    let mut progress = Progress {
+        out: err,
+        label: "iso upload",
+        total,
+        last: None,
+    };
     progress.show(off);
     loop {
         let n = (total - off).min(CHUNK as u64) as usize;
@@ -249,16 +272,25 @@ pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Res
                 )));
             }
             failures += 1;
-            let _ = writeln!(progress.out, "{}; retry {failures}/{MAX_RETRIES}", failure.msg);
+            let _ = writeln!(
+                progress.out,
+                "{}; retry {failures}/{MAX_RETRIES}",
+                failure.msg
+            );
             std::thread::sleep(up.backoff * failures);
             match status(api) {
                 Ok((st, resp)) => {
                     match st.state.as_str() {
                         "none" if off == 0 => {}
                         "partial" if st.total == total && st.received <= total => {
+                            if st.received > off {
+                                failures = 0;
+                            }
                             off = st.received;
                             if off == total {
-                                return Err(Error::general("server reported inconsistent upload state"));
+                                return Err(Error::general(
+                                    "server reported inconsistent upload state",
+                                ));
                             }
                         }
                         "ready" if st.total == total => {
@@ -267,7 +299,9 @@ pub fn upload_iso(api: &dyn Api, up: &IsoUpload<'_>, err: &mut dyn Write) -> Res
                             let _ = writeln!(progress.out, "verified sha256 {sha}");
                             return Ok(resp);
                         }
-                        _ => return Err(Error::general("the ISO library changed during the upload")),
+                        _ => {
+                            return Err(Error::general("the ISO library changed during the upload"))
+                        }
                     }
                     break;
                 }
@@ -294,24 +328,35 @@ pub fn load_firmware(path: &str) -> Result<Vec<u8>> {
         .read_to_end(&mut img)
         .map_err(|e| Error::io(format!("cannot read {path}"), e))?;
     if img.len() as u64 > SLOT_BYTES {
-        return Err(Error::general(format!("{path} grew past 4 MiB while reading")));
+        return Err(Error::general(format!(
+            "{path} grew past 4 MiB while reading"
+        )));
     }
     if !img.starts_with(b"MZ") {
-        return Err(Error::general(format!("{path} is not a PE image (missing MZ header)")));
+        return Err(Error::general(format!(
+            "{path} is not a PE image (missing MZ header)"
+        )));
     }
     let pe_ok = img.len() >= 0x40 && {
         let e = u32::from_le_bytes([img[0x3c], img[0x3d], img[0x3e], img[0x3f]]) as usize;
         img.get(e..e.saturating_add(4)) == Some(b"PE\0\0")
     };
     if !pe_ok {
-        return Err(Error::general(format!("{path} is not a PE image (missing PE signature)")));
+        return Err(Error::general(format!(
+            "{path} is not a PE image (missing PE signature)"
+        )));
     }
     Ok(img)
 }
 
 pub fn upload_firmware(api: &dyn Api, img: &[u8], err: &mut dyn Write) -> Result<Response> {
     let total = img.len();
-    let mut progress = Progress { out: err, label: "firmware upload", total: total as u64, last: None };
+    let mut progress = Progress {
+        out: err,
+        label: "firmware upload",
+        total: total as u64,
+        last: None,
+    };
     let mut last = None;
     for (i, chunk) in img.chunks(CHUNK).enumerate() {
         let off = i * CHUNK;
@@ -327,7 +372,13 @@ mod tests {
     use super::*;
 
     fn st(state: &str, name: &str, received: u64, total: u64, sha: &str) -> LibStatus {
-        LibStatus { state: state.into(), name: name.into(), received, total, sha256: sha.into() }
+        LibStatus {
+            state: state.into(),
+            name: name.into(),
+            received,
+            total,
+            sha256: sha.into(),
+        }
     }
 
     #[test]
@@ -345,19 +396,37 @@ mod tests {
         let ready = st("ready", "a.iso", 1024, 1024, "aa");
         assert_eq!(plan(&none, "a.iso", 1024, "aa", Auto).unwrap(), Plan::Start);
         assert!(plan(&none, "a.iso", 1024, "aa", Resume).is_err());
-        assert_eq!(plan(&part, "a.iso", 1024, "aa", Auto).unwrap(), Plan::ResumeAt(512));
+        assert_eq!(
+            plan(&part, "a.iso", 1024, "aa", Auto).unwrap(),
+            Plan::ResumeAt(512)
+        );
         assert!(plan(&part, "b.iso", 1024, "aa", Auto).is_err());
-        assert_eq!(plan(&part, "b.iso", 1024, "aa", Resume).unwrap(), Plan::ResumeAt(512));
+        assert_eq!(
+            plan(&part, "b.iso", 1024, "aa", Resume).unwrap(),
+            Plan::ResumeAt(512)
+        );
         assert!(plan(&part, "a.iso", 2048, "aa", Resume).is_err());
-        assert_eq!(plan(&part, "a.iso", 1024, "aa", Force).unwrap(), Plan::ClearFirst);
-        assert_eq!(plan(&ready, "a.iso", 1024, "aa", Auto).unwrap(), Plan::AlreadyPresent);
+        assert_eq!(
+            plan(&part, "a.iso", 1024, "aa", Force).unwrap(),
+            Plan::ClearFirst
+        );
+        assert_eq!(
+            plan(&ready, "a.iso", 1024, "aa", Auto).unwrap(),
+            Plan::AlreadyPresent
+        );
         assert!(plan(&ready, "a.iso", 1024, "bb", Auto).is_err());
-        assert_eq!(plan(&ready, "a.iso", 1024, "bb", Force).unwrap(), Plan::ClearFirst);
+        assert_eq!(
+            plan(&ready, "a.iso", 1024, "bb", Force).unwrap(),
+            Plan::ClearFirst
+        );
     }
 
     #[test]
     fn streaming_hash() {
         let data = vec![7u8; 600_000];
-        assert_eq!(sha256_stream(&mut &data[..]).unwrap(), crate::tls::sha256(&data));
+        assert_eq!(
+            sha256_stream(&mut &data[..]).unwrap(),
+            crate::tls::sha256(&data)
+        );
     }
 }

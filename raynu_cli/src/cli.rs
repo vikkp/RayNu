@@ -13,23 +13,53 @@ pub struct Flag {
 }
 
 const fn sw(name: &'static str, help: &'static str) -> Flag {
-    Flag { name, value: "", help }
+    Flag {
+        name,
+        value: "",
+        help,
+    }
 }
 const fn opt(name: &'static str, value: &'static str, help: &'static str) -> Flag {
     Flag { name, value, help }
 }
 
 pub const GLOBALS: &[Flag] = &[
-    opt("host", "url", "Hypervisor URL, e.g. https://10.99.99.223 (env RAYNU_HOST)"),
-    opt("profile", "name", "Config profile (env RAYNU_PROFILE, default \"default\")"),
+    opt(
+        "host",
+        "url",
+        "Hypervisor URL, e.g. https://10.99.99.223 (env RAYNU_HOST)",
+    ),
+    opt(
+        "profile",
+        "name",
+        "Config profile (env RAYNU_PROFILE, default \"default\")",
+    ),
     opt("config", "path", "Config file (env RAYNU_CONFIG)"),
-    opt("cacert", "path", "PEM/DER CA or host certificate to trust (env RAYNU_CACERT)"),
-    opt("pin-sha256", "hex", "Expected SHA-256 of the host certificate (env RAYNU_PIN_SHA256)"),
-    sw("insecure", "Skip certificate verification (prints a warning)"),
+    opt(
+        "cacert",
+        "path",
+        "PEM/DER CA or host certificate to trust (env RAYNU_CACERT)",
+    ),
+    opt(
+        "pin-sha256",
+        "hex",
+        "Expected SHA-256 of the host certificate (env RAYNU_PIN_SHA256)",
+    ),
+    sw(
+        "insecure",
+        "Skip certificate verification (prints a warning)",
+    ),
     opt("token", "token", "Bearer token (env RAYNU_TOKEN)"),
-    opt("timeout", "secs", "Network timeout in seconds (env RAYNU_TIMEOUT, default 30)"),
+    opt(
+        "timeout",
+        "secs",
+        "Network timeout in seconds (env RAYNU_TIMEOUT, default 30)",
+    ),
     sw("json", "Print the raw JSON response"),
-    sw("verbose", "Log HTTP requests to stderr with secrets redacted"),
+    sw(
+        "verbose",
+        "Log HTTP requests to stderr with secrets redacted",
+    ),
     sw("version", "Print version (-V)"),
     sw("help", "Print help (-h)"),
 ];
@@ -42,8 +72,18 @@ pub struct Spec {
     pub help: &'static str,
 }
 
-const fn spec(cmd: &'static str, args: &'static str, flags: &'static [Flag], help: &'static str) -> Spec {
-    Spec { cmd, args, flags, help }
+const fn spec(
+    cmd: &'static str,
+    args: &'static str,
+    flags: &'static [Flag],
+    help: &'static str,
+) -> Spec {
+    Spec {
+        cmd,
+        args,
+        flags,
+        help,
+    }
 }
 
 const YES: Flag = sw("yes", "Skip the confirmation prompt");
@@ -51,11 +91,19 @@ const PW: Flag = sw("password-stdin", "Read the password from stdin");
 const HOSTNAME: Flag = opt("hostname", "name", "Guest hostname for the cloud-init seed");
 const SEED_USER: Flag = opt("user", "name", "Guest user for the cloud-init seed");
 const SSH_KEY: Flag = opt("ssh-key", "key|@file", "SSH public key, inline or @file");
-const MODE: Flag = opt("mode", "cloud-init|auto", "Seed mode: cloud-init or autoinstall");
+const MODE: Flag = opt(
+    "mode",
+    "cloud-init|auto",
+    "Seed mode: cloud-init or autoinstall",
+);
 const SEED: &[Flag] = &[HOSTNAME, SEED_USER, SSH_KEY, MODE];
 const FOLLOW: &[Flag] = &[
     sw("follow", "Keep polling and print new output"),
-    opt("interval", "ms", "Poll interval with --follow (default 1000, minimum 200)"),
+    opt(
+        "interval",
+        "ms",
+        "Poll interval with --follow (default 1000, minimum 200)",
+    ),
 ];
 const CONFIRM: &[Flag] = &[YES];
 
@@ -76,7 +124,10 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("guest agent", "In-guest agent"),
     ("guest power", "Graceful guest power control"),
     ("guest boot", "Boot choice for the installed image"),
-    ("guest boot-next", "Guests started automatically on the next host boot"),
+    (
+        "guest boot-next",
+        "Guests started automatically on the next host boot",
+    ),
     ("vm", "Legacy VM table"),
     ("image", "Legacy image table"),
     ("logs", "Host and guest serial logs"),
@@ -84,17 +135,47 @@ pub const GROUPS: &[(&str, &str)] = &[
 ];
 
 pub const COMMANDS: &[Spec] = &[
-    spec("login", "", &[opt("user", "name", "Operator user name"), PW], "Sign in and save the session token"),
+    spec(
+        "login",
+        "",
+        &[opt("user", "name", "Operator user name"), PW],
+        "Sign in and save the session token",
+    ),
     spec("logout", "", &[], "Forget the saved session token"),
-    spec("whoami", "", &[], "Show the operator account and active profile"),
+    spec(
+        "whoami",
+        "",
+        &[],
+        "Show the operator account and active profile",
+    ),
     spec("profile list", "", &[], "List profiles"),
-    spec("profile show", "[name]", &[], "Show a profile (token redacted)"),
+    spec(
+        "profile show",
+        "[name]",
+        &[],
+        "Show a profile (token redacted)",
+    ),
     spec("profile use", "name", &[], "Make a profile the default"),
     spec("profile delete", "name", &[], "Delete a profile"),
-    spec("host overview", "", &[], "Show guests, address, clock, and host settings"),
+    spec(
+        "host overview",
+        "",
+        &[],
+        "Show guests, address, clock, and host settings",
+    ),
     spec("host clock", "", &[], "Show host clock status"),
-    spec("host hardware", "", &[], "Show hardware topology and health"),
-    spec("host hardware-poll", "", &[], "Request an immediate iDRAC poll"),
+    spec(
+        "host hardware",
+        "",
+        &[],
+        "Show hardware topology and health",
+    ),
+    spec(
+        "host hardware-poll",
+        "",
+        &[],
+        "Request an immediate iDRAC poll",
+    ),
     spec("host idrac get", "", &[], "Show the iDRAC configuration"),
     spec(
         "host idrac set",
@@ -109,44 +190,109 @@ pub const COMMANDS: &[Spec] = &[
         ],
         "Save the iDRAC configuration",
     ),
-    spec("host idrac clear", "", CONFIRM, "Clear the iDRAC configuration"),
-    spec("host addr get", "", &[], "Show saved and active management address"),
-    spec("host addr set", "ip prefix gw dns name", &[], "Save a static address (0.0.0.0 or '-' for none)"),
-    spec("host addr clear", "", CONFIRM, "Return to DHCP on the next boot"),
+    spec(
+        "host idrac clear",
+        "",
+        CONFIRM,
+        "Clear the iDRAC configuration",
+    ),
+    spec(
+        "host addr get",
+        "",
+        &[],
+        "Show saved and active management address",
+    ),
+    spec(
+        "host addr set",
+        "ip prefix gw dns name",
+        &[],
+        "Save a static address (0.0.0.0 or '-' for none)",
+    ),
+    spec(
+        "host addr clear",
+        "",
+        CONFIRM,
+        "Return to DHCP on the next boot",
+    ),
     spec("host cert get", "", &[], "Show which certificate is in use"),
     spec(
         "host cert set",
         "",
         &[
             opt("cert", "pem", "Certificate PEM file (required)"),
-            opt("key", "pem", "PKCS#8 RSA-2048 private key PEM file (required)"),
+            opt(
+                "key",
+                "pem",
+                "PKCS#8 RSA-2048 private key PEM file (required)",
+            ),
         ],
         "Install an operator certificate",
     ),
-    spec("host cert clear", "", CONFIRM, "Remove the operator certificate"),
+    spec(
+        "host cert clear",
+        "",
+        CONFIRM,
+        "Remove the operator certificate",
+    ),
     spec("host ports get", "", &[], "Show NIC port roles"),
-    spec("host ports dual", "mgmt guest", &[], "Use separate ports (0 or 1) for management and guests"),
+    spec(
+        "host ports dual",
+        "mgmt guest",
+        &[],
+        "Use separate ports (0 or 1) for management and guests",
+    ),
     spec("host ports single", "func", &[], "Share one port (0 or 1)"),
-    spec("host ports reset", "", &[], "Restore the default port roles"),
+    spec(
+        "host ports reset",
+        "",
+        &[],
+        "Restore the default port roles",
+    ),
     spec("host update status", "", &[], "Show firmware update slots"),
-    spec("host update upload", "efi-path", &[], "Stage a firmware image (PE, at most 4 MiB)"),
+    spec(
+        "host update upload",
+        "efi-path",
+        &[],
+        "Stage a firmware image (PE, at most 4 MiB)",
+    ),
     spec("host update confirm", "", &[], "Confirm the staged image"),
-    spec("host update rollback", "", &[], "Roll back the staged or applied image"),
+    spec(
+        "host update rollback",
+        "",
+        &[],
+        "Roll back the staged or applied image",
+    ),
     spec("host poweroff", "", CONFIRM, "Power off the host"),
     spec("host panic", "", CONFIRM, "Trigger a host panic dump"),
     spec("vd list", "", &[], "List virtual disks"),
-    spec("vd attach", "id", &[sw("force", "Attach even if the disk holds foreign data")], "Attach a virtual disk as the datastore"),
+    spec(
+        "vd attach",
+        "id",
+        &[sw("force", "Attach even if the disk holds foreign data")],
+        "Attach a virtual disk as the datastore",
+    ),
     spec("disk list", "", &[], "List disks"),
     spec("disk create", "mib", &[], "Create a disk"),
     spec("disk grow", "off mib", &[], "Grow a disk to a new size"),
     spec("disk delete", "off", CONFIRM, "Delete a disk"),
-    spec("disk install", "off", &[], "Install from the library ISO onto a disk"),
+    spec(
+        "disk install",
+        "off",
+        &[],
+        "Install from the library ISO onto a disk",
+    ),
     spec("disk template", "off", &[], "Mark a disk as a template"),
     spec("disk untemplate", "off", &[], "Clear the template mark"),
     spec(
         "disk clone",
         "off",
-        &[HOSTNAME, SEED_USER, SSH_KEY, MODE, sw("wait", "Wait for the clone to finish")],
+        &[
+            HOSTNAME,
+            SEED_USER,
+            SSH_KEY,
+            MODE,
+            sw("wait", "Wait for the clone to finish"),
+        ],
         "Clone a disk",
     ),
     spec("disk clone-status", "", &[], "Show clone progress"),
@@ -156,7 +302,11 @@ pub const COMMANDS: &[Spec] = &[
         "iso upload",
         "file",
         &[
-            opt("name", "iso-name", "Name stored on the host (default: file name)"),
+            opt(
+                "name",
+                "iso-name",
+                "Name stored on the host (default: file name)",
+            ),
             sw("resume", "Resume the partial upload of the same size"),
             sw("force", "Clear any ISO already in the library first"),
         ],
@@ -164,30 +314,95 @@ pub const COMMANDS: &[Spec] = &[
     ),
     spec("iso clear", "", CONFIRM, "Clear the ISO library"),
     spec("guest list", "", &[], "List guests"),
-    spec("guest create-linux", "mib", SEED, "Create and install a Linux guest"),
-    spec("guest start", "off|1|2", &[], "Start a guest by disk offset, or legacy guest 1 or 2"),
+    spec(
+        "guest create-linux",
+        "mib",
+        SEED,
+        "Create and install a Linux guest",
+    ),
+    spec(
+        "guest start",
+        "off|1|2",
+        &[],
+        "Start a guest by disk offset (0 or 1: installed window, 2: first tail)",
+    ),
     spec("guest stop", "[off]", &[], "Stop a guest"),
     spec("guest pause", "[off]", &[], "Pause a guest"),
     spec("guest resume", "[off]", &[], "Resume a guest"),
     spec("guest cpu", "off vcpus", &[], "Set the vCPU count"),
-    spec("guest nic set", "off manual|dhcp-pinned ip prefix gw dns", &[], "Save a guest address"),
-    spec("guest nic dhcp", "off", &[], "Discover a DHCP offer (not saved)"),
+    spec(
+        "guest nic set",
+        "off manual|dhcp-pinned ip prefix gw dns",
+        &[],
+        "Save a guest address",
+    ),
+    spec(
+        "guest nic dhcp",
+        "off",
+        &[],
+        "Discover a DHCP offer (not saved)",
+    ),
     spec("guest nic detach", "off", &[], "Remove the guest NIC"),
     spec("guest seed get", "off", &[], "Show the seed"),
-    spec("guest seed set", "off", SEED, "Save a seed (--hostname, --user, --ssh-key required)"),
+    spec(
+        "guest seed set",
+        "off",
+        SEED,
+        "Save a seed (--hostname, --user, --ssh-key required)",
+    ),
     spec("guest seed delete", "off", &[], "Delete the seed"),
     spec("guest agent status", "[off]", &[], "Show agent status"),
-    spec("guest agent shutdown", "[off]", &[], "Ask the agent to shut down"),
-    spec("guest agent reboot", "[off]", &[], "Ask the agent to reboot"),
-    spec("guest agent time-sync", "[off]", &[], "Sync the guest clock"),
-    spec("guest power status", "", &[], "Show the pending power request"),
-    spec("guest power shutdown", "[off]", &[], "Request a graceful shutdown"),
-    spec("guest power reboot", "[off]", &[], "Request a graceful reboot"),
+    spec(
+        "guest agent shutdown",
+        "[off]",
+        &[],
+        "Ask the agent to shut down",
+    ),
+    spec(
+        "guest agent reboot",
+        "[off]",
+        &[],
+        "Ask the agent to reboot",
+    ),
+    spec(
+        "guest agent time-sync",
+        "[off]",
+        &[],
+        "Sync the guest clock",
+    ),
+    spec(
+        "guest power status",
+        "",
+        &[],
+        "Show the pending power request",
+    ),
+    spec(
+        "guest power shutdown",
+        "[off]",
+        &[],
+        "Request a graceful shutdown",
+    ),
+    spec(
+        "guest power reboot",
+        "[off]",
+        &[],
+        "Request a graceful reboot",
+    ),
     spec("guest boot status", "", &[], "Show the boot choice"),
     spec("guest boot installed", "", &[], "Boot the installed image"),
     spec("guest boot reinstall", "", &[], "Reinstall the image"),
-    spec("guest boot-next set", "off|1 [delay-secs]", &[], "Start this guest on the next host boot"),
-    spec("guest boot-next clear", "[off|1]", &[], "Forget one guest, or all of them"),
+    spec(
+        "guest boot-next set",
+        "off|1 [delay-secs]",
+        &[],
+        "Start this guest on the next host boot",
+    ),
+    spec(
+        "guest boot-next clear",
+        "[off|1]",
+        &[],
+        "Forget one guest, or all of them",
+    ),
     spec("vm list", "", &[], "Count VMs in the legacy table"),
     spec("image list", "", &[], "Count images in the legacy table"),
     spec("logs host", "", FOLLOW, "Show the host serial log"),
@@ -195,7 +410,10 @@ pub const COMMANDS: &[Spec] = &[
     spec(
         "audit export",
         "",
-        &[opt("format", "json|csv", "Export format (default json)"), opt("out", "path", "Write to a file")],
+        &[
+            opt("format", "json|csv", "Export format (default json)"),
+            opt("out", "path", "Write to a file"),
+        ],
         "Export the audit log",
     ),
     spec(
@@ -203,7 +421,11 @@ pub const COMMANDS: &[Spec] = &[
         "GET|POST|DELETE path",
         &[
             opt("body", "str", "Request body"),
-            opt("body-file", "path", "Request body from a file ('-' for stdin)"),
+            opt(
+                "body-file",
+                "path",
+                "Request body from a file ('-' for stdin)",
+            ),
             opt("content-type", "type", "Content-Type header"),
             opt("header", "K:V", "Extra header (repeatable)"),
         ],
@@ -234,7 +456,10 @@ impl std::fmt::Debug for Global {
             .field("cacert", &self.cacert)
             .field("pin_sha256", &self.pin_sha256)
             .field("insecure", &self.insecure)
-            .field("token", &self.token.as_ref().map(|_| crate::config::REDACTED))
+            .field(
+                "token",
+                &self.token.as_ref().map(|_| crate::config::REDACTED),
+            )
             .field("timeout", &self.timeout)
             .field("json", &self.json)
             .field("verbose", &self.verbose)
@@ -270,6 +495,7 @@ impl Invocation {
 }
 
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Parsed {
     Help(String),
     Version,
@@ -289,7 +515,9 @@ pub fn parse_method(s: &str) -> Result<Method> {
         "GET" => Ok(Method::Get),
         "POST" => Ok(Method::Post),
         "DELETE" => Ok(Method::Delete),
-        _ => Err(Error::usage(format!("unsupported method '{s}': use GET, POST, or DELETE"))),
+        _ => Err(Error::usage(format!(
+            "unsupported method '{s}': use GET, POST, or DELETE"
+        ))),
     }
 }
 
@@ -303,11 +531,24 @@ pub fn parse_header(s: &str) -> Result<(String, String)> {
     let (k, v) = (k.trim(), v.trim());
     validate_header(k, v)?;
     let lower = k.to_ascii_lowercase();
-    if ["host", "content-length", "connection", "transfer-encoding", "user-agent", "content-type"]
-        .contains(&lower.as_str())
+    if [
+        "host",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "user-agent",
+        "content-type",
+    ]
+    .contains(&lower.as_str())
     {
-        let hint = if lower == "content-type" { " (use --content-type)" } else { "" };
-        return Err(Error::usage(format!("header {k} is set by the client{hint}")));
+        let hint = if lower == "content-type" {
+            " (use --content-type)"
+        } else {
+            ""
+        };
+        return Err(Error::usage(format!(
+            "header {k} is set by the client{hint}"
+        )));
     }
     Ok((k.into(), v.into()))
 }
@@ -399,7 +640,11 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
             let local = leaf.and_then(|s| s.flags.iter().find(|f| f.name == name));
             let Some(flag) = global.or(local) else {
                 // A local flag ahead of its command is ambiguous; say where it goes.
-                if leaf.is_none() && COMMANDS.iter().any(|s| s.flags.iter().any(|f| f.name == name)) {
+                if leaf.is_none()
+                    && COMMANDS
+                        .iter()
+                        .any(|s| s.flags.iter().any(|f| f.name == name))
+                {
                     return Err(Error::usage(format!("put --{name} after the subcommand")));
                 }
                 return Err(Error::usage(format!("unknown flag '--{name}'")));
@@ -444,8 +689,14 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
         if let Some(s) = find_spec(&next) {
             leaf = Some(s);
         } else if !is_group(&next) {
-            let hint = if path.is_empty() { "raynu --help".into() } else { format!("raynu {path} --help") };
-            return Err(Error::usage(format!("unknown command '{next}' (see `{hint}`)")));
+            let hint = if path.is_empty() {
+                "raynu --help".into()
+            } else {
+                format!("raynu {path} --help")
+            };
+            return Err(Error::usage(format!(
+                "unknown command '{next}' (see `{hint}`)"
+            )));
         }
         path = next;
     }
@@ -453,8 +704,14 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
         return Ok(Parsed::Help(help_text(&path)));
     }
     let Some(s) = leaf else {
-        let what = if path.is_empty() { "raynu".to_string() } else { format!("raynu {path}") };
-        return Err(Error::usage(format!("missing command for `{what}` (see `{what} --help`)")));
+        let what = if path.is_empty() {
+            "raynu".to_string()
+        } else {
+            format!("raynu {path}")
+        };
+        return Err(Error::usage(format!(
+            "missing command for `{what}` (see `{what} --help`)"
+        )));
     };
     inv.cmd = s.cmd;
     let names: Vec<&str> = s.args.split_whitespace().collect();
@@ -475,7 +732,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
     }
     let g = &inv.global;
     if g.insecure && (g.cacert.is_some() || g.pin_sha256.is_some()) {
-        return Err(Error::usage("--insecure cannot be combined with --cacert or --pin-sha256"));
+        return Err(Error::usage(
+            "--insecure cannot be combined with --cacert or --pin-sha256",
+        ));
     }
     validate(&inv)?;
     Ok(Parsed::Run(inv))
@@ -485,7 +744,9 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
 fn validate(inv: &Invocation) -> Result<()> {
     let exclusive = |a: &str, b: &str| {
         if inv.has(a) && inv.has(b) {
-            Err(Error::usage(format!("--{a} and --{b} cannot be used together")))
+            Err(Error::usage(format!(
+                "--{a} and --{b} cannot be used together"
+            )))
         } else {
             Ok(())
         }
@@ -577,27 +838,45 @@ pub fn help_text(path: &str) -> String {
         if path.is_empty() {
             out.push_str("raynu: operator CLI for the RayNu-V REST API\n\nUsage: raynu [global flags] <command> [args]\n");
         } else {
-            let about = GROUPS.iter().find(|(g, _)| *g == path).map(|g| g.1).unwrap_or("");
-            out.push_str(&format!("{about}\n\nUsage: raynu {path} <command> [args]\n"));
+            let about = GROUPS
+                .iter()
+                .find(|(g, _)| *g == path)
+                .map(|g| g.1)
+                .unwrap_or("");
+            out.push_str(&format!(
+                "{about}\n\nUsage: raynu {path} <command> [args]\n"
+            ));
         }
-        let prefix = if path.is_empty() { String::new() } else { format!("{path} ") };
+        let prefix = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{path} ")
+        };
         let mut rows: Vec<(String, String)> = Vec::new();
         for s in COMMANDS {
-            let Some(rest) = s.cmd.strip_prefix(prefix.as_str()) else { continue };
+            let Some(rest) = s.cmd.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
             let word = rest.split(' ').next().unwrap_or(rest);
             let label = format!("  {word}");
             if rows.iter().any(|(l, _)| *l == label) {
                 continue;
             }
             let full = child(path, word);
-            let about = GROUPS.iter().find(|(g, _)| *g == full).map(|g| g.1).unwrap_or(s.help);
+            let about = GROUPS
+                .iter()
+                .find(|(g, _)| *g == full)
+                .map(|g| g.1)
+                .unwrap_or(s.help);
             rows.push((label, about.to_string()));
         }
         out.push_str(&format!("\nCommands:\n{}", crate::render::kv(&rows)));
     }
     out.push_str(&format!("\nGlobal flags:\n{}", flag_rows(GLOBALS)));
     if path.is_empty() {
-        out.push_str("\nExit codes: 0 ok, 1 error, 2 usage, 3 auth, 4 network/TLS, 5 API rejection\n");
+        out.push_str(
+            "\nExit codes: 0 ok, 1 error, 2 usage, 3 auth, 4 network/TLS, 5 API rejection\n",
+        );
     }
     out
 }

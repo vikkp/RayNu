@@ -222,7 +222,9 @@ impl Config {
                 current = Some(name.to_string());
                 continue;
             }
-            let (key, val) = line.split_once('=').ok_or_else(|| err("expected key = value"))?;
+            let (key, val) = line
+                .split_once('=')
+                .ok_or_else(|| err("expected key = value"))?;
             let key = key.trim();
             let val = parse_value(val.trim()).ok_or_else(|| err("bad value"))?;
             let Some(name) = &current else {
@@ -373,7 +375,10 @@ mod tests {
     fn path_precedence() {
         let all = |k: &str| Some(format!("/{k}"));
         assert_eq!(config_path(Some("/f"), &all).unwrap(), PathBuf::from("/f"));
-        assert_eq!(config_path(None, &all).unwrap(), PathBuf::from("/RAYNU_CONFIG"));
+        assert_eq!(
+            config_path(None, &all).unwrap(),
+            PathBuf::from("/RAYNU_CONFIG")
+        );
         let xdg = |k: &str| (k != "RAYNU_CONFIG").then(|| format!("/{k}"));
         assert_eq!(
             config_path(None, &xdg).unwrap(),
@@ -407,7 +412,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            assert_ne!(before, fs::metadata(&path).unwrap().ino(), "replaced by rename");
+            assert_ne!(
+                before,
+                fs::metadata(&path).unwrap().ino(),
+                "replaced by rename"
+            );
         }
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
@@ -426,7 +435,10 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(bad)).unwrap();
             let e = Config::load(&path).unwrap_err();
             assert_eq!(e.exit_code(), 1);
-            assert!(e.msg.contains(&format!("chmod 600 {}", path.display())), "{e}");
+            assert!(
+                e.msg.contains(&format!("chmod 600 {}", path.display())),
+                "{e}"
+            );
         }
     }
 
@@ -441,7 +453,10 @@ mod tests {
 
     #[test]
     fn hand_written_toml() {
-        let c = Config::parse("# c\n[profiles.\"a-1\"] # x\nhost = 'https://h' # y\ninsecure = false\n").unwrap();
+        let c = Config::parse(
+            "# c\n[profiles.\"a-1\"] # x\nhost = 'https://h' # y\ninsecure = false\n",
+        )
+        .unwrap();
         assert_eq!(c.profiles["a-1"].host, "https://h");
         assert_eq!(c.active_name(), "default");
         assert!(Config::parse("[other]\n").is_err());

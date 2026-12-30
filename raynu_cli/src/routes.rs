@@ -17,7 +17,9 @@ pub struct Route {
 
 fn num(what: &str, s: &str) -> Result<u64> {
     if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::usage(format!("invalid {what} '{s}': expected a non-negative integer")));
+        return Err(Error::usage(format!(
+            "invalid {what} '{s}': expected a non-negative integer"
+        )));
     }
     s.parse()
         .map_err(|_| Error::usage(format!("invalid {what} '{s}': out of range")))
@@ -26,7 +28,9 @@ fn num(what: &str, s: &str) -> Result<u64> {
 fn ranged(what: &str, s: &str, lo: u64, hi: u64) -> Result<u64> {
     let n = num(what, s)?;
     if n < lo || n > hi {
-        return Err(Error::usage(format!("invalid {what} '{s}': expected {lo}..={hi}")));
+        return Err(Error::usage(format!(
+            "invalid {what} '{s}': expected {lo}..={hi}"
+        )));
     }
     Ok(n)
 }
@@ -37,13 +41,22 @@ fn ipv4(what: &str, s: &str) -> Result<Ipv4Addr> {
 }
 
 fn get(p: impl Into<String>) -> Option<Route> {
-    Some(Route { req: Request::get(p), confirm: None })
+    Some(Route {
+        req: Request::get(p),
+        confirm: None,
+    })
 }
 fn post(p: impl Into<String>) -> Option<Route> {
-    Some(Route { req: Request::post(p), confirm: None })
+    Some(Route {
+        req: Request::post(p),
+        confirm: None,
+    })
 }
 fn danger(p: impl Into<String>, q: impl Into<String>) -> Option<Route> {
-    Some(Route { req: Request::post(p), confirm: Some(q.into()) })
+    Some(Route {
+        req: Request::post(p),
+        confirm: Some(q.into()),
+    })
 }
 
 /// `/perc/guests/<tail>` or `/perc/guests/disk/<off>/<tail>`.
@@ -80,7 +93,9 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
         "host addr set" => {
             let name = inv.arg(4);
             if name.is_empty()
-                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
             {
                 return Err(Error::usage(format!("invalid host name '{name}'")));
             }
@@ -95,7 +110,10 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
             ranged("mgmt port", inv.arg(0), 0, 1)?,
             ranged("guest port", inv.arg(1), 0, 1)?
         )),
-        "host ports single" => post(format!("/host/ports/single/{}", ranged("port", inv.arg(0), 0, 1)?)),
+        "host ports single" => post(format!(
+            "/host/ports/single/{}",
+            ranged("port", inv.arg(0), 0, 1)?
+        )),
         "host ports reset" => post("/host/ports/reset"),
         "host update status" => get("/host/update"),
         "host update confirm" => post("/host/update/confirm"),
@@ -111,10 +129,17 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
         }
         "disk list" => get("/perc/disks"),
         "disk create" => post(format!("/perc/disks/create/{}", num("mib", inv.arg(0))?)),
-        "disk grow" => post(format!("/perc/disks/{}/grow/{}", off()?, num("mib", inv.arg(1))?)),
+        "disk grow" => post(format!(
+            "/perc/disks/{}/grow/{}",
+            off()?,
+            num("mib", inv.arg(1))?
+        )),
         "disk delete" => {
             let o = off()?;
-            danger(format!("/perc/disks/{o}/delete"), format!("Delete disk {o}?"))
+            danger(
+                format!("/perc/disks/{o}/delete"),
+                format!("Delete disk {o}?"),
+            )
         }
         "disk install" => post(format!("/perc/disks/{}/install", off()?)),
         "disk template" => post(format!("/perc/disks/{}/template", off()?)),
@@ -131,15 +156,21 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
             "/perc/guests/1/linux/{}",
             ranged("mib", inv.arg(0), 0, 9_999_999)?
         )),
-        // Disk offsets are MiB-aligned byte offsets, so 1 and 2 are unambiguous.
+        // Disk offsets are MiB-aligned, so 1 and 2 are unambiguous. Offset 0
+        // names the window on every other guest route.
         "guest start" => match off()? {
+            0 => post("/perc/guests/1/start"),
             n @ (1 | 2) => post(format!("/perc/guests/{n}/start")),
             n => post(format!("/perc/guests/disk/{n}/start")),
         },
         "guest stop" => post(guest_path(opt, "stop")?),
         "guest pause" => post(guest_path(opt, "pause")?),
         "guest resume" => post(guest_path(opt, "resume")?),
-        "guest cpu" => post(format!("/perc/cpu/{}/{}", off()?, ranged("vcpus", inv.arg(1), 1, 255)?)),
+        "guest cpu" => post(format!(
+            "/perc/cpu/{}/{}",
+            off()?,
+            ranged("vcpus", inv.arg(1), 1, 255)?
+        )),
         "guest nic set" => {
             let mode = match inv.arg(1) {
                 "manual" | "m" => "m",
@@ -150,7 +181,11 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
                     )))
                 }
             };
-            post(format!("/perc/nic/{}/{mode}/{}", off()?, addr_tail(inv, 2)?))
+            post(format!(
+                "/perc/nic/{}/{mode}/{}",
+                off()?,
+                addr_tail(inv, 2)?
+            ))
         }
         "guest nic dhcp" => post(format!("/perc/nic/{}/dhcp", off()?)),
         "guest nic detach" => post(format!("/perc/nic/{}/detach", off()?)),
@@ -206,14 +241,21 @@ pub struct SeedArgs {
 /// `mgmt/cloud_init.rs` needs hostname, username, and ssh_key together and
 /// names the modes `cloud` and `autoinstall`.
 pub fn seed_args(inv: &Invocation) -> Result<Option<SeedArgs>> {
-    if !matches!(inv.cmd, "disk clone" | "guest create-linux" | "guest seed set") {
+    if !matches!(
+        inv.cmd,
+        "disk clone" | "guest create-linux" | "guest seed set"
+    ) {
         return Ok(None);
     }
     let mode = match inv.flag("mode") {
         None => None,
         Some("cloud-init" | "cloud") => Some("cloud"),
         Some("auto" | "autoinstall") => Some("autoinstall"),
-        Some(m) => return Err(Error::usage(format!("invalid --mode '{m}': expected cloud-init or auto"))),
+        Some(m) => {
+            return Err(Error::usage(format!(
+                "invalid --mode '{m}': expected cloud-init or auto"
+            )))
+        }
     };
     let fields = ["hostname", "user", "ssh-key"];
     let given = fields.iter().filter(|f| inv.has(f)).count();
@@ -248,7 +290,9 @@ impl SeedArgs {
         };
         let key = key.trim();
         if key.contains("PRIVATE KEY") {
-            return Err(Error::usage("--ssh-key looks like a private key; pass the .pub file"));
+            return Err(Error::usage(
+                "--ssh-key looks like a private key; pass the .pub file",
+            ));
         }
         if key.is_empty() || key.contains('\n') {
             return Err(Error::usage("--ssh-key must be exactly one SSH public key"));
@@ -288,14 +332,22 @@ pub fn idrac_fields(inv: &Invocation) -> Result<IdracFields> {
         Some(p) => crate::tls::hex(&crate::tls::parse_pin(p)?),
         None => String::new(),
     };
-    Ok(IdracFields { ip, port, user: user.into(), persist: inv.has("persist"), pin })
+    Ok(IdracFields {
+        ip,
+        port,
+        user: user.into(),
+        persist: inv.has("persist"),
+        pin,
+    })
 }
 
 impl IdracFields {
     pub fn body(&self, pass: &str) -> Result<String> {
         let p = pass.trim();
         if p.is_empty() || p.len() > 64 || pass.contains(['\n', '\r']) {
-            return Err(Error::usage("iDRAC password must be 1 to 64 bytes on one line"));
+            return Err(Error::usage(
+                "iDRAC password must be 1 to 64 bytes on one line",
+            ));
         }
         Ok(format!(
             "{}\n{}\n{}\n{}\n{}\n{}",
@@ -329,6 +381,8 @@ pub fn audit_path(inv: &Invocation) -> Result<&'static str> {
     match inv.flag("format").unwrap_or("json") {
         "json" => Ok("/audit/export.json"),
         "csv" => Ok("/audit/export.csv"),
-        f => Err(Error::usage(format!("invalid --format '{f}': expected json or csv"))),
+        f => Err(Error::usage(format!(
+            "invalid --format '{f}': expected json or csv"
+        ))),
     }
 }

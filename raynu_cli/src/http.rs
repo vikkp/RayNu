@@ -33,7 +33,9 @@ impl Target {
         };
         let rest = rest.strip_suffix('/').unwrap_or(rest);
         if rest.contains(['/', '?', '#', '@']) {
-            return Err(bad("expected scheme://host[:port] with no path or credentials"));
+            return Err(bad(
+                "expected scheme://host[:port] with no path or credentials",
+            ));
         }
         let (host, port) = if let Some(r) = rest.strip_prefix('[') {
             let (h, tail) = r.split_once(']').ok_or_else(|| bad("missing ']'"))?;
@@ -128,7 +130,13 @@ pub struct Request {
 // Bodies can carry passwords and private keys.
 impl std::fmt::Debug for Request {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} ({} body bytes)", self.method.as_str(), self.path, self.body.len())
+        write!(
+            f,
+            "{} {} ({} body bytes)",
+            self.method.as_str(),
+            self.path,
+            self.body.len()
+        )
     }
 }
 
@@ -182,7 +190,9 @@ pub fn validate_header(k: &str, v: &str) -> Result<()> {
 
 pub fn validate_token(t: &str) -> Result<()> {
     if t.is_empty() || !t.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Error::auth("bearer token is empty or contains invalid characters"));
+        return Err(Error::auth(
+            "bearer token is empty or contains invalid characters",
+        ));
     }
     Ok(())
 }
@@ -209,7 +219,11 @@ pub fn redact_header(k: &str, v: &str) -> String {
 /// Serialize a request. Returns the wire bytes and the redacted head.
 pub fn encode_request(t: &Target, req: &Request, token: Option<&str>) -> Result<(Vec<u8>, String)> {
     validate_path(&req.path)?;
-    let has = |name: &str| req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let has = |name: &str| {
+        req.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
     let mut headers: Vec<(String, String)> = vec![
         ("Host".into(), t.host_header()),
         ("User-Agent".into(), USER_AGENT.into()),
@@ -336,7 +350,9 @@ impl Reader<'_> {
                 return Err(proto("header too long"));
             }
             if !self.fill()? {
-                return Err(Error::network("connection closed before the response was complete"));
+                return Err(Error::network(
+                    "connection closed before the response was complete",
+                ));
             }
         }
     }
@@ -345,7 +361,9 @@ impl Reader<'_> {
         let mut left = n;
         while left > 0 {
             if self.avail().is_empty() && !self.fill()? {
-                return Err(Error::network("connection closed in the middle of the response body"));
+                return Err(Error::network(
+                    "connection closed in the middle of the response body",
+                ));
             }
             let k = left.min(self.avail().len());
             out.extend_from_slice(&self.avail()[..k]);
@@ -557,7 +575,11 @@ impl Client {
             let (tx, rx) = std::sync::mpsc::channel();
             let h = host.clone();
             std::thread::spawn(move || {
-                let _ = tx.send((h.as_str(), port).to_socket_addrs().map(|a| a.collect::<Vec<_>>()));
+                let _ = tx.send(
+                    (h.as_str(), port)
+                        .to_socket_addrs()
+                        .map(|a| a.collect::<Vec<_>>()),
+                );
             });
             rx.recv_timeout(self.timeout)
                 .map_err(|_| Error::network(format!("timed out resolving {host}")))?
@@ -600,7 +622,10 @@ impl Client {
             }
         }
         let e = last.unwrap_or_else(|| io::Error::other("no address"));
-        Err(io_error(&format!("connecting to {}", self.target.url()), &e))
+        Err(io_error(
+            &format!("connecting to {}", self.target.url()),
+            &e,
+        ))
     }
 
     pub fn send(&self, req: &Request) -> Result<Response> {
@@ -618,7 +643,8 @@ impl Client {
                     .map_err(|e| Error::tls(format!("TLS setup failed: {e}")))?;
                 while conn.is_handshaking() {
                     if let Err(e) = conn.complete_io(&mut sock) {
-                        if let Some(t) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>()) {
+                        if let Some(t) = e.get_ref().and_then(|i| i.downcast_ref::<rustls::Error>())
+                        {
                             return Err(setup.explain(&self.target.host, t));
                         }
                         return Err(io_error(
@@ -643,7 +669,10 @@ fn exchange<S: Read + Write>(s: &mut S, wire: &[u8]) -> Result<Response> {
     if let Err(e) = s.write_all(wire).and_then(|_| s.flush()) {
         let err = io_error("sending request", &e);
         // A server that rejects early may answer and close mid-write.
-        if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset) {
+        if matches!(
+            e.kind(),
+            io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+        ) {
             if let Ok(r) = read_response(s) {
                 return Ok(r);
             }
@@ -664,14 +693,32 @@ mod tests {
     #[test]
     fn urls() {
         let t = Target::parse("https://10.99.99.223").unwrap();
-        assert_eq!((t.tls, t.port, t.host_header()), (true, 443, "10.99.99.223".into()));
+        assert_eq!(
+            (t.tls, t.port, t.host_header()),
+            (true, 443, "10.99.99.223".into())
+        );
         let t = Target::parse("https://10.99.99.223:8443/").unwrap();
         assert_eq!(t.host_header(), "10.99.99.223:8443");
-        assert_eq!(Target::parse("raynu.lab").unwrap().url(), "https://raynu.lab");
+        assert_eq!(
+            Target::parse("raynu.lab").unwrap().url(),
+            "https://raynu.lab"
+        );
         let t = Target::parse("http://[::1]:8080").unwrap();
-        assert_eq!((t.tls, t.host.as_str(), t.host_header()), (false, "::1", "[::1]:8080".into()));
+        assert_eq!(
+            (t.tls, t.host.as_str(), t.host_header()),
+            (false, "::1", "[::1]:8080".into())
+        );
         assert_eq!(Target::parse("http://h").unwrap().port, 80);
-        for bad in ["ftp://h", "https://", "https://h/x", "https://u@h", "https://h:0", "https://h:x", "https://h:+1", "https://a b"] {
+        for bad in [
+            "ftp://h",
+            "https://",
+            "https://h/x",
+            "https://u@h",
+            "https://h:0",
+            "https://h:x",
+            "https://h:+1",
+            "https://a b",
+        ] {
             assert_eq!(Target::parse(bad).unwrap_err().exit_code(), 2, "{bad}");
         }
     }
@@ -688,7 +735,9 @@ mod tests {
         assert!(!log.contains("sekrit"));
         for m in [Method::Post, Method::Delete] {
             let (w, _) = encode_request(&t, &Request::new(m, "/x"), None).unwrap();
-            assert!(String::from_utf8(w).unwrap().ends_with("Content-Length: 0\r\n\r\n"));
+            assert!(String::from_utf8(w)
+                .unwrap()
+                .ends_with("Content-Length: 0\r\n\r\n"));
         }
         let r = Request::post("/auth/login").body("text/plain", "u\nhunter22");
         let (w, log) = encode_request(&t, &r, None).unwrap();
@@ -702,11 +751,22 @@ mod tests {
     #[test]
     fn responses() {
         let r = resp(b"HTTP/1.1 409 OK\r\ncontent-LENGTH: 2\r\nX-A: b\r\n\r\nhiextra").unwrap();
-        assert_eq!((r.status, r.body.as_slice(), r.header("x-a")), (409, &b"hi"[..], Some("b")));
-        assert_eq!(resp(b"HTTP/1.0 200 OK\r\n\r\nall of it").unwrap().body, b"all of it");
+        assert_eq!(
+            (r.status, r.body.as_slice(), r.header("x-a")),
+            (409, &b"hi"[..], Some("b"))
+        );
+        assert_eq!(
+            resp(b"HTTP/1.0 200 OK\r\n\r\nall of it").unwrap().body,
+            b"all of it"
+        );
         let r = resp(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3;x=1\r\nabc\r\nA\r\n0123456789\r\n0\r\nT: 1\r\n\r\n").unwrap();
         assert_eq!(r.body, b"abc0123456789");
-        assert_eq!(resp(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204\r\n\r\n").unwrap().status, 204);
+        assert_eq!(
+            resp(b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204\r\n\r\n")
+                .unwrap()
+                .status,
+            204
+        );
         for bad in [
             &b""[..],
             b"SSH-2.0\r\n\r\n",

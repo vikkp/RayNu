@@ -4,132 +4,179 @@ use crate::error::{Error, Result};
 use std::io::{Read, Write};
 
 #[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
     target_os = "macos"
 ))]
-mod sys {
-    use std::os::raw::c_int;
+mod imp {
+    use super::*;
 
-    #[cfg(target_os = "linux")]
-    mod abi {
-        pub type Flag = u32;
-        pub const NCCS: usize = 32;
-        pub const ECHO: Flag = 0o10;
-        pub const ECHONL: Flag = 0o100;
-        pub const ICANON: Flag = 0o2;
-        pub const ISIG: Flag = 0o1;
-        pub const IEXTEN: Flag = 0o100000;
-        pub const VMIN: usize = 6;
-        pub const VTIME: usize = 5;
+    pub(crate) mod sys {
+        use std::os::raw::c_int;
 
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        pub struct Termios {
-            pub c_iflag: Flag,
-            pub c_oflag: Flag,
-            pub c_cflag: Flag,
-            pub c_lflag: Flag,
-            pub c_line: u8,
-            pub c_cc: [u8; NCCS],
-            pub c_ispeed: Flag,
-            pub c_ospeed: Flag,
+        #[cfg(target_os = "linux")]
+        mod abi {
+            pub type Flag = u32;
+            pub const NCCS: usize = 32;
+            pub const ECHO: Flag = 0o10;
+            pub const ECHONL: Flag = 0o100;
+            pub const ICANON: Flag = 0o2;
+            pub const ISIG: Flag = 0o1;
+            pub const IEXTEN: Flag = 0o100000;
+            pub const VMIN: usize = 6;
+            pub const VTIME: usize = 5;
+
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct Termios {
+                pub c_iflag: Flag,
+                pub c_oflag: Flag,
+                pub c_cflag: Flag,
+                pub c_lflag: Flag,
+                pub c_line: u8,
+                pub c_cc: [u8; NCCS],
+                pub c_ispeed: Flag,
+                pub c_ospeed: Flag,
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        mod abi {
+            use std::os::raw::c_ulong;
+            pub type Flag = c_ulong;
+            pub const NCCS: usize = 20;
+            pub const ECHO: Flag = 0x8;
+            pub const ECHONL: Flag = 0x10;
+            pub const ICANON: Flag = 0x100;
+            pub const ISIG: Flag = 0x80;
+            pub const IEXTEN: Flag = 0x400;
+            pub const VMIN: usize = 16;
+            pub const VTIME: usize = 17;
+
+            #[repr(C)]
+            #[derive(Clone, Copy)]
+            pub struct Termios {
+                pub c_iflag: Flag,
+                pub c_oflag: Flag,
+                pub c_cflag: Flag,
+                pub c_lflag: Flag,
+                pub c_cc: [u8; NCCS],
+                pub c_ispeed: Flag,
+                pub c_ospeed: Flag,
+            }
+        }
+
+        pub use abi::*;
+        pub const TCSANOW: c_int = 0;
+        pub const TCSAFLUSH: c_int = 2;
+
+        extern "C" {
+            pub fn tcgetattr(fd: c_int, t: *mut Termios) -> c_int;
+            pub fn tcsetattr(fd: c_int, action: c_int, t: *const Termios) -> c_int;
+        }
+
+        pub fn get(fd: c_int) -> std::io::Result<Termios> {
+            // SAFETY: Termios is plain integers; all-zero is a valid value.
+            // KANI-TARGET: host-only termios FFI.
+            let mut t: Termios = unsafe { std::mem::zeroed() };
+            // SAFETY: `t` matches the platform's struct termios and outlives the call.
+            // KANI-TARGET: host-only termios FFI.
+            if unsafe { tcgetattr(fd, &mut t) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(t)
+        }
+
+        pub fn set(fd: c_int, action: c_int, t: &Termios) -> std::io::Result<()> {
+            // SAFETY: `t` is a valid struct termios obtained from tcgetattr.
+            // KANI-TARGET: host-only termios FFI.
+            if unsafe { tcsetattr(fd, action, t) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
         }
     }
 
-    #[cfg(target_os = "macos")]
-    mod abi {
-        use std::os::raw::c_ulong;
-        pub type Flag = c_ulong;
-        pub const NCCS: usize = 20;
-        pub const ECHO: Flag = 0x8;
-        pub const ECHONL: Flag = 0x10;
-        pub const ICANON: Flag = 0x100;
-        pub const ISIG: Flag = 0x80;
-        pub const IEXTEN: Flag = 0x400;
-        pub const VMIN: usize = 16;
-        pub const VTIME: usize = 17;
+    /// Disables echo on a terminal and restores the original settings on drop.
+    pub struct EchoOff {
+        fd: i32,
+        saved: sys::Termios,
+    }
 
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        pub struct Termios {
-            pub c_iflag: Flag,
-            pub c_oflag: Flag,
-            pub c_cflag: Flag,
-            pub c_lflag: Flag,
-            pub c_cc: [u8; NCCS],
-            pub c_ispeed: Flag,
-            pub c_ospeed: Flag,
+    impl EchoOff {
+        pub fn new(fd: i32) -> Result<Self> {
+            let saved = sys::get(fd).map_err(|e| Error::io("cannot read terminal settings", e))?;
+            let mut t = saved;
+            // ISIG off so Ctrl-C arrives as a byte and this guard still runs.
+            t.c_lflag &= !(sys::ECHO | sys::ECHONL | sys::ICANON | sys::ISIG | sys::IEXTEN);
+            t.c_cc[sys::VMIN] = 1;
+            t.c_cc[sys::VTIME] = 0;
+            sys::set(fd, sys::TCSAFLUSH, &t)
+                .map_err(|e| Error::io("cannot disable terminal echo", e))?;
+            Ok(Self { fd, saved })
         }
     }
 
-    pub use abi::*;
-    pub const TCSANOW: c_int = 0;
-    pub const TCSAFLUSH: c_int = 2;
-
-    extern "C" {
-        pub fn tcgetattr(fd: c_int, t: *mut Termios) -> c_int;
-        pub fn tcsetattr(fd: c_int, action: c_int, t: *const Termios) -> c_int;
-    }
-
-    pub fn get(fd: c_int) -> std::io::Result<Termios> {
-        // SAFETY: Termios is plain integers; all-zero is a valid value.
-        // KANI-TARGET: host-only termios FFI.
-        let mut t: Termios = unsafe { std::mem::zeroed() };
-        // SAFETY: `t` matches the platform's struct termios and outlives the call.
-        // KANI-TARGET: host-only termios FFI.
-        if unsafe { tcgetattr(fd, &mut t) } != 0 {
-            return Err(std::io::Error::last_os_error());
+    impl Drop for EchoOff {
+        fn drop(&mut self) {
+            let _ = sys::set(self.fd, sys::TCSANOW, &self.saved);
         }
-        Ok(t)
     }
 
-    pub fn set(fd: c_int, action: c_int, t: &Termios) -> std::io::Result<()> {
-        // SAFETY: `t` is a valid struct termios obtained from tcgetattr.
-        // KANI-TARGET: host-only termios FFI.
-        if unsafe { tcsetattr(fd, action, t) } != 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        Ok(())
+    pub fn prompt_hidden(
+        fd: i32,
+        input: &mut dyn Read,
+        out: &mut dyn Write,
+        prompt: &str,
+    ) -> Result<String> {
+        // Echo goes off before the prompt so early keystrokes stay hidden.
+        let guard = EchoOff::new(fd)?;
+        let _ = write!(out, "{prompt}");
+        let _ = out.flush();
+        let res = read_hidden_line(input);
+        drop(guard);
+        let _ = writeln!(out);
+        res
     }
 }
 
-/// Disables echo on a terminal and restores the original settings on drop.
-#[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
+#[cfg(not(any(
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "x86",
+            target_arch = "arm",
+            target_arch = "riscv64"
+        )
+    ),
     target_os = "macos"
-))]
-pub struct EchoOff {
-    fd: i32,
-    saved: sys::Termios,
-}
+)))]
+mod imp {
+    use super::*;
 
-#[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
-    target_os = "macos"
-))]
-impl EchoOff {
-    pub fn new(fd: i32) -> Result<Self> {
-        let saved = sys::get(fd).map_err(|e| Error::io("cannot read terminal settings", e))?;
-        let mut t = saved;
-        // ISIG off so Ctrl-C arrives as a byte and this guard still runs.
-        t.c_lflag &= !(sys::ECHO | sys::ECHONL | sys::ICANON | sys::ISIG | sys::IEXTEN);
-        t.c_cc[sys::VMIN] = 1;
-        t.c_cc[sys::VTIME] = 0;
-        sys::set(fd, sys::TCSAFLUSH, &t)
-            .map_err(|e| Error::io("cannot disable terminal echo", e))?;
-        Ok(Self { fd, saved })
+    pub fn prompt_hidden(
+        _fd: i32,
+        _input: &mut dyn Read,
+        _out: &mut dyn Write,
+        _prompt: &str,
+    ) -> Result<String> {
+        Err(Error::usage(
+            "hidden password prompt is unavailable on this platform; use --password-stdin",
+        ))
     }
 }
 
-#[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
-    target_os = "macos"
-))]
-impl Drop for EchoOff {
-    fn drop(&mut self) {
-        let _ = sys::set(self.fd, sys::TCSANOW, &self.saved);
-    }
-}
+pub use imp::prompt_hidden;
 
 /// Read one line in non-canonical mode.
 pub fn read_hidden_line(input: &mut dyn Read) -> Result<String> {
@@ -166,29 +213,6 @@ pub fn read_hidden_line(input: &mut dyn Read) -> Result<String> {
     String::from_utf8(buf).map_err(|_| Error::general("password is not valid UTF-8"))
 }
 
-#[cfg(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
-    target_os = "macos"
-))]
-pub fn prompt_hidden(fd: i32, input: &mut dyn Read, out: &mut dyn Write, prompt: &str) -> Result<String> {
-    // Echo goes off before the prompt so early keystrokes stay hidden.
-    let guard = EchoOff::new(fd)?;
-    let _ = write!(out, "{prompt}");
-    let _ = out.flush();
-    let res = read_hidden_line(input);
-    drop(guard);
-    let _ = writeln!(out);
-    res
-}
-
-#[cfg(not(any(
-    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "x86", target_arch = "arm", target_arch = "riscv64")),
-    target_os = "macos"
-)))]
-pub fn prompt_hidden(_fd: i32, _input: &mut dyn Read, _out: &mut dyn Write, _prompt: &str) -> Result<String> {
-    Err(Error::usage("hidden password prompt is unavailable on this platform; use --password-stdin"))
-}
-
 /// First line of piped input, without its line ending.
 pub fn read_piped(input: &mut dyn std::io::BufRead) -> Result<String> {
     let mut line = String::new();
@@ -222,9 +246,13 @@ mod tests {
         assert!(read_piped(&mut &b"\n"[..]).is_err());
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
     #[test]
     fn guard_restores_termios() {
+        use super::imp::{sys, EchoOff};
         use std::os::fd::FromRawFd;
         use std::os::raw::{c_char, c_int};
         extern "C" {
@@ -239,11 +267,18 @@ mod tests {
             assert!(m >= 0);
             assert_eq!(grantpt(m), 0);
             assert_eq!(unlockpt(m), 0);
-            let p = std::ffi::CStr::from_ptr(ptsname(m)).to_str().unwrap().to_string();
+            let p = std::ffi::CStr::from_ptr(ptsname(m))
+                .to_str()
+                .unwrap()
+                .to_string();
             (std::fs::File::from_raw_fd(m), p)
         };
         use std::os::fd::AsRawFd;
-        let mut slave = std::fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+        let mut slave = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
         let fd = slave.as_raw_fd();
         let before = sys::get(fd).unwrap().c_lflag;
         assert_ne!(before & sys::ECHO, 0);
@@ -265,7 +300,12 @@ mod tests {
                 Ok(())
             }
         }
-        let got = prompt_hidden(fd, &mut slave, &mut Feeder(&mut master, b"s3cret\n"), "pw: ");
+        let got = prompt_hidden(
+            fd,
+            &mut slave,
+            &mut Feeder(&mut master, b"s3cret\n"),
+            "pw: ",
+        );
         assert_eq!(got.unwrap(), "s3cret");
         assert_eq!(sys::get(fd).unwrap().c_lflag, before);
         let got = prompt_hidden(fd, &mut slave, &mut Feeder(&mut master, b"x\x03"), "pw: ");

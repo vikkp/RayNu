@@ -29,7 +29,9 @@ pub fn hex(bytes: &[u8]) -> String {
 
 /// 64 hex digits, optionally grouped as colon-separated byte pairs.
 pub fn parse_pin(s: &str) -> Result<[u8; 32]> {
-    let bad = || Error::usage("invalid SHA-256 pin: expected 64 hex digits (colons between bytes allowed)");
+    let bad = || {
+        Error::usage("invalid SHA-256 pin: expected 64 hex digits (colons between bytes allowed)")
+    };
     let digits: Vec<u8> = if s.contains(':') {
         let parts: Vec<&str> = s.split(':').collect();
         if parts.len() != 32 || parts.iter().any(|p| p.len() != 2) {
@@ -148,8 +150,8 @@ struct Verifier {
 const PIN_MISMATCH: &str = "certificate pin mismatch";
 
 impl Verifier {
+    #[allow(clippy::too_many_arguments)]
     fn check_chain(
-        &self,
         chain: &WebPkiServerVerifier,
         explicit: &[CertificateDer<'static>],
         leaf: &CertificateDer<'_>,
@@ -188,16 +190,23 @@ impl ServerCertVerifier for Verifier {
         if let Ok(mut seen) = self.seen.lock() {
             *seen = Some(fp);
         }
-        if let Mode::Verify { chain, explicit, pin } = &self.mode {
+        if let Mode::Verify {
+            chain,
+            explicit,
+            pin,
+        } = &self.mode
+        {
             if let Some(pin) = pin {
                 if !ct_eq(pin, &fp) {
                     return Err(rustls::Error::General(PIN_MISMATCH.into()));
                 }
             }
             match chain {
-                Some(chain) => self.check_chain(chain, explicit, leaf, inter, name, ocsp, now)?,
+                Some(chain) => Self::check_chain(chain, explicit, leaf, inter, name, ocsp, now)?,
                 None if pin.is_none() => {
-                    return Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer))
+                    return Err(rustls::Error::InvalidCertificate(
+                        CertificateError::UnknownIssuer,
+                    ))
                 }
                 None => {}
             }
@@ -383,9 +392,18 @@ mod tests {
 
     #[test]
     fn server_names() {
-        assert!(matches!(server_name("10.0.0.1").unwrap(), ServerName::IpAddress(_)));
-        assert!(matches!(server_name("::1").unwrap(), ServerName::IpAddress(_)));
-        assert!(matches!(server_name("raynu.lab").unwrap(), ServerName::DnsName(_)));
+        assert!(matches!(
+            server_name("10.0.0.1").unwrap(),
+            ServerName::IpAddress(_)
+        ));
+        assert!(matches!(
+            server_name("::1").unwrap(),
+            ServerName::IpAddress(_)
+        ));
+        assert!(matches!(
+            server_name("raynu.lab").unwrap(),
+            ServerName::DnsName(_)
+        ));
         assert!(server_name("bad host").is_err());
     }
 

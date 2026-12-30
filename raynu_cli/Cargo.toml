@@ -12,6 +12,7 @@ publish = false
 [lib]
 name = "raynu_cli"
 path = "src/lib.rs"
+doctest = false
 
 [[bin]]
 name = "raynu"

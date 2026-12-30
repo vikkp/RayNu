@@ -422,7 +422,10 @@ mod tests {
         assert_eq!(v.bool_of("ok"), Some(true));
         assert_eq!(v.u64_of("off"), Some(u64::MAX));
         assert_eq!(v.get("pending"), Some(&Json::Null));
-        assert_eq!(v.get("a").unwrap().as_array().unwrap()[0].str_of("x"), Some("y"));
+        assert_eq!(
+            v.get("a").unwrap().as_array().unwrap()[0].str_of("x"),
+            Some("y")
+        );
         assert_eq!(v.compact(), src);
         assert_eq!(Json::parse(&v.pretty()).unwrap(), v);
     }
@@ -451,14 +454,31 @@ mod tests {
     #[test]
     fn pretty_prints() {
         let v = Json::parse(r#"{"a":[1,{}],"b":[]}"#).unwrap();
-        assert_eq!(v.pretty(), "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}");
+        assert_eq!(
+            v.pretty(),
+            "{\n  \"a\": [\n    1,\n    {}\n  ],\n  \"b\": []\n}"
+        );
     }
 
     #[test]
     fn rejects_malformed() {
         for bad in [
-            "", "{", "[1,]", "{\"a\":1,}", "01", "1.", "-", "\"abc", "\"\\x\"", "\"\\ud800\"",
-            "\"\\u+123\"", "tru", "{} x", "\"a\nb\"", "{a:1}", "unauthorized",
+            "",
+            "{",
+            "[1,]",
+            "{\"a\":1,}",
+            "01",
+            "1.",
+            "-",
+            "\"abc",
+            "\"\\x\"",
+            "\"\\ud800\"",
+            "\"\\u+123\"",
+            "tru",
+            "{} x",
+            "\"a\nb\"",
+            "{a:1}",
+            "unauthorized",
         ] {
             assert!(Json::parse(bad).is_err(), "{bad:?}");
         }

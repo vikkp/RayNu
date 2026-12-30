@@ -58,8 +58,15 @@ pub fn run(argv: &[String], ctx: &mut Ctx<'_>) -> i32 {
             return e.exit_code();
         }
     };
-    let err = Shared(Rc::new(RefCell::new(std::mem::replace(&mut ctx.stderr, Box::new(std::io::sink())))));
-    let mut app = App { inv: &inv, ctx, err: err.clone() };
+    let err = Shared(Rc::new(RefCell::new(std::mem::replace(
+        &mut ctx.stderr,
+        Box::new(std::io::sink()),
+    ))));
+    let mut app = App {
+        inv: &inv,
+        ctx,
+        err: err.clone(),
+    };
     let res = app.dispatch();
     let mut errw = err.clone();
     let code = match res {
@@ -89,11 +96,19 @@ fn write_line_terminated(w: &mut dyn Write, b: &[u8]) -> std::io::Result<()> {
 
 fn reason_of(resp: &Response) -> String {
     if let Ok(j) = Json::parse_bytes(&resp.body) {
-        if let Some(r) = j.str_of("reason").or(j.str_of("error")).or(j.str_of("message")) {
+        if let Some(r) = j
+            .str_of("reason")
+            .or(j.str_of("error"))
+            .or(j.str_of("message"))
+        {
             return clean(r);
         }
     }
-    let text: String = String::from_utf8_lossy(&resp.body).trim().chars().take(200).collect();
+    let text: String = String::from_utf8_lossy(&resp.body)
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
     if text.is_empty() {
         clean(&resp.reason)
     } else {
@@ -105,7 +120,13 @@ fn check_status(req: &Request, resp: Response) -> Result<Response> {
     if resp.is_success() {
         return Ok(resp);
     }
-    let what = format!("{} {} failed: HTTP {} ({})", req.method.as_str(), req.path, resp.status, reason_of(&resp));
+    let what = format!(
+        "{} {} failed: HTTP {} ({})",
+        req.method.as_str(),
+        req.path,
+        resp.status,
+        reason_of(&resp)
+    );
     let mut e = if resp.status == 401 {
         Error::auth(format!("{what}; run `raynu login`"))
     } else {
@@ -131,7 +152,11 @@ impl Api for Typed<'_> {
                 None
             };
             if let Some(why) = why {
-                let mut e = Error::api(format!("{} {} refused: {why}", req.method.as_str(), req.path));
+                let mut e = Error::api(format!(
+                    "{} {} refused: {why}",
+                    req.method.as_str(),
+                    req.path
+                ));
                 e.body = Some(resp.body);
                 return Err(e);
             }
@@ -195,7 +220,13 @@ impl App<'_, '_> {
         if s.insecure && s.target.tls {
             self.note("WARNING: TLS certificate verification is disabled (--insecure); this connection can be intercepted");
         }
-        let mut c = Client::new(s.target.clone(), token, s.timeout, &s.trust()?, self.ctx.tls_versions)?;
+        let mut c = Client::new(
+            s.target.clone(),
+            token,
+            s.timeout,
+            &s.trust()?,
+            self.ctx.tls_versions,
+        )?;
         if self.inv.global.verbose {
             c.log = Some(RefCell::new(Box::new(self.err.clone())));
         }
@@ -207,7 +238,10 @@ impl App<'_, '_> {
         let s = settings::resolve(&self.inv.global, self.ctx.env, &cfg)?;
         if s.token.is_none() {
             let why = if s.withheld {
-                format!("the token saved in profile '{}' is for a different host", s.profile_name)
+                format!(
+                    "the token saved in profile '{}' is for a different host",
+                    s.profile_name
+                )
             } else {
                 "no session token".to_string()
             };
@@ -228,7 +262,9 @@ impl App<'_, '_> {
         }
         match self.ctx.tty {
             Some(fd) => tty::prompt_hidden(fd, &mut self.ctx.stdin, &mut self.err, prompt),
-            None => Err(Error::usage(format!("no password: pass --password-stdin or set {env}"))),
+            None => Err(Error::usage(format!(
+                "no password: pass --password-stdin or set {env}"
+            ))),
         }
     }
 
@@ -265,7 +301,10 @@ impl App<'_, '_> {
             "host idrac set" => {
                 let f = routes::idrac_fields(inv)?;
                 let c = self.authed()?;
-                let pass = self.password("RAYNU_IDRAC_PASSWORD", &format!("iDRAC password for {}@{}: ", f.user, f.ip))?;
+                let pass = self.password(
+                    "RAYNU_IDRAC_PASSWORD",
+                    &format!("iDRAC password for {}@{}: ", f.user, f.ip),
+                )?;
                 let req = Request::post("/host/idrac").body("text/plain", f.body(&pass)?);
                 let r = Typed(&c).call(&req)?;
                 self.emit(&r)
@@ -291,7 +330,12 @@ impl App<'_, '_> {
                 } else {
                     IsoMode::Auto
                 };
-                let up = IsoUpload { path: inv.arg(0), name: inv.flag("name"), mode, backoff: self.ctx.retry_backoff };
+                let up = IsoUpload {
+                    path: inv.arg(0),
+                    name: inv.flag("name"),
+                    mode,
+                    backoff: self.ctx.retry_backoff,
+                };
                 let r = upload::upload_iso(&Typed(&c), &up, &mut self.err)?;
                 self.emit(&r)
             }
@@ -304,6 +348,11 @@ impl App<'_, '_> {
                 let mut req = route.req;
                 if let Some(seed) = routes::seed_args(inv)? {
                     req = req.body("application/json", seed.body()?);
+                }
+                if let Some(q) = &route.confirm {
+                    if self.ctx.tty.is_none() {
+                        self.confirm(q)?;
+                    }
                 }
                 let c = self.authed()?;
                 if let Some(q) = &route.confirm {
@@ -326,12 +375,17 @@ impl App<'_, '_> {
             let r = Typed(c).call(&Request::get("/perc/clone/status"))?;
             let j = r.json()?;
             if dst.is_some() && j.u64_of("dst_off") != dst {
-                return Err(Error::general("another clone replaced this one while waiting"));
+                return Err(Error::general(
+                    "another clone replaced this one while waiting",
+                ));
             }
             match j.str_of("state").unwrap_or("") {
                 "done" => return Ok(r),
                 "cloning" => {
-                    let (done, total) = (j.u64_of("copied_bytes").unwrap_or(0), j.u64_of("total_bytes").unwrap_or(0));
+                    let (done, total) = (
+                        j.u64_of("copied_bytes").unwrap_or(0),
+                        j.u64_of("total_bytes").unwrap_or(0),
+                    );
                     let pct = (u128::from(done) * 100 / u128::from(total.max(1))) as u64;
                     if last != Some(pct) {
                         self.note(&format!("clone: {pct:3}% ({done}/{total} bytes)"));
@@ -383,7 +437,10 @@ impl App<'_, '_> {
         let req = Request::post("/auth/login").body("text/plain", format!("{user}\n{pass}"));
         let resp = check_status(&req, c.send(&req)?).map_err(|mut e| {
             if e.kind == crate::error::Kind::Auth {
-                e.msg = format!("login failed for '{}': wrong user name or password", clean(&user));
+                e.msg = format!(
+                    "login failed for '{}': wrong user name or password",
+                    clean(&user)
+                );
             }
             e
         })?;
@@ -407,7 +464,12 @@ impl App<'_, '_> {
             Profile {
                 host: s.target.url(),
                 cacert,
-                pin_sha256: s.pin.as_deref().map(tls::parse_pin).transpose()?.map(|p| tls::hex(&p)),
+                pin_sha256: s
+                    .pin
+                    .as_deref()
+                    .map(tls::parse_pin)
+                    .transpose()?
+                    .map(|p| tls::hex(&p)),
                 insecure: s.insecure,
                 user: Some(name.clone()),
                 token: Some(token.to_string()),
@@ -417,7 +479,12 @@ impl App<'_, '_> {
         if self.inv.global.json {
             return self.emit(&resp);
         }
-        let msg = format!("Logged in to {} as {} (profile '{}')\n", s.target.url(), clean(&name), s.profile_name);
+        let msg = format!(
+            "Logged in to {} as {} (profile '{}')\n",
+            s.target.url(),
+            clean(&name),
+            s.profile_name
+        );
         self.out(msg.as_bytes())
     }
 
@@ -437,7 +504,13 @@ impl App<'_, '_> {
         } else {
             format!("Profile '{name}' has no saved token\n")
         };
-        self.emit_local(Json::object().with("ok", true).with("profile", name).with("cleared", had), &msg)
+        self.emit_local(
+            Json::object()
+                .with("ok", true)
+                .with("profile", name)
+                .with("cleared", had),
+            &msg,
+        )
     }
 
     fn whoami(&mut self) -> Result<()> {
@@ -465,8 +538,21 @@ impl App<'_, '_> {
             ("operator", operator),
             ("profile", s.profile_name.clone()),
             ("host", s.target.url()),
-            ("user", s.saved.as_ref().and_then(|p| p.user.clone()).unwrap_or_else(|| "-".into())),
-            ("token", if s.token.is_some() { "present".into() } else { "none".into() }),
+            (
+                "user",
+                s.saved
+                    .as_ref()
+                    .and_then(|p| p.user.clone())
+                    .unwrap_or_else(|| "-".into()),
+            ),
+            (
+                "token",
+                if s.token.is_some() {
+                    "present".into()
+                } else {
+                    "none".into()
+                },
+            ),
             ("tls", trust),
         ]
         .map(|(k, v)| (k.to_string(), v));
@@ -504,11 +590,19 @@ impl App<'_, '_> {
                         .iter()
                         .map(|(n, p)| {
                             vec![
-                                if *n == current { "*".into() } else { String::new() },
+                                if *n == current {
+                                    "*".into()
+                                } else {
+                                    String::new()
+                                },
                                 n.clone(),
                                 clean(&p.host),
                                 clean(p.user.as_deref().unwrap_or("-")),
-                                if p.token.is_some() { "saved".into() } else { "-".into() },
+                                if p.token.is_some() {
+                                    "saved".into()
+                                } else {
+                                    "-".into()
+                                },
                             ]
                         })
                         .collect();
@@ -564,7 +658,9 @@ impl App<'_, '_> {
         let req = Request::get(path);
         let mut prev = Typed(&c).call(&req)?.body;
         self.emit_log(&prev)?;
-        let Some(interval) = follow else { return Ok(()) };
+        let Some(interval) = follow else {
+            return Ok(());
+        };
         let mut polls = 1;
         let mut failures = 0;
         while self.ctx.follow_limit.is_none_or(|l| polls < l) {
@@ -594,10 +690,14 @@ impl App<'_, '_> {
         let c = self.authed()?;
         let r = Typed(&c).call(&Request::get(path))?;
         if let Some(out) = self.inv.flag("out") {
-            std::fs::write(out, &r.body).map_err(|e| Error::io(format!("cannot write {out}"), e))?;
+            std::fs::write(out, &r.body)
+                .map_err(|e| Error::io(format!("cannot write {out}"), e))?;
             let n = r.body.len() as u64;
             return self.emit_local(
-                Json::object().with("ok", true).with("out", out).with("bytes", n),
+                Json::object()
+                    .with("ok", true)
+                    .with("out", out)
+                    .with("bytes", n),
                 &format!("Wrote {n} bytes to {out}\n"),
             );
         }
@@ -625,13 +725,21 @@ impl App<'_, '_> {
                     .map_err(|e| Error::io("cannot read stdin", e))?;
                 b
             }
-            (_, Some(f)) => std::fs::read(f).map_err(|e| Error::io(format!("cannot read {f}"), e))?,
+            (_, Some(f)) => {
+                std::fs::read(f).map_err(|e| Error::io(format!("cannot read {f}"), e))?
+            }
             _ => Vec::new(),
         };
         let ct = match inv.flag("content-type") {
             Some(ct) => Some(ct),
             None if req.body.is_empty() => None,
-            None if matches!(Json::parse_bytes(&req.body), Ok(Json::Obj(_) | Json::Arr(_))) => Some("application/json"),
+            None if matches!(
+                Json::parse_bytes(&req.body),
+                Ok(Json::Obj(_) | Json::Arr(_))
+            ) =>
+            {
+                Some("application/json")
+            }
             None => Some("application/octet-stream"),
         };
         if let Some(ct) = ct {
@@ -662,7 +770,9 @@ fn read_pem(path: &str) -> Result<String> {
 fn cert_body(cert: &str, key: &str) -> Result<String> {
     let c = read_pem(cert)?;
     if !c.contains("-----BEGIN CERTIFICATE-----") || !c.contains("-----END CERTIFICATE-----") {
-        return Err(Error::general(format!("{cert} does not contain a PEM certificate")));
+        return Err(Error::general(format!(
+            "{cert} does not contain a PEM certificate"
+        )));
     }
     let k = read_pem(key)?;
     if !k.contains("-----BEGIN PRIVATE KEY-----") || !k.contains("-----END PRIVATE KEY-----") {
@@ -671,7 +781,9 @@ fn cert_body(cert: &str, key: &str) -> Result<String> {
         } else {
             ""
         };
-        return Err(Error::general(format!("{key} does not contain a PKCS#8 PEM private key{hint}")));
+        return Err(Error::general(format!(
+            "{key} does not contain a PKCS#8 PEM private key{hint}"
+        )));
     }
     Ok(format!("{}\n{}\n", c.trim_end(), k.trim_end()))
 }

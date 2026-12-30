@@ -57,20 +57,29 @@ pub fn resolve(g: &Global, env: Env<'_>, cfg: &Config) -> Result<Settings> {
         Target::parse(&h).map_err(from("RAYNU_HOST"))?
     } else if let Some(t) = saved_target.clone() {
         t
-    } else if profile.is_none() && (g.profile.is_some() || env_get(env, "RAYNU_PROFILE").is_some()) {
+    } else if profile.is_none() && (g.profile.is_some() || env_get(env, "RAYNU_PROFILE").is_some())
+    {
         return Err(Error::general(format!("no such profile '{profile_name}'")));
     } else {
-        return Err(Error::usage("no host given: pass --host <url>, set RAYNU_HOST, or run `raynu login --host <url>`"));
+        return Err(Error::usage(
+            "no host given: pass --host <url>, set RAYNU_HOST, or run `raynu login --host <url>`",
+        ));
     };
 
     // Credentials and trust saved for one host never follow an override
     // to a different host.
-    let same = saved_target.as_ref().is_some_and(|t| t.same_endpoint(&target));
+    let same = saved_target
+        .as_ref()
+        .is_some_and(|t| t.same_endpoint(&target));
     let saved = profile.filter(|_| same).cloned();
     let withheld = !same && profile.is_some_and(|p| p.token.is_some());
     let p = saved.clone().unwrap_or_default();
 
-    let token = g.token.clone().or_else(|| env_get(env, "RAYNU_TOKEN")).or(p.token.clone());
+    let token = g
+        .token
+        .clone()
+        .or_else(|| env_get(env, "RAYNU_TOKEN"))
+        .or(p.token.clone());
     let timeout = match g.timeout {
         Some(t) => t,
         None => match env_get(env, "RAYNU_TIMEOUT") {
@@ -102,7 +111,9 @@ pub fn resolve(g: &Global, env: Env<'_>, cfg: &Config) -> Result<Settings> {
         (p.cacert.clone(), p.pin_sha256.clone(), p.insecure)
     };
     if !target.tls && (cacert.is_some() || pin.is_some()) {
-        return Err(Error::usage("--cacert and --pin-sha256 require an https:// host"));
+        return Err(Error::usage(
+            "--cacert and --pin-sha256 require an https:// host",
+        ));
     }
     Ok(Settings {
         profile_name,
@@ -152,7 +163,10 @@ mod tests {
     }
 
     fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let m: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
         move |k| m.get(k).cloned()
     }
 
@@ -161,13 +175,28 @@ mod tests {
         let c = cfg();
         let none = env(&[]);
         let s = resolve(&Global::default(), &none, &c).unwrap();
-        assert_eq!((s.target.host.as_str(), s.token.as_deref(), s.timeout), ("a", Some("saved"), DEFAULT_TIMEOUT));
+        assert_eq!(
+            (s.target.host.as_str(), s.token.as_deref(), s.timeout),
+            ("a", Some("saved"), DEFAULT_TIMEOUT)
+        );
         assert!(s.insecure);
 
         let pin = "ab".repeat(32);
-        let e = env(&[("RAYNU_HOST", "https://b"), ("RAYNU_TOKEN", "env"), ("RAYNU_TIMEOUT", "5"), ("RAYNU_PIN_SHA256", &pin)]);
+        let e = env(&[
+            ("RAYNU_HOST", "https://b"),
+            ("RAYNU_TOKEN", "env"),
+            ("RAYNU_TIMEOUT", "5"),
+            ("RAYNU_PIN_SHA256", &pin),
+        ]);
         let s = resolve(&Global::default(), &e, &c).unwrap();
-        assert_eq!((s.target.host.as_str(), s.token.as_deref(), s.timeout.as_secs()), ("b", Some("env"), 5));
+        assert_eq!(
+            (
+                s.target.host.as_str(),
+                s.token.as_deref(),
+                s.timeout.as_secs()
+            ),
+            ("b", Some("env"), 5)
+        );
         assert!(s.pin.is_some() && !s.insecure);
 
         let g = Global {
@@ -178,29 +207,70 @@ mod tests {
             ..Default::default()
         };
         let s = resolve(&g, &e, &c).unwrap();
-        assert_eq!((s.target.host.as_str(), s.token.as_deref(), s.timeout.as_secs()), ("c", Some("flag"), 2));
+        assert_eq!(
+            (
+                s.target.host.as_str(),
+                s.token.as_deref(),
+                s.timeout.as_secs()
+            ),
+            ("c", Some("flag"), 2)
+        );
         assert!(s.cacert.is_some() && s.pin.is_none());
 
-        let g = Global { profile: Some("x".into()), ..Default::default() };
-        assert_eq!(profile_name(&g, &env(&[("RAYNU_PROFILE", "y")]), &c).unwrap(), "x");
-        assert_eq!(profile_name(&Global::default(), &env(&[("RAYNU_PROFILE", "y")]), &c).unwrap(), "y");
+        let g = Global {
+            profile: Some("x".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            profile_name(&g, &env(&[("RAYNU_PROFILE", "y")]), &c).unwrap(),
+            "x"
+        );
+        assert_eq!(
+            profile_name(&Global::default(), &env(&[("RAYNU_PROFILE", "y")]), &c).unwrap(),
+            "y"
+        );
     }
 
     #[test]
     fn saved_secrets_stay_with_their_host() {
-        let g = Global { host: Some("https://evil".into()), ..Default::default() };
+        let g = Global {
+            host: Some("https://evil".into()),
+            ..Default::default()
+        };
         let s = resolve(&g, &env(&[]), &cfg()).unwrap();
         assert!(s.token.is_none() && !s.insecure && s.withheld);
-        let g = Global { host: Some("https://a:443".into()), ..Default::default() };
-        assert_eq!(resolve(&g, &env(&[]), &cfg()).unwrap().token.as_deref(), Some("saved"));
+        let g = Global {
+            host: Some("https://a:443".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve(&g, &env(&[]), &cfg()).unwrap().token.as_deref(),
+            Some("saved")
+        );
     }
 
     #[test]
     fn errors() {
         let empty = Config::default();
-        assert_eq!(resolve(&Global::default(), &env(&[]), &empty).err().unwrap().exit_code(), 2);
-        assert!(!resolve(&Global::default(), &env(&[("RAYNU_HOST", "h")]), &empty).unwrap().insecure);
+        assert_eq!(
+            resolve(&Global::default(), &env(&[]), &empty)
+                .err()
+                .unwrap()
+                .exit_code(),
+            2
+        );
+        assert!(
+            !resolve(&Global::default(), &env(&[("RAYNU_HOST", "h")]), &empty)
+                .unwrap()
+                .insecure
+        );
         let e = env(&[("RAYNU_HOST", "http://h"), ("RAYNU_CACERT", "/ca")]);
-        assert_eq!(resolve(&Global::default(), &e, &empty).err().unwrap().exit_code(), 2);
+        assert_eq!(
+            resolve(&Global::default(), &e, &empty)
+                .err()
+                .unwrap()
+                .exit_code(),
+            2
+        );
     }
 }

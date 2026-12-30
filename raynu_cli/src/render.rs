@@ -86,34 +86,31 @@ fn join(prefix: &str, key: &str) -> String {
     }
 }
 
-/// Guest rows carry their byte offset only inside the `boot` path.
+/// Guest rows carry their byte offset only inside the `boot` path. Show
+/// that offset, which every `guest` subcommand accepts, in place of the
+/// firmware's display index.
 fn guest_row(row: &Json) -> Json {
-    let Json::Obj(m) = row else { return row.clone() };
-    let Some(boot) = row.str_of("boot") else {
+    let Json::Obj(m) = row else {
         return row.clone();
     };
-    let off = if boot == "/perc/guests/1/start" {
-        "0"
-    } else {
-        match boot
+    let off = match row.str_of("boot") {
+        Some("/perc/guests/1/start") => Json::Num("0".into()),
+        Some(boot) => match boot
             .strip_prefix("/perc/guests/disk/")
             .and_then(|r| r.strip_suffix("/start"))
         {
-            Some(o) => o,
+            Some(o) => Json::Num(o.into()),
             None => return row.clone(),
-        }
+        },
+        None if row.str_of("act") == Some("ISO") => Json::Null,
+        None => return row.clone(),
     };
-    let mut out = Vec::new();
-    for (k, v) in m {
-        match k.as_str() {
-            "off_mib" | "boot" | "start" | "stop" => {}
-            "id" => {
-                out.push((k.clone(), v.clone()));
-                out.push(("off".into(), Json::Num(off.into())));
-            }
-            _ => out.push((k.clone(), v.clone())),
-        }
-    }
+    let mut out = vec![("off".to_string(), off)];
+    out.extend(
+        m.iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "id" | "off_mib" | "boot" | "start" | "stop"))
+            .cloned(),
+    );
     Json::Obj(out)
 }
 
@@ -185,7 +182,11 @@ pub fn render(v: &Json) -> String {
                 .iter()
                 .filter(|(k, c)| !(k == "ok" && *c == Json::Bool(true)))
                 .collect();
-            let grouped = nested.iter().filter(|(_, c)| matches!(c, Json::Obj(_))).count() >= 2
+            let grouped = nested
+                .iter()
+                .filter(|(_, c)| matches!(c, Json::Obj(_)))
+                .count()
+                >= 2
                 && nested
                     .iter()
                     .all(|(_, c)| matches!(c, Json::Obj(_) | Json::Arr(_)));
@@ -217,25 +218,40 @@ mod tests {
 
     #[test]
     fn key_values() {
-        assert_eq!(r(r#"{"ok":true,"state":"none","sha256":""}"#), "state   none\nsha256  -\n");
+        assert_eq!(
+            r(r#"{"ok":true,"state":"none","sha256":""}"#),
+            "state   none\nsha256  -\n"
+        );
         assert_eq!(r(r#"{"ok":true}"#), "ok  true\n");
     }
 
     #[test]
     fn tables() {
-        let out = r(r#"{"ok":true,"attached":true,"disks":[{"off":1048576,"mib":64},{"off":5,"mib":128,"x":1}]}"#);
+        let out = r(
+            r#"{"ok":true,"attached":true,"disks":[{"off":1048576,"mib":64},{"off":5,"mib":128,"x":1}]}"#,
+        );
         assert_eq!(
             out,
             "attached  true\n\ndisks:\nOFF      MIB  X\n1048576  64   -\n5        128  1\n"
         );
-        let out = r(r#"{"guests":[{"id":1,"name":"disk","off_mib":8192,"start":true,"stop":false,"boot":"/perc/guests/disk/8589934592/start"}]}"#);
-        assert!(out.contains("8589934592") && !out.contains("/perc/"), "{out}");
+        let out = r(
+            r#"{"guests":[{"id":1,"name":"disk","off_mib":8192,"start":true,"stop":false,"boot":"/perc/guests/disk/8589934592/start"}]}"#,
+        );
+        assert!(
+            out.contains("8589934592") && !out.contains("/perc/"),
+            "{out}"
+        );
     }
 
     #[test]
     fn sections_and_sanitizing() {
-        let out = r(r#"{"ok":true,"addr":{"ok":true,"mode":"dhcp"},"clock":{"synced":false},"events":[]}"#);
-        assert_eq!(out, "[addr]\nmode  dhcp\n\n[clock]\nsynced  false\n\n[events]\n-\n");
+        let out = r(
+            r#"{"ok":true,"addr":{"ok":true,"mode":"dhcp"},"clock":{"synced":false},"events":[]}"#,
+        );
+        assert_eq!(
+            out,
+            "[addr]\nmode  dhcp\n\n[clock]\nsynced  false\n\n[events]\n-\n"
+        );
         assert!(!r(r#"{"a":"\u001b[2J"}"#).contains('\u{1b}'));
     }
 }
