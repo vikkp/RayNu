@@ -284,9 +284,10 @@ fn mib_to_bytes(disk_mib: u32) -> Option<u64> {
 }
 
 /// List JSON, including `cap` and `note`. Captions live here so the SPA
-/// shell stays inside `HTTP_RESPONSE_CAP`. Four running guests with a
-/// B11 agent (4 IPs + 63-char hostname) must still fit.
-const CATALOG_BODY_CAP: usize = 8192;
+/// shell stays inside `HTTP_RESPONSE_CAP`. Sixteen tail disks plus the
+/// window, ISO, and four running B11 agents (4 IPs + 63-char hostname)
+/// must still fit.
+const CATALOG_BODY_CAP: usize = 12288;
 
 /// REST outcome. `Ready` carries a JSON body the HTTP layer writes as-is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1924,7 +1925,7 @@ pub struct FoundDisk {
     pub disk_bytes: u64,
 }
 
-pub const GUEST_DISK_MAX: usize = 4;
+pub const GUEST_DISK_MAX: usize = crate::mgmt::disk_store::DATASTORE_DISK_MAX;
 
 /// Disk size from a GPT header at `cursor`, if the disk ends at or before `limit`.
 ///
@@ -4129,5 +4130,213 @@ mod guest_catalog_test {
         crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
         crate::mgmt::disk_clone::reset_for_test();
         crate::mgmt::disk_store::reset_for_test();
+    }
+
+    fn finish_clone_for_test(src_off: u64, dst_off: u64) {
+        let mut guard = 0usize;
+        while crate::mgmt::disk_clone::is_busy(src_off) || crate::mgmt::disk_clone::is_busy(dst_off)
+        {
+            assert!(crate::mgmt::disk_clone::step_clone_with(
+                16,
+                |_s, _d, _total, _rel, _buf| {
+                    crate::mgmt::megaraid::CloneChunkOutcome::Copied
+                }
+            ));
+            guard += 1;
+            assert!(guard < 10_000, "clone did not finish");
+        }
+    }
+
+    #[test]
+    fn b15_fifth_cloned_tail_is_listed_and_start_is_not_nodisk() {
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let mut offs = [0u64; 4];
+        for slot in offs.iter_mut() {
+            *slot = crate::mgmt::disk_store::carve(64).unwrap().spare_off;
+        }
+        let (dst, _) = crate::mgmt::disk_clone::start_clone(offs[3], None).unwrap();
+        finish_clone_for_test(offs[3], dst);
+        assert!(crate::mgmt::disk_store::disk_known(dst));
+        assert!(!crate::mgmt::disk_clone::is_busy(dst));
+
+        let list = guest_catalog_rest(RestMethod::Get, "/perc/guests", true);
+        match list {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{text}");
+                assert!(
+                    text.contains(&format!("\"boot\":\"/perc/guests/disk/{dst}/start\"")),
+                    "{text}"
+                );
+                assert_eq!(text.matches("\"name\":\"disk\"").count(), 5, "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let start = guest_catalog_rest(
+            RestMethod::Post,
+            &format!("/perc/guests/disk/{dst}/start"),
+            true,
+        );
+        match start {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = std::str::from_utf8(&body[..len]).unwrap();
+                assert!(
+                    !text.contains("nodisk"),
+                    "fifth cloned disk must be discoverable: {status} {text}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        clear_perc_spa_choice_for_test();
+    }
+
+    #[test]
+    fn b15_list_and_overview_fit_sixteen_tails_window_iso_and_four_agents() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::guest_agent::reset_for_test();
+        crate::mgmt::cloud_init::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+
+        let mut disks = [FoundDisk {
+            spare_off: 0,
+            disk_bytes: 0,
+        }; GUEST_DISK_MAX];
+        for i in 0..GUEST_DISK_MAX {
+            let carved = crate::mgmt::disk_store::carve(64).unwrap();
+            disks[i] = FoundDisk {
+                spare_off: carved.spare_off,
+                disk_bytes: carved.disk_bytes,
+            };
+        }
+        let mut pairs = [(0u64, 0u64); GUEST_DISK_MAX];
+        assert_eq!(
+            crate::mgmt::disk_store::copy_disks(&mut pairs),
+            GUEST_DISK_MAX
+        );
+
+        let sector = [0x11u8; 512];
+        assert!(crate::mgmt::iso_library::accept_upload(0, 1024, &sector, b"").is_ok());
+        assert!(crate::mgmt::iso_library::accept_upload(512, 1024, &sector, b"").is_ok());
+        assert!(crate::mgmt::iso_library::library_complete());
+
+        let host = "abcdefghijklmnopqrstuvwxyz0123456789._-abcdefghijklmnopqrstuvwx";
+        assert_eq!(host.len(), 63);
+        let views = [
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::BootInstalled,
+                stopped: false,
+                tail_off: None,
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot {
+                    disk_bytes: disks[0].disk_bytes,
+                },
+                stopped: false,
+                tail_off: Some(disks[0].spare_off),
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot {
+                    disk_bytes: disks[1].disk_bytes,
+                },
+                stopped: false,
+                tail_off: Some(disks[1].spare_off),
+                cd: false,
+            },
+            crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot {
+                    disk_bytes: disks[2].disk_bytes,
+                },
+                stopped: false,
+                tail_off: Some(disks[2].spare_off),
+                cd: false,
+            },
+        ];
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, true);
+            crate::guest::slot::with_slot(s, || {
+                crate::mgmt::guest_agent::feed_line(&format!("GA1 HELLO linux 1 host={host}"));
+                crate::mgmt::guest_agent::feed_line(
+                    "GA1 IP 255.255.255.254,255.255.255.253,255.255.255.252,255.255.255.251",
+                );
+            });
+        }
+
+        let mut buf = [0u8; CATALOG_BODY_CAP];
+        let n = write_list_json(
+            &mut buf,
+            catalog_numbers(IRON_LD1_BYTES, SLICE1_WINDOW_BYTES, true),
+            false,
+            &views,
+            true,
+            &disks,
+        );
+        let full = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        assert!(n > 0 && n < CATALOG_BODY_CAP, "{n} {full}");
+        assert!(full.ends_with('}'), "{full}");
+        assert_eq!(full.matches("\"name\":\"disk\"").count(), 16, "{full}");
+        assert!(full.contains("\"name\":\"alpine\""), "{full}");
+        assert!(full.contains("\"act\":\"ISO\""), "{full}");
+        assert!(full.contains("\"agent\":{\"online\":true"), "{full}");
+        assert!(full.contains(host), "{full}");
+        assert!(
+            full.contains(&format!(
+                "\"boot\":\"/perc/guests/disk/{}/start\"",
+                disks[15].spare_off
+            )),
+            "{full}"
+        );
+
+        let live = guest_catalog_rest(RestMethod::Get, "/perc/guests", true);
+        match live {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let text = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{text}");
+                assert!(len > 0 && len < CATALOG_BODY_CAP, "{len} {text}");
+                assert_eq!(text.matches("\"name\":\"disk\"").count(), 16, "{text}");
+                assert!(text.contains("\"act\":\"ISO\""), "{text}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
+        let on = crate::mgmt::host_overview::overview_json(&mut overview);
+        assert!(on > 0, "overview_json truncated");
+        let overview_body = core::str::from_utf8(&overview[..on]).unwrap_or("");
+        assert!(overview_body.starts_with("{\"ok\":true,\"guests\":{"), "{overview_body}");
+        assert!(overview_body.ends_with("}}"), "{overview_body}");
+        assert_eq!(
+            overview_body.matches("\"name\":\"disk\"").count(),
+            16,
+            "{overview_body}"
+        );
+        assert!(
+            n + 2048 < crate::mgmt::host_overview::OVERVIEW_BODY_CAP,
+            "overview cap {} catalog {n}",
+            crate::mgmt::host_overview::OVERVIEW_BODY_CAP
+        );
+
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+        }
+        crate::mgmt::guest_agent::reset_for_test();
+        crate::mgmt::cloud_init::reset_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_store::reset_for_test();
+        clear_perc_spa_choice_for_test();
     }
 }
