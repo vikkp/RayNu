@@ -23,6 +23,7 @@ pub const DISK_FLAG_TEMPLATE: u32 = 1 << 0;
 pub const DISK_FLAG_NVRAM_POOL: u32 = 1 << 1;
 pub const DISK_FLAG_LARGE_ISO: u32 = 1 << 2;
 pub const DISK_FLAG_SNAPSHOT: u32 = 1 << 3;
+pub const DISK_FLAG_CLONING: u32 = 1 << 4;
 /// One 1 MiB pool: 16 slots of 64 KiB.
 pub const NVRAM_POOL_BYTES: u64 = 1024 * 1024;
 pub const NVRAM_SLOT_BYTES: u64 = 64 * 1024;
@@ -32,7 +33,7 @@ fn protected_flags(flags: u32) -> bool {
 }
 
 fn guest_visible(flags: u32) -> bool {
-    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE
+    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE || flags == DISK_FLAG_CLONING
 }
 const MIB: u64 = 1024 * 1024;
 const ALIGN: u64 = MIB;
@@ -329,7 +330,7 @@ fn ceiling() -> Option<u64> {
     datastore_ceiling(VD_BYTES.load(Ordering::Acquire))
 }
 
-fn busy(off: u64) -> bool {
+pub fn busy(off: u64) -> bool {
     for slot in 0..crate::guest::slot::MAX_GUESTS {
         if !crate::guest::slot::is_on(slot) {
             continue;
@@ -347,6 +348,81 @@ fn busy(off: u64) -> bool {
 
 fn autostarted(off: u64) -> bool {
     crate::mgmt::guest_autostart::holds_offset(off)
+}
+
+fn shown_autostart(off: u64) -> bool {
+    crate::mgmt::guest_autostart::shown()
+        .entries
+        .iter()
+        .flatten()
+        .any(|e| e.spare_off == off)
+}
+
+/// True when `off` is a carved guest disk marked as a template.
+pub fn is_template(off: u64) -> bool {
+    off != 0 && disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_TEMPLATE)
+}
+
+/// True when `off` is an unfinished clone destination.
+pub fn is_cloning_extent(off: u64) -> bool {
+    off != 0 && disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_CLONING)
+}
+
+fn clone_blocked(off: u64) -> bool {
+    crate::mgmt::disk_clone::is_busy(off) || is_cloning_extent(off)
+}
+
+/// Size of a guest-visible disk. `None` when `off` is 0, missing, or hidden.
+pub fn disk_size(off: u64) -> Option<u64> {
+    if off == 0 {
+        return None;
+    }
+    let ent = disk_ent_of(off)?;
+    if guest_visible(ent.flags) {
+        Some(ent.disk_bytes)
+    } else {
+        None
+    }
+}
+
+/// Mark or clear [`DISK_FLAG_TEMPLATE`]. The table is committed atomically.
+pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if off == 0 {
+        return Err("protected");
+    }
+    if busy(off) {
+        return Err("running");
+    }
+    if clone_blocked(off) {
+        return Err("cloning");
+    }
+    if on && (autostarted(off) || shown_autostart(off)) {
+        return Err("autostart");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if protected_flags(t.ents[i].flags) {
+            return Err("protected_extent");
+        }
+        let prev = *t;
+        t.ents[i].flags = if on {
+            DISK_FLAG_TEMPLATE
+        } else {
+            DISK_FLAG_GUEST_DISK
+        };
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
 }
 
 /// Guest LBA 0 of a carved extent. Must be at least 2048 so VD LBA 0 is untouched.
@@ -514,6 +590,10 @@ pub fn delete_large_iso_extent() -> Result<(), &'static str> {
 }
 
 pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
+    carve_with_flags(mib, DISK_FLAG_GUEST_DISK)
+}
+
+fn carve_with_flags(mib: u64, flags: u32) -> Result<DiskEnt, &'static str> {
     if !attached() {
         return Err("unattached");
     }
@@ -541,7 +621,7 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
         let ent = DiskEnt {
             spare_off: off,
             disk_bytes: need,
-            flags: 0,
+            flags,
         };
         let prev = *t;
         let n = t.count as usize;
@@ -566,6 +646,35 @@ pub fn carve(mib: u64) -> Result<DiskEnt, &'static str> {
     Ok(made)
 }
 
+/// Carve a destination that stays unbootable until [`finish_cloning`].
+pub fn carve_cloning(mib: u64) -> Result<DiskEnt, &'static str> {
+    carve_with_flags(mib, DISK_FLAG_CLONING)
+}
+
+/// Flip a finished clone destination to a writable guest disk.
+pub fn finish_cloning(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_CLONING {
+            return Err("cloning");
+        }
+        let prev = *t;
+        t.ents[i].flags = DISK_FLAG_GUEST_DISK;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
+}
+
 fn sort_table(t: &mut DiskTable) {
     let n = t.count as usize;
     for i in 1..n {
@@ -586,6 +695,12 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     }
     if busy(off) {
         return Err("running");
+    }
+    if is_template(off) {
+        return Err("template");
+    }
+    if clone_blocked(off) {
+        return Err("cloning");
     }
     let need = mib.checked_mul(MIB).ok_or("small")?;
     let cap = ceiling().ok_or("ceiling")?;
@@ -636,6 +751,12 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if busy(off) {
         return Err("running");
     }
+    if is_template(off) {
+        return Err("template");
+    }
+    if crate::mgmt::disk_clone::is_busy(off) {
+        return Err("cloning");
+    }
     if autostarted(off) {
         return Err("autostart");
     }
@@ -675,6 +796,8 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if crate::mgmt::cloud_init::remove(off).is_some() {
         crate::mgmt::megaraid::flush_seeds();
     }
+    crate::mgmt::guest_cpu::remove(off);
+    crate::mgmt::megaraid::flush_guest_cpu();
     Ok(())
 }
 
@@ -815,9 +938,42 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
             buf,
             &mut n,
             if auto {
-                b",\"autostart\":true}"
+                b",\"autostart\":true"
             } else {
-                b",\"autostart\":false}"
+                b",\"autostart\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if e.flags == DISK_FLAG_TEMPLATE {
+                b",\"template\":true"
+            } else {
+                b",\"template\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if clone_blocked(e.spare_off) {
+                b",\"cloning\":true"
+            } else {
+                b",\"cloning\":false"
+            },
+        ) {
+            return 0;
+        }
+        if !put(
+            buf,
+            &mut n,
+            if crate::mgmt::disk_clone::is_busy(e.spare_off) {
+                b",\"clone_active\":true}"
+            } else {
+                b",\"clone_active\":false}"
             },
         ) {
             return 0;
@@ -918,8 +1074,13 @@ pub enum StoreHttp {
 
 /// `GET /perc/vds`, `POST /perc/vds/{id}/attach`, `POST /perc/vds/{id}/attach/force`,
 /// `GET /perc/disks`, `POST /perc/disks/create/{mib}`, `POST /perc/disks/{off}/grow/{mib}`,
-/// `POST /perc/disks/{off}/delete`, `POST /perc/disks/{off}/install`.
+/// `POST /perc/disks/{off}/delete`, `POST /perc/disks/{off}/install`,
+/// `POST /perc/disks/{off}/template`, `POST /perc/disks/{off}/untemplate`.
+/// `POST /perc/disks/{off}/clone` is owned by the guest catalog.
 pub fn disk_store_rest(method: RestMethod, path: &str, auth: bool) -> StoreHttp {
+    if path.starts_with("/perc/disks/") && path.ends_with("/clone") {
+        return StoreHttp::NotMine;
+    }
     let mine = path == "/perc/vds"
         || path.starts_with("/perc/vds/")
         || path == "/perc/disks"
@@ -1027,17 +1188,25 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Ok(()) => json_reason(200, "deleted", body),
             Err("protected") => json_reason(409, "protected", body),
             Err("running") => json_reason(409, "running", body),
+            Err("template") => json_reason(409, "template", body),
+            Err("cloning") => json_reason(409, "cloning", body),
             Err("autostart") => json_reason(409, "autostart", body),
             Err("missing") => json_reason(404, "missing", body),
             Err(_) => json_reason(409, "refused", body),
         };
     }
     if action == "install" {
-        if !crate::mgmt::iso_library::library_complete() {
-            return json_reason(409, "noiso", body);
-        }
         if !disk_known(off) {
             return json_reason(404, "missing", body);
+        }
+        if is_template(off) {
+            return json_reason(409, "template", body);
+        }
+        if clone_blocked(off) {
+            return json_reason(409, "cloning", body);
+        }
+        if !crate::mgmt::iso_library::library_complete() {
+            return json_reason(409, "noiso", body);
         }
         if busy(off) {
             return json_reason(409, "running", body);
@@ -1075,6 +1244,14 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             json_reason(409, "install", body)
         };
     }
+    if action == "template" || action == "untemplate" {
+        let on = action == "template";
+        return match set_template(off, on) {
+            Ok(()) => json_template(off, on, body),
+            Err("missing") => json_reason(404, "missing", body),
+            Err(reason) => json_reason(409, reason, body),
+        };
+    }
     if let Some(mib_s) = action.strip_prefix("grow/") {
         let Ok(mib) = mib_s.parse::<u64>() else {
             return json_reason(400, "bad", body);
@@ -1084,6 +1261,8 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("missing") => json_reason(404, "missing", body),
             Err("protected") => json_reason(409, "protected", body),
             Err("running") => json_reason(409, "running", body),
+            Err("template") => json_reason(409, "template", body),
+            Err("cloning") => json_reason(409, "cloning", body),
             Err("shrink") => json_reason(400, "shrink", body),
             Err("nospace") => json_reason(409, "nospace", body),
             Err(_) => json_reason(409, "refused", body),
@@ -1097,6 +1276,26 @@ fn json_install(slot: usize, body: &mut [u8; 4096]) -> StoreHttp {
     let _ = put(body, &mut n, b"{\"ok\":true,\"reason\":\"install\",\"slot\":");
     let _ = put_u64(body, &mut n, slot as u64);
     let _ = put(body, &mut n, b"}");
+    StoreHttp::Json {
+        status: 200,
+        len: n,
+        body: *body,
+    }
+}
+
+fn json_template(off: u64, on: bool, body: &mut [u8; 4096]) -> StoreHttp {
+    let mut n = 0usize;
+    let _ = put(body, &mut n, b"{\"ok\":true,\"off\":");
+    let _ = put_u64(body, &mut n, off);
+    let _ = put(
+        body,
+        &mut n,
+        if on {
+            b",\"template\":true}"
+        } else {
+            b",\"template\":false}"
+        },
+    );
     StoreHttp::Json {
         status: 200,
         len: n,
@@ -1707,6 +1906,96 @@ mod tests {
         crate::mgmt::guest_nic::clear_panel_for_test();
         crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
         crate::mgmt::iso_library::clear_library_for_test();
+        reset_for_test();
+    }
+
+    #[test]
+    fn template_flag_persists_and_blocks_grow_install_and_autostart_mark() {
+        let _g = guard();
+        let _auto = crate::mgmt::guest_autostart::test_lock();
+        let _ = crate::mgmt::guest_autostart::clear();
+        crate::mgmt::disk_clone::reset_for_test();
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = carve(64).unwrap();
+        let off = disk.spare_off;
+        assert!(!is_template(off));
+        assert_eq!(disk_size(off), Some(disk.disk_bytes));
+        set_template(off, true).unwrap();
+        assert!(is_template(off));
+        let mut sector = [0u8; 512];
+        let table = with_table(|t| *t);
+        assert!(encode_table(&table, &mut sector));
+        let back = decode_table(&sector).unwrap();
+        assert_eq!(
+            back.ents[..back.count as usize]
+                .iter()
+                .find(|e| e.spare_off == off)
+                .unwrap()
+                .flags,
+            DISK_FLAG_TEMPLATE
+        );
+        assert_eq!(grow(off, 128).unwrap_err(), "template");
+        let listed = {
+            let mut buf = [0u8; 4096];
+            let n = disks_json(&mut buf);
+            core::str::from_utf8(&buf[..n]).unwrap().to_string()
+        };
+        assert!(listed.contains("\"template\":true"), "{listed}");
+        let marked = disk_store_rest(
+            RestMethod::Post,
+            &format!("/perc/disks/{off}/template"),
+            true,
+        );
+        let StoreHttp::Json { status, len, body } = marked else {
+            panic!("template");
+        };
+        assert_eq!(status, 200);
+        let text = core::str::from_utf8(&body[..len]).unwrap();
+        assert!(text.contains("\"template\":true"), "{text}");
+        let denied = disk_store_rest(
+            RestMethod::Post,
+            &format!("/perc/disks/{off}/untemplate"),
+            false,
+        );
+        assert!(matches!(denied, StoreHttp::Unauthorized));
+        set_template(off, false).unwrap();
+        assert!(!is_template(off));
+        assert!(grow(off, 128).is_ok());
+        assert!(crate::mgmt::guest_autostart::remember(
+            crate::mgmt::guest_autostart::AutoEntry {
+                spare_off: off,
+                disk_bytes: disk.disk_bytes,
+                kind: crate::mgmt::perc_boot_choice::CHOICE_TAIL_BOOT,
+            },
+            0,
+        ));
+        assert_eq!(set_template(off, true).unwrap_err(), "autostart");
+        let _ = crate::mgmt::guest_autostart::clear();
+        reset_for_test();
+        crate::mgmt::disk_clone::reset_for_test();
+    }
+
+    #[test]
+    fn delete_disk_frees_the_saved_guest_cpu_row() {
+        let _g = guard();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        reset_for_test();
+        attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let disk = carve(64).unwrap();
+        let off = disk.spare_off;
+        crate::mgmt::guest_cpu::save_profile(off, 2, true, 4096).unwrap();
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 2);
+        assert!(crate::mgmt::guest_cpu::is_windows(off));
+        delete_disk(off).unwrap();
+        assert!(!disk_known(off));
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 1);
+        assert!(!crate::mgmt::guest_cpu::is_windows(off));
+        assert_eq!(
+            crate::mgmt::guest_cpu::ram_mib(off),
+            crate::mgmt::guest_cpu::DEFAULT_RAM_MIB
+        );
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
         reset_for_test();
     }
 }

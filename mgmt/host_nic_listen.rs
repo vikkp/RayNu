@@ -584,6 +584,7 @@ pub fn maybe_tick_bcm5720_standing_spa() {
     // not the only caller: iron b75acccc stayed on `saving` while Guest 3
     // ran because this tick never reached the spare write.
     crate::mgmt::megaraid::flush_autostart();
+    crate::mgmt::disk_clone::tick_clone();
 }
 
 fn d10_write_u64(prefix: &str, v: u64) {

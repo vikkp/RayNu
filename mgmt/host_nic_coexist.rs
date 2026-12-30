@@ -32,6 +32,7 @@ pub fn tick_native_coexist() {
         crate::mgmt::megaraid::flush_operator();
         crate::mgmt::megaraid::flush_guest_cpu();
         crate::mgmt::megaraid::flush_seeds();
+        crate::mgmt::disk_clone::tick_clone();
         crate::mgmt::megaraid::flush_idrac();
         crate::mgmt::megaraid::flush_host_cert();
     }
@@ -67,6 +68,7 @@ pub fn prop_coexist_wired() -> bool {
         && listen.contains("fn tick_bcm5720_coexist(")
         && listen.contains("fn maybe_tick_bcm5720_standing_spa(")
         && listen.contains("crate::mgmt::megaraid::flush_autostart()")
+        && listen.contains("crate::mgmt::disk_clone::tick_clone()")
         && listen.contains("HOST-NIC coexist listening")
         && listen.contains("VMX on; ADR-013 Phase F")
         && listen.contains("standing SPA armed")
