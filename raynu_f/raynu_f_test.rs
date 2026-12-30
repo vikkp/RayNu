@@ -3057,6 +3057,39 @@ fn grub_load_path_joins_a_relative_open_to_the_ubuntu_shim_dir() {
 }
 
 #[test]
+fn whole_cd_device_path_is_not_a_grub_partition_child() {
+    use super::protocol::{
+        device_path_is_grub_partition_child, encode_whole_cd_device_path,
+        encode_whole_disk_device_path, DEVICE_PATH_BYTES, DP_SUBTYPE_END_ENTIRE,
+        DP_SUBTYPE_VENDOR, DP_TYPE_END, DP_TYPE_HARDWARE, DP_VENDOR_LEN, GUID_RAYNU_F_CD,
+        GUID_RAYNU_F_DISK, WHOLE_DISK_DEVICE_PATH_BYTES,
+    };
+    assert_ne!(GUID_RAYNU_F_CD, GUID_RAYNU_F_DISK);
+    let mut whole_cd = [0u8; DEVICE_PATH_BYTES];
+    encode_whole_cd_device_path(&mut whole_cd);
+    assert_eq!(whole_cd[0], DP_TYPE_HARDWARE);
+    assert_eq!(whole_cd[1], DP_SUBTYPE_VENDOR);
+    assert_eq!(
+        u16::from_le_bytes([whole_cd[2], whole_cd[3]]) as usize,
+        DP_VENDOR_LEN
+    );
+    assert_eq!(&whole_cd[4..20], &GUID_RAYNU_F_CD);
+    assert_eq!(whole_cd[DP_VENDOR_LEN], DP_TYPE_END);
+    assert_eq!(whole_cd[DP_VENDOR_LEN + 1], DP_SUBTYPE_END_ENTIRE);
+    assert_eq!(
+        u16::from_le_bytes([whole_cd[DP_VENDOR_LEN + 2], whole_cd[DP_VENDOR_LEN + 3]]),
+        4
+    );
+    assert!(whole_cd[WHOLE_DISK_DEVICE_PATH_BYTES..]
+        .iter()
+        .all(|&b| b == 0));
+    assert!(!device_path_is_grub_partition_child(&whole_cd));
+    let mut whole_disk = [0u8; DEVICE_PATH_BYTES];
+    encode_whole_disk_device_path(&mut whole_disk);
+    assert_ne!(whole_cd, whole_disk);
+}
+
+#[test]
 fn esp_device_path_is_a_child_of_the_whole_disk() {
     use super::blockio::{
         BlockMedia, MEDIA_LOGICAL_PARTITION_OFF, MEDIA_SIZE, MEDIA_ID_DISK,

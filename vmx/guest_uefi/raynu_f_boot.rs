@@ -817,12 +817,10 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
             layout.sfs,
         );
         let mut dp = [0u8; crate::raynu_f::protocol::DEVICE_PATH_BYTES];
-        crate::raynu_f::protocol::encode_cd_device_path(
-            1,
-            u64::from(et.load_lba),
-            u64::from(et.sector_count),
-            &mut dp,
-        );
+        // HANDLE_CD BlockIo is the whole CD. A Media/CDROM node is a GRUB
+        // efidisk partition child, so prefix/cmdpath stay empty and GRUB
+        // drops to grub> instead of (cd0)/EFI/BOOT/grub.cfg.
+        crate::raynu_f::protocol::encode_whole_cd_device_path(&mut dp);
         let mem_dp = SlabMem {
             hpa: ram_hpa,
             len: GUEST_UEFI_LOW_RAM_BYTES,

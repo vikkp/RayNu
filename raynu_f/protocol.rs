@@ -164,6 +164,12 @@ pub const ESP_DEVICE_PATH_BYTES: usize = DP_VENDOR_LEN + DP_HD_LEN + DP_END_LEN;
 pub const GUID_RAYNU_F_DISK: Guid = [
     0x55, 0x4E, 0x46, 0x52, 0xF7, 0x00, 0xD2, 0x11, 0xBA, 0x4B, 0x52, 0x41, 0x59, 0x4E, 0x55, 0x46,
 ];
+/// RayNu-F whole-CD vendor GUID `{52464E55-00C4-11D2-BA4B-5241594E5546}`
+/// (`RFNU` + C4 + `RAYNUF`). Distinct from [`GUID_RAYNU_F_DISK`] so
+/// `HANDLE_CD` and `HANDLE_DISK` never collide in GRUB `efidisk`.
+pub const GUID_RAYNU_F_CD: Guid = [
+    0x55, 0x4E, 0x46, 0x52, 0xC4, 0x00, 0xD2, 0x11, 0xBA, 0x4B, 0x52, 0x41, 0x59, 0x4E, 0x55, 0x46,
+];
 /// Firmware image slot is the max of CD (0x1C) and HD (0x2E) paths.
 pub const DEVICE_PATH_BYTES: usize = HD_DEVICE_PATH_BYTES;
 /// GPT (UEFI `MBRType`).
@@ -239,6 +245,25 @@ pub fn encode_whole_disk_device_path(out: &mut [u8; DEVICE_PATH_BYTES]) {
     out[1] = DP_SUBTYPE_VENDOR;
     out[2..4].copy_from_slice(&(DP_VENDOR_LEN as u16).to_le_bytes());
     out[4..20].copy_from_slice(&GUID_RAYNU_F_DISK);
+    out[DP_VENDOR_LEN] = DP_TYPE_END;
+    out[DP_VENDOR_LEN + 1] = DP_SUBTYPE_END_ENTIRE;
+    out[DP_VENDOR_LEN + 2..DP_VENDOR_LEN + 4]
+        .copy_from_slice(&(DP_END_LEN as u16).to_le_bytes());
+}
+
+/// Whole-CD device path for [`HANDLE_CD`] on a library ISO: Hardware/Vendor
+/// + End Entire. `HANDLE_CD` publishes a whole-CD `BlockIo`
+/// (`LogicalPartition = false`). A bare Media/CDROM node is a GRUB
+/// `efidisk` partition child, so `LoadedImage->DeviceHandle` would not
+/// yield `(cd0)` and `prefix` / `cmdpath` stay empty.
+pub fn encode_whole_cd_device_path(out: &mut [u8; DEVICE_PATH_BYTES]) {
+    for b in out.iter_mut() {
+        *b = 0;
+    }
+    out[0] = DP_TYPE_HARDWARE;
+    out[1] = DP_SUBTYPE_VENDOR;
+    out[2..4].copy_from_slice(&(DP_VENDOR_LEN as u16).to_le_bytes());
+    out[4..20].copy_from_slice(&GUID_RAYNU_F_CD);
     out[DP_VENDOR_LEN] = DP_TYPE_END;
     out[DP_VENDOR_LEN + 1] = DP_SUBTYPE_END_ENTIRE;
     out[DP_VENDOR_LEN + 2..DP_VENDOR_LEN + 4]
