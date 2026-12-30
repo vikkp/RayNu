@@ -135,7 +135,7 @@ impl Config {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
             .unwrap_or(0);
-        let tmp = dir.join(format!(".{name}.{}.{nanos}.tmp", std::process::id()));
+        let tmp = dir.join(temp_name(&name, nanos));
 
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -151,7 +151,7 @@ impl Config {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
             }
             file.write_all(self.to_toml().as_bytes())?;
             file.sync_all()?;
@@ -247,6 +247,14 @@ impl Config {
         }
         Ok(cfg)
     }
+}
+
+/// The counter keeps names unique when two saves in this process read
+/// the same timestamp.
+fn temp_name(name: &str, nanos: u32) -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id())
 }
 
 enum Val {
@@ -419,6 +427,24 @@ mod tests {
             );
         }
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn temp_names_are_unique() {
+        assert_ne!(temp_name("config.toml", 7), temp_name("config.toml", 7));
+        let d = TempDir::new();
+        let path = d.0.join("config.toml");
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for _ in 0..10 {
+                        sample().save(&path).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(Config::load(&path).unwrap(), sample());
+        assert_eq!(fs::read_dir(&d.0).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
