@@ -1277,7 +1277,7 @@
   var progLine = el("div", "snap-prog-line");
   var progText = el("span");
   var cancel = btn("Cancel", "ghost", function () {
-    act("POST", "/perc/snapshot/cancel", null, function () { return "Canceling…"; });
+    act("POST", "/perc/snapshot/cancel", null, function () { return ""; });
   });
   cancel.id = "snap-cancel";
   progLine.appendChild(progText);
@@ -1345,7 +1345,7 @@
     }
     act("POST", "/perc/disks/" + openOff + "/snapshots", { name: name, memory: memIn.checked }, function () {
       nameIn.value = "";
-      return "Taking snapshot " + name + "…";
+      return "";
     });
   });
 
@@ -1356,8 +1356,8 @@
     else if (s.has_memory) q += "The guest is stopped, so only the disk is restored and the saved memory is not used. Everything on the disk since then is lost.";
     else q += "Everything on the disk since then is lost.";
     if (!window.confirm(q)) return;
-    act("POST", "/perc/snapshots/" + s.id + "/revert", live ? {} : { disk_only: true }, function (j) {
-      return j.mode === "live" ? "Reverting disk and memory…" : "Reverting disk only…";
+    act("POST", "/perc/snapshots/" + s.id + "/revert", live ? {} : { disk_only: true }, function () {
+      return "";
     });
   }
   function remove(s) {
@@ -1439,7 +1439,7 @@
       var pct = job.total_bytes ? Math.min(100, Math.floor(job.copied_bytes * 100 / job.total_bytes)) : 0;
       var phase = ACTIVE[job.state];
       if (job.op === "revert" && job.state === "state") phase = "Checking saved state";
-      progText.textContent = (job.op === "revert" ? "Revert" : "Snapshot") + " · " + phase + " · " +
+      progText.textContent = (job.op === "revert" ? (job.mode === "live" ? "Revert" : "Disk-only revert") : "Snapshot") + " · " + phase + " · " +
         size(job.copied_bytes) + " / " + size(job.total_bytes) + " (" + pct + "%)";
       fill.style.width = pct + "%";
       bar.setAttribute("aria-valuenow", String(pct));
@@ -1513,7 +1513,9 @@
     var found = false;
     guests.forEach(function (vm, i) {
       var row = rows[i];
-      if (!row || vm.act === "ISO") return;
+      if (!row) return;
+      row.classList.add("snap-row");
+      if (vm.act === "ISO") return;
       var acts = row.querySelector(".acts");
       var st = row.querySelector(".st");
       if (!acts) return;
