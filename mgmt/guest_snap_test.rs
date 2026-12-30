@@ -456,6 +456,63 @@ fn datastore_guards_and_clone_exclusion() {
 }
 
 #[test]
+fn busy_disk_refuses_cpu_autostart_and_seed_edits() {
+    use crate::mgmt::{cloud_init, guest_autostart, guest_cpu};
+    use RestMethod::*;
+    let _auto = guest_autostart::test_lock();
+    let off = setup();
+    let other = disk_store::carve(64).unwrap().spare_off;
+    cloud_init::reset_for_test();
+    guest_autostart::clear();
+    let cpu = |o: u64| format!("/perc/cpu/{o}/2");
+    let next = |o: u64| format!("/perc/guests/disk/{o}/boot-next/0");
+    let seed = |o: u64| format!("/perc/guests/disk/{o}/seed");
+    let body = |h: &str| {
+        format!(r#"{{"hostname":"{h}","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}}"#)
+    };
+    let host = || cloud_init::get(off).map(|r| r.spec.hostname_str().to_string());
+    let cpus = guest_cpu::count(off);
+    assert_ne!(cpus, 2);
+    assert_eq!(rest(Post, &seed(off), &body("web01")).0, 200);
+    let guarded = || {
+        assert!(is_busy(off));
+        refused(Post, &cpu(off), "", 409, "snapshotting");
+        refused(Post, &next(off), "", 409, "snapshotting");
+        refused(Post, &seed(off), &body("web02"), 409, "snapshotting");
+        refused(Delete, &seed(off), "", 409, "snapshotting");
+        assert_eq!(guest_cpu::count(off), cpus);
+        assert_eq!(host().as_deref(), Some("web01"));
+        assert!(rest(Get, &seed(off), "").1.contains("web01"), "reads stay open");
+    };
+
+    let mut io = Mem::default();
+    let id = start_create(off, "x", false).unwrap();
+    guarded();
+    assert_eq!(guest_autostart::shown().count, 0);
+    // Only the disk under the job is guarded.
+    for (m, p) in [(Post, cpu(other)), (Post, next(other)), (Post, seed(other)), (Delete, seed(other))] {
+        assert_eq!(rest(m, &p, &body("db01")).0, 200, "{p}");
+    }
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    start_revert(id, false).unwrap();
+    guarded();
+    assert_eq!(guest_autostart::shown().count, 1);
+    cancel_with(&mut io).unwrap();
+
+    assert_eq!(rest(Post, &cpu(off), "").0, 200);
+    assert_eq!(guest_cpu::count(off), 2);
+    assert_eq!(rest(Post, &next(off), "").0, 200);
+    assert_eq!(guest_autostart::shown().count, 2);
+    assert_eq!(rest(Post, &seed(off), &body("web02")).0, 200);
+    assert_eq!(host().as_deref(), Some("web02"));
+    assert_eq!(rest(Delete, &seed(off), "").0, 200);
+    assert_eq!(host(), None);
+    cloud_init::reset_for_test();
+    guest_autostart::clear();
+    teardown();
+}
+
+#[test]
 fn live_snapshot_pauses_drains_captures_and_resumes() {
     let off = setup_bootable();
     let mut io = Mem::default();

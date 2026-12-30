@@ -577,6 +577,9 @@ fn cpu_rest(method: RestMethod, route: Result<(u64, u8), ()>, authed: bool) -> G
     {
         return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
     }
+    if crate::mgmt::guest_snap::is_busy(spare_off) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     if !(1..=crate::guest::slot::MAX_VCPUS as u8).contains(&n) {
         return ready(400, b"{\"ok\":false,\"reason\":\"n\"}", None);
     }
@@ -1234,6 +1237,9 @@ fn boot_next_rest(method: RestMethod, next: BootNext, authed: bool) -> GuestCata
                 || crate::mgmt::disk_store::is_cloning_extent(spare_off)
             {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
+            }
+            if crate::mgmt::guest_snap::is_busy(spare_off) {
+                return ready(409, SNAPSHOTTING, None);
             }
             let (tails, n) = discovered_tails();
             let Some(disk) = tails[..n].iter().find(|d| d.spare_off == spare_off) else {
@@ -2038,6 +2044,9 @@ fn seed_rest(method: RestMethod, off: u64, authed: bool, body: &str) -> GuestCat
             {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
             }
+            if crate::mgmt::guest_snap::is_busy(off) {
+                return ready(409, SNAPSHOTTING, None);
+            }
             if crate::mgmt::guest_cpu::is_windows(off) {
                 return ready(409, b"{\"ok\":false,\"reason\":\"windows\"}", None);
             }
@@ -2067,6 +2076,9 @@ fn seed_rest(method: RestMethod, off: u64, authed: bool, body: &str) -> GuestCat
                 || crate::mgmt::disk_store::is_cloning_extent(off)
             {
                 return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
+            }
+            if crate::mgmt::guest_snap::is_busy(off) {
+                return ready(409, SNAPSHOTTING, None);
             }
             if crate::mgmt::cloud_init::remove(off).is_some() {
                 crate::mgmt::megaraid::flush_seeds();
