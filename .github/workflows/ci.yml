@@ -901,3 +901,16 @@ jobs:
           components: rust-src
       - name: Kani smoke → RAYNU-V-M3-KANI-OK
         run: ./tools/kani-smoke.sh
+
+  # ADR-021 E13: operator CLI, host-only.
+  cli-host:
+    name: E13 CLI (CLI-HOST-OK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-06-01
+          components: rust-src
+      - name: E13 CLI smoke → RAYNU-V-E13-CLI-HOST-OK
+        run: ./tools/e13-cli-smoke.sh
