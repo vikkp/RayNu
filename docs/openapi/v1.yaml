@@ -10,12 +10,30 @@ servers:
 paths:
   /auth/login:
     post:
-      summary: Sign in with the operator name and password
+      summary: Sign in with the operator name, password and optional TOTP code. 429 while locked out.
   /auth/operator:
     get:
-      summary: Read whether an operator account is set
+      summary: Read whether an operator account is set, with session, TOTP and lockout state
     post:
-      summary: Save the operator account
+      summary: Save the operator account and revoke every other session
+  /auth/logout:
+    post:
+      summary: Revoke the caller's session
+  /auth/logout/all:
+    post:
+      summary: Revoke every operator session
+  /auth/session-policy:
+    post:
+      summary: Save the idle and absolute session timeouts in minutes
+  /auth/totp/enroll:
+    post:
+      summary: Create a pending TOTP secret for enrollment
+  /auth/totp/confirm:
+    post:
+      summary: Confirm the pending TOTP secret with a code and enable TOTP
+  /auth/totp/disable:
+    post:
+      summary: Disable TOTP with the password and a current code
   /host/overview:
     get:
       summary: One-poll Overview body

@@ -16,6 +16,12 @@ pub const API_VERSION: &str = "1";
 pub const API_V1_PATHS: &[&str] = &[
     "/auth/login",
     "/auth/operator",
+    "/auth/logout",
+    "/auth/logout/all",
+    "/auth/session-policy",
+    "/auth/totp/enroll",
+    "/auth/totp/confirm",
+    "/auth/totp/disable",
     "/host/overview",
     "/host/clock",
     "/host/addr",

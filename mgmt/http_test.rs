@@ -737,3 +737,118 @@ fn http_mgmt_package() {
     assert!(prop_http_mgmt_package());
     println!("RAYNU-V-M7-HTTP-OK");
 }
+
+fn auth_call(method: &str, path: &str, token: &str, body: &str) -> String {
+    exchange(&format!(
+        "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+fn auth_token(reply: &str) -> String {
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    let rest = reply.split("\"token\":\"").nth(1).unwrap();
+    rest.split('"').next().unwrap().to_string()
+}
+
+#[test]
+fn e10_status_lines() {
+    let mut out = [0u8; 512];
+    for (code, line) in [
+        (409, "HTTP/1.1 409 Conflict\r\n"),
+        (429, "HTTP/1.1 429 Too Many Requests\r\n"),
+        (503, "HTTP/1.1 503 Service Unavailable\r\n"),
+    ] {
+        let n = format_http_response(code, "application/json", b"{}", &mut out).unwrap();
+        assert!(out[..n].starts_with(line.as_bytes()));
+    }
+}
+
+#[test]
+fn e10_sessions_lockout_and_totp_over_http() {
+    use crate::mgmt::{host_clock, operator, totp};
+    operator::reset_for_test();
+    host_clock::clear_for_test();
+    let creds = "vikkp\ncorrect-horse";
+    let r = auth_call("POST", "/auth/totp/enroll", BRINGUP_AUTH_TOKEN, "");
+    assert!(r.starts_with("HTTP/1.1 409 Conflict"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"no_account\"}"));
+
+    let browser = auth_token(&auth_call(
+        "POST",
+        "/auth/operator",
+        BRINGUP_AUTH_TOKEN,
+        creds,
+    ));
+    let cli = auth_token(&auth_call("POST", "/auth/login", "", creds));
+    for t in [&browser, &cli] {
+        assert!(auth_call("GET", "/host/overview", t, "").starts_with("HTTP/1.1 200"));
+    }
+    let r = auth_call(
+        "POST",
+        "/auth/session-policy",
+        &cli,
+        "{\"idle_mins\":20,\"max_mins\":240}",
+    );
+    assert!(
+        r.ends_with("{\"ok\":true,\"idle_mins\":20,\"max_mins\":240}"),
+        "{r}"
+    );
+
+    let r = auth_call("POST", "/auth/totp/enroll", &browser, "");
+    assert!(r.contains("clock_unsynced"), "{r}");
+    host_clock::note_sync(1_800_000_000);
+    let r = auth_call("POST", "/auth/totp/enroll", &browser, "");
+    let b32 = r
+        .split("\"secret\":\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let mut secret = [0u8; 20];
+    totp::base32_decode(b32, &mut secret).unwrap();
+    let code = |t: u64| String::from_utf8(totp::code_for_step(&secret, t / 30).to_vec()).unwrap();
+    let r = auth_call("POST", "/auth/totp/confirm", &browser, &code(1_800_000_000));
+    assert!(r.ends_with("{\"ok\":true,\"totp\":true}"), "{r}");
+
+    let r = auth_call("GET", "/host/overview", &cli, "");
+    assert!(
+        r.contains("\"totp\":true,\"sessions\":2,\"idle_mins\":20,\"max_mins\":240"),
+        "{r}"
+    );
+    assert!(!r.contains(b32));
+    let r = auth_call("POST", "/auth/login", "", creds);
+    assert!(r.starts_with("HTTP/1.1 401 Unauthorized"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"totp_required\"}"));
+    let third = auth_token(&auth_call(
+        "POST",
+        "/auth/login",
+        "",
+        &format!("{creds}\n{}", code(1_800_000_030)),
+    ));
+    host_clock::clear_for_test();
+    let r = auth_call("POST", "/auth/login", "", creds);
+    assert!(r.starts_with("HTTP/1.1 503 Service Unavailable"), "{r}");
+
+    let r = auth_call("POST", "/auth/logout", &third, "");
+    assert!(r.ends_with("{\"ok\":true,\"revoked\":1}"), "{r}");
+    assert!(auth_call("GET", "/host/overview", &third, "").starts_with("HTTP/1.1 401"));
+
+    for _ in 0..4 {
+        let r = auth_call("POST", "/auth/login", "", "vikkp\nwrong-password");
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    }
+    let r = auth_call("POST", "/auth/login", "", "vikkp\nwrong-password");
+    assert!(r.starts_with("HTTP/1.1 429 Too Many Requests"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"locked\",\"retry_after\":300}"));
+    assert!(auth_call("POST", "/auth/login", "", creds).starts_with("HTTP/1.1 429"));
+    let r = auth_call("GET", "/host/overview", &browser, "");
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    assert!(r.contains("\"locked\":true"));
+
+    let r = auth_call("POST", "/auth/logout/all", &browser, "");
+    assert!(r.ends_with("{\"ok\":true,\"revoked\":2}"), "{r}");
+    assert!(auth_call("GET", "/host/overview", &cli, "").starts_with("HTTP/1.1 401"));
+    operator::reset_for_test();
+}
