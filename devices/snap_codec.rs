@@ -11,27 +11,38 @@
 //!
 //! Record: `[tag; 4][version u16][0u16; 2][payload_len u32][payload]`.
 
-use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 pub const SNAP_REC_HEADER: usize = 12;
 pub const SNAP_REC_VERSION: u16 = 1;
 
-enum Buf<'a> {
-    Save(&'a mut [u8]),
-    Check(&'a [u8]),
-    Load(&'a [u8]),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Save,
+    Check,
+    Load,
 }
 
 /// One pass over a device's fields.
 pub struct SnapIo<'a> {
-    buf: Buf<'a>,
+    src: &'a [u8],
+    dst: &'a mut [u8],
+    mode: Mode,
     at: usize,
     ok: bool,
 }
 
 /// A value with a fixed little-endian encoding.
 pub trait SnapField: Copy {
+    /// Replace `self` with the value this pass carries.
     fn snap(&mut self, io: &mut SnapIo<'_>);
+    /// Visit a live field. Only a restore stores into it.
+    fn visit(&mut self, io: &mut SnapIo<'_>) {
+        let v = io.val(*self);
+        if io.loading() {
+            *self = v;
+        }
+    }
 }
 
 /// An atomic cell holding a [`SnapField`].
@@ -42,77 +53,75 @@ pub trait SnapAtomic {
 impl<'a> SnapIo<'a> {
     /// True while restoring: fields take the decoded value.
     pub fn loading(&self) -> bool {
-        matches!(self.buf, Buf::Load(_))
-    }
-
-    /// True while saving.
-    pub fn saving(&self) -> bool {
-        matches!(self.buf, Buf::Save(_))
+        self.mode == Mode::Load
     }
 
     /// Refuse the record being decoded. A save never refuses.
     pub fn require(&mut self, cond: bool) {
-        if !cond && !self.saving() {
+        if !cond && self.mode != Mode::Save {
             self.ok = false;
         }
     }
 
     fn take(&mut self, n: usize) -> Option<usize> {
+        let len = if self.mode == Mode::Save { self.dst.len() } else { self.src.len() };
         let at = self.at;
-        let len = match &self.buf {
-            Buf::Save(b) => b.len(),
-            Buf::Check(b) | Buf::Load(b) => b.len(),
-        };
-        match at.checked_add(n) {
-            Some(end) if end <= len => {
-                self.at = end;
-                Some(at)
-            }
-            _ => {
-                self.ok = false;
-                None
-            }
+        if n > len - at {
+            self.ok = false;
+            return None;
         }
+        self.at = at + n;
+        Some(at)
     }
 
     /// Raw bytes. Check mode validates the length only.
+    #[inline(never)]
     pub fn bytes(&mut self, data: &mut [u8]) {
         let n = data.len();
         let Some(at) = self.take(n) else {
             return;
         };
-        match &mut self.buf {
-            Buf::Save(b) => b[at..at + n].copy_from_slice(data),
-            Buf::Load(b) => data.copy_from_slice(&b[at..at + n]),
-            Buf::Check(_) => {}
+        match self.mode {
+            Mode::Save => self.dst[at..at + n].copy_from_slice(data),
+            Mode::Load => data.copy_from_slice(&self.src[at..at + n]),
+            Mode::Check => {}
         }
     }
 
     /// Raw bytes being decoded (check or load), without storing them.
     pub fn peek_bytes(&self, n: usize) -> Option<&'a [u8]> {
-        match self.buf {
-            Buf::Check(b) | Buf::Load(b) => b.get(self.at..self.at.checked_add(n)?),
-            Buf::Save(_) => None,
+        if self.mode == Mode::Save {
+            return None;
+        }
+        self.src.get(self.at..self.at.checked_add(n)?)
+    }
+
+    /// One little-endian word of `n` bytes.
+    #[inline(never)]
+    fn word(&mut self, v: u64, n: usize) -> u64 {
+        let Some(at) = self.take(n) else {
+            return v;
+        };
+        if self.mode == Mode::Save {
+            self.dst[at..at + n].copy_from_slice(&v.to_le_bytes()[..n]);
+            v
+        } else {
+            let mut w = [0u8; 8];
+            w[..n].copy_from_slice(&self.src[at..at + n]);
+            u64::from_le_bytes(w)
         }
     }
 
-    fn word(&mut self, cur: &mut [u8]) {
-        let n = cur.len();
-        let Some(at) = self.take(n) else {
-            return;
-        };
-        match &mut self.buf {
-            Buf::Save(b) => b[at..at + n].copy_from_slice(cur),
-            Buf::Check(b) | Buf::Load(b) => cur.copy_from_slice(&b[at..at + n]),
-        }
+    #[inline(never)]
+    fn boolean(&mut self, v: bool) -> bool {
+        let b = self.word(u64::from(v), 1);
+        self.require(b <= 1);
+        b != 0
     }
 
     /// Visit one field.
     pub fn f<T: SnapField>(&mut self, field: &mut T) {
-        let v = self.val(*field);
-        if self.loading() {
-            *field = v;
-        }
+        field.visit(self);
     }
 
     /// Visit one field that must satisfy `valid` when decoded.
@@ -209,26 +218,30 @@ macro_rules! int_field {
     ($($t:ty),*) => {$(
         impl SnapField for $t {
             fn snap(&mut self, io: &mut SnapIo<'_>) {
-                let mut b = self.to_le_bytes();
-                io.word(&mut b);
-                *self = <$t>::from_le_bytes(b);
+                *self = io.word(*self as u64, core::mem::size_of::<$t>()) as $t;
+            }
+            #[inline(never)]
+            fn visit(&mut self, io: &mut SnapIo<'_>) {
+                let v = io.val(*self);
+                if io.loading() {
+                    *self = v;
+                }
             }
         }
     )*};
 }
-int_field!(u8, u16, u32, u64, i8, i16, i32, i64);
-
-impl SnapField for usize {
-    fn snap(&mut self, io: &mut SnapIo<'_>) {
-        *self = io.val(*self as u64) as usize;
-    }
-}
+int_field!(u8, u16, u32, u64, usize);
 
 impl SnapField for bool {
     fn snap(&mut self, io: &mut SnapIo<'_>) {
-        let b = io.val(u8::from(*self));
-        io.require(b <= 1);
-        *self = b != 0;
+        *self = io.boolean(*self);
+    }
+    #[inline(never)]
+    fn visit(&mut self, io: &mut SnapIo<'_>) {
+        let v = io.boolean(*self);
+        if io.loading() {
+            *self = v;
+        }
     }
 }
 
@@ -238,18 +251,17 @@ impl<T: SnapField, const N: usize> SnapField for [T; N] {
             x.snap(io);
         }
     }
-}
-
-impl<A: SnapField, B: SnapField> SnapField for (A, B) {
-    fn snap(&mut self, io: &mut SnapIo<'_>) {
-        self.0.snap(io);
-        self.1.snap(io);
+    fn visit(&mut self, io: &mut SnapIo<'_>) {
+        for x in self.iter_mut() {
+            x.visit(io);
+        }
     }
 }
 
 macro_rules! atomic_field {
     ($($a:ty),*) => {$(
         impl SnapAtomic for $a {
+            #[inline(never)]
             fn snap(&self, io: &mut SnapIo<'_>) {
                 let v = io.val(self.load(Ordering::Acquire));
                 if io.loading() {
@@ -259,9 +271,9 @@ macro_rules! atomic_field {
         }
     )*};
 }
-atomic_field!(AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize);
+atomic_field!(AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64);
 
-impl<A: SnapAtomic> SnapAtomic for [A] {
+impl<A: SnapAtomic, const N: usize> SnapAtomic for [A; N] {
     fn snap(&self, io: &mut SnapIo<'_>) {
         for x in self {
             x.snap(io);
@@ -269,28 +281,28 @@ impl<A: SnapAtomic> SnapAtomic for [A] {
     }
 }
 
-impl<A: SnapAtomic, const N: usize> SnapAtomic for [A; N] {
-    fn snap(&self, io: &mut SnapIo<'_>) {
-        self.as_slice().snap(io);
-    }
+type Walk<'w> = &'w mut dyn FnMut(&mut SnapIo<'_>);
+
+#[inline(never)]
+fn pass(src: &[u8], dst: &mut [u8], mode: Mode, walk: Walk<'_>) -> Option<usize> {
+    let len = src.len();
+    let mut io = SnapIo { src, dst, mode, at: 0, ok: true };
+    walk(&mut io);
+    (io.ok && (mode == Mode::Save || io.at == len)).then_some(io.at)
 }
 
 /// Write one record. Returns its length, or `None` when `out` is short.
-pub fn save(tag: &[u8; 4], out: &mut [u8], walk: impl FnOnce(&mut SnapIo<'_>)) -> Option<usize> {
+pub fn save(tag: &[u8; 4], out: &mut [u8], mut walk: impl FnMut(&mut SnapIo<'_>)) -> Option<usize> {
+    save_dyn(tag, out, &mut walk)
+}
+
+#[inline(never)]
+fn save_dyn(tag: &[u8; 4], out: &mut [u8], walk: Walk<'_>) -> Option<usize> {
     if out.len() < SNAP_REC_HEADER {
         return None;
     }
     let (head, body) = out.split_at_mut(SNAP_REC_HEADER);
-    let mut io = SnapIo {
-        buf: Buf::Save(body),
-        at: 0,
-        ok: true,
-    };
-    walk(&mut io);
-    if !io.ok {
-        return None;
-    }
-    let n = io.at;
+    let n = pass(&[], body, Mode::Save, walk)?;
     head[..4].copy_from_slice(tag);
     head[4..6].copy_from_slice(&SNAP_REC_VERSION.to_le_bytes());
     head[6..8].fill(0);
@@ -298,39 +310,31 @@ pub fn save(tag: &[u8; 4], out: &mut [u8], walk: impl FnOnce(&mut SnapIo<'_>)) -
     Some(SNAP_REC_HEADER + n)
 }
 
-fn payload<'b>(tag: &[u8; 4], rec: &'b [u8]) -> Option<&'b [u8]> {
-    if rec.len() < SNAP_REC_HEADER || &rec[..4] != tag {
-        return None;
-    }
-    if u16::from_le_bytes([rec[4], rec[5]]) != SNAP_REC_VERSION || rec[6] != 0 || rec[7] != 0 {
-        return None;
+#[inline(never)]
+fn load_dyn(tag: &[u8; 4], rec: &[u8], apply: bool, walk: Walk<'_>) -> bool {
+    if rec.len() < SNAP_REC_HEADER
+        || &rec[..4] != tag
+        || u16::from_le_bytes([rec[4], rec[5]]) != SNAP_REC_VERSION
+        || rec[6] != 0
+        || rec[7] != 0
+    {
+        return false;
     }
     let n = u32::from_le_bytes([rec[8], rec[9], rec[10], rec[11]]) as usize;
     let body = &rec[SNAP_REC_HEADER..];
-    (body.len() == n).then_some(body)
-}
-
-fn pass(buf: Buf<'_>, walk: &mut impl FnMut(&mut SnapIo<'_>)) -> bool {
-    let len = match &buf {
-        Buf::Save(b) => b.len(),
-        Buf::Check(b) | Buf::Load(b) => b.len(),
-    };
-    let mut io = SnapIo { buf, at: 0, ok: true };
-    walk(&mut io);
-    io.ok && io.at == len
+    body.len() == n
+        && pass(body, &mut [], Mode::Check, walk).is_some()
+        && (!apply || pass(body, &mut [], Mode::Load, walk).is_some())
 }
 
 /// Validate a record without changing live state.
 pub fn check(tag: &[u8; 4], rec: &[u8], mut walk: impl FnMut(&mut SnapIo<'_>)) -> bool {
-    payload(tag, rec).is_some_and(|b| pass(Buf::Check(b), &mut walk))
+    load_dyn(tag, rec, false, &mut walk)
 }
 
 /// Validate, then restore. A refused record leaves live state unchanged.
 pub fn restore(tag: &[u8; 4], rec: &[u8], mut walk: impl FnMut(&mut SnapIo<'_>)) -> bool {
-    let Some(b) = payload(tag, rec) else {
-        return false;
-    };
-    pass(Buf::Check(b), &mut walk) && pass(Buf::Load(b), &mut walk)
+    load_dyn(tag, rec, true, &mut walk)
 }
 
 /// `snapshot_save`, `snapshot_check`, and `snapshot_restore` for the
@@ -365,6 +369,9 @@ macro_rules! snap_struct {
         impl $crate::devices::snap_codec::SnapField for $t {
             fn snap(&mut self, io: &mut $crate::devices::snap_codec::SnapIo<'_>) {
                 $( $crate::devices::snap_codec::SnapField::snap(&mut self.$f, io); )+
+            }
+            fn visit(&mut self, io: &mut $crate::devices::snap_codec::SnapIo<'_>) {
+                $( $crate::devices::snap_codec::SnapField::visit(&mut self.$f, io); )+
             }
         }
     };
