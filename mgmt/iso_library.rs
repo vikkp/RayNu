@@ -29,6 +29,11 @@ pub const UBUNTU_2604_LIVE_SERVER_NAME: &str = "ubuntu-26.04-live-server-amd64.i
 /// menu file from the ISO through `BlockIo` (`4e9ebcdb`). The stored ISO is
 /// not rewritten. Alpine disk boot does not get this.
 pub const LIBRARY_SERIAL_ARG: &str = "console=ttyS0";
+/// Added after [`LIBRARY_SERIAL_ARG`] on non-casper library menus (Debian,
+/// RHEL-family, SUSE). Linux makes the last `console=` its `/dev/console`.
+/// With `tty0` last, kernel logs reach both serial and VGA, and installers
+/// such as YaST2, Debian GTK, and Anaconda open on the VGA display.
+pub const LIBRARY_VGA_CONSOLE_ARG: &str = "console=tty0";
 /// Skip Subiquity's cloud-config load. `5f24b74e` ran cloud-init through
 /// `boot stage final` with `ci.ds=None`. The tty stayed on
 /// `waiting for cloud-init` because a finished status then calls

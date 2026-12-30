@@ -774,8 +774,9 @@ fn cfg_line_needs_serial(src: &[u8]) -> bool {
     false
 }
 
-/// Append serial (and, for casper, cloud-init) args to each `linux` /
-/// `linuxefi` line that lacks `console=ttyS0`.
+/// Append serial args to each `linux` / `linuxefi` line that lacks
+/// `console=ttyS0`. Casper lines get ` console=ttyS0` and the cloud-init or
+/// autoinstall args. Other lines get ` console=ttyS0 console=tty0`.
 ///
 /// Returns the amended length, including the original newlines. `None` when
 /// no line changes, or when the result does not fit in `out` (nothing is
@@ -786,7 +787,8 @@ pub fn amend_grub_cfg_serial(src: &[u8], out: &mut [u8]) -> Option<usize> {
 
 /// Same as [`amend_grub_cfg_serial`], but growth is also capped by `max_growth`.
 ///
-/// When every needing line fits, all of them are patched. When the pad is
+/// Each patched non-casper line grows by the 27 bytes of
+/// ` console=ttyS0 console=tty0`. When every needing line fits, all of them are patched. When the pad is
 /// tight, as many leading needing lines as fit are patched. The bool is true
 /// when only a leading subset fit. `None` only when no line needs serial, or
 /// when not even the first needing line fits.
@@ -796,21 +798,18 @@ pub fn amend_grub_cfg_serial_bounded(
     max_growth: usize,
 ) -> Option<(usize, bool)> {
     let arg = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG.as_bytes();
+    let vga = crate::mgmt::iso_library::LIBRARY_VGA_CONSOLE_ARG.as_bytes();
     let casper = grub_cfg_is_casper(src);
-    let cloud = if casper {
+    let tail = if casper {
         if crate::mgmt::cloud_init::slot_autoinstall_enabled() {
             crate::mgmt::iso_library::LIBRARY_AUTOINSTALL_ARG.as_bytes()
         } else {
             crate::mgmt::iso_library::LIBRARY_CLOUD_INIT_ARG.as_bytes()
         }
     } else {
-        &[]
+        vga
     };
-    let extra_len = if casper {
-        1 + arg.len() + 1 + cloud.len()
-    } else {
-        1 + arg.len()
-    };
+    let extra_len = 1 + arg.len() + 1 + tail.len();
     let mut needing = 0usize;
     let mut i = 0usize;
     while i < src.len() {
@@ -876,12 +875,10 @@ pub fn amend_grub_cfg_serial_bounded(
             }
             out[w..w + arg.len()].copy_from_slice(arg);
             w += arg.len();
-            if casper {
-                out[w] = b' ';
-                w += 1;
-                out[w..w + cloud.len()].copy_from_slice(cloud);
-                w += cloud.len();
-            }
+            out[w] = b' ';
+            w += 1;
+            out[w..w + tail.len()].copy_from_slice(tail);
+            w += tail.len();
             if cont {
                 if spaced {
                     out[w] = b' ';

@@ -5317,7 +5317,8 @@ fn b13d5_windows_memory_map_and_virtual_map() {
     );
 }
 
-/// Debian, RHEL-family, and SUSE menus gain only `console=ttyS0`.
+/// Debian, RHEL-family, and SUSE menus gain only
+/// `console=ttyS0 console=tty0`, with `tty0` last.
 /// Ubuntu casper menus keep the existing cloud-init / autoinstall suffix.
 /// A tight pad patches leading `linux` lines instead of dropping serial.
 #[test]
@@ -5339,18 +5340,27 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
 
     let mut out = [0u8; 1024];
     let serial = crate::mgmt::iso_library::LIBRARY_SERIAL_ARG;
+    let vga = crate::mgmt::iso_library::LIBRARY_VGA_CONSOLE_ARG;
+    assert_eq!(vga, "console=tty0");
     for src in [debian.as_slice(), rocky.as_slice(), suse.as_slice()] {
         let n = amend_grub_cfg_serial(src, &mut out).unwrap();
         let text = core::str::from_utf8(&out[..n]).unwrap();
-        assert!(text.contains(serial), "{text}");
-        assert!(!text.contains("cloud-init=disabled"), "{text}");
-        assert!(!text.contains("autoinstall"), "{text}");
-        assert!(!text.contains("casper-md5check"), "{text}");
+        assert!(text.contains(" console=ttyS0 console=tty0"), "{text}");
+        assert!(text.find(serial).unwrap() < text.find(vga).unwrap(), "{text}");
+        for token in [
+            "casper",
+            "cloud-init",
+            "autoinstall",
+            "ds=nocloud",
+            "fsck.mode=skip",
+            "snapd.seeded",
+        ] {
+            assert!(!text.contains(token), "{token} in {text}");
+        }
         let mut expect = src[..src.len() - 1].to_vec();
-        expect.extend_from_slice(b" ");
-        expect.extend_from_slice(serial.as_bytes());
-        expect.push(b'\n');
+        expect.extend_from_slice(b" console=ttyS0 console=tty0\n");
         assert_eq!(&out[..n], expect.as_slice());
+        assert!(amend_grub_cfg_serial(&out[..n], &mut [0u8; 1024]).is_none());
     }
 
     let n = amend_grub_cfg_serial(ubuntu, &mut out).unwrap();
@@ -5379,13 +5389,16 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
     crate::mgmt::cloud_init::reset_for_test();
 
     let two = b"linux /install.amd/vmlinuz quiet\nlinux /install.amd/vmlinuz quiet\n";
-    let extra = 1 + serial.len();
+    let extra = 1 + serial.len() + 1 + vga.len();
+    assert_eq!(extra, 27);
     let (n, partial) = amend_grub_cfg_serial_bounded(two, &mut out, extra).unwrap();
     assert!(partial);
+    assert_eq!(n, two.len() + extra);
     let text = core::str::from_utf8(&out[..n]).unwrap();
     assert_eq!(text.matches(serial).count(), 1, "{text}");
+    assert_eq!(text.matches(vga).count(), 1, "{text}");
     assert!(
-        text.starts_with("linux /install.amd/vmlinuz quiet console=ttyS0\n"),
+        text.starts_with("linux /install.amd/vmlinuz quiet console=ttyS0 console=tty0\n"),
         "{text}"
     );
     assert!(
@@ -5395,11 +5408,13 @@ fn raynu_f_b14_grub_cfg_serial_is_distro_aware_and_bounded() {
     assert!(amend_grub_cfg_serial_bounded(two, &mut out, extra - 1).is_none());
 
     let cont = b"linux /install.amd/vmlinuz quiet \\\n";
-    let n = amend_grub_cfg_serial(cont, &mut out).unwrap();
+    let (n, partial) = amend_grub_cfg_serial_bounded(cont, &mut out, extra).unwrap();
+    assert!(!partial);
     assert_eq!(
         &out[..n],
-        b"linux /install.amd/vmlinuz quiet console=ttyS0 \\\n"
+        b"linux /install.amd/vmlinuz quiet console=ttyS0 console=tty0 \\\n"
     );
+    assert!(amend_grub_cfg_serial(&out[..n], &mut [0u8; 1024]).is_none());
 
     use super::cd_serial::{amend_library_cd_chunk, reset_cd_linux_view};
     reset_cd_linux_view();
