@@ -699,9 +699,10 @@ pub fn rebalance_after_release(before: &[u8; MAX_CORES]) {
             }
             match live_donor_unit(donor, vacated) {
                 Some(unit) => break Some((donor, unit)),
-                // Every unit there is pinned elsewhere. Try the next donor.
-                None if donor_has_pin(donor) => counts[donor] = 0,
-                None => break None,
+                // No unit there may move (pinned elsewhere, or a vCPU 0
+                // that must stay). Try the next donor. Each miss drops one
+                // core, so the loop ends within `MAX_CORES` rounds.
+                None => counts[donor] = 0,
             }
         };
         let Some((donor, unit)) = found else {
@@ -715,19 +716,14 @@ pub fn rebalance_after_release(before: &[u8; MAX_CORES]) {
         set_home(unit, NO_CORE);
         assign_unit(unit, vacated);
         wake_core(vacated);
-        after[donor] = after[donor].saturating_sub(1);
-        after[vacated] = after[vacated].saturating_add(1);
+        // The recall may also have sent the unit `donor` was running to
+        // core 0, so count again. `donor` is parked: wake it for the rest.
+        after = queue_counts();
+        if after[donor] > 0 {
+            wake_core(donor);
+        }
         emit_place(crate::guest::slot::unit_slot(unit), crate::guest::slot::unit_vcpu(unit), vacated);
     }
-}
-
-fn donor_has_pin(donor: usize) -> bool {
-    use crate::guest::slot;
-    (0..slot::MAX_UNITS).any(|u| {
-        assigned(u) == donor
-            && unit_live(u)
-            && crate::mgmt::guest_pin::slot_policy(slot::unit_slot(u)).mask.is_some()
-    })
 }
 
 /// A launched vCPU on `donor`. vCPU 0 moves only once Linux is up and no
@@ -1243,8 +1239,12 @@ pub unsafe fn wait_mailbox(core: usize) {
     }
 }
 
-/// Ask the core that holds `unit` to VMCLEAR it, and wait.
-/// A unit that was placed and never loaded is assigned back to core 0.
+/// Take `unit` back to core 0 and wait until no other core can hold it.
+///
+/// The unit leaves the remote queue first, so that core cannot pick it
+/// again. Then the core that loaded it and the core it was assigned to
+/// are both recalled. The second covers a core that is between picking
+/// the unit and recording its home (ADR-024 I1/I2).
 ///
 /// # Safety
 /// Core 0 holds the monitor. The wait drops it until the other core finishes.
@@ -1254,14 +1254,20 @@ pub unsafe fn recall_unit(unit: usize) {
         return;
     }
     let _life = LifecycleGuard::enter(crate::guest::slot::unit_slot(unit));
+    let target = assigned(unit);
     let home = home_of(unit);
-    if home != 0 && home != NO_CORE as usize {
-        request_recall(home);
-        yield_guest_until(Some(home), || recall_finished(home));
-        return;
-    }
-    if assigned(unit) != 0 {
+    if target != 0 && target < MAX_CORES {
         assign_unit(unit, 0);
+    }
+    if cores_online() > 1 {
+        if home != 0 && home != NO_CORE as usize {
+            request_recall(home);
+            yield_guest_until(Some(home), || recall_finished(home));
+        }
+        if target != 0 && target < MAX_CORES && target != home {
+            request_recall(target);
+            yield_guest_until(Some(target), || recall_finished(target));
+        }
     }
 }
 

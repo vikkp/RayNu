@@ -1338,3 +1338,106 @@ fn b17_scheduler_notes_a_lone_held_unit_and_clears_on_leave() {
     let clear = left.find("guest_pin::clear_slot(cur)").unwrap();
     assert!(clear < left.find("slot::set_on(cur, false)").unwrap());
 }
+
+#[test]
+fn b17_rebalance_skips_an_unpinned_donor_with_no_movable_unit() {
+    with_two_nodes(|| {
+        // Core 2 is the busiest donor, but holds only vCPU 0s that may not move.
+        b17_guest(0, PinMode::Auto, 0, &[2]);
+        b17_guest(1, PinMode::Auto, 0, &[2]);
+        b17_guest(2, PinMode::Auto, 0, &[2]);
+        b17_guest(3, PinMode::Auto, 0, &[0, 5, 5]);
+        assert!(!bsp_rebalance_ok(0));
+        let mut before = queue_counts();
+        before[9] = 1;
+        assert_eq!(pick_rebalance(&queue_counts(), 9, watchdog_core(16)), Some(2));
+        rebalance_after_release(&before);
+        assert_eq!(assigned(b17_slot::unit(3, 1)), 9);
+        assert_eq!(assigned(b17_slot::unit(3, 2)), 5);
+        assert_eq!(queue_counts()[2], 3);
+
+        // With no movable unit anywhere the search ends and moves nothing.
+        let mut before = queue_counts();
+        before[10] = 1;
+        rebalance_after_release(&before);
+        assert_eq!(queue_counts()[10], 0);
+        assert_eq!(queue_counts()[2], 3);
+    });
+    let smp = include_str!("host_smp.rs");
+    let body = smp.split_once("pub fn rebalance_after_release(").unwrap().1;
+    let body = body.split_once("fn live_donor_unit(").unwrap().0;
+    let moved = body.split_once("wake_core(vacated);").unwrap().1;
+    assert_in_order(moved, &["after = queue_counts();", "if after[donor] > 0", "wake_core(donor);"]);
+}
+
+fn assert_in_order(body: &str, needles: &[&str]) {
+    let mut rest = body;
+    for n in needles {
+        rest = rest.split_once(n).unwrap_or_else(|| panic!("missing or out of order: {n}")).1;
+    }
+}
+
+#[test]
+fn b17_recall_and_ap_switch_close_the_dual_vmcs_race() {
+    let smp = include_str!("host_smp.rs");
+    let recall = smp.split_once("pub unsafe fn recall_unit(unit: usize)").unwrap().1;
+    let recall = recall.split_once("\n}\n").unwrap().0;
+    assert_in_order(
+        recall,
+        &[
+            "this_core() != 0 || unit >= MAX_CORES",
+            "let target = assigned(unit);",
+            "let home = home_of(unit);",
+            "assign_unit(unit, 0);",
+            "if cores_online() > 1",
+            "request_recall(home);",
+            "recall_finished(home)",
+            "target != home",
+            "request_recall(target);",
+            "recall_finished(target)",
+        ],
+    );
+    let waits = recall.split_once("assign_unit(unit, 0);").unwrap().1;
+    assert!(!waits.contains("return"), "recalling home must not skip target");
+
+    let sched = include_str!("../vmx/guest_sched.rs");
+    let ap = sched.split_once("unsafe fn resume_on_ap(").unwrap().1;
+    let (ap, launch) = ap.split_once("pub unsafe fn launch_on_core(").unwrap();
+    let switch = ap.split_once("Pick::Switch(next)").unwrap().1;
+    assert_in_order(
+        switch,
+        &[
+            "switch_out(cu, idle, now);",
+            "ops::vmclear(vmcs)",
+            "live_on_vmclear(slot::unit_slot(cu), slot::unit_vcpu(cu))",
+            "take_loaded(core)",
+            "set_home(cu, crate::arch::host_smp::NO_CORE)",
+            "handoff_slot(cu, next);",
+            "recall_waiting(core)",
+            "remote_recall_and_park(true)",
+            "assigned(next) != core",
+            "!slot::is_on(sn)",
+            "!slot::vcpu_up(sn, vn)",
+            "guest_pause::frozen(sn)",
+            "wake_core(core)",
+            "remote_recall_and_park(true)",
+            "!switch_in(next, now)",
+            "wake_core(core)",
+            "remote_recall_and_park(true)",
+        ],
+    );
+    assert!(!switch.contains("assign_unit("), "cu stays on this core's queue");
+
+    let launch = launch.split_once("pub unsafe fn reenter(").unwrap().0;
+    let abort = launch.split_once("if !switch_in(unit").unwrap().0;
+    assert_in_order(
+        abort,
+        &[
+            "acquire_guest(s);",
+            "recall_waiting(core)",
+            "release_guest(s);",
+            "recall_waiting(core)",
+            "remote_recall_and_park(true)",
+        ],
+    );
+}

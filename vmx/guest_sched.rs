@@ -1100,8 +1100,36 @@ mod hw {
             }
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
+                // Clear `cu`'s VMCS while its slot lock is held. After the
+                // handoff this core no longer owns it, and core 0 may take
+                // `cu` back. `cu` stays on this core's queue, and its next
+                // load sees `NO_CORE` and uses `VMLAUNCH` (ADR-024 I1/I2).
+                let vmcs = super::super::slot_vmcs();
+                if vmcs != 0 {
+                    // SAFETY: VMX root, and this core loaded `cu`'s VMCS.
+                    // KANI-TARGET: AP switch VMCLEAR (outside Proven Core).
+                    let _ = ops::vmclear(vmcs);
+                    crate::vmx::vmcs::live_on_vmclear(slot::unit_slot(cu), slot::unit_vcpu(cu));
+                }
+                let _ = crate::arch::host_smp::take_loaded(core);
+                crate::arch::host_smp::set_home(cu, crate::arch::host_smp::NO_CORE);
                 handoff_slot(cu, next);
+                // `next` was picked before its slot lock was held.
+                let sn = slot::unit_slot(next);
+                let vn = slot::unit_vcpu(next);
+                if crate::arch::host_smp::recall_waiting(core) {
+                    super::super::remote_recall_and_park(true);
+                } else if crate::arch::host_smp::assigned(next) != core
+                    || !slot::is_on(sn)
+                    || !slot::vcpu_up(sn, vn)
+                    || crate::mgmt::guest_pause::frozen(sn)
+                {
+                    // Scan the rest of this core's queue at once.
+                    crate::arch::host_smp::wake_core(core);
+                    super::super::remote_recall_and_park(true);
+                }
                 if !switch_in(next, now) {
+                    crate::arch::host_smp::wake_core(core);
                     super::super::remote_recall_and_park(true);
                 }
                 super::super::enter_guest()
@@ -1132,6 +1160,9 @@ mod hw {
             || crate::mgmt::guest_pause::frozen(s)
         {
             crate::arch::host_smp::release_guest(s);
+            if crate::arch::host_smp::recall_waiting(core) {
+                super::super::remote_recall_and_park(true);
+            }
             return false;
         }
         if !switch_in(unit, cpu::rdtsc()) {
