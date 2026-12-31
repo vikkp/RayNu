@@ -24,11 +24,11 @@ The host keeps up to **8** concurrent operator sessions. A second sign-in from a
 
 Idle timeout defaults to **30** minutes and absolute lifetime to **480** minutes. You can change those under **Configure → Access & TLS**: idle **5–1440** minutes, absolute **15–10080** minutes, and the absolute value must be at least the idle value. After 15 seconds without a pointer or key event, background polls send `X-Raynu-Idle: 1` so they do not extend the idle timer.
 
-**Sign out** ends the current session (`POST /auth/logout`). **Sign out everywhere** ends every session (`POST /auth/logout/all`).
+**Sign out** ends the current session (`POST /auth/logout`). **Sign out all** ends every session (`POST /auth/logout/all`).
 
 Five failed sign-in attempts lock `POST /auth/login` for **300** seconds. The page shows the lock and the retry time. Existing sessions keep working during the lock.
 
-Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code.
+Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code. Interactive TOTP sign-in is currently browser and REST API only; `raynu login` sends the username and password only, with no TOTP prompt or flag.
 
 ### Sign in with a token
 
@@ -454,7 +454,7 @@ Put `target/release/raynu` on your `PATH`. `raynu --help` lists every command, a
 raynu login --host https://10.99.99.201:8443 --pin-sha256 <fingerprint>
 ```
 
-Include `:8443` in the URL. `raynu` reads the operator name from the host, or takes it from `--user`, and asks for the password at a hidden prompt. In a script, pipe the password in with `--password-stdin`.
+Include `:8443` in the URL. `raynu` reads the operator name from the host, or takes it from `--user`, and asks for the password at a hidden prompt. In a script, pipe the password in with `--password-stdin`. Interactive TOTP sign-in is currently browser and REST API only; `raynu login` sends the username and password only, with no TOTP prompt or flag.
 
 Login saves the host, the trust setting, and the session token in `~/.config/raynu/config.toml`, readable only by you (mode `0600`). Later commands reuse them. With `--json`, login prints the token as `"token":"<redacted>"`.
 

@@ -785,7 +785,7 @@
               "spans": [
                 {
                   "type": "text",
-                  "text": "Sign out everywhere"
+                  "text": "Sign out all"
                 }
               ]
             },
@@ -838,7 +838,15 @@
           "spans": [
             {
               "type": "text",
-              "text": "Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code."
+              "text": "Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code. Interactive TOTP sign-in is currently browser and REST API only; "
+            },
+            {
+              "type": "code",
+              "text": "raynu login"
+            },
+            {
+              "type": "text",
+              "text": " sends the username and password only, with no TOTP prompt or flag."
             }
           ]
         },
@@ -6768,7 +6776,15 @@
             },
             {
               "type": "text",
-              "text": "."
+              "text": ". Interactive TOTP sign-in is currently browser and REST API only; "
+            },
+            {
+              "type": "code",
+              "text": "raynu login"
+            },
+            {
+              "type": "text",
+              "text": " sends the username and password only, with no TOTP prompt or flag."
             }
           ]
         },
