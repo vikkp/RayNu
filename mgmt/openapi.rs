@@ -94,6 +94,8 @@ pub const API_V1_PATHS: &[&str] = &[
     "/perc/guests/disk/{off}/agent/time-sync",
     "/perc/guests/disk/{off}/seed",
     "/perc/guests/name",
+    "/perc/guests/disk/{off}/tools/mount",
+    "/perc/guests/disk/{off}/tools/unmount",
     "/perc/boot",
     "/perc/boot/installed",
     "/perc/boot/reinstall",

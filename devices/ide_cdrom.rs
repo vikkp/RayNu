@@ -276,6 +276,34 @@ fn windows_library_cd() -> bool {
     crate::devices::guest_hyperv::enabled() && crate::mgmt::iso_library::present_as_cd()
 }
 
+// ADR-029 §3.1 Tools CD. The HTTP handler changes media through these
+// atomics only; the ATAPI handler applies them on the next packet.
+/// This boot shows the ATAPI tray. Stays set after a live eject.
+static ATAPI_TOOLS_VISIBLE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// Kept apart from `ISO_LEN`, which arms the product window.
+static TOOLS_LEN: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+static TOOLS_EJECTED: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static UNIT_ATTENTION_PENDING: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+static MEDIA_EVENT: PerGuest<AtomicU8> = per_guest!(AtomicU8::new(0));
+const MEDIA_EVENT_NEW: u8 = 2;
+const MEDIA_EVENT_REMOVED: u8 = 3;
+const SCSI_SENSE_NOT_READY: u8 = 0x02;
+const SCSI_SENSE_ATTENTION: u8 = 0x06;
+const SCSI_ASC_MEDIA_CHANGED: u8 = 0x28;
+const SCSI_ASC_NO_MEDIUM: u8 = 0x3A;
+
+/// This Windows slot booted with the Tools tray. The library ISO wins.
+pub fn windows_tools_cd() -> bool {
+    ATAPI_TOOLS_VISIBLE.load(Ordering::Acquire)
+        && crate::devices::guest_hyperv::enabled()
+        && !crate::mgmt::iso_library::present_as_cd()
+}
+
+/// Windows sees the compatibility-mode IDE controller.
+fn windows_cd() -> bool {
+    windows_library_cd() || windows_tools_cd()
+}
+
 static VISIBLE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static PCI_ENUM: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static HIDE_SLOT0: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
@@ -395,7 +423,7 @@ pub fn product_iso_hides_duplicate_slot0_ide(addr: u32) -> bool {
 /// libata skips the port without a timer wait. linux ATA floating bus.
 /// Not `ISO-INSTALL-OK`.
 pub fn linux_ata_floating_bus(linux_high_half: bool) -> bool {
-    linux_high_half && !windows_library_cd()
+    linux_high_half && !windows_library_cd() && !windows_tools_cd()
 }
 
 /// PCI config address for the guest IDE function (`00:00.1`).
@@ -615,6 +643,106 @@ pub fn present_library() -> bool {
     make_visible()
 }
 
+/// Present the embedded Tools ISO on this slot's ATAPI CD. Windows only.
+/// The retained media underneath is left as it was.
+pub fn present_tools() -> bool {
+    if crate::mgmt::iso_library::present_as_cd() {
+        return false;
+    }
+    clear_tools(crate::guest::slot::current());
+    note_cd_reset();
+    with_cd(|m| {
+        if m.len < ISO_SECTOR || m.iso_id == 0 {
+            m.len = MOCK_EFI_ISO_BYTES;
+            m.iso_id = 1;
+        }
+        m.pkt_left = 0;
+        m.xfer = AtaXfer::Idle;
+        m.sense_key = 0;
+        m.sense_asc = 0;
+    });
+    if !make_visible() {
+        return false;
+    }
+    TOOLS_LEN.store(crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64, Ordering::Release);
+    ATAPI_TOOLS_VISIBLE.store(true, Ordering::Release);
+    true
+}
+
+/// Drop every Tools flag of `slot`. Atomics only.
+pub fn clear_tools(slot: usize) {
+    if slot >= crate::guest::slot::MAX_GUESTS {
+        return;
+    }
+    ATAPI_TOOLS_VISIBLE.of(slot).store(false, Ordering::Release);
+    TOOLS_LEN.of(slot).store(0, Ordering::Release);
+    TOOLS_EJECTED.of(slot).store(false, Ordering::Release);
+    UNIT_ATTENTION_PENDING.of(slot).store(false, Ordering::Release);
+    MEDIA_EVENT.of(slot).store(0, Ordering::Release);
+}
+
+/// `slot` booted with the Tools tray, so media can change live.
+pub fn tools_tray_visible(slot: usize) -> bool {
+    slot < crate::guest::slot::MAX_GUESTS
+        && ATAPI_TOOLS_VISIBLE.of(slot).load(Ordering::Acquire)
+}
+
+fn change_tools_live(slot: usize, insert: bool) -> bool {
+    if !tools_tray_visible(slot) {
+        return false;
+    }
+    crate::mgmt::guest_tools::set_slot_mounted(slot, insert);
+    if TOOLS_EJECTED.of(slot).swap(!insert, Ordering::AcqRel) == insert {
+        let (len, event) = if insert {
+            (crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64, MEDIA_EVENT_NEW)
+        } else {
+            (0, MEDIA_EVENT_REMOVED)
+        };
+        TOOLS_LEN.of(slot).store(len, Ordering::Release);
+        UNIT_ATTENTION_PENDING.of(slot).store(true, Ordering::Release);
+        MEDIA_EVENT.of(slot).store(event, Ordering::Release);
+    }
+    true
+}
+
+/// Empty the tray of a running guest. Touches per-slot atomics only.
+pub fn eject_tools_live(slot: usize) -> bool {
+    change_tools_live(slot, false)
+}
+
+/// Put the Tools medium back in a tray this boot already shows.
+pub fn insert_tools_live(slot: usize) -> bool {
+    change_tools_live(slot, true)
+}
+
+fn media_len(m: &CdMedia) -> u64 {
+    if windows_tools_cd() {
+        TOOLS_LEN.load(Ordering::Acquire)
+    } else {
+        ISO_LEN.load(Ordering::Acquire).max(m.len as u64)
+    }
+}
+
+/// MMC media-change gate. True when the command was completed here.
+fn tools_media_gate(m: &mut CdMedia, op: u8) -> bool {
+    if !matches!(
+        op,
+        SCSI_TEST_UNIT | SCSI_READ_CAPACITY | SCSI_READ10 | SCSI_READ12 | SCSI_READ_TOC
+            | SCSI_READ_DISC_INFO
+    ) {
+        return false;
+    }
+    if UNIT_ATTENTION_PENDING.swap(false, Ordering::AcqRel) {
+        packet_error(m, SCSI_SENSE_ATTENTION, SCSI_ASC_MEDIA_CHANGED);
+        return true;
+    }
+    if TOOLS_EJECTED.load(Ordering::Acquire) {
+        packet_error(m, SCSI_SENSE_NOT_READY, SCSI_ASC_NO_MEDIUM);
+        return true;
+    }
+    false
+}
+
 pub fn library_read_pending() -> bool {
     CD_PEND.load(Ordering::Acquire)
 }
@@ -711,6 +839,7 @@ pub fn commit_library_read(ok: bool, bytes: usize) {
 }
 
 pub fn reset() {
+    clear_tools(crate::guest::slot::current());
     CD_RESET_GEN.fetch_add(1, Ordering::AcqRel);
     CD_PEND.store(false, Ordering::Release);
     with_cd(|m| *m = CdMedia::empty());
@@ -1747,28 +1876,28 @@ fn config_dword(m: &CdMedia, off: u8) -> u32 {
         // Multifunction bit lives on ISA `00:01.0`. This is PIIX IDE fn1.
         0x0C => 0x0000_0000,
         0x10 => {
-            if windows_library_cd() {
+            if windows_cd() {
                 0
             } else {
                 m.bar0
             }
         }
         0x14 => {
-            if windows_library_cd() {
+            if windows_cd() {
                 0
             } else {
                 m.bar1
             }
         }
         0x18 => {
-            if windows_library_cd() {
+            if windows_cd() {
                 0
             } else {
                 m.bar2
             }
         }
         0x1C => {
-            if windows_library_cd() {
+            if windows_cd() {
                 0
             } else {
                 m.bar3
@@ -1780,7 +1909,7 @@ fn config_dword(m: &CdMedia, off: u8) -> u32 {
         // has no option ROM. Size-probe write of `0xFFFFFFFF` stays WI.
         0x30 => 0,
         0x3C => {
-            if windows_library_cd() {
+            if windows_cd() {
                 0
             } else {
                 0x0000_010E // pin 1, IRQ 14
@@ -1842,7 +1971,7 @@ pub fn pci_read_data(port: u16, size: u8) -> u32 {
             note_hide_slot0();
             return 0xFFFF_FFFF;
         }
-        if linux_hides_piix_ide(crate::boot::serial::linux_high_half(), addr) && !windows_library_cd()
+        if linux_hides_piix_ide(crate::boot::serial::linux_high_half(), addr) && !windows_cd()
         {
             note_hide_piix();
             return 0xFFFF_FFFF;
@@ -1876,7 +2005,7 @@ pub fn pci_write_data(port: u16, size: u8, val: u32) {
                 m.pci_addr,
             )
             || (linux_hides_piix_ide(crate::boot::serial::linux_high_half(), m.pci_addr)
-                && !windows_library_cd())
+                && !windows_cd())
         {
             return;
         }
@@ -1895,7 +2024,7 @@ pub fn pci_write_data(port: u16, size: u8, val: u32) {
             if (n as usize) < PCI_CMD_WR_SEQ_CAP {
                 PCI_CMD_WR_SEQ[n as usize].store(wr, Ordering::Release);
             }
-            if wr == 0 && !windows_library_cd() {
+            if wr == 0 && !windows_cd() {
                 m.pci_cmd = IDE_PCI_CMD_ENABLE;
                 if !PCI_CMD_ENABLE_PRINTED.swap(true, Ordering::AcqRel) {
                     crate::boot::serial::write_line_nowait(
@@ -1912,7 +2041,7 @@ pub fn pci_write_data(port: u16, size: u8, val: u32) {
             crate::boot::serial::write_str_nowait(" n=");
             crate::boot::serial::write_byte_nowait(b'0' + (n.min(9) as u8));
             crate::boot::serial::write_line_nowait(" (not ISO-INSTALL-OK)");
-        } else if (0x10..=0x1F).contains(&off) && windows_library_cd() {
+        } else if (0x10..=0x1F).contains(&off) && windows_cd() {
             // Compatibility prog-if 0x80: BAR0..BAR3 stay RAZ/WI.
         } else if aligned == 0x10 {
             // 8-byte I/O BAR (legacy 0x1F0). Probe 0xFFFFFFFF → 0xFFFFFFF9.
@@ -2064,7 +2193,7 @@ fn load_sectors(m: &mut CdMedia, lba: u32, count: u32) -> bool {
     }
     let start = u64::from(lba).saturating_mul(ISO_SECTOR as u64);
     let total = u64::from(count).saturating_mul(ISO_SECTOR as u64);
-    let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+    let media = media_len(m);
     if start.saturating_add(total) > media {
         packet_error(m, SCSI_SENSE_ILLEGAL, 0x21);
         return false;
@@ -2096,13 +2225,14 @@ fn fill_read_drq(m: &mut CdMedia) {
     let start = u64::from(lba).saturating_mul(ISO_SECTOR as u64);
     let bytes = nsec.saturating_mul(ISO_SECTOR);
     let end = start.saturating_add(bytes as u64);
-    let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+    let media = media_len(m);
     if end > media {
         packet_error(m, SCSI_SENSE_ILLEGAL, 0x21);
         return;
     }
     let ext_ptr = m.ext_ptr;
     let ext_len = m.ext_len;
+    let tools = windows_tools_cd();
     if crate::mgmt::iso_library::present_as_cd() {
         CD_PEND_OFF.store(start, Ordering::Release);
         CD_PEND_LEN.store(bytes as u32, Ordering::Release);
@@ -2115,6 +2245,11 @@ fn fill_read_drq(m: &mut CdMedia) {
         m.ata_status = ATA_STATUS_BSY;
         m.xfer = AtaXfer::Idle;
         return;
+    } else if tools {
+        if !crate::mgmt::guest_tools::read_cd_bytes(start, &mut m.data[..bytes]) {
+            packet_error(m, SCSI_SENSE_ILLEGAL, 0x21);
+            return;
+        }
     } else if ext_len > GUEST_CD_ISO_CAP && !ext_ptr.is_null() {
         copy_product_iso_range(ext_ptr, start as usize, bytes, &mut m.data[..bytes]);
     } else {
@@ -2126,11 +2261,11 @@ fn fill_read_drq(m: &mut CdMedia) {
     m.last_read_lba = lba;
     LAST_READ_LBA.store(lba, Ordering::Release);
     let end_lba = lba.saturating_add(nsec as u32);
-    if lba <= ELTORITO_CATALOG_LBA && ELTORITO_CATALOG_LBA < end_lba {
+    if !tools && lba <= ELTORITO_CATALOG_LBA && ELTORITO_CATALOG_LBA < end_lba {
         m.catalog_read = true;
         CATALOG_READ.store(true, Ordering::Release);
     }
-    if lba <= ELTORITO_LOAD_LBA && ELTORITO_LOAD_LBA < end_lba {
+    if !tools && lba <= ELTORITO_LOAD_LBA && ELTORITO_LOAD_LBA < end_lba {
         m.boot_image_read = true;
         BOOT_IMAGE_READ.store(true, Ordering::Release);
     }
@@ -2171,6 +2306,10 @@ fn finish_packet(m: &mut CdMedia) {
     let op = m.cdb[0];
     LAST_SCSI.store(op, Ordering::Release);
     b13d13_note_scsi(op);
+    let tools = windows_tools_cd();
+    if tools && tools_media_gate(m, op) {
+        return;
+    }
     match op {
         SCSI_TEST_UNIT | SCSI_START_STOP | SCSI_PREVENT => packet_ok(m),
         SCSI_REQUEST_SENSE => {
@@ -2180,6 +2319,10 @@ fn finish_packet(m: &mut CdMedia) {
             m.data[2] = m.sense_key;
             m.data[7] = 10;
             m.data[12] = m.sense_asc;
+            if tools {
+                m.sense_key = 0;
+                m.sense_asc = 0;
+            }
             begin_packet_data(m, n.min(18).max(8));
         }
         SCSI_INQUIRY => {
@@ -2195,7 +2338,7 @@ fn finish_packet(m: &mut CdMedia) {
             begin_packet_data(m, n.min(36).max(5));
         }
         SCSI_READ_CAPACITY => {
-            let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+            let media = media_len(m);
             let last = if media >= ISO_SECTOR as u64 {
                 ((media / ISO_SECTOR as u64) - 1) as u32
             } else {
@@ -2217,7 +2360,7 @@ fn finish_packet(m: &mut CdMedia) {
             let _ = load_sectors(m, lba, count);
         }
         SCSI_READ_TOC => {
-            let media = ISO_LEN.load(Ordering::Acquire).max(m.len as u64);
+            let media = media_len(m);
             let last = if media >= ISO_SECTOR as u64 {
                 (media / ISO_SECTOR as u64) as u32
             } else {
@@ -2280,6 +2423,14 @@ fn finish_packet(m: &mut CdMedia) {
             } else if (m.cdb[4] & 0x10) != 0 {
                 m.data.fill(0);
                 m.data[0..8].copy_from_slice(&[0x00, 0x06, 0x04, 0x10, 0x00, 0x02, 0x00, 0x00]);
+                if tools {
+                    if n >= 6 {
+                        m.data[4] = MEDIA_EVENT.swap(0, Ordering::AcqRel);
+                    }
+                    if TOOLS_EJECTED.load(Ordering::Acquire) {
+                        m.data[5] = 0x00;
+                    }
+                }
                 begin_packet_data(m, n.min(8).max(4));
             } else {
                 m.data.fill(0);
@@ -2391,7 +2542,7 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
             }
             return rax;
         }
-        if windows_library_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
+        if windows_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
             if is_in {
                 let mask = io_mask(size);
                 return (rax & !mask) | (0xffu64 & mask);
@@ -2495,7 +2646,7 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                             m.ata_lba = ATAPI_SIG_LBA;
                             m.ata_count = 0x01;
                             m.xfer = AtaXfer::Idle;
-                            if windows_library_cd() {
+                            if windows_cd() {
                                 raise_ata_irq(m);
                             }
                         }
@@ -2505,14 +2656,14 @@ pub fn ata_io(port: u16, is_in: bool, size: u8, rax: u64) -> u64 {
                             m.ata_err = 0;
                             m.ata_status = ATA_STATUS_DRDY | ATA_STATUS_SEEK;
                             m.xfer = AtaXfer::Idle;
-                            if windows_library_cd() {
+                            if windows_cd() {
                                 raise_ata_irq(m);
                             }
                         }
                         _ => {
                             m.ata_err = 0x04;
                             m.ata_status = ATA_STATUS_DRDY | ATA_STATUS_ERR;
-                            if windows_library_cd() {
+                            if windows_cd() {
                                 raise_ata_irq(m);
                             }
                         }
@@ -2556,7 +2707,7 @@ pub fn take_data_bulk(port: u16, dst: &mut [u8]) -> usize {
         return 0;
     }
     with_cd(|m| {
-        if windows_library_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
+        if windows_cd() && ((0x0170..=0x0177).contains(&port) || port == 0x0376) {
             return 0;
         }
         if !m.visible || ata_is_slave(m) {
@@ -2713,7 +2864,24 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
         io.bytes(&mut m.ata_lba);
         io.bytes(&mut m.cdb);
     });
-    snap_a!(io, PCI_ENUM, SECTORS, CATALOG_READ, BOOT_IMAGE_READ, LAST_READ_LBA, ATA_IO_N);
+    // The tray itself is the live machine. Live eject changes TOOLS_LEN,
+    // so a revert restores the snapshot length with the eject flags.
+    io.same(ATAPI_TOOLS_VISIBLE.load(Ordering::Acquire));
+    snap_a!(
+        io,
+        PCI_ENUM,
+        SECTORS,
+        CATALOG_READ,
+        BOOT_IMAGE_READ,
+        LAST_READ_LBA,
+        ATA_IO_N,
+        TOOLS_LEN,
+        TOOLS_EJECTED,
+        UNIT_ATTENTION_PENDING
+    );
+    io.av8(&*MEDIA_EVENT, |v| {
+        v == 0 || v == MEDIA_EVENT_NEW || v == MEDIA_EVENT_REMOVED
+    });
 }
 
 #[cfg(test)]
@@ -2736,6 +2904,98 @@ mod snap_test {
                 snapshot_restore,
                 reset,
             );
+            reset();
+        });
+    }
+
+    fn save_tools() -> Vec<u8> {
+        let mut rec = vec![0u8; 64 * 1024];
+        let n = snapshot_save(&mut rec).expect("save");
+        rec.truncate(n);
+        rec
+    }
+
+    #[test]
+    fn tools_live_eject_reverts_with_the_snapshot() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            let rec = save_tools();
+            assert!(eject_tools_live(0));
+            assert!(TOOLS_EJECTED.load(Ordering::Acquire));
+            assert!(UNIT_ATTENTION_PENDING.load(Ordering::Acquire));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), MEDIA_EVENT_REMOVED);
+            assert_eq!(TOOLS_LEN.load(Ordering::Acquire), 0);
+            assert!(snapshot_restore(&rec));
+            assert!(!TOOLS_EJECTED.load(Ordering::Acquire));
+            assert!(!UNIT_ATTENTION_PENDING.load(Ordering::Acquire));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), 0);
+            assert_eq!(
+                TOOLS_LEN.load(Ordering::Acquire),
+                crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64
+            );
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
+            reset();
+        });
+    }
+
+    #[test]
+    fn tools_tray_shape_mismatch_refuses_restore() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            let rec = save_tools();
+            ATAPI_TOOLS_VISIBLE.store(false, Ordering::Release);
+            assert!(!snapshot_check(&rec));
+            assert!(!snapshot_restore(&rec));
+            ATAPI_TOOLS_VISIBLE.store(true, Ordering::Release);
+            TOOLS_LEN.store(1, Ordering::Release);
+            assert!(snapshot_restore(&rec), "revert restores the snapshot tray length");
+            assert_eq!(
+                TOOLS_LEN.load(Ordering::Acquire),
+                crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64
+            );
+            assert!(snapshot_check(&rec));
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
+            reset();
+        });
+    }
+
+    #[test]
+    fn tools_invalid_media_event_refuses_restore() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            MEDIA_EVENT.store(1, Ordering::Release);
+            let rec = save_tools();
+            assert!(!snapshot_check(&rec));
+            assert!(!snapshot_restore(&rec));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), 1);
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
             reset();
         });
     }

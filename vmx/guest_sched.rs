@@ -2014,6 +2014,7 @@ mod hw {
         clear_quota_hold();
         guest_quota::clear_slot(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
+        crate::mgmt::guest_tools::clear_slot(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();
         if vmcs_cur != 0 {

@@ -351,6 +351,7 @@ pub mod guest_power;
 pub mod guest_quota;
 pub mod guest_slots;
 pub mod guest_stop;
+pub mod guest_tools;
 pub mod ha;
 pub mod host_addr;
 pub mod fw_update;

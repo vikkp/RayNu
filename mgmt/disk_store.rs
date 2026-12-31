@@ -505,7 +505,12 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
             return Err("commit");
         }
         Ok(())
-    })
+    })?;
+    if on {
+        // A template refuses the Tools routes, so it cannot keep one armed.
+        crate::mgmt::guest_tools::forget(off);
+    }
+    Ok(())
 }
 
 /// Guest LBA 0 of a carved extent. Must be at least 2048 so VD LBA 0 is untouched.
@@ -883,6 +888,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
         Ok(())
     })?;
     crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    crate::mgmt::guest_tools::forget(off);
     if crate::mgmt::cloud_init::remove(off).is_some() {
         crate::mgmt::megaraid::flush_seeds();
     }
