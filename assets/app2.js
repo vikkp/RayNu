@@ -915,9 +915,12 @@
 (function(){var R=window.__raynu;if(!R||!R.api)return;var ds=document.getElementById("ds");if(!ds)return;var c=document.createElement("div");c.className="panel bk-card";
 c.innerHTML="<h3>Scheduled Backup</h3><div class=fgrid><label>Target IP<input id=bk-host></label><label>Port<input id=bk-port type=number value=9000></label><label>Path<input id=bk-path value=/backup/disk.raw></label><label>Token<input id=bk-tok type=password></label><label>Disk<select id=bk-disk></select></label><label>Interval<input id=bk-int type=number value=60></label><label>Enabled<input id=bk-on type=checkbox></label></div><div class=toolbar><button class=pri id=bk-save type=button>Save backup</button><button class=ghost id=bk-run type=button>Run backup now</button><button class=ghost id=bk-can type=button>Cancel backup</button></div><p class=note id=bk-prog></p><p class=bk-badge id=bk-last></p>";
 ds.after(c);
-var $=function(id){return document.getElementById(id)},A=R.getAuth?R.getAuth():null,t0=0,run=0,filled=0;
-function disks(keep){var map={},g=((R.getSpare&&R.getSpare())||{}).guests||[];g.forEach(function(vm){var m=String(vm.boot||"").match(/\/disk\/(\d+)\//),off=m?m[1]:(vm.id===1?"0":"");if(off)map[off]=vm.display_name||vm.name||off});
-R.api("GET","/perc/disks").then(function(r){return r.json()}).then(function(j){var sel=$("bk-disk"),cur=keep||sel.value;sel.innerHTML="";(j.disks||[]).forEach(function(d){var o=document.createElement("option");o.value=d.off;o.textContent=(map[d.off]||d.off)+" "+d.mib+"M";sel.appendChild(o)});if(cur)sel.value=cur}).catch(function(){})}
+var $=function(id){return document.getElementById(id)},A=R.getAuth?R.getAuth():null,t0=0,run=0,filled=0,sig="",gSig="";
+function signed(){return !R.getAuth||R.getAuth()!==false}
+function vis(){return ds.offsetParent!==null}
+function gsig(b){var g=((b||(R.getSpare&&R.getSpare())||{}).guests)||[],s="";g.forEach(function(vm){var m=String(vm.boot||"").match(/\/disk\/(\d+)\//);if(m)s+=m[1]+"="+(vm.display_name||vm.name||m[1])+";"});return s}
+function disks(keep){if(!vis()||!signed())return;var map={},g=((R.getSpare&&R.getSpare())||{}).guests||[];g.forEach(function(vm){var m=String(vm.boot||"").match(/\/disk\/(\d+)\//);if(m)map[m[1]]=vm.display_name||vm.name||m[1]});
+R.api("GET","/perc/disks").then(function(r){return r.json()}).then(function(j){var sel=$("bk-disk");if(!sel)return;var cur=keep||sel.value,rows=[],next="";(j.disks||[]).forEach(function(d){var lab=(map[d.off]||d.off)+" "+d.mib+"M";rows.push([d.off,lab]);next+=d.off+":"+lab+"|"});if(next===sig||document.activeElement===sel)return;sig=next;sel.innerHTML="";rows.forEach(function(p){var o=document.createElement("option");o.value=p[0];o.textContent=p[1];sel.appendChild(o)});if(cur)sel.value=cur}).catch(function(){})}
 function paint(j){run=!!j.running;$("bk-prog").textContent=run?("Sending "+(j.bytes_sent/1048576).toFixed(1)+" / "+(j.bytes_total/1048576).toFixed(1)+" MiB ("+j.pct+"%)"):""
 var sha=String(j.last_sha256||"").slice(0,16),seen=!!(j.last_ok||j.last_err);$("bk-last").textContent=seen?((j.last_ok?"OK":"Error "+(j.last_err||""))+(j.last_unix?" "+j.last_unix:"")+(sha?" "+sha:"")):"none";
 $("bk-last").className="bk-badge"+(seen?(j.last_ok?" ok":" bad"):"");
@@ -927,7 +930,8 @@ function post(p,b,ok){R.api("POST",p,b).then(function(r){return r.json().catch(f
 $("bk-save").onclick=function(){var b={enabled:$("bk-on").checked,disk_off:+$("bk-disk").value||0,interval_mins:+$("bk-int").value||0,host:$("bk-host").value.trim(),port:+$("bk-port").value||0,path:$("bk-path").value.trim()};if($("bk-tok").value)b.token=$("bk-tok").value;post("/perc/backup/config",JSON.stringify(b),"Backup saved");$("bk-tok").value=""};
 $("bk-run").onclick=function(){post("/perc/backup/run","{}","Backup started")};
 $("bk-can").onclick=function(){post("/perc/backup/cancel","{}","Backup canceled")};
-var prev=R.onAuth;R.onAuth=function(ok){if(prev)prev(ok);var became=ok===true&&A!==true;A=ok;if(became){filled=0;load(1)}};
-var prevSpare=R.onSpare;R.onSpare=function(b){if(prevSpare)prevSpare(b);disks()};
+var prev=R.onAuth;R.onAuth=function(ok){if(prev)prev(ok);var became=ok===true&&A!==true;A=ok;if(became){filled=0;load(1);disks()}};
+var prevSpare=R.onSpare;R.onSpare=function(b){if(prevSpare)prevSpare(b);var s=gsig(b);if(s!==gSig){gSig=s;disks()}};
+var box=$("ds-disks");if(box&&window.MutationObserver)new MutationObserver(function(){disks()}).observe(box,{childList:true});
 setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
 })();

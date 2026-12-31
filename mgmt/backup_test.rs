@@ -792,6 +792,26 @@ fn perc_read_slice_rejects_unaligned_overflow_and_lba0() {
 }
 
 #[test]
+fn disk_off_zero_is_rejected_as_nodisk() {
+    let _rig = Rig::new();
+    let cfg = rest(
+        RestMethod::Post,
+        CONFIG_PATH,
+        true,
+        "{\"enabled\":true,\"disk_off\":0,\"interval_mins\":60,\"host\":\"10.99.99.10\",\"port\":9000,\"path\":\"/backup/disk.raw\"}",
+    );
+    assert_eq!(cfg.0, 404, "{}", cfg.1);
+    assert!(cfg.1.contains("\"reason\":\"nodisk\""), "{}", cfg.1);
+
+    let d = disk_store::carve(64).unwrap();
+    arm_target(d.spare_off);
+    let run = rest(RestMethod::Post, RUN_PATH, true, "{\"disk_off\":0}");
+    assert_eq!(run.0, 404, "{}", run.1);
+    assert!(run.1.contains("\"reason\":\"nodisk\""), "{}", run.1);
+    assert_eq!(start_run(Some(0)).unwrap_err(), "nodisk");
+}
+
+#[test]
 fn templates_and_stopped_disks_are_allowed() {
     let _rig = Rig::new();
     let d = disk_store::carve(64).unwrap();

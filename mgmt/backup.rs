@@ -514,17 +514,11 @@ pub fn take_sock_abort() -> bool {
 }
 
 fn disk_present(off: u64) -> bool {
-    if off == 0 {
-        return crate::mgmt::megaraid::perc_image_boot_latched();
-    }
-    crate::mgmt::disk_store::disk_size(off).is_some()
+    off != 0 && crate::mgmt::disk_store::disk_size(off).is_some()
 }
 
 fn disk_bytes(off: u64) -> Option<u64> {
     if off == 0 {
-        if crate::mgmt::megaraid::perc_image_boot_latched() {
-            return Some(crate::mgmt::megaraid::PERC_IMAGE_BYTES);
-        }
         return None;
     }
     crate::mgmt::disk_store::disk_size(off)
