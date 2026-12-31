@@ -87,6 +87,11 @@
           "text": "Guest controls"
         },
         {
+          "id": "cpu-pinning-and-numa-placement-b17",
+          "level": 3,
+          "text": "CPU pinning and NUMA placement (B17)"
+        },
+        {
           "id": "linux-guests",
           "level": 3,
           "text": "Linux guests"
@@ -323,11 +328,19 @@
             },
             {
               "type": "text",
-              "text": ", and "
+              "text": ", "
             },
             {
               "type": "code",
               "text": "B15"
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "code",
+              "text": "B17"
             },
             {
               "type": "text",
@@ -2127,6 +2140,239 @@
             {
               "type": "text",
               "text": " starts one guest per host boot, the first one on the saved list. Start any others from the page. On the lab R640 that guest is Guest 3, Ubuntu, and it was running while the hypervisor image was staged."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "cpu-pinning-and-numa-placement-b17",
+          "text": "CPU pinning and NUMA placement (B17)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "CPU pinning and NUMA placement ("
+            },
+            {
+              "type": "code",
+              "text": "B17"
+            },
+            {
+              "type": "text",
+              "text": ")"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Overview → CPU & NUMA Placement"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " shows each host core, grouped by NUMA node. On the lab R640 that is two sockets. The watchdog core is marked and is not used for guests."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "On a stopped guest, press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Pin / NUMA"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". The drawer offers three modes:"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Mode"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What it does"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Auto (NUMA-aware)"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Places vCPUs on the socket that holds most of the guest's memory when that socket has free cores."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Socket / NUMA Node"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Keeps the guest on one node. A node with no usable cores cannot be selected."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Explicit Cores"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Keeps the guest on the cores you check. The watchdog core cannot be checked."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Save"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " stores the choice for that disk. It applies on the next Start. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Reset to Auto"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " clears it. Up to 16 policies are stored on the PERC virtual disk, one per datastore disk. A disk with no saved policy uses Auto."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Host core 0 always runs one vCPU. If a pin leaves core 0 outside the guest's cores and no other guest can run there, one vCPU of the pinned guest stays on core 0. When an unpinned guest is running, that guest can take core 0 and the pinned vCPU moves to its own cores."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "GET /perc/topology"
+            },
+            {
+              "type": "text",
+              "text": " returns the nodes, cores, watchdog core, and the vCPUs on each core. "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/pin/{off}"
+            },
+            {
+              "type": "text",
+              "text": " saves a policy and "
+            },
+            {
+              "type": "code",
+              "text": "DELETE /perc/pin/{off}"
+            },
+            {
+              "type": "text",
+              "text": " resets it to Auto. "
+            },
+            {
+              "type": "code",
+              "text": "{off}"
+            },
+            {
+              "type": "text",
+              "text": " is the disk offset in bytes. A save or clear is written to the host log as "
+            },
+            {
+              "type": "code",
+              "text": "RAYNU-V-AUDIT: GuestPinSaved"
+            },
+            {
+              "type": "text",
+              "text": " or "
+            },
+            {
+              "type": "code",
+              "text": "GuestPinCleared"
+            },
+            {
+              "type": "text",
+              "text": ". That line is not part of the chained audit export."
             }
           ]
         },
@@ -6147,6 +6393,24 @@
                 {
                   "type": "code",
                   "text": "16"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Saved CPU pin policies"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": ", one per datastore disk"
                 }
               ]
             ],
