@@ -1853,7 +1853,17 @@ pub fn dispatch_iso_install_rest(
     install: &mut InstallToDiskPlan,
     req: RestRequest<'_>,
 ) -> RestResponse {
-    if !auth_allows(req.auth_token) {
+    dispatch_iso_install_rest_authed(store, install, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_iso_install_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_iso_install_rest_authed(
+    store: &mut ImageTable,
+    install: &mut InstallToDiskPlan,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,

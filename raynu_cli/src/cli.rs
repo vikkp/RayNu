@@ -141,7 +141,7 @@ pub const COMMANDS: &[Spec] = &[
         &[opt("user", "name", "Operator user name"), PW],
         "Sign in and save the session token",
     ),
-    spec("logout", "", &[], "Forget the saved session token"),
+    spec("logout", "", &[], "Revoke the session and forget the saved token"),
     spec(
         "whoami",
         "",
@@ -253,7 +253,7 @@ pub const COMMANDS: &[Spec] = &[
         "host update upload",
         "efi-path",
         &[],
-        "Stage a firmware image (PE, at most 4 MiB)",
+        "Stage a firmware image (PE, at most 8 MiB)",
     ),
     spec("host update confirm", "", &[], "Confirm the staged image"),
     spec(

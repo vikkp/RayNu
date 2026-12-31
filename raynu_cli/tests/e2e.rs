@@ -292,9 +292,20 @@ fn profiles_and_auth_errors() {
         .clone()
         .unwrap();
     c.run(&format!("--host {} login", s.url)).ok();
-    // A second login rotates the firmware session.
-    c.run("--profile lab host clock").code(3);
     c.run("host clock").ok();
+    // Signing out revokes only this profile's session on the host.
+    let saved = Config::load(&s.config()).unwrap().profiles["default"]
+        .token
+        .clone()
+        .unwrap();
+    c.run("logout").ok();
+    c.run(&format!("--token {saved} host clock")).code(3);
+    c.run("--profile lab host clock").ok();
+    c.run("--profile lab logout").ok();
+    c.run(&format!("--token {token} host clock")).code(3);
+    c.run(&format!("--host {} login", s.url)).ok();
+    c.run(&format!("--host {} --profile lab login", s.url)).ok();
+    c.run("--profile lab host clock").ok();
 
     let o = c.run("profile list").ok();
     assert!(o.out.contains("lab") && !o.out.contains(&token));
@@ -302,7 +313,7 @@ fn profiles_and_auth_errors() {
     assert!(o.out.contains("<redacted>") && !o.out.contains(&token));
     assert!(!c.run("--json profile list").ok().out.contains(&token));
     c.run("profile use lab").ok();
-    c.run("host clock").code(3);
+    c.run("host clock").ok();
     c.run("--profile default host clock").ok();
     c.run("profile delete lab").ok();
     c.run("host clock").ok();
@@ -502,6 +513,26 @@ fn firmware_upload_over_tls_reuses_and_recovers() {
 }
 
 #[test]
+fn firmware_upload_over_tls_accepts_four_and_a_half_mib() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let c = s
+        .cli()
+        .env("RAYNU_PIN_SHA256", &fingerprint(&cert))
+        .versions(Versions::Tls12Only);
+    // Wave 12 signed EFI is 4,285,472 B, above the old 4 MiB slot.
+    let img = pe(4 * 1024 * 1024 + 512 * 1024);
+    let path = s.file("fw-4m5.bin", &img);
+    c.run(&format!("host update upload {path}")).ok();
+    assert_eq!(s.connections(), 1);
+    assert_eq!(fw::fw_update::record().pending, Some(1));
+    assert_eq!(fw::fw_update::record().len[1], img.len() as u32);
+    assert_eq!(fw::fw_update::record().sha[1], sha256(&img));
+    let too_big = s.file("fw-too-big.bin", pe(8 * 1024 * 1024 + 1));
+    c.run(&format!("host update upload {too_big}")).code(1);
+}
+
+#[test]
 fn iso_resume_force_and_mismatch() {
     let s = Server::plain();
     let c = s.cli();
@@ -617,7 +648,7 @@ fn firmware_upload() {
     for (name, data) in [
         ("a.bin", not_mz),
         ("b.bin", not_pe),
-        ("c.bin", pe(4 * 1024 * 1024 + 1)),
+        ("c.bin", pe(8 * 1024 * 1024 + 1)),
         ("d.bin", Vec::new()),
     ] {
         let p = s.file(name, data);

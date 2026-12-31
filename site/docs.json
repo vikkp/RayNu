@@ -5598,7 +5598,7 @@
             },
             {
               "type": "text",
-              "text": ". The update line there is the record, and Overview repeats it."
+              "text": ". The update line there is the record, and Overview repeats it. Each A/B slot holds up to 8 MiB (8,388,608 B)."
             }
           ]
         },
@@ -7143,6 +7143,30 @@
                 {
                   "type": "text",
                   "text": " verification in loopback TLS tests against the hypervisor's request handlers. The live R640 session did not overwrite firmware."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "PR #541 verified live R640 "
+                },
+                {
+                  "type": "code",
+                  "text": "host update upload"
+                },
+                {
+                  "type": "text",
+                  "text": " of an image larger than 4 MiB, then rollback, over TLS, without overwriting "
+                },
+                {
+                  "type": "code",
+                  "text": "BOOTX64.EFI"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             },
