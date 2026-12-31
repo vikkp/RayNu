@@ -686,7 +686,7 @@
     if (node) new MutationObserver(fn).observe(node, opts || { childList: true });
   }
   function guests() { var b = R.getSpare && R.getSpare(); return (b && b.guests) || []; }
-  function vmName(vm) { return (typeof vm.display_name === "string" && vm.display_name) || (vm.agent && vm.agent.hostname) || (vm.seed && vm.seed.hostname) || vm.name || "guest"; }
+  function vmName(vm) { return vm.display_name || (vm.agent && vm.agent.hostname) || (vm.seed && vm.seed.hostname) || vm.name || "guest"; }
   function isWin(vm) { return vm.image_type === "windows_iso"; }
   function vmOff(vm) {
     var m = /\/disk\/(\d+)\//.exec(vm.boot || "");

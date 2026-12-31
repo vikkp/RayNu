@@ -394,7 +394,7 @@ fn webui_and_openapi_carry_the_rename_surface() {
     assert!(js.contains("window.__raynu_app2"));
     assert!(js.contains("/perc/guests/name"));
     assert!(js.contains("display_name"));
-    assert!(js.contains("typeof vm.display_name === \"string\" && vm.display_name"));
+    assert!(js.contains("vm.display_name || (vm.agent && vm.agent.hostname)"));
     assert!(js.contains(":scope > .row"));
     assert!(js.contains("meta.dataset.base"));
     assert!(js.contains("Rename dropped"));
