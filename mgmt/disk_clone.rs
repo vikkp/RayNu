@@ -232,6 +232,9 @@ pub fn start_clone(
     if crate::mgmt::disk_store::busy(src_off) {
         return Err("running");
     }
+    if crate::mgmt::thin_store::is_thin(src_off) {
+        return Err("thin");
+    }
     if is_busy(src_off) || crate::mgmt::disk_store::is_cloning_extent(src_off) {
         return Err("cloning");
     }

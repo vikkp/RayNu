@@ -565,6 +565,7 @@ pub fn perc_choice_rest(method: RestMethod, path: &str, authed: bool) -> PercCho
 /// spare image is latched. Returns when Overview posts a choice. No timeout
 /// into an install. Host and QEMU return immediately.
 pub fn wait_perc_spa_choice_if_latched() {
+    crate::mgmt::thin_store::restore_after_attach();
     if !perc_spa_wait_required(
         crate::mgmt::megaraid::perc_image_boot_latched(),
         perc_spa_choice(),

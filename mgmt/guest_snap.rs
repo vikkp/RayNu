@@ -805,6 +805,9 @@ fn guest_disk(off: u64) -> Result<u64, &'static str> {
     if disk_store::is_template(off) {
         return Err("template");
     }
+    if crate::mgmt::thin_store::is_thin(off) {
+        return Err("thin");
+    }
     if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
         return Err("cloning");
     }

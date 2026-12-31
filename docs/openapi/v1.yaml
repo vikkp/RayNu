@@ -164,6 +164,18 @@ paths:
   /perc/disks/{off}/untemplate:
     post:
       summary: Clear the template flag on a carved guest disk
+  /perc/thin:
+    get:
+      summary: Thin-pool status, overcommit, 80/95 percent warnings, and thin disks
+  /perc/thin/pool:
+    post:
+      summary: Create the thin pool. JSON body pool_mib, minimum 64. 409 if the pool exists or LD1 has no free space.
+  /perc/thin/pool/delete:
+    post:
+      summary: Delete an empty thin pool. 409 while any thin disk still exists.
+  /perc/thin/disks:
+    post:
+      summary: Carve a thin disk. JSON body virtual_mib, minimum 64. Virtual size may exceed the pool.
   /perc/disks/{off}/clone:
     post:
       summary: Clone a carved guest disk. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed on a Linux clone.

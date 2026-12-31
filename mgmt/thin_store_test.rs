@@ -1,0 +1,276 @@
+use super::*;
+use crate::mgmt::api::RestMethod;
+use crate::mgmt::disk_store::{self, DISK_FLAG_GUEST_DISK, DISK_FLAG_THIN, DISK_FLAG_THIN_POOL};
+use crate::mgmt::megaraid::IRON_LD1_BYTES;
+
+fn guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn ready() {
+    disk_store::reset_for_test();
+    reset_for_test();
+    disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+}
+
+fn json_of(http: ThinHttp) -> (u16, String) {
+    match http {
+        ThinHttp::Json { status, len, body } => {
+            (status, String::from_utf8_lossy(&body[..len]).into_owned())
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn overcommit_virtual_exceeds_pool() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (a, va) = create_disk(64).unwrap();
+    let (b, vb) = create_disk(64).unwrap();
+    assert_eq!(va, 64 * 1024 * 1024);
+    assert_eq!(vb, 64 * 1024 * 1024);
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"exists\":true"), "{text}");
+    assert!(text.contains("\"virtual_total_bytes\":134217728"), "{text}");
+    assert!(text.contains("\"overcommit_pct\":"), "{text}");
+    let over = text
+        .split("\"overcommit_pct\":")
+        .nth(1)
+        .unwrap()
+        .split(',')
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!(over > 100, "{text}");
+    assert!(is_thin(a) && is_thin(b));
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn unallocated_read_is_zeros_without_perc() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut buf = [0x5Au8; 512];
+    read(off, 0, &mut buf).unwrap();
+    assert!(buf.iter().all(|b| *b == 0));
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn zero_write_does_not_allocate() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    write(off, 0, &[0u8; 512]).unwrap();
+    assert_eq!(allocated_bytes_of(off), Some(0));
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"allocated_bytes\":0"), "{text}");
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn nonzero_write_allocates_one_slab() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[0] = 0xAB;
+    write(off, 0, &data).unwrap();
+    assert_eq!(allocated_bytes_of(off), Some(SLAB_BYTES));
+    let mut back = [0u8; 512];
+    read(off, 0, &mut back).unwrap();
+    assert_eq!(back[0], 0xAB);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn pool_full_is_clean_error() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, virt) = create_disk(128).unwrap();
+    let data_slabs = (64 * 1024 * 1024 - HEADER_BYTES) / SLAB_BYTES;
+    let mut chunk = [0u8; 512];
+    chunk[0] = 1;
+    for i in 0..data_slabs {
+        write(off, i * SLAB_BYTES, &chunk).unwrap();
+    }
+    assert_eq!(allocated_bytes_of(off), Some(data_slabs * SLAB_BYTES));
+    let next = data_slabs * SLAB_BYTES;
+    assert!(next < virt);
+    assert_eq!(write(off, next, &chunk).unwrap_err(), "pool_full");
+    let mut back = [0u8; 512];
+    read(off, 0, &mut back).unwrap();
+    assert_eq!(back[0], 1);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn crc_persist_and_reboot_restore() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[3] = 9;
+    write(off, 4096, &data).unwrap();
+    forget_ram_keep_ld();
+    restore_after_attach();
+    assert!(is_thin(off));
+    assert_eq!(allocated_bytes_of(off), Some(SLAB_BYTES));
+    let mut back = [0u8; 512];
+    read(off, 4096, &mut back).unwrap();
+    assert_eq!(back[3], 9);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn delete_reclaims_slabs() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[1] = 2;
+    write(off, 0, &data).unwrap();
+    disk_store::delete_disk(off).unwrap();
+    assert!(!is_thin(off));
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"allocated_bytes\":0"), "{text}");
+    assert!(text.contains("\"disks\":[]"), "{text}");
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn thick_disk_path_stays_untouched() {
+    let _g = guard();
+    ready();
+    let thick = disk_store::carve(64).unwrap();
+    assert_eq!(thick.flags, DISK_FLAG_GUEST_DISK);
+    create_pool(64).unwrap();
+    let (thin, _) = create_disk(64).unwrap();
+    assert!(!is_thin(thick.spare_off));
+    assert!(is_thin(thin));
+    assert_eq!(disk_store::disk_bytes_of(thick.spare_off), Some(thick.disk_bytes));
+    assert!(disk_store::fits_attached(thick.spare_off, thick.disk_bytes));
+    let pool = disk_store::thin_pool_extent().unwrap();
+    let table_flags = disk_store::disk_ent_flags(pool.0);
+    assert_eq!(table_flags, Some(DISK_FLAG_THIN_POOL));
+    assert_eq!(disk_store::disk_ent_flags(thin), Some(DISK_FLAG_THIN));
+    let mut listed = [(0u64, 0u64); 16];
+    let n = disk_store::copy_disks(&mut listed);
+    assert!(listed[..n].iter().any(|d| d.0 == thick.spare_off));
+    assert!(listed[..n].iter().any(|d| d.0 == thin));
+    assert!(!listed[..n].iter().any(|d| d.0 == pool.0));
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn lock_is_dropped_before_ld_io() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    arm_lock_check();
+    let mut data = [0u8; 512];
+    data[0] = 7;
+    write(off, 0, &data).unwrap();
+    let mut back = [0u8; 512];
+    read(off, 0, &mut back).unwrap();
+    assert!(!saw_lock_during_io());
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn rest_and_openapi_paths() {
+    let _g = guard();
+    ready();
+    assert!(matches!(
+        thin_rest(RestMethod::Get, "/perc/thin", false, ""),
+        ThinHttp::Unauthorized
+    ));
+    let (st, body) = json_of(thin_rest(RestMethod::Get, "/perc/thin", true, ""));
+    assert_eq!(st, 200);
+    assert!(body.contains("\"exists\":false"), "{body}");
+    let (st, _) = json_of(thin_rest(
+        RestMethod::Post,
+        "/perc/thin/pool",
+        true,
+        r#"{"pool_mib":64}"#,
+    ));
+    assert_eq!(st, 200);
+    let (st, body) = json_of(thin_rest(
+        RestMethod::Post,
+        "/perc/thin/pool",
+        true,
+        r#"{"pool_mib":64}"#,
+    ));
+    assert_eq!(st, 409);
+    assert!(body.contains("exists"), "{body}");
+    let (st, body) = json_of(thin_rest(
+        RestMethod::Post,
+        "/perc/thin/disks",
+        true,
+        r#"{"virtual_mib":128}"#,
+    ));
+    assert_eq!(st, 200, "{body}");
+    let (st, body) = json_of(thin_rest(RestMethod::Post, "/perc/thin/pool/delete", true, ""));
+    assert_eq!(st, 409);
+    assert!(body.contains("busy"), "{body}");
+    let src = include_str!("openapi.rs");
+    assert!(src.contains("/perc/thin"));
+    assert!(src.contains("/perc/thin/pool"));
+    assert!(src.contains("/perc/thin/pool/delete"));
+    assert!(src.contains("/perc/thin/disks"));
+    let yaml = include_str!("../docs/openapi/v1.yaml");
+    assert!(yaml.contains("/perc/thin:"));
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn grow_clone_snapshot_refuse_thin() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    assert_eq!(disk_store::grow(off, 128).unwrap_err(), "thin");
+    assert_eq!(
+        crate::mgmt::disk_clone::start_clone(off, None).unwrap_err(),
+        "thin"
+    );
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn warn_flags_at_thresholds() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let data_slabs = ((64 * 1024 * 1024 - HEADER_BYTES) / SLAB_BYTES) as u64;
+    let need_80 = (data_slabs * 80).div_ceil(100);
+    let mut chunk = [0u8; 512];
+    chunk[0] = 3;
+    for i in 0..need_80 {
+        write(off, i * SLAB_BYTES, &chunk).unwrap();
+    }
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"warn_80\":true"), "{text}");
+    disk_store::reset_for_test();
+}
