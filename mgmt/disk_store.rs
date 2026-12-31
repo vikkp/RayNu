@@ -1022,6 +1022,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    if crate::mgmt::backup::is_busy(off) {
+        return Err("backing_up");
+    }
     snap_guard(off)?;
     let need = mib.checked_mul(MIB).ok_or("small")?;
     let cap = ceiling().ok_or("ceiling")?;
@@ -1084,6 +1087,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if crate::mgmt::disk_clone::is_busy(off) {
         return Err("cloning");
     }
+    if crate::mgmt::backup::is_busy(off) {
+        return Err("backing_up");
+    }
     if crate::mgmt::guest_snap::has_snapshots(off) {
         return Err("has_snapshots");
     }
@@ -1139,6 +1145,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     crate::mgmt::guest_pin::forget(off);
     crate::mgmt::guest_quota::forget(off);
     crate::mgmt::guest_name::forget(off);
+    crate::mgmt::backup::forget_disk(off);
     Ok(())
 }
 
@@ -1536,6 +1543,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("running") => json_reason(409, "running", body),
             Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
+            Err("backing_up") => json_reason(409, "backing_up", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),
             Err("snapshotting") => json_reason(409, "snapshotting", body),
             Err("autostart") => json_reason(409, "autostart", body),
@@ -1546,6 +1554,9 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
     if action == "install" {
         if !disk_known(off) {
             return json_reason(404, "missing", body);
+        }
+        if crate::mgmt::backup::is_busy(off) {
+            return json_reason(409, "backing_up", body);
         }
         if is_template(off) {
             return json_reason(409, "template", body);
@@ -1621,6 +1632,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("template") => json_reason(409, "template", body),
             Err("thin") => json_reason(409, "thin", body),
             Err("cloning") => json_reason(409, "cloning", body),
+            Err("backing_up") => json_reason(409, "backing_up", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),
             Err("snapshotting") => json_reason(409, "snapshotting", body),
             Err("shrink") => json_reason(400, "shrink", body),

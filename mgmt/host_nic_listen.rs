@@ -60,9 +60,9 @@ static mut MGMT_ARENA: MgmtArena = MgmtArena::new();
 static mut COEXIST_ARMED: bool = false;
 static mut COEXIST_DEVICE: MaybeUninit<Bcm5720Device> = MaybeUninit::uninit();
 static mut COEXIST_IFACE: MaybeUninit<Interface> = MaybeUninit::uninit();
-/// Ten TCP sockets, the D10 NTP socket, and the F3 Redfish client.
-static mut COEXIST_SOCK_STORAGE: [SocketStorage<'static>; COEXIST_TCP_SOCKETS + 1 + 1] =
-    [SocketStorage::EMPTY; COEXIST_TCP_SOCKETS + 1 + 1];
+/// Ten TCP sockets, the D10 NTP socket, the F3 Redfish client, and the C15 backup client.
+static mut COEXIST_SOCK_STORAGE: [SocketStorage<'static>; COEXIST_TCP_SOCKETS + 1 + 1 + 1] =
+    [SocketStorage::EMPTY; COEXIST_TCP_SOCKETS + 1 + 1 + 1];
 static mut COEXIST_UDP_RX_META: [udp::PacketMetadata; 2] = [udp::PacketMetadata::EMPTY; 2];
 static mut COEXIST_UDP_RX_BUF: [u8; 128] = [0; 128];
 static mut COEXIST_UDP_TX_META: [udp::PacketMetadata; 2] = [udp::PacketMetadata::EMPTY; 2];
@@ -77,6 +77,10 @@ const _: () = assert!(F3_REPLY_CAP >= 2 * 24 * 1024);
 static mut F3_HTTP: [u8; F3_REPLY_CAP] = [0; F3_REPLY_CAP];
 static mut F3_BODY: [u8; F3_REPLY_CAP] = [0; F3_REPLY_CAP];
 static mut F3_HANDLE: Option<SocketHandle> = None;
+static mut BK_RX: [u8; 4 * 1024] = [0; 4 * 1024];
+static mut BK_TX: [u8; 16 * 1024] = [0; 16 * 1024];
+static mut BK_HANDLE: Option<SocketHandle> = None;
+static mut BK_SEQ: u16 = 0;
 static mut F3_TLS: MaybeUninit<crate::mgmt::tls12_client::Tls12Client> = MaybeUninit::uninit();
 static mut F3_TLS_LIVE: bool = false;
 /// 0 idle, 1 Thermal, 2 Power, 3..=6 the C16 storage walk.
@@ -525,6 +529,9 @@ pub fn arm_bcm5720_coexist() -> bool {
             (&mut *core::ptr::addr_of_mut!(F3_TX)).as_mut_slice(),
         );
         F3_HANDLE = Some(sockets.add(tcp::Socket::new(f3_rx, f3_tx)));
+        let bk_rx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(BK_RX)).as_mut_slice());
+        let bk_tx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(BK_TX)).as_mut_slice());
+        BK_HANDLE = Some(sockets.add(tcp::Socket::new(bk_rx, bk_tx)));
         COEXIST_DEVICE.write(device);
         COEXIST_IFACE.write(iface);
         COEXIST_SOCKETS.write(sockets);
@@ -607,6 +614,7 @@ pub fn maybe_tick_bcm5720_standing_spa() {
     crate::mgmt::disk_clone::tick_clone();
     crate::mgmt::guest_snap::tick_snap();
     crate::mgmt::megaraid::flush_guest_snap();
+    crate::mgmt::megaraid::flush_backup();
 }
 
 fn d10_write_u64(prefix: &str, v: u64) {
@@ -1015,6 +1023,91 @@ fn f3_abort(sockets: &mut SocketSet, handle: SocketHandle) {
     }
 }
 
+struct BkIo<'a, 's> {
+    iface: &'a mut Interface,
+    sockets: &'a mut SocketSet<'s>,
+    handle: SocketHandle,
+}
+
+impl crate::mgmt::backup::ExportIo for BkIo<'_, '_> {
+    fn connect(&mut self, ip: [u8; 4], port: u16) -> Result<(), &'static str> {
+        let sock = self.sockets.get_mut::<tcp::Socket>(self.handle);
+        sock.abort();
+        // SAFETY: BSP-only backup client sequence.
+        let seq = unsafe {
+            BK_SEQ = BK_SEQ.wrapping_add(1);
+            BK_SEQ
+        };
+        let local = 57344 + (seq % 8191);
+        let remote = (
+            IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])),
+            port,
+        );
+        sock.connect(self.iface.context(), remote, local)
+            .map_err(|_| "connect")
+    }
+    fn is_up(&self) -> bool {
+        self.sockets.get::<tcp::Socket>(self.handle).may_send()
+    }
+    fn send(&mut self, data: &[u8]) -> Result<usize, &'static str> {
+        let sock = self.sockets.get_mut::<tcp::Socket>(self.handle);
+        if !sock.can_send() {
+            return Ok(0);
+        }
+        sock.send_slice(data).map_err(|_| "reset")
+    }
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, &'static str> {
+        let sock = self.sockets.get_mut::<tcp::Socket>(self.handle);
+        if !sock.can_recv() {
+            return Ok(0);
+        }
+        sock.recv_slice(buf).map_err(|_| "reset")
+    }
+    fn peer_closed(&self) -> bool {
+        !self.sockets.get::<tcp::Socket>(self.handle).is_active()
+    }
+    fn abort(&mut self) {
+        self.sockets.get_mut::<tcp::Socket>(self.handle).abort();
+    }
+    fn close(&mut self) {
+        self.sockets.get_mut::<tcp::Socket>(self.handle).close();
+    }
+    fn read_disk(&mut self, spare_off: u64, at: u64, buf: &mut [u8]) -> bool {
+        crate::mgmt::backup::perc_read_slice(spare_off, at, buf)
+    }
+    fn now_ms(&self) -> u64 {
+        // SAFETY: BSP-only coexist clock, updated at the start of the tick.
+        unsafe { COEXIST_MILLIS.max(0) as u64 }
+    }
+}
+
+/// One non-blocking backup step on the host LOM. Idle when no run is active.
+fn tick_backup(iface: &mut Interface, sockets: &mut SocketSet) {
+    crate::mgmt::backup::tick_schedule();
+    // SAFETY: BSP-only coexist session. The backup socket was added at arm.
+    let Some(handle) = (unsafe { BK_HANDLE }) else {
+        return;
+    };
+    if !crate::mgmt::backup::is_running() {
+        // A 200 OK path calls close() and must keep the FIN. Abort only when
+        // cancel() asked for it, or fail_run already aborted the socket.
+        if crate::mgmt::backup::take_sock_abort() {
+            let sock = sockets.get_mut::<tcp::Socket>(handle);
+            if sock.is_active() {
+                sock.abort();
+            }
+        }
+        return;
+    }
+    let _ = crate::mgmt::backup::take_sock_abort();
+    let mut io = BkIo {
+        iface,
+        sockets,
+        handle,
+    };
+    crate::mgmt::backup::tick_export(&mut io);
+}
+
 fn f3_request(cfg: &crate::idrac::redfish_live::IdracConfig, path: &[u8], out: &mut [u8]) -> usize {
     let mut n = 0usize;
     let mut put = |s: &[u8]| {
@@ -1295,6 +1388,7 @@ pub fn tick_bcm5720_coexist() {
         });
         d10_ntp_tick(sockets);
         f3_redfish_tick(iface, sockets);
+        tick_backup(iface, sockets);
 
         let mut skip_accept = false;
         if COEXIST_PENDING_PANIC {

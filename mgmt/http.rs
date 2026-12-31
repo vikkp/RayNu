@@ -755,6 +755,23 @@ pub fn handle_http_request(
             render_json_in_place(out, crate::mgmt::guest_snap::STATUS_CAP, crate::mgmt::guest_snap::status_json)
         };
     }
+    match crate::mgmt::backup::backup_rest(
+        parsed.method,
+        parsed.path,
+        authorize(),
+        http_body(raw),
+    ) {
+        crate::mgmt::backup::BackupHttp::NotMine => {}
+        crate::mgmt::backup::BackupHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::backup::BackupHttp::BadMethod => {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        crate::mgmt::backup::BackupHttp::Ready { status, len, body } => {
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,

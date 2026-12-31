@@ -197,6 +197,18 @@ paths:
   /perc/clone/cancel:
     post:
       summary: Cancel the in-flight guest-disk clone and roll the destination back
+  /perc/backup:
+    get:
+      summary: Scheduled backup config, live job progress, and last-run summary. The bearer token is not returned; has_token reports whether one is saved.
+  /perc/backup/config:
+    post:
+      summary: Save the backup schedule and HTTP target. Omitting token keeps the saved token; token empty clears it. 400 on a bad IP, port, path, or interval. 404 nodisk when enabled with an unknown disk.
+  /perc/backup/run:
+    post:
+      summary: Start a backup of the configured disk, or of optional disk_off. 409 when busy, running, cloning, or snapshotting. 400 when the target is unconfigured.
+  /perc/backup/cancel:
+    post:
+      summary: Cancel an in-flight backup. canceled is true when a run was active.
   /perc/snapshots:
     get:
       summary: List guest snapshots and the current snapshot job
