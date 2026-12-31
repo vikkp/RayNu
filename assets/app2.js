@@ -939,10 +939,25 @@
       load(true); if (R.loadSpare) R.loadSpare();
     }).catch(function () { if (R.setS) R.setS("Thin request dropped"); });
   }
+  var lastThin = null;
+  function tagRows(j) {
+    document.querySelectorAll("#ds-disks .row").forEach(function (row) {
+      var cell = row.children[1];
+      var m = cell && /@(\d+) MiB/.exec(cell.textContent || "");
+      if (!m) return;
+      var hit = ((j && j.disks) || []).some(function (d) { return String(Math.round(d.off / 1048576)) === m[1]; });
+      var tag = row.querySelector(".thin-tag");
+      if (hit && !tag) {
+        tag = document.createElement("span"); tag.className = "thin-tag"; tag.textContent = "THIN";
+        row.appendChild(tag);
+      } else if (!hit && tag) tag.remove();
+    });
+  }
   function paint(j) {
+    lastThin = j;
     card();
     var line = $("thin-line"), list = $("thin-disks"); if (!line) return;
-    if (!j || !j.exists) { line.textContent = "No thin pool"; if (list) list.innerHTML = ""; return; }
+    if (!j || !j.exists) { line.textContent = "No thin pool"; if (list) list.innerHTML = ""; tagRows(j); return; }
     var warn = j.warn_95 ? " · 95% FULL" : (j.warn_80 ? " · 80% WARN" : "");
     line.className = j.warn_95 ? "thin-warn95" : (j.warn_80 ? "thin-warn80" : "");
     line.textContent = "Pool " + mib(j.pool_bytes) + " MiB · allocated " + mib(j.allocated_bytes)
@@ -955,20 +970,13 @@
       row.textContent = "THIN @" + mib(d.off) + " MiB · " + mib(d.allocated_bytes) + " / " + mib(d.virtual_bytes) + " MiB";
       list.appendChild(row);
     });
-    document.querySelectorAll("#ds-disks .row, #ds-disks [data-off]").forEach(function (row) {
-      var off = row.getAttribute("data-off") || "";
-      var hit = (j.disks || []).some(function (d) { return String(d.off) === off || String(Math.round(d.off / 1048576)) === off; });
-      if (hit && !row.querySelector(".thin-tag")) {
-        var tag = document.createElement("span"); tag.className = "thin-tag"; tag.textContent = "THIN";
-        row.appendChild(tag);
-      }
-    });
+    tagRows(j);
   }
   function load(force) {
     card();
     if (busy) return;
     var now = Date.now();
-    if (!force && now - lastAt < 2000) return;
+    if (!force && now - lastAt < 10000) return;
     lastAt = now; busy = true;
     R.api("GET", "/perc/thin").then(function (res) {
       busy = false;
@@ -984,5 +992,9 @@
   };
   var prevSpare = R.onSpare;
   R.onSpare = function (b) { if (prevSpare) prevSpare(b); load(false); };
+  var dsDisks = $("ds-disks");
+  if (dsDisks && window.MutationObserver) {
+    new MutationObserver(function () { if (lastThin) tagRows(lastThin); }).observe(dsDisks, { childList: true, subtree: true });
+  }
   if (!R.getAuth || R.getAuth() !== false) load(true);
 })();

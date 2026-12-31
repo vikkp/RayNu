@@ -237,7 +237,19 @@ pub fn signed_count(vds: &[DiscoveredVd]) -> usize {
         .count()
 }
 
+#[cfg(test)]
+static FAIL_NEXT_COMMIT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn fail_next_commit() {
+    FAIL_NEXT_COMMIT.store(true, Ordering::Release);
+}
+
 fn commit(table: &DiskTable) -> bool {
+    #[cfg(test)]
+    if FAIL_NEXT_COMMIT.swap(false, Ordering::AcqRel) {
+        return false;
+    }
     let mut sector = [0u8; 512];
     if !encode_table(table, &mut sector) {
         return false;
@@ -1021,9 +1033,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if disk_ent_of(off).is_some_and(|e| protected_flags(e.flags)) {
         return Err("protected_extent");
     }
-    if is_thin_disk(off) {
-        crate::mgmt::thin_store::reclaim_disk(off)?;
-    }
+    let was_thin = is_thin_disk(off);
     let Some(lba) = extent_lba0(off) else {
         return Err("lba0");
     };
@@ -1054,6 +1064,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
         Ok(())
     })?;
     crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    if was_thin {
+        let _ = crate::mgmt::thin_store::reclaim_disk(off);
+    }
     crate::mgmt::guest_tools::forget(off);
     if crate::mgmt::cloud_init::remove(off).is_some() {
         crate::mgmt::megaraid::flush_seeds();

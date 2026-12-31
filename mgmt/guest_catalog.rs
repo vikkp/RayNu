@@ -5639,6 +5639,7 @@ mod guest_catalog_test {
         guest_pin::reset_for_test();
         crate::mgmt::guest_name::reset_for_test();
         crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::thin_store::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();

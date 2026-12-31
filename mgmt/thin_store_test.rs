@@ -256,6 +256,70 @@ fn grow_clone_snapshot_refuse_thin() {
 }
 
 #[test]
+fn overwrite_allocated_slab_does_not_rewrite_header() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[0] = 1;
+    write(off, 0, &data).unwrap();
+    let gen = pool_generation();
+    let h0 = header_sector(0);
+    let h1 = header_sector(1);
+    let h2 = header_sector(2);
+    data[0] = 2;
+    write(off, 0, &data).unwrap();
+    assert_eq!(pool_generation(), gen);
+    assert_eq!(header_sector(0), h0);
+    assert_eq!(header_sector(1), h1);
+    assert_eq!(header_sector(2), h2);
+    let mut back = [0u8; 512];
+    read(off, 0, &mut back).unwrap();
+    assert_eq!(back[0], 2);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn failed_zero_slab_rolls_back_allocation() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    fail_next_zero_slab();
+    let mut data = [0u8; 512];
+    data[0] = 9;
+    assert_eq!(write(off, 0, &data).unwrap_err(), "io");
+    assert_eq!(allocated_bytes_of(off), Some(0));
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"allocated_bytes\":0"), "{text}");
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn delete_commit_failure_does_not_reclaim_thin_slabs() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[0] = 4;
+    write(off, 0, &data).unwrap();
+    assert_eq!(allocated_bytes_of(off), Some(SLAB_BYTES));
+    disk_store::fail_next_commit();
+    assert_eq!(disk_store::delete_disk(off).unwrap_err(), "commit");
+    assert!(disk_store::disk_known(off));
+    assert!(is_thin(off));
+    assert_eq!(allocated_bytes_of(off), Some(SLAB_BYTES));
+    let mut back = [0u8; 512];
+    read(off, 0, &mut back).unwrap();
+    assert_eq!(back[0], 4);
+    disk_store::reset_for_test();
+}
+
+#[test]
 fn warn_flags_at_thresholds() {
     let _g = guard();
     ready();
