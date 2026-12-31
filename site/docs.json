@@ -192,6 +192,36 @@
           "text": "Host power"
         },
         {
+          "id": "operator-cli-raynu",
+          "level": 2,
+          "text": "Operator CLI (raynu)"
+        },
+        {
+          "id": "build-the-cli",
+          "level": 3,
+          "text": "Build the CLI"
+        },
+        {
+          "id": "trust-the-host-and-sign-in",
+          "level": 3,
+          "text": "Trust the host and sign in"
+        },
+        {
+          "id": "core-commands",
+          "level": 3,
+          "text": "Core commands"
+        },
+        {
+          "id": "destructive-commands",
+          "level": 3,
+          "text": "Destructive commands"
+        },
+        {
+          "id": "verified-scope-of-the-cli",
+          "level": 3,
+          "text": "Verified scope of the CLI"
+        },
+        {
           "id": "operational-limits",
           "level": 2,
           "text": "Operational Limits"
@@ -223,7 +253,23 @@
             },
             {
               "type": "text",
-              "text": ". Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved."
+              "text": ". Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The "
+            },
+            {
+              "type": "link",
+              "href": "#operator/operator-cli-raynu",
+              "doc": "operator",
+              "anchor": "operator-cli-raynu",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Operator CLI"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " runs many of the same tasks from a terminal on your own machine."
             }
           ]
         },
@@ -232,7 +278,7 @@
           "spans": [
             {
               "type": "text",
-              "text": "This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, and the Wave 12 guest features "
+              "text": "Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features "
             },
             {
               "type": "code",
@@ -269,6 +315,14 @@
             {
               "type": "code",
               "text": "B15"
+            },
+            {
+              "type": "text",
+              "text": ", and the Wave 14 operator CLI "
+            },
+            {
+              "type": "code",
+              "text": "E13"
             },
             {
               "type": "text",
@@ -322,7 +376,7 @@
                 },
                 {
                   "type": "text",
-                  "text": ". The Wave 11 and Wave 12 features in this manual, and the workspace layout, come from later builds on "
+                  "text": ". The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on "
                 },
                 {
                   "type": "code",
@@ -4709,6 +4763,894 @@
             {
               "type": "text",
               "text": " starts on its own once RayNu-V boots again."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "id": "operator-cli-raynu",
+          "text": "Operator CLI (raynu)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Operator CLI ("
+            },
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": ")"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": " ("
+            },
+            {
+              "type": "code",
+              "text": "E13"
+            },
+            {
+              "type": "text",
+              "text": ") is a command-line client for the same REST API the browser page uses. It runs on your own macOS or Linux machine. The hypervisor host stays shell-less, and "
+            },
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": " is not part of the hypervisor image."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "build-the-cli",
+          "text": "Build the CLI",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Build the CLI"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "From a checkout of "
+            },
+            {
+              "type": "code",
+              "text": "main"
+            },
+            {
+              "type": "text",
+              "text": " in the RayNu repository, with Rust installed:"
+            }
+          ]
+        },
+        {
+          "type": "code",
+          "lang": "bash",
+          "text": "cargo build --release -p raynu-cli\n./target/release/raynu --version"
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Put "
+            },
+            {
+              "type": "code",
+              "text": "target/release/raynu"
+            },
+            {
+              "type": "text",
+              "text": " on your "
+            },
+            {
+              "type": "code",
+              "text": "PATH"
+            },
+            {
+              "type": "text",
+              "text": ". "
+            },
+            {
+              "type": "code",
+              "text": "raynu --help"
+            },
+            {
+              "type": "text",
+              "text": " lists every command, and "
+            },
+            {
+              "type": "code",
+              "text": "raynu <command> --help"
+            },
+            {
+              "type": "text",
+              "text": " describes one."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "trust-the-host-and-sign-in",
+          "text": "Trust the host and sign in",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Trust the host and sign in"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": " verifies the host certificate on every HTTPS connection. It refuses a certificate it does not trust, exits with code "
+            },
+            {
+              "type": "code",
+              "text": "4"
+            },
+            {
+              "type": "text",
+              "text": ", and prints the SHA-256 fingerprint the host presented. Choose one way to trust the host:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "--pin-sha256 <fingerprint>"
+                },
+                {
+                  "type": "text",
+                  "text": " accepts only the certificate with that SHA-256. Compare the fingerprint with one you got another way before you pin it. For a certificate you saved under "
+                },
+                {
+                  "type": "link",
+                  "href": "#operator/tls-certificate",
+                  "doc": "operator",
+                  "anchor": "tls-certificate",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "TLS certificate"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", run "
+                },
+                {
+                  "type": "code",
+                  "text": "openssl x509 -in cert.pem -noout -fingerprint -sha256"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "--cacert <file>"
+                },
+                {
+                  "type": "text",
+                  "text": " trusts a CA or host certificate file. The certificate must cover the address or name in "
+                },
+                {
+                  "type": "code",
+                  "text": "--host"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "code",
+          "lang": "bash",
+          "text": "raynu login --host https://10.99.99.201:8443 --pin-sha256 <fingerprint>"
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Include "
+            },
+            {
+              "type": "code",
+              "text": ":8443"
+            },
+            {
+              "type": "text",
+              "text": " in the URL. "
+            },
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": " reads the operator name from the host, or takes it from "
+            },
+            {
+              "type": "code",
+              "text": "--user"
+            },
+            {
+              "type": "text",
+              "text": ", and asks for the password at a hidden prompt. In a script, pipe the password in with "
+            },
+            {
+              "type": "code",
+              "text": "--password-stdin"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Login saves the host, the trust setting, and the session token in "
+            },
+            {
+              "type": "code",
+              "text": "~/.config/raynu/config.toml"
+            },
+            {
+              "type": "text",
+              "text": ", readable only by you (mode "
+            },
+            {
+              "type": "code",
+              "text": "0600"
+            },
+            {
+              "type": "text",
+              "text": "). Later commands reuse them. With "
+            },
+            {
+              "type": "code",
+              "text": "--json"
+            },
+            {
+              "type": "text",
+              "text": ", login prints the token as "
+            },
+            {
+              "type": "code",
+              "text": "\"token\":\"<redacted>\""
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "blocks": [
+            {
+              "type": "paragraph",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "The host keeps one operator session at a time. Signing in with "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu"
+                },
+                {
+                  "type": "text",
+                  "text": " replaces the session token of an open browser tab, so that tab asks you to sign in again. Signing in from the browser likewise ends the "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu"
+                },
+                {
+                  "type": "text",
+                  "text": " session, and you run "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu login"
+                },
+                {
+                  "type": "text",
+                  "text": " again."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "core-commands",
+          "text": "Core commands",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Core commands"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Command"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What it does"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu host overview"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Shows guests, build, clock, address, port roles, and update state in one reply."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu guest list"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Lists guests."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu disk list"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Lists datastore disks."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu iso upload <file> [--resume|--force]"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Uploads an ISO to the "
+                },
+                {
+                  "type": "link",
+                  "href": "#operator/iso-library",
+                  "doc": "operator",
+                  "anchor": "iso-library",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "ISO Library"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " and checks that the SHA-256 on the host matches your file."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu audit export"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Exports the audit chain inventory. "
+                },
+                {
+                  "type": "code",
+                  "text": "--format json"
+                },
+                {
+                  "type": "text",
+                  "text": " is the default, "
+                },
+                {
+                  "type": "code",
+                  "text": "--format csv"
+                },
+                {
+                  "type": "text",
+                  "text": " gives CSV, and "
+                },
+                {
+                  "type": "code",
+                  "text": "--out <file>"
+                },
+                {
+                  "type": "text",
+                  "text": " writes a file."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu logs host|guest [--follow]"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Shows the host log or a guest serial log. "
+                },
+                {
+                  "type": "code",
+                  "text": "logs guest <slot>"
+                },
+                {
+                  "type": "text",
+                  "text": " picks a slot. "
+                },
+                {
+                  "type": "code",
+                  "text": "--follow"
+                },
+                {
+                  "type": "text",
+                  "text": " keeps printing new output."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu api <method> <path>"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Sends a raw "
+                },
+                {
+                  "type": "code",
+                  "text": "GET"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "POST"
+                },
+                {
+                  "type": "text",
+                  "text": ", or "
+                },
+                {
+                  "type": "code",
+                  "text": "DELETE"
+                },
+                {
+                  "type": "text",
+                  "text": " request, such as "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu api GET /host/clock"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu logout"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Removes the saved session token from your config file."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Add "
+            },
+            {
+              "type": "code",
+              "text": "--json"
+            },
+            {
+              "type": "text",
+              "text": " to any command for machine-readable output."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "An interrupted ISO upload continues where it stopped when you upload the same file again. "
+            },
+            {
+              "type": "code",
+              "text": "--resume"
+            },
+            {
+              "type": "text",
+              "text": " continues a partial upload of the same size even when the name differs. "
+            },
+            {
+              "type": "code",
+              "text": "--force"
+            },
+            {
+              "type": "text",
+              "text": " clears the ISO in the library first, without asking. Uploading the ISO that is already stored changes nothing."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "destructive-commands",
+          "text": "Destructive commands",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Destructive commands"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "These commands ask "
+            },
+            {
+              "type": "code",
+              "text": "[y/N]"
+            },
+            {
+              "type": "text",
+              "text": " before they run:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "host poweroff"
+                },
+                {
+                  "type": "text",
+                  "text": " and "
+                },
+                {
+                  "type": "code",
+                  "text": "host panic"
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "disk install <off>"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "disk delete <off>"
+                },
+                {
+                  "type": "text",
+                  "text": ", and "
+                },
+                {
+                  "type": "code",
+                  "text": "guest boot reinstall"
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "vd attach <id> --force"
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "iso clear"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "host addr clear"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "host cert clear"
+                },
+                {
+                  "type": "text",
+                  "text": ", and "
+                },
+                {
+                  "type": "code",
+                  "text": "host idrac clear"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "<off>"
+            },
+            {
+              "type": "text",
+              "text": " is the disk offset in bytes, shown in the "
+            },
+            {
+              "type": "code",
+              "text": "OFF"
+            },
+            {
+              "type": "text",
+              "text": " column of "
+            },
+            {
+              "type": "code",
+              "text": "disk list"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "guest list"
+            },
+            {
+              "type": "text",
+              "text": ". Pass "
+            },
+            {
+              "type": "code",
+              "text": "--yes"
+            },
+            {
+              "type": "text",
+              "text": " to skip the prompt. Without a terminal, as in a script, these commands refuse to run and exit with code "
+            },
+            {
+              "type": "code",
+              "text": "2"
+            },
+            {
+              "type": "text",
+              "text": " unless you pass "
+            },
+            {
+              "type": "code",
+              "text": "--yes"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Raw "
+            },
+            {
+              "type": "code",
+              "text": "raynu api"
+            },
+            {
+              "type": "text",
+              "text": " requests and other commands, such as "
+            },
+            {
+              "type": "code",
+              "text": "guest stop"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "host update confirm"
+            },
+            {
+              "type": "text",
+              "text": ", run without a prompt."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "verified-scope-of-the-cli",
+          "text": "Verified scope of the CLI",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Verified scope of the CLI"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "ordered": false,
+          "items": [
+            {
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "The lab verified "
+                },
+                {
+                  "type": "code",
+                  "text": "host update upload"
+                },
+                {
+                  "type": "text",
+                  "text": " (firmware upload over one connection, with retry after a dropped connection) and "
+                },
+                {
+                  "type": "code",
+                  "text": "--cacert"
+                },
+                {
+                  "type": "text",
+                  "text": " verification in loopback TLS tests against the hypervisor's request handlers. The live R640 session did not overwrite firmware."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "The live R640 session used the macOS build of "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu 0.1.0"
+                },
+                {
+                  "type": "text",
+                  "text": ". Linux builds are covered by CI and host tests."
+                }
+              ]
             }
           ]
         },

@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 80,
-      "in flight": 8,
+      "lived": 81,
+      "in flight": 7,
       "planned": 46,
       "total": 134
     }
@@ -910,10 +910,10 @@
         {
           "id": "E13",
           "capability": "CLI client for the REST API (runs on the operator's machine, not the host)",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "Branch cursor/wave-14-e13-cli (38523506): Nindak Pass-2 GO for R640 live HTTPS verification (raynu operator CLI; host stays shell-less).",
+          "note": "PR #531, regular merge `38e135f357d97cafc04746ea2f8f5da4d1fd0479`. Client HEAD `385235062be11f377c37422f6a68b7535d8eb3ec` (`raynu 0.1.0`); host stays shell-less, zero EFI change. Live R640 target `8e13c3780cb4` / run `52744800140`. Untrusted cert refused with `exit=4`; login over pinned TLS 1.3. Keep-alive 2.95 GB ISO resume streamed 42,698 chunks with zero retries; SHA-256 matched. Audit `chain_ok=true` `total=166`. Evidence `docs/evidence/r640/2026-12-30-38523506-wave-14-e13-cli-ok.md`. `host update upload` (keep-alive firmware chunking + transient retry) and `--cacert` CA-file verification were verified by loopback firmware-handler TLS tests (no live firmware overwrite was run during this R640 session). The live R640 session ran the macOS `raynu 0.1.0` build (`38523506`); Linux client builds are covered by CI/host tests (`./tools/e13-cli-smoke.sh`, `RAYNU-V-E13-CLI-HOST-OK`). Wave 14 stays open. S1 stays 68 of 68. Final is 81 of 134. GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "14"
         },
         {
@@ -961,8 +961,8 @@
           "total": 9
         },
         "Final": {
-          "lived": 9,
-          "in flight": 1,
+          "lived": 10,
+          "in flight": 0,
           "planned": 7,
           "total": 17
         }
@@ -1804,8 +1804,8 @@
       "iron": "A6",
       "why": "TPM measured boot is the only iron row.",
       "counts": {
-        "lived": 0,
-        "in flight": 1,
+        "lived": 1,
+        "in flight": 0,
         "planned": 11,
         "total": 12
       },

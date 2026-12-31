@@ -1,10 +1,10 @@
 # RayNu-V Operator Manual
 
-Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved.
+Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, and the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, and `B15`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, and `B15`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
-> The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11 and Wave 12 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
+> The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
 To bring up a new host, start with the [Install Guide](install.md) and [Cabling](cabling.md).
 
@@ -341,6 +341,73 @@ Both actions are under **Host Actions ▾** in the top bar and ask you to confir
 - **Panic dump** writes a diagnostic dump to the serial console and reboots the host.
 
 After a power loss or restart, the guest saved with **Boot next** starts on its own once RayNu-V boots again.
+
+## Operator CLI (`raynu`)
+
+`raynu` (`E13`) is a command-line client for the same REST API the browser page uses. It runs on your own macOS or Linux machine. The hypervisor host stays shell-less, and `raynu` is not part of the hypervisor image.
+
+### Build the CLI
+
+From a checkout of `main` in the RayNu repository, with Rust installed:
+
+```bash
+cargo build --release -p raynu-cli
+./target/release/raynu --version
+```
+
+Put `target/release/raynu` on your `PATH`. `raynu --help` lists every command, and `raynu <command> --help` describes one.
+
+### Trust the host and sign in
+
+`raynu` verifies the host certificate on every HTTPS connection. It refuses a certificate it does not trust, exits with code `4`, and prints the SHA-256 fingerprint the host presented. Choose one way to trust the host:
+
+- `--pin-sha256 <fingerprint>` accepts only the certificate with that SHA-256. Compare the fingerprint with one you got another way before you pin it. For a certificate you saved under [TLS certificate](#tls-certificate), run `openssl x509 -in cert.pem -noout -fingerprint -sha256`.
+- `--cacert <file>` trusts a CA or host certificate file. The certificate must cover the address or name in `--host`.
+
+```bash
+raynu login --host https://10.99.99.201:8443 --pin-sha256 <fingerprint>
+```
+
+Include `:8443` in the URL. `raynu` reads the operator name from the host, or takes it from `--user`, and asks for the password at a hidden prompt. In a script, pipe the password in with `--password-stdin`.
+
+Login saves the host, the trust setting, and the session token in `~/.config/raynu/config.toml`, readable only by you (mode `0600`). Later commands reuse them. With `--json`, login prints the token as `"token":"<redacted>"`.
+
+> The host keeps one operator session at a time. Signing in with `raynu` replaces the session token of an open browser tab, so that tab asks you to sign in again. Signing in from the browser likewise ends the `raynu` session, and you run `raynu login` again.
+
+### Core commands
+
+| Command | What it does |
+|---------|--------------|
+| `raynu host overview` | Shows guests, build, clock, address, port roles, and update state in one reply. |
+| `raynu guest list` | Lists guests. |
+| `raynu disk list` | Lists datastore disks. |
+| `raynu iso upload <file> [--resume\|--force]` | Uploads an ISO to the [ISO Library](#iso-library) and checks that the SHA-256 on the host matches your file. |
+| `raynu audit export` | Exports the audit chain inventory. `--format json` is the default, `--format csv` gives CSV, and `--out <file>` writes a file. |
+| `raynu logs host\|guest [--follow]` | Shows the host log or a guest serial log. `logs guest <slot>` picks a slot. `--follow` keeps printing new output. |
+| `raynu api <method> <path>` | Sends a raw `GET`, `POST`, or `DELETE` request, such as `raynu api GET /host/clock`. |
+| `raynu logout` | Removes the saved session token from your config file. |
+
+Add `--json` to any command for machine-readable output.
+
+An interrupted ISO upload continues where it stopped when you upload the same file again. `--resume` continues a partial upload of the same size even when the name differs. `--force` clears the ISO in the library first, without asking. Uploading the ISO that is already stored changes nothing.
+
+### Destructive commands
+
+These commands ask `[y/N]` before they run:
+
+- `host poweroff` and `host panic`
+- `disk install <off>`, `disk delete <off>`, and `guest boot reinstall`
+- `vd attach <id> --force`
+- `iso clear`, `host addr clear`, `host cert clear`, and `host idrac clear`
+
+`<off>` is the disk offset in bytes, shown in the `OFF` column of `disk list` and `guest list`. Pass `--yes` to skip the prompt. Without a terminal, as in a script, these commands refuse to run and exit with code `2` unless you pass `--yes`.
+
+Raw `raynu api` requests and other commands, such as `guest stop` and `host update confirm`, run without a prompt.
+
+### Verified scope of the CLI
+
+- The lab verified `host update upload` (firmware upload over one connection, with retry after a dropped connection) and `--cacert` verification in loopback TLS tests against the hypervisor's request handlers. The live R640 session did not overwrite firmware.
+- The live R640 session used the macOS build of `raynu 0.1.0`. Linux builds are covered by CI and host tests.
 
 ## Operational Limits
 
