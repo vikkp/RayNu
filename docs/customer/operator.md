@@ -376,7 +376,7 @@ The host verifies the hash chain before every export. A download with `"chain_ok
 
 ### Update
 
-Open **Configure → Firmware Update**. The update line there is the record, and Overview repeats it.
+Open **Configure → Firmware Update**. The update line there is the record, and Overview repeats it. Each A/B slot holds up to 8 MiB (8,388,608 B).
 
 1. Choose the signed EFI. The stick file you boot is `EFI/BOOT/BOOTX64.EFI`.
 2. Press **Stage update**. The status line stays on `Staging…` until the upload finishes.
@@ -481,6 +481,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 ### Verified scope of the CLI
 
 - The lab verified `host update upload` (firmware upload over one connection, with retry after a dropped connection) and `--cacert` verification in loopback TLS tests against the hypervisor's request handlers. The live R640 session did not overwrite firmware.
+- PR #541 verified live R640 `host update upload` of an image larger than 4 MiB, then rollback, over TLS, without overwriting `BOOTX64.EFI`.
 - The live R640 session used the macOS build of `raynu 0.1.0`. Linux builds are covered by CI and host tests.
 
 ## Operational Limits
