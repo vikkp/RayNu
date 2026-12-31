@@ -27,6 +27,11 @@
           "text": "Sign in with an operator account"
         },
         {
+          "id": "operator-security-e10",
+          "level": 3,
+          "text": "Operator security (E10)"
+        },
+        {
           "id": "sign-in-with-a-token",
           "level": 3,
           "text": "Sign in with a token"
@@ -386,6 +391,14 @@
             },
             {
               "type": "text",
+              "text": " and session security "
+            },
+            {
+              "type": "code",
+              "text": "E10"
+            },
+            {
+              "type": "text",
               "text": ", and Wave 16 FinOps metering "
             },
             {
@@ -607,7 +620,233 @@
             },
             {
               "type": "text",
-              "text": ". The session lasts for the browser tab."
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "operator-security-e10",
+          "text": "Operator security (E10)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Operator security ("
+            },
+            {
+              "type": "code",
+              "text": "E10"
+            },
+            {
+              "type": "text",
+              "text": ")"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The host keeps up to "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "8"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " concurrent operator sessions. A second sign-in from another browser or from "
+            },
+            {
+              "type": "code",
+              "text": "raynu"
+            },
+            {
+              "type": "text",
+              "text": " does not end the first session."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Idle timeout defaults to "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "30"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " minutes and absolute lifetime to "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "480"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " minutes. You can change those under "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Configure → Access & TLS"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ": idle "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "5–1440"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " minutes, absolute "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "15–10080"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " minutes, and the absolute value must be at least the idle value. After 15 seconds without a pointer or key event, background polls send "
+            },
+            {
+              "type": "code",
+              "text": "X-Raynu-Idle: 1"
+            },
+            {
+              "type": "text",
+              "text": " so they do not extend the idle timer."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Sign out"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ends the current session ("
+            },
+            {
+              "type": "code",
+              "text": "POST /auth/logout"
+            },
+            {
+              "type": "text",
+              "text": "). "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Sign out all"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " ends every session ("
+            },
+            {
+              "type": "code",
+              "text": "POST /auth/logout/all"
+            },
+            {
+              "type": "text",
+              "text": ")."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Five failed sign-in attempts lock "
+            },
+            {
+              "type": "code",
+              "text": "POST /auth/login"
+            },
+            {
+              "type": "text",
+              "text": " for "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "300"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " seconds. The page shows the lock and the retry time. Existing sessions keep working during the lock."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code. Interactive TOTP sign-in is currently browser and REST API only; "
+            },
+            {
+              "type": "code",
+              "text": "raynu login"
+            },
+            {
+              "type": "text",
+              "text": " sends the username and password only, with no TOTP prompt or flag."
             }
           ]
         },
@@ -6537,7 +6776,15 @@
             },
             {
               "type": "text",
-              "text": "."
+              "text": ". Interactive TOTP sign-in is currently browser and REST API only; "
+            },
+            {
+              "type": "code",
+              "text": "raynu login"
+            },
+            {
+              "type": "text",
+              "text": " sends the username and password only, with no TOTP prompt or flag."
             }
           ]
         },
@@ -6590,7 +6837,15 @@
               "spans": [
                 {
                   "type": "text",
-                  "text": "The host keeps one operator session at a time. Signing in with "
+                  "text": "The host keeps up to 8 concurrent operator sessions ("
+                },
+                {
+                  "type": "code",
+                  "text": "E10"
+                },
+                {
+                  "type": "text",
+                  "text": "). Signing in with "
                 },
                 {
                   "type": "code",
@@ -6598,23 +6853,23 @@
                 },
                 {
                   "type": "text",
-                  "text": " replaces the session token of an open browser tab, so that tab asks you to sign in again. Signing in from the browser likewise ends the "
+                  "text": " opens another session beside an open browser tab. "
                 },
                 {
                   "type": "code",
-                  "text": "raynu"
+                  "text": "raynu logout"
                 },
                 {
                   "type": "text",
-                  "text": " session, and you run "
+                  "text": " revokes that CLI session on the host with "
                 },
                 {
                   "type": "code",
-                  "text": "raynu login"
+                  "text": "POST /auth/logout"
                 },
                 {
                   "type": "text",
-                  "text": " again."
+                  "text": " and then removes the saved token from your config file."
                 }
               ]
             }
@@ -6849,7 +7104,15 @@
               [
                 {
                   "type": "text",
-                  "text": "Removes the saved session token from your config file."
+                  "text": "Revokes the session on the host with "
+                },
+                {
+                  "type": "code",
+                  "text": "POST /auth/logout"
+                },
+                {
+                  "type": "text",
+                  "text": ", then removes the saved session token from your config file."
                 }
               ]
             ]
@@ -7183,6 +7446,34 @@
                 {
                   "type": "text",
                   "text": ". Linux builds are covered by CI and host tests."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
+                  "text": "raynu logout"
+                },
+                {
+                  "type": "text",
+                  "text": " server-side revocation is covered by loopback E2E tests ("
+                },
+                {
+                  "type": "code",
+                  "text": "raynu_cli/tests/e2e.rs"
+                },
+                {
+                  "type": "text",
+                  "text": "). The live E10 session revoked tokens with HTTPS "
+                },
+                {
+                  "type": "code",
+                  "text": "POST /auth/logout"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             }
