@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13`, disk export and import `C14`, and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 thin provisioning `C12`, datastore snapshots `C13`, disk export and import `C14`, and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -95,7 +95,15 @@ The top line of **Datastore** shows total, used, and free space, and the largest
 | **Install ISO** | Boots the staged ISO with this disk attached and opens the console. The installer can overwrite what is on the disk. |
 | **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. |
 
-Below the disk table, a CLI hint banner reads **Export or import a stopped disk with the CLI** and shows the `raynu disk export` / `raynu disk import` forms (`C14`). Export and import work on a stopped disk in `raw`, `qcow2`, or `VMDK` format and run from the [Operator CLI](#operator-cli-raynu), not from a page button.
+Above the disk list, a CLI hint banner reads **Export or import a stopped disk with the CLI** and shows the `raynu disk export` / `raynu disk import` forms (`C14`). Export and import work on a stopped disk in `raw`, `qcow2`, or `VMDK` format and run from the [Operator CLI](#operator-cli-raynu), not from a page button.
+
+### Thin provisioning (C12)
+
+**Datastore** shows a **Thin Provisioning** card above **Disk & Controller Health**. With no pool it reads **No thin pool**. Enter **Pool MiB** and press **Create thin pool** to reserve one hidden pool extent on the attached virtual disk. Enter **Virtual MiB** and press **Carve thin disk** to create a thin disk; it appears on **Guests** like any other disk and its Datastore row carries a **THIN** tag. **Delete thin pool** asks for confirmation and is refused while thin disks exist.
+
+A thin disk presents its full virtual size to the guest but takes space from the pool only as the guest writes, in 1 MiB slabs. Thin disks may together promise more than the pool holds (virtual overcommit). The card line shows `Pool <MiB> · allocated <MiB> / virtual <MiB> · overcommit <pct>%`, each thin disk shows `THIN @<off> MiB · <allocated> / <virtual> MiB`, and the line adds **80% WARN** or **95% FULL** as the pool fills. Watch that line: a full pool refuses further guest writes.
+
+The page uses `GET /perc/thin` (passive, `X-Raynu-Idle: 1`), `POST /perc/thin/pool`, `POST /perc/thin/pool/delete`, and `POST /perc/thin/disks`. Refusals: `409 busy` on pool delete while thin disks exist, and `409 thin` on **Grow**, **Template**, **Clone**, **Snapshots**, and the C14 CLI chunk export/import of a thin disk. Thick disks are not affected: creating, filling, or deleting a pool leaves existing disks and their guests untouched.
 
 ### Match a disk to its guest
 
@@ -535,6 +543,8 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Embedded RayNu Tools ISO | Read-only in-firmware ISO with the Linux and Windows guest-agent installers. Armed per disk, up to `16` disks. |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
+| Thin pool | `1` per attached VD, `64`–`65536` MiB, allocated in `1 MiB` slabs after a `1 MiB` A/B metadata header |
+| Thin disks | Up to `16`, `64`–`65536` MiB virtual size each. Together they may overcommit the pool's capacity. |
 | Snapshots, host-wide | `8` |
 | Concurrent snapshot jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
