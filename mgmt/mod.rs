@@ -313,6 +313,7 @@ pub fn prop_lifecycle_roundtrip() -> bool {
 
 pub mod api;
 pub mod auth;
+pub mod backup;
 #[cfg(feature = "uefi-bin")]
 pub mod bcm5720;
 pub mod bcm5720_mmio;

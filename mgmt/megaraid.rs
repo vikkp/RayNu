@@ -2505,6 +2505,7 @@ fn perc_fusion_post(bar: u64, bus: u8, dev: u8, func: u8, base: u64) {
     perc_load_guest_pin(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_guest_quota(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_guest_name(bar, target, bytes, dcmd_phys, data_phys);
+    perc_load_backup(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_idrac(bar, target, bytes, dcmd_phys, data_phys);
     perc_load_host_cert(bar, target, bytes, dcmd_phys, data_phys);
 
@@ -3483,6 +3484,35 @@ fn perc_load_guest_name(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_
     serial::write_line("");
 }
 
+/// Read the C15 backup schedule sector. A miss leaves the schedule empty.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_backup(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
+    use crate::boot::serial;
+    let Some(lba) = crate::mgmt::backup::backup_lba(bytes) else {
+        serial::write_line("boot: C15 backup skip lba");
+        return;
+    };
+    let Some((st, timed_out)) = issue_ld_read16(bar, target, lba, frame_phys, data_phys) else {
+        serial::write_line("boot: C15 backup rd skip frame");
+        return;
+    };
+    if timed_out || st != MFI_STAT_OK {
+        serial::write_line("boot: C15 backup rd skip status");
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mut sector = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    // KANI-TARGET: host tests cover the sector, not this load.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data_phys as *const u8, sector.as_mut_ptr(), 512);
+    }
+    let ok = crate::mgmt::backup::restore(&sector);
+    serial::write_str("boot: C15 backup rd lba=");
+    write_dec64(lba);
+    serial::write_line(if ok { " ok" } else { " empty" });
+}
+
 /// Read the iDRAC settings sector. A miss leaves Redfish unconfigured.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn perc_load_idrac(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
@@ -3846,6 +3876,78 @@ fn flush_guest_name_uefi() {
     };
     if matched {
         crate::mgmt::guest_name::ack_dirty(gen);
+        serial::write_line_nowait(" match");
+    }
+}
+
+/// Write a staged C15 backup sector. BACKUP_LOCK is dropped before PercLock.
+pub fn flush_backup() {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_backup_uefi();
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        if let Some((gen, _)) = crate::mgmt::backup::copy_dirty() {
+            crate::mgmt::backup::ack_dirty(gen);
+        }
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_backup_uefi() {
+    use crate::boot::serial;
+    let Some((gen, sector)) = crate::mgmt::backup::copy_dirty() else {
+        return;
+    };
+    let matched = {
+        let _perc = crate::mgmt::perc_lock::Guard::lock();
+        let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+        let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+        let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+        let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+        let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+        let Some(lba) = crate::mgmt::backup::backup_lba(bytes) else {
+            return;
+        };
+        if bar == 0 || frame == 0 || data == 0 {
+            return;
+        }
+        serial::write_str_nowait("boot: C15 backup wr lba=");
+        write_dec64_nowait(lba);
+        let Some((st, timed_out)) = issue_ld_write16_sector(bar, target, lba, frame, data, &sector)
+        else {
+            serial::write_line_nowait(" skip frame");
+            return;
+        };
+        if timed_out || st != MFI_STAT_OK {
+            serial::write_line_nowait(" status (staged, not acked)");
+            return;
+        }
+        let Some((rst, rto)) = issue_ld_read16(bar, target, lba, frame, data) else {
+            serial::write_line_nowait(" rd skip");
+            return;
+        };
+        if rto || rst != MFI_STAT_OK {
+            serial::write_line_nowait(" rd status (staged, not acked)");
+            return;
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let mut back = [0u8; 512];
+        // SAFETY: the READ(16) completed into the payload page.
+        // KANI-TARGET: host tests cover the sector bytes, not this load.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data as *const u8, back.as_mut_ptr(), 512);
+        }
+        if back == sector {
+            true
+        } else {
+            serial::write_line_nowait(" mismatch (staged, not acked)");
+            false
+        }
+    };
+    if matched {
+        crate::mgmt::backup::ack_dirty(gen);
         serial::write_line_nowait(" match");
     }
 }
@@ -5674,6 +5776,7 @@ mod flush_perc_lock_test {
             ("fn flush_guest_pin_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_quota_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_name_uefi()", "copy_dirty()", "ack_dirty("),
+            ("fn flush_backup_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_seeds_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_snap_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_operator_uefi()", "copy_dirty()", "ack_dirty("),

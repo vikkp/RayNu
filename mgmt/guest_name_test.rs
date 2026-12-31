@@ -87,6 +87,7 @@ fn name_lba_sits_four_below_the_seeds_and_overlaps_nothing() {
             ("pin", guest_pin::pin_lba(bytes).unwrap(), 1),
             ("quota", guest_quota::quota_lba(bytes).unwrap(), 1),
             ("snap", guest_snap::snap_lba(bytes).unwrap(), 1),
+            ("backup", backup::backup_lba(bytes).unwrap(), 1),
             ("ports", port_roles::port_roles_lba(bytes).unwrap(), 1),
             ("idrac", megaraid::idrac_cfg_lba(bytes).unwrap(), 1),
             ("iso", megaraid::iso_meta_lba(bytes).unwrap(), 1),
