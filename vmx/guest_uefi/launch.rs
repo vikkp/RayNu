@@ -1910,6 +1910,24 @@ fn ap_halt_wake_ready(s: usize, v: usize) -> bool {
     slot::wake_vcpu_pending(s, v) && slot::take_wake_vcpu(s, v)
 }
 
+/// B18: one 2 ms slice of a CPU-cap hold, outside the lock.
+#[cfg(target_os = "uefi")]
+unsafe fn ap_quota_wait(core: usize, unit: usize) {
+    yield_guest_until(None, || {
+        guest_sched::quota_ap_wait(core, unit);
+        true
+    });
+}
+
+/// Inject for a unit a CPU cap held. An event already in the entry field
+/// was queued before the hold and must not be overwritten.
+#[cfg(target_os = "uefi")]
+pub(super) unsafe fn inject_after_quota_hold() {
+    if ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0) & (1 << 31) == 0 {
+        try_inject_guest_irq();
+    }
+}
+
 /// A halted vCPU's core waits outside the monitor, then enters it again.
 #[cfg(target_os = "uefi")]
 pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
@@ -1928,6 +1946,7 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
             || ap_halt_wake_ready(s, v)
             || crate::devices::guest_nvme::has_completed_inflight(s)
             || crate::devices::guest_virtio_blk::has_completed_inflight(s)
+            || crate::mgmt::guest_quota::disk_wake(s)
             || ap_halt_timed_out(pause, deadline, start, slice)
     });
     slot::set_current(s);
@@ -1938,6 +1957,20 @@ pub unsafe fn ap_halt_pause(core: usize, unit: usize) -> ! {
     if crate::mgmt::guest_pause::pause_pending(s) {
         crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
         remote_recall_and_park(true);
+    }
+    // B18: wait out a CPU cap here. Reloading the context every slice
+    // would cost an XRSTOR, an IBPB, and an XSAVE each time.
+    while guest_sched::ap_quota_still_held(core, unit) {
+        ap_quota_wait(core, unit);
+        slot::set_current(s);
+        slot::set_current_vcpu(v);
+        if crate::arch::host_smp::recall_waiting(core) {
+            remote_recall_and_park(true);
+        }
+        if crate::mgmt::guest_pause::pause_pending(s) {
+            crate::arch::host_smp::post_home_req(s, crate::arch::host_smp::REQ_PAUSE);
+            remote_recall_and_park(true);
+        }
     }
     if lapic_deadline.is_some_and(|d| cpu::rdtsc() >= d) {
         LAPIC_WAKE_PACE.store(true, Ordering::Release);
@@ -1965,7 +1998,7 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
     let slice = hz / 1_000;
     let heartbeat = hz / 20;
     let pace = hz / 20_000;
-    guest_sched::switch_out(unit, true, cpu::rdtsc());
+    guest_sched::switch_out(unit, !guest_sched::is_quota_held(unit), cpu::rdtsc());
     if let Some(held) = crate::arch::host_smp::held_slot(0) {
         crate::arch::host_smp::release_guest(held);
     }
@@ -1993,6 +2026,7 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
             }
             core::hint::spin_loop();
         }
+        guest_sched::quota_park_pace(unit, start, pace, slice);
         // Unit is already saved and GuestLock[s] is still dropped.
         core0_service_parked_control(unit);
         crate::arch::host_smp::acquire_guest(s);
@@ -2018,12 +2052,23 @@ pub unsafe fn core0_halt_pause(unit: usize) -> ! {
         if lapic_deadline.is_some_and(|d| cpu::rdtsc() >= d) {
             LAPIC_WAKE_PACE.store(true, Ordering::Release);
         }
-        try_inject_guest_irq();
+        // B18: a unit held by a CPU cap stays parked until its window ends.
+        let hold = guest_sched::quota_hold_step(unit);
+        if hold == guest_sched::Hold::Wait {
+            crate::arch::host_smp::release_guest(s);
+            continue;
+        }
+        if hold == guest_sched::Hold::Release {
+            inject_after_quota_hold();
+        } else {
+            try_inject_guest_irq();
+        }
         let injected = ops::vmread(VM_ENTRY_INTERRUPTION_INFO).unwrap_or(0) & (1 << 31) != 0
             || vid_irq_deliverable_now();
         let primary = ops::vmread(PRIMARY_PROC_BASED_VM_EXEC_CONTROL).unwrap_or(0) as u32;
         let intr_window_armed = primary & CPU_BASED_INTERRUPT_WINDOW_EXITING != 0;
-        let heartbeat_due = cpu::rdtsc().wrapping_sub(park_start) >= heartbeat;
+        let heartbeat_due = cpu::rdtsc().wrapping_sub(park_start) >= heartbeat
+            || hold == guest_sched::Hold::Release;
         if injected || intr_window_armed || heartbeat_due {
             crate::sched::vcpu::live_halt(s, v);
             if !guest_sched::switch_in(unit, cpu::rdtsc()) {
@@ -2150,8 +2195,10 @@ unsafe fn core0_service_parked_control(unit: usize) {
         if !slot::is_on(ts)
             || !slot::vcpu_up(ts, tv)
             || crate::mgmt::guest_pause::frozen(ts)
+            || !guest_sched::quota_allows(u)
             || !(slot::wake_vcpu_pending(ts, tv)
-                || crate::devices::guest_virtio_net::staging_has_frames(ts))
+                || crate::devices::guest_virtio_net::staging_has_frames(ts)
+                || !guest_sched::is_halted(u))
         {
             continue;
         }
@@ -2244,6 +2291,7 @@ fn core0_halt_wake(
     }
     if crate::devices::guest_nvme::has_completed_inflight(s)
         || crate::devices::guest_virtio_blk::has_completed_inflight(s)
+        || crate::mgmt::guest_quota::disk_wake(s)
     {
         return true;
     }
@@ -2256,8 +2304,10 @@ fn core0_halt_wake(
         if slot::is_on(ts)
             && slot::vcpu_up(ts, tv)
             && !crate::mgmt::guest_pause::frozen(ts)
+            && guest_sched::quota_allows(u)
             && (slot::wake_vcpu_pending(ts, tv)
-                || crate::devices::guest_virtio_net::staging_has_frames(ts))
+                || crate::devices::guest_virtio_net::staging_has_frames(ts)
+                || !guest_sched::is_halted(u))
         {
             return true;
         }

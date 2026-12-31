@@ -1227,3 +1227,135 @@ fn apicv_switch_in_syncs_rvi_and_reenter_injects_when_apicv() {
     assert!(sync.contains("highest_irr_vec()"));
     assert!(sync.contains("GUEST_INTR_STATUS"));
 }
+
+#[test]
+fn b18_capped_pick_defers_throttled_units() {
+    let busy = |u: usize| Other { on: u < 3, ..Other::default() };
+    let home = |_: usize| 0usize;
+    // The current unit is throttled mid-quantum: the next free unit runs.
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, home, |u| u < 2), Pick::Switch(2));
+    // A throttled sibling is skipped.
+    assert_eq!(pick_capped(0, 0, false, 100, 100, 1000, busy, home, |u| u == 1), Pick::Switch(2));
+    // Every unit throttled: stay, and the caller parks.
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, home, |_| true), Pick::Stay);
+    // A free unit on another core is not taken (I1).
+    assert_eq!(pick_capped(0, 0, false, 0, 100, 1000, busy, |u| usize::from(u != 0), |u| u == 0), Pick::Stay);
+    for (idle, used) in [(false, 0), (false, 100), (true, 0)] {
+        assert_eq!(
+            pick_capped(0, 1, idle, used, 100, 1000, busy, home, |_| false),
+            pick_on_core(0, 1, idle, used, 100, 1000, busy, home)
+        );
+    }
+    assert_eq!(hold_step(false, true), Hold::Free);
+    assert_eq!(hold_step(true, true), Hold::Wait);
+    assert_eq!(hold_step(true, false), Hold::Release);
+}
+
+#[test]
+fn b18_scheduler_wiring() {
+    let s = include_str!("guest_sched.rs");
+    assert!(!s.contains("TSC_OFFSET"));
+    assert!(!include_str!("../mgmt/guest_quota.rs").contains("TSC_OFFSET"));
+    let left = &s[s.find("fn on_guest_left()").unwrap()..];
+    assert!(left.find("clear_slot_units(cur)").unwrap() < left.find("guest_quota::clear_slot(cur)").unwrap());
+    let launch = include_str!("guest_uefi/raynu_f_launch.rs");
+    assert!(launch.find("guest_quota::arm_for_launch(").unwrap() < launch.find("guest_sched::mark_running()").unwrap());
+    let inject = include_str!("guest_uefi/inject.rs");
+    assert!(inject.contains("guest_nvme::redrain_deferred("));
+    assert!(inject.contains("guest_virtio_blk::redrain_deferred("));
+}
+
+#[test]
+fn b18_ap_hold_lasts_until_expiry_or_a_ready_sibling() {
+    let home = |u: usize| if u < 3 { 1 } else { 2 };
+    let busy = |_: usize| Other { on: true, ..Other::default() };
+    let only = |k: usize| move |u: usize| if u == k { busy(u) } else { off() };
+    let hold = |held, thr: &dyn Fn(usize) -> bool, sib: &dyn Fn(usize) -> Other| {
+        hold_continues(1, 0, held, STARVE, home, thr, sib)
+    };
+    let none = |_: usize| false;
+    assert!(!hold(false, &none, &|_| off()), "the window ended");
+    assert!(hold(true, &none, &only(0)), "alone on the core");
+    assert!(hold(true, &none, &only(5)), "a unit on another core does not count");
+    assert!(!hold(true, &none, &only(1)), "a ready sibling ends the hold");
+    assert!(hold(true, &|u| u == 1, &only(1)), "a throttled sibling does not");
+    assert!(hold(true, &none, &|_| Other { on: true, paused: true, ..Other::default() }));
+    let idle = Other { on: true, halted: true, ..Other::default() };
+    assert!(hold(true, &none, &|_| idle));
+    assert!(!hold(true, &none, &|_| Other { work: true, ..idle }));
+    assert!(!hold(true, &none, &|_| Other { waited_tsc: STARVE, ..idle }));
+}
+
+#[test]
+fn b18_hold_wiring_in_the_park_paths() {
+    let sched = include_str!("guest_sched.rs");
+    assert!(sched.contains("pub fn is_quota_held(unit: usize) -> bool"));
+    assert!(sched.contains("pub fn ap_quota_still_held(core: usize, unit: usize) -> bool"));
+    let launch = include_str!("guest_uefi/launch.rs");
+    let ap = launch.split_once("pub unsafe fn ap_halt_pause").unwrap().1;
+    let (body, rest) = ap
+        .split_once("while guest_sched::ap_quota_still_held(core, unit) {")
+        .unwrap()
+        .1
+        .split_once("\n    }\n")
+        .unwrap();
+    let wait = body.find("ap_quota_wait(core, unit);").unwrap();
+    let recall = body.find("recall_waiting(core)").unwrap();
+    let pause = body.find("guest_pause::pause_pending(s)").unwrap();
+    assert!(wait < recall && recall < pause);
+    assert!(body.contains("REQ_PAUSE"));
+    assert_eq!(body.matches("remote_recall_and_park(true)").count(), 2);
+    assert!(!body.contains("reenter") && !body.contains("switch_in"));
+    assert!(rest.contains("guest_sched::reenter(unit)"));
+
+    let core0 = launch.split_once("pub unsafe fn core0_halt_pause").unwrap().1;
+    assert!(core0.contains("guest_sched::switch_out(unit, !guest_sched::is_quota_held(unit), cpu::rdtsc());"));
+    assert!(!core0.contains("switch_out(unit, true"));
+}
+
+#[test]
+fn b18_core0_park_ignores_held_siblings_and_resumes_released_ones() {
+    let sched = include_str!("guest_sched.rs");
+    let other = sched
+        .split_once("let other_runnable = (0..MAX_UNITS).any(|u| {")
+        .unwrap()
+        .1
+        .split_once("});")
+        .unwrap()
+        .0;
+    assert!(other.contains("&& !capped(u, now)"));
+    assert!(sched.contains("pub fn is_halted(u: usize) -> bool"));
+    assert!(sched.contains("HALTED.at(slot::unit_slot(u), slot::unit_vcpu(u)).load(Ordering::Acquire)"));
+
+    let launch = include_str!("guest_uefi/launch.rs");
+    let (service, wake) = launch
+        .split_once("unsafe fn core0_service_parked_control")
+        .unwrap()
+        .1
+        .split_once("fn core0_halt_wake")
+        .unwrap();
+    for (src, end) in [(service, "continue;\n        }\n        if crate::arch"), (wake, "return true;")] {
+        let units = src.split_once("for u in 0..slot::MAX_UNITS").unwrap().1;
+        let cond = units.split_once(end).unwrap().0;
+        assert!(cond.contains("guest_sched::quota_allows(u)"), "{cond}");
+        assert!(cond.contains("slot::wake_vcpu_pending(ts, tv)"), "{cond}");
+        assert!(cond.contains("staging_has_frames(ts)"), "{cond}");
+        assert!(cond.contains("|| !guest_sched::is_halted(u)"), "{cond}");
+    }
+}
+
+#[test]
+fn b18_stop_and_pause_clear_the_hold() {
+    let sched = include_str!("guest_sched.rs");
+    let left = sched.split_once("pub unsafe fn on_guest_left()").unwrap().1;
+    assert!(left.contains("clear_quota_hold();"));
+    let home = include_str!("guest_uefi/home.rs");
+    let freeze = home
+        .split_once("unsafe fn freeze_paused_slot")
+        .unwrap()
+        .1
+        .split_once("unsafe fn resume_paused_slot")
+        .unwrap()
+        .0;
+    assert!(freeze.contains("guest_sched::clear_quota_hold();"));
+}

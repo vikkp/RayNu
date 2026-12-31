@@ -263,6 +263,7 @@ pub fn unix_from_civil(
 /// Pre-EBS: sample `GetTime` and print the unix anchor (ADR-025).
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 pub fn capture_rtc_pre_ebs() {
+    crate::mgmt::guest_quota::note_host_boot();
     let Ok(t) = uefi::runtime::get_time() else {
         return;
     };

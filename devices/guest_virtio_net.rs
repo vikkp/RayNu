@@ -974,6 +974,10 @@ fn drain_one(translate: &impl Fn(u64) -> Option<u64>) -> bool {
             crate::boot::serial::write_line("boot: M8.9 virtio-net tx done (not ISO-INSTALL-OK)");
         }
     }
+    // B18: the descriptor is already complete, so a policed drop is silent.
+    if !crate::mgmt::guest_quota::net_admit(true, eth.len()) {
+        return true;
+    }
     let result = tx_eth_frame(eth, translate);
     if !LOGGED_TX.swap(true, Ordering::AcqRel) {
         #[cfg(feature = "uefi-bin")]
@@ -1276,6 +1280,10 @@ fn post_rx(eth: &[u8], translate: &impl Fn(u64) -> Option<u64>) -> bool {
     let last = with_net(|n| n.q[0].last_avail);
     if idx == last {
         return false;
+    }
+    // B18: a policed frame is consumed, so the caller keeps draining.
+    if !crate::mgmt::guest_quota::net_admit(false, eth.len()) {
+        return true;
     }
     let slot = last % QSIZE;
     let Some(ent_hpa) = translate(avail.wrapping_add(4 + u64::from(slot) * 2)) else {
@@ -2271,5 +2279,45 @@ mod guest_virtio_net_test {
         stage_push(2, &eth);
         clear_staged(2);
         assert!(!staging_has_frames(2));
+    }
+
+    #[test]
+    fn b18_quota_meters_and_polices_virtio_frames() {
+        use crate::mgmt::guest_quota::{self as q, GuestQuota};
+        let _guard = lock();
+        slot::set_current(0);
+        reset_keep_config();
+        arm_slot0();
+        q::arm_for_test(0, GuestQuota { net_mbps: 1, ..GuestQuota::unlimited(7) });
+        let mut mem = vec![0u8; 0x4000];
+        let base = mem.as_mut_ptr() as u64;
+        let translate = |gpa: u64| (gpa < 0x4000).then(|| base + gpa);
+        for (i, flags) in [(0usize, 2u8), (1, 0)] {
+            let (desc, avail, used, buf) = (0x100 + i * 0x1000, 0x200 + i * 0x1000, 0x400 + i * 0x1000, 0x800 + i * 0x1000);
+            mem[desc..desc + 8].copy_from_slice(&(buf as u64).to_le_bytes());
+            mem[desc + 8..desc + 12].copy_from_slice(&((VNET_HDR_LEN + 100) as u32).to_le_bytes());
+            mem[desc + 12] = flags;
+            mem[avail + 2] = 2;
+            with_net(|n| {
+                n.status = STATUS_DRIVER_OK;
+                n.q[i] = Queue { enable: 1, desc: desc as u64, avail: avail as u64, used: used as u64, last_avail: 0, used_idx: 0 };
+            });
+        }
+        let eth = [0x02u8; 100];
+        assert!(post_rx(&eth, &translate));
+        assert!(drain_one(&translate));
+        let m = q::live(0);
+        assert_eq!((m.get("net_rx_pkts"), m.get("net_rx_bytes")), (1, 100));
+        assert_eq!((m.get("net_tx_pkts"), m.get("net_tx_bytes")), (1, 100));
+        q::exhaust_net_for_test(0);
+        assert!(post_rx(&eth, &translate), "a policed frame is consumed");
+        assert_eq!(mem[0x402], 1);
+        assert!(drain_one(&translate));
+        assert_eq!(mem[0x1402], 2, "the TX descriptor completes");
+        assert_eq!(q::live(0).get("net_throttled"), 2);
+        q::reset_for_test();
+        reset_keep_config();
+        clear_panel_for_test();
+        clear_start_for_test();
     }
 }

@@ -106,6 +106,7 @@ fn pin_lba_sits_below_the_seeds_and_overlaps_nothing() {
             (crate::mgmt::guest_autostart::autostart_lba(bytes).unwrap(), 1),
             (megaraid::audit_image_lba(bytes).unwrap(), 16),
             (crate::mgmt::guest_nic::catalog_lba(bytes).unwrap(), 1),
+            (crate::mgmt::guest_quota::quota_lba(bytes).unwrap(), 1),
             (last, 1),
         ];
         for (start, len) in spans {

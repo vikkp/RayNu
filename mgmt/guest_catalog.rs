@@ -332,6 +332,9 @@ pub fn guest_catalog_rest_with_body(
     if let Some(rest) = path.strip_prefix(crate::mgmt::guest_pin::PIN_PREFIX) {
         return pin_rest(method, parse_u64_token(rest), authed, body);
     }
+    if let Some(rest) = path.strip_prefix(crate::mgmt::guest_quota::QUOTA_PREFIX) {
+        return quota_rest(method, parse_u64_token(rest), authed, body);
+    }
     if let Some(clone) = parse_clone_route(path) {
         return clone_rest(method, clone, authed, body);
     }
@@ -649,6 +652,73 @@ fn pin_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) -> G
         Ok(n) => ready(200, &buf[..n], None),
         Err(why) => pin_refused(409, why),
     }
+}
+
+fn quota_refused(status: u16, reason: &str) -> GuestCatalogHttp {
+    let mut buf = [0u8; 64];
+    let mut w = JsonBuf::new(&mut buf);
+    w.s("{\"ok\":false,\"reason\":\"");
+    w.s(reason);
+    w.s("\"}");
+    let n = if w.fit { w.n } else { 0 };
+    ready(status, &buf[..n], None)
+}
+
+/// `POST` and `DELETE /perc/quota/{off}` (B18). A running disk takes the
+/// new limits at once.
+fn quota_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) -> GuestCatalogHttp {
+    use crate::mgmt::{disk_clone, disk_store, guest_quota};
+    let _ = guest_quota::QUOTA_PATH;
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Post | RestMethod::Delete) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let Some(off) = off else {
+        return quota_refused(400, "badoff");
+    };
+    let known = if off != 0 && disk_store::attached() {
+        disk_store::disk_size(off).is_some()
+    } else {
+        disk_known(off)
+    };
+    if !known {
+        return quota_refused(409, "nodisk");
+    }
+    if disk_store::is_template(off) {
+        return quota_refused(409, "template");
+    }
+    if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
+        return quota_refused(409, "cloning");
+    }
+    let quota = if matches!(method, RestMethod::Delete) {
+        guest_quota::GuestQuota::unlimited(off)
+    } else {
+        match guest_quota::parse_body(off, body) {
+            Ok(q) => q,
+            Err(why) => return quota_refused(400, why),
+        }
+    };
+    let mut buf = [0u8; 192];
+    match guest_quota::apply(quota, &mut buf) {
+        Ok(n) => ready(200, &buf[..n], None),
+        Err(why) => quota_refused(409, why),
+    }
+}
+
+/// `GET /perc/metering` (B18) over the disks `GET /perc/guests` lists.
+pub fn metering_json(buf: &mut [u8]) -> usize {
+    let mut offs = [0u64; crate::mgmt::guest_quota::METER_DISKS];
+    let mut n = usize::from(crate::mgmt::megaraid::perc_image_boot_latched());
+    let (tails, count) = discovered_tails();
+    for d in tails[..count].iter().filter(|d| d.disk_bytes != 0) {
+        if n < offs.len() {
+            offs[n] = d.spare_off;
+            n += 1;
+        }
+    }
+    crate::mgmt::guest_quota::metering_json(&offs[..n], buf)
 }
 
 fn parse_nic_route(path: &str) -> Option<NicRoute> {
@@ -1566,6 +1636,10 @@ fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCata
                 let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
                 return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
             }
+            if let Err(why) = crate::mgmt::guest_quota::admit_ram(e.spare_off, ram_mib) {
+                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+                return quota_refused(409, why);
+            }
             if crate::mgmt::guest_cpu::save_profile(e.spare_off, cpu, true, ram_mib).is_err() {
                 let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
                 return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
@@ -1906,6 +1980,9 @@ fn start_tail() -> GuestCatalogHttp {
     if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(off) {
         return cpu_refused(need, online);
     }
+    if crate::mgmt::guest_cpu::ram_refusal(off) {
+        return quota_refused(409, "ram_cap");
+    }
     crate::guest::slot::with_slot(slot, || {
         let restarted = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
         match apply_tail_boot_choice(installed, spare, disk_bytes) {
@@ -1957,6 +2034,9 @@ fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
     if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(spare_off) {
         return cpu_refused(need, online);
     }
+    if crate::mgmt::guest_cpu::ram_refusal(spare_off) {
+        return quota_refused(409, "ram_cap");
+    }
     crate::guest::slot::with_slot(slot, || {
         let restarted = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
         match apply_tail_boot_at(installed, spare, disk.spare_off, disk.disk_bytes) {
@@ -2007,6 +2087,9 @@ fn store_tail(
     spare_off: u64,
     disk_bytes: u64,
 ) -> GuestCatalogHttp {
+    if crate::mgmt::guest_cpu::ram_refusal(spare_off) {
+        return quota_refused(409, "ram_cap");
+    }
     let restarted = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
     match apply_tail_choice(installed, spare_bytes, spare_off, disk_bytes) {
         PercChoiceApply::Accepted => {
@@ -2044,6 +2127,9 @@ fn store_choice(choice: u8, installed: bool) -> GuestCatalogHttp {
     };
     if let Some((need, online)) = crate::mgmt::guest_cpu::start_refusal(0) {
         return cpu_refused(need, online);
+    }
+    if crate::mgmt::guest_cpu::ram_refusal(0) {
+        return quota_refused(409, "ram_cap");
     }
     crate::guest::slot::with_slot(slot, || {
         let restarted = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
@@ -2428,6 +2514,7 @@ fn write_list_json(
         }
         write_seed_compact(&mut w, 0);
         crate::mgmt::guest_pin::write_row(&mut w, 0, running_slot_for_window(views));
+        crate::mgmt::guest_quota::write_row(&mut w, 0);
         w.s(",\"boot\":\"/perc/guests/1/start\"}");
     }
     let mut next_id = if installed { 2u64 } else { 1 };
@@ -2493,6 +2580,7 @@ fn write_list_json(
             disk.spare_off,
             running_slot_for_tail(views, disk.spare_off),
         );
+        crate::mgmt::guest_quota::write_row(&mut w, disk.spare_off);
         w.s(",\"boot\":\"/perc/guests/disk/");
         w.u(disk.spare_off);
         w.s("/start\"}");
@@ -5082,5 +5170,120 @@ mod guest_catalog_test {
             other => panic!("{other:?}"),
         }
         b14_reset_linux_lab();
+    }
+
+    #[test]
+    fn b18_list_fits_sixteen_quotas_and_four_running_guests() {
+        use crate::mgmt::guest_quota::{self, GuestQuota};
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::guest_agent::reset_for_test();
+        crate::mgmt::cloud_init::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        guest_quota::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        fill_library_for_seed_create();
+        let host = "abcdefghijklmnopqrstuvwxyz0123456789._-abcdefghijklmnopqrstuvwx";
+        let mut disks = [FoundDisk { spare_off: 0, disk_bytes: 0 }; GUEST_DISK_MAX];
+        for (i, d) in disks.iter_mut().enumerate() {
+            let carved = crate::mgmt::disk_store::carve(64).unwrap();
+            *d = FoundDisk { spare_off: carved.spare_off, disk_bytes: carved.disk_bytes };
+            if i < crate::mgmt::guest_cpu::MAX_ROWS {
+                crate::mgmt::guest_cpu::save_profile(d.spare_off, 2, true, 16384).unwrap();
+            }
+        }
+        for d in &disks[..guest_quota::MAX_ROWS] {
+            guest_quota::put(GuestQuota {
+                spare_off: d.spare_off,
+                cpu_pct: 100,
+                disk_iops: 100_000,
+                disk_mbps: 2000,
+                net_mbps: 10000,
+                ram_cap_mib: 16384,
+            })
+            .unwrap();
+        }
+        let mut views = [crate::mgmt::guest_slots::SlotView::EMPTY; 4];
+        for s in 0..4 {
+            views[s] = crate::mgmt::guest_slots::SlotView {
+                choice: PercSpaChoice::TailBoot { disk_bytes: disks[s].disk_bytes },
+                stopped: false,
+                tail_off: Some(disks[s].spare_off),
+                cd: false,
+            };
+            crate::guest::slot::set_on(s, true);
+            crate::guest::slot::with_slot(s, || {
+                crate::mgmt::guest_agent::feed_line(&format!("GA1 HELLO linux 1 host={host}"));
+                crate::mgmt::guest_agent::feed_line(
+                    "GA1 IP 255.255.255.254,255.255.255.253,255.255.255.252,255.255.255.251",
+                );
+            });
+        }
+        // Combined B17 + B18 worst case: every saved row pins all 15
+        // placeable cores, each running guest reports placement, and every
+        // tail carries a full quota object.
+        use crate::arch::host_smp;
+        use crate::guest::slot;
+        use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
+        let prev_topo = crate::idrac::hw_topo::with_topo(|t| *t);
+        crate::idrac::hw_topo::install_for_test(fx::two_node_srat());
+        host_smp::set_two_node_topo_for_test(16, true);
+        guest_pin::reset_for_test();
+        guest_pin::put(0, PinMode::Cores(0x7fff)).unwrap();
+        for d in &disks[..guest_pin::MAX_ROWS - 1] {
+            guest_pin::put(d.spare_off, PinMode::Cores(0x7fff)).unwrap();
+        }
+        for s in 0..4 {
+            let off = disks[s].spare_off;
+            guest_pin::on_accepted_start(s, off, fx::NODE1_HPA);
+            for v in 0..4 {
+                slot::set_vcpu_up(s, v, true);
+                host_smp::assign_unit(slot::unit(s, v), 10 + v);
+            }
+        }
+        let mut buf = [0u8; CATALOG_BODY_CAP];
+        let n = write_list_json(
+            &mut buf,
+            catalog_numbers(IRON_LD1_BYTES, SLICE1_WINDOW_BYTES, true),
+            false,
+            &views,
+            true,
+            &disks,
+        );
+        let full = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let row = "\"quota\":{\"cpu_pct\":100,\"disk_iops\":100000,\"disk_mbps\":2000,\"net_mbps\":10000,\"ram_cap_mib\":16384}";
+        assert_eq!(full.matches(row).count(), 16, "{full}");
+        assert_eq!(full.matches("\"quota\"").count(), 16, "the unlimited window row has none");
+        assert_eq!(full.matches("\"agent\":{").count(), 4, "{full}");
+        let all = "\"pin\":\"cores:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14\"";
+        assert_eq!(full.matches(all).count(), 16, "{full}");
+        let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
+        assert_eq!(full.matches(live_cores).count(), 4, "{full}");
+        println!("b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
+        assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
+        let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
+        let on = crate::mgmt::host_overview::overview_json(&mut overview);
+        assert!(on > 0, "overview_json truncated");
+        assert!(
+            n + 2048 < crate::mgmt::host_overview::OVERVIEW_BODY_CAP,
+            "overview cap {} catalog {n}",
+            crate::mgmt::host_overview::OVERVIEW_BODY_CAP
+        );
+        for s in 0..4 {
+            host_smp::clear_slot_units(s);
+            crate::guest::slot::set_on(s, false);
+        }
+        guest_pin::reset_for_test();
+        host_smp::reset_topo_for_test();
+        crate::idrac::hw_topo::install_for_test(prev_topo);
+        guest_quota::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::guest_agent::reset_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_store::reset_for_test();
+        clear_perc_spa_choice_for_test();
     }
 }

@@ -2038,3 +2038,50 @@ fn p5a_bar0_cleanup_leaves_unk_zero() {
     crate::devices::guest_hyperv::reset();
     reset();
 }
+
+#[test]
+fn b18_quota_meters_and_polices_e1000e_frames() {
+    use crate::mgmt::guest_quota::{self as q, GuestQuota};
+    setup();
+    bring_up();
+    tx_capture_reset();
+    q::arm_for_test(0, GuestQuota { net_mbps: 1, ..GuestQuota::unlimited(7) });
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let (rx, tx, buf) = (g.base + 0x1000, g.base + 0x2000, g.base + 0x10000);
+    program_rx(&mut g, rx, buf, 8);
+    program_tx(tx, 8);
+    let mut eth = [0u8; 100];
+    eth[..6].copy_from_slice(&mac0());
+    g.put(g.base + 0x3000, &eth);
+    put_legacy(&mut g, tx, 0, tx + 0x1000, 100, 0x09, 0, 0);
+    put_legacy(&mut g, tx, 1, tx + 0x1000, 100, 0x09, 0, 0);
+    assert!(deliver_rx(&eth, &g.translate()));
+    mmio_w(0x3818, 1);
+    assert_eq!(drain_tx(g.translate()), DrainOutcome::Done);
+    let m = q::live(0);
+    assert_eq!((m.get("net_rx_pkts"), m.get("net_rx_bytes")), (1, 100));
+    assert_eq!((m.get("net_tx_pkts"), m.get("net_tx_bytes")), (1, 100));
+
+    q::exhaust_net_for_test(0);
+    assert!(deliver_rx(&eth, &g.translate()), "a policed frame is consumed");
+    assert_eq!(rdh(), 1);
+    mmio_w(0x3818, 2);
+    assert_eq!(drain_tx(g.translate()), DrainOutcome::Done);
+    assert_eq!(tdh(), 2, "the TX ring advances");
+    assert_eq!(tx_captures().len(), 1);
+    assert_eq!(q::live(0).get("net_throttled"), 2);
+
+    // TSO segments are metered once each, retries included.
+    q::advance_ms_for_test(2000);
+    tx_capture_reset();
+    program_tx(tx, 8);
+    tso_ipv4_3000(&mut g, tx);
+    TEST_TX_HOLD_REM.store(2, Ordering::Release);
+    mmio_w(0x3818, 3);
+    assert_eq!(drain_tx(g.translate()), DrainOutcome::Done);
+    let m = q::live(0);
+    assert_eq!((m.get("net_tx_pkts"), m.get("net_tx_bytes")), (4, 100 + 1514 * 2 + 134));
+    q::reset_for_test();
+    reset();
+    slot::set_on(0, false);
+}

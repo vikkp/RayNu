@@ -393,6 +393,7 @@ pub(super) unsafe fn raynu_f_launch_on_stopped_vmcs() -> ! {
     // The slot is on from here: the scheduler may give it the CPU and a
     // leave is a guest that ran (ADR-022).
     arm_pin_for_start();
+    crate::mgmt::guest_quota::arm_for_launch(slot::current(), GUEST_RAM_BYTES.load(Ordering::Acquire));
     guest_sched::mark_running();
     // This VMLAUNCH is the BSP's first entry. Home it on core 0 so a later
     // switch on core 0 does not treat the VMCS as cleared.

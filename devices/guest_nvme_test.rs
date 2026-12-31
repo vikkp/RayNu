@@ -1061,3 +1061,44 @@ fn p3a_nvme_inflight_cap_and_sqhd_order() {
     crate::mgmt::megaraid::perc_async_test_disarm();
     reset();
 }
+
+#[test]
+fn b18_quota_defers_nvme_io_and_redrains_without_a_doorbell() {
+    use crate::mgmt::guest_quota::{self as q, GuestQuota};
+    setup();
+    q::arm_for_test(0, GuestQuota { disk_iops: 10, ..GuestQuota::unlimited(7) });
+    let mut disk = vec![0u8; 64 * 1024];
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    let (buf, cq) = (base + 0x9000, base + 0x5000);
+    g.put(buf, &[0x5A; 1024]);
+    submit_io(&mut g, 0, 0x01, 10, 1, buf, 0, 0, 2);
+    assert_eq!(cq_tail(1), 1);
+    submit_io(&mut g, 1, 0x02, 11, 1, buf, 0, 0, 1);
+    assert_eq!(cq_tail(1), 1, "held back, no completion");
+    assert_eq!(q::live(0).get("disk_throttled"), 1);
+    redrain_deferred(&g.translate());
+    assert_eq!(cq_tail(1), 1);
+
+    q::advance_ms_for_test(100);
+    assert!(q::disk_wake(0));
+    redrain_deferred(&g.translate());
+    assert_eq!(cq_tail(1), 2);
+    let (sct, sc, _, cid, _) = cqe_status(&g, cq, 1);
+    assert_eq!((sct, sc, cid), (0, 0, 11));
+    let m = q::live(0);
+    assert_eq!((m.get("disk_wr_ops"), m.get("disk_wr_bytes")), (1, 1024));
+    assert_eq!((m.get("disk_rd_ops"), m.get("disk_rd_bytes")), (1, 512));
+
+    // Clearing the quota live releases the held command.
+    submit_io(&mut g, 2, 0x02, 12, 1, buf, 0, 0, 1);
+    assert_eq!(cq_tail(1), 2);
+    q::put(GuestQuota::unlimited(7)).unwrap();
+    redrain_deferred(&g.translate());
+    assert_eq!(cq_tail(1), 3);
+    q::reset_for_test();
+    clear_test_disk();
+    reset();
+}

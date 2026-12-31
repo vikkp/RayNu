@@ -137,6 +137,10 @@ pub(super) unsafe fn freeze_paused_slot(s: usize, already_saved: bool) {
     if !crate::mgmt::guest_pause::pause_pending(s) {
         return;
     }
+    // Freezing another slot leaves the parked slot's hold in place.
+    if (0..slot::MAX_VCPUS).any(|v| guest_sched::is_quota_held(slot::unit(s, v))) {
+        guest_sched::clear_quota_hold();
+    }
     let _life = crate::arch::host_smp::LifecycleGuard::enter(s);
     slot::set_current(s);
     if !already_saved && slot::current() == s {

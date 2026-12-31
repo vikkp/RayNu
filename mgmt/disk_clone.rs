@@ -254,6 +254,8 @@ pub fn start_clone(
     let made = crate::mgmt::disk_store::carve_cloning(total_bytes / MIB)?;
     let dst_off = made.spare_off;
     crate::mgmt::guest_pin::forget(dst_off);
+    // B18: a clone starts unlimited, even when a stale quota names `dst_off`.
+    crate::mgmt::guest_quota::forget(dst_off);
     if need_profile {
         if crate::mgmt::guest_cpu::save_profile(dst_off, vcpus, is_win, ram).is_err() {
             rollback_dst(dst_off, false, false);

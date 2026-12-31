@@ -369,6 +369,20 @@ fn format_http_html(status: u16, content_type: &str, body: &[u8], out: &mut [u8]
     Some(need)
 }
 
+/// Render a 200 JSON body inside `out`, so a large body needs no stack copy.
+fn render_json_in_place(out: &mut [u8], cap: usize, render: impl FnOnce(&mut [u8]) -> usize) -> Option<usize> {
+    const ROOM: usize = 384;
+    let end = out.len().min(ROOM + cap);
+    let n = if end > ROOM { render(&mut out[ROOM..end]) } else { 0 };
+    if n == 0 {
+        return format_http_response(409, "application/json", b"{\"ok\":false,\"reason\":\"size\"}", out);
+    }
+    let header = HeaderBuf::new(200, status_text(200), "application/json", n);
+    out[..header.len()].copy_from_slice(header.as_bytes());
+    out.copy_within(ROOM..ROOM + n, header.len());
+    Some(header.len() + n)
+}
+
 /// Tiny fixed header builder (no alloc).
 struct HeaderBuf {
     buf: [u8; 384],
@@ -648,6 +662,21 @@ pub fn handle_http_request(
         }
     }
     // ADR-021 B17: `/perc/topology` and `/perc/pin/{off}` are served here too.
+    // ADR-021 B18. `/perc/quota/{off}` is served by the guest catalog. The
+    // meters of every disk can outgrow its body, so they render in place.
+    if parsed.path == crate::mgmt::guest_quota::METERING_PATH {
+        if !auth_allows(parsed.auth_token) {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return render_json_in_place(
+            out,
+            crate::mgmt::guest_quota::METERING_BODY_CAP,
+            crate::mgmt::guest_catalog::metering_json,
+        );
+    }
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,
