@@ -29,6 +29,7 @@ fn quiesce() {
     crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
     crate::mgmt::disk_clone::reset_for_test();
     crate::mgmt::guest_snap::reset_for_test();
+    crate::mgmt::thin_store::reset_for_test();
     disk_store::reset_for_test();
     for s in 0..crate::guest::slot::MAX_GUESTS {
         crate::guest::slot::set_on(s, false);
@@ -809,6 +810,26 @@ fn disk_off_zero_is_rejected_as_nodisk() {
     assert_eq!(run.0, 404, "{}", run.1);
     assert!(run.1.contains("\"reason\":\"nodisk\""), "{}", run.1);
     assert_eq!(start_run(Some(0)).unwrap_err(), "nodisk");
+}
+
+#[test]
+fn thin_disk_backup_is_409() {
+    let _rig = Rig::new();
+    crate::mgmt::thin_store::create_pool(64).unwrap();
+    let (off, _) = crate::mgmt::thin_store::create_disk(64).unwrap();
+    assert!(crate::mgmt::thin_store::is_thin(off));
+    assert_eq!(disk_guard(off), Some("thin"));
+    let d = disk_store::carve(64).unwrap();
+    arm_target(d.spare_off);
+    assert_eq!(start_run(Some(off)).unwrap_err(), "thin");
+    let run = rest(
+        RestMethod::Post,
+        RUN_PATH,
+        true,
+        &format!("{{\"disk_off\":{off}}}"),
+    );
+    assert_eq!(run.0, 409, "{}", run.1);
+    assert!(run.1.contains("\"reason\":\"thin\""), "{}", run.1);
 }
 
 #[test]

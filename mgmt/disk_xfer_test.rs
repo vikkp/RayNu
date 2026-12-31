@@ -272,3 +272,38 @@ fn binary_body_survives_non_utf8() {
     reset_for_test();
     reset_host_for_test();
 }
+
+#[test]
+fn chunk_zero_and_flush_refuse_a_disk_mid_backup() {
+    let _g = guard();
+    let off = setup();
+    crate::mgmt::backup::reset_for_test();
+    crate::mgmt::backup::save_config(
+        true,
+        off,
+        60,
+        [10, 99, 99, 10],
+        9000,
+        b"/backup/disk.raw",
+        Some(b"secret"),
+    )
+    .unwrap();
+    crate::mgmt::backup::start_run(None).unwrap();
+    assert!(crate::mgmt::backup::is_busy(off));
+    let get = auth_get(&format!("/perc/disks/{off}/chunk/0/512"));
+    let post = auth_post(&format!("/perc/disks/{off}/chunk/0"), &[0x5au8; 512]);
+    let zero = format!(
+        "POST /perc/disks/{off}/zero/0/512 HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    );
+    let flush = format!(
+        "POST /perc/disks/{off}/flush HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    );
+    for (st, _, body) in [http(&get), http_bytes(&post), http(&zero), http(&flush)] {
+        assert_eq!(st, 409);
+        assert_eq!(body, br#"{"ok":false,"reason":"backing_up"}"#);
+    }
+    crate::mgmt::backup::cancel();
+    crate::mgmt::backup::reset_for_test();
+    reset_for_test();
+    reset_host_for_test();
+}

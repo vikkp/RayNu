@@ -541,6 +541,9 @@ fn disk_live(off: u64) -> bool {
 
 /// Why a disk cannot be exported right now.
 pub fn disk_guard(off: u64) -> Option<&'static str> {
+    if crate::mgmt::thin_store::is_thin(off) {
+        return Some("thin");
+    }
     if disk_live(off) {
         return Some("running");
     }
@@ -1445,7 +1448,7 @@ fn refused(status: u16, why: &str) -> BackupHttp {
 fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
-        "busy" | "running" | "cloning" | "snapshotting" => 409,
+        "busy" | "running" | "cloning" | "snapshotting" | "thin" => 409,
         _ => 400,
     }
 }
