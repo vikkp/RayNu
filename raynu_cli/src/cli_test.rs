@@ -209,6 +209,7 @@ const HANDLED: &[&str] = &[
     "iso upload a.iso --force",
     "disk export 1048576 --out disk.raw --format raw",
     "disk import disk.qcow2 --format auto --name lab",
+    "disk import disk.raw --off 1048576 --yes",
     "logs host --follow --interval 200",
     "logs guest 2",
     "audit export --format csv --out a.csv",

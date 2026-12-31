@@ -56,6 +56,11 @@ fn parse_header(buf: &[u8]) -> Result<Header> {
     if !(9..=21).contains(&cluster_bits) {
         return Err(Error::general("qcow2 cluster_bits out of range"));
     }
+    let backing_off = be64(&buf[8..16]);
+    let backing_size = be32(&buf[16..20]);
+    if backing_off != 0 || backing_size != 0 {
+        return Err(Error::general("qcow2 backing files are not supported"));
+    }
     let crypt = be32(&buf[32..]);
     if crypt != 0 {
         return Err(Error::general("encrypted qcow2 images are not supported"));
@@ -96,7 +101,15 @@ impl Reader {
         if h.size == 0 || h.size % 512 != 0 {
             return Err(Error::general("qcow2 virtual size must be a multiple of 512"));
         }
-        let mut l1 = vec![0u8; (h.l1_size as usize).saturating_mul(8)];
+        let cluster = 1u64 << h.cluster_bits;
+        let min_l1 = h.size.div_ceil(cluster).div_ceil(cluster / L2_ENTRY);
+        let l1_cap = min_l1.max(1024).min(1_048_576);
+        if u64::from(h.l1_size) < min_l1 || u64::from(h.l1_size) > l1_cap {
+            return Err(Error::general("qcow2 l1_size is out of range"));
+        }
+        let l1_bytes = usize::try_from(u64::from(h.l1_size).saturating_mul(8))
+            .map_err(|_| Error::general("qcow2 l1_size is out of range"))?;
+        let mut l1 = vec![0u8; l1_bytes];
         if !l1.is_empty() {
             read_exact_at(&mut file, h.l1_off, &mut l1)?;
         }
@@ -135,7 +148,10 @@ impl Reader {
                 done += n;
                 continue;
             }
-            let l2_off = be64(&self.l1[(l1_idx as usize) * 8..]) & 0x00ff_ffff_ffff_fe00;
+            let l1_byte = (l1_idx as usize)
+                .checked_mul(8)
+                .ok_or_else(|| Error::general("qcow2 L1 offset overflow"))?;
+            let l2_off = be64(&self.l1[l1_byte..]) & 0x00ff_ffff_ffff_fe00;
             if l2_off == 0 {
                 buf[done..done + n].fill(0);
                 done += n;
@@ -147,7 +163,10 @@ impl Reader {
                 self.l2_off = l2_off;
             }
             let l2_idx = (cluster_idx % l2_entries) as usize;
-            let entry = be64(&self.l2[l2_idx * 8..]);
+            let entry_off = l2_idx
+                .checked_mul(8)
+                .ok_or_else(|| Error::general("qcow2 L2 offset overflow"))?;
+            let entry = be64(&self.l2[entry_off..]);
             if entry & COMPRESSED != 0 {
                 return Err(Error::general(
                     "compressed qcow2 clusters are not supported",
@@ -156,7 +175,9 @@ impl Reader {
             if entry & ZERO_FLAG != 0 || entry & 0x00ff_ffff_ffff_fe00 == 0 {
                 buf[done..done + n].fill(0);
             } else {
-                let data_off = (entry & 0x00ff_ffff_ffff_fe00) + in_cluster;
+                let data_off = (entry & 0x00ff_ffff_ffff_fe00)
+                    .checked_add(in_cluster)
+                    .ok_or_else(|| Error::general("qcow2 data offset overflow"))?;
                 read_exact_at(&mut self.file, data_off, &mut buf[done..done + n])?;
             }
             done += n;

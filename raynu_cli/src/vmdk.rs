@@ -70,21 +70,40 @@ fn parse_sparse(hdr: &[u8]) -> Result<Sparse> {
     if capacity.checked_mul(512).is_none() || grain.checked_mul(512).is_none() {
         return Err(Error::general("VMDK size overflow"));
     }
+    let gd_off = le64(&hdr[56..]);
+    if gd_off == u64::MAX {
+        return Err(Error::general(
+            "footer-based streamOptimized VMDK is not supported",
+        ));
+    }
     Ok(Sparse {
         capacity,
         grain,
         flags,
         rgd_off: le64(&hdr[48..]),
-        gd_off: le64(&hdr[56..]),
+        gd_off,
         overhead: le64(&hdr[64..]),
         num_gtes,
     })
 }
 
 fn descriptor_extent(text: &str, base: &Path) -> Result<(PathBuf, bool, u64)> {
+    let mut found: Option<(PathBuf, bool, u64)> = None;
     for line in text.lines() {
         let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("parentfilenamehint") {
+            return Err(Error::general("delta/snapshot VMDK is not supported"));
+        }
+        if let Some(rest) = lower.strip_prefix("parentcid=") {
+            if rest.trim() != "ffffffff" {
+                return Err(Error::general("delta/snapshot VMDK is not supported"));
+            }
+        }
         if let Some(rest) = line.strip_prefix("RW ") {
+            if found.is_some() {
+                return Err(Error::general("multi-extent VMDK is not supported"));
+            }
             let mut parts = rest.split_whitespace();
             let sectors: u64 = parts
                 .next()
@@ -105,10 +124,10 @@ fn descriptor_extent(text: &str, base: &Path) -> Result<(PathBuf, bool, u64)> {
             let size = sectors
                 .checked_mul(512)
                 .ok_or_else(|| Error::general("VMDK extent size overflow"))?;
-            return Ok((path, sparse, size));
+            found = Some((path, sparse, size));
         }
     }
-    Err(Error::general("VMDK descriptor has no RW extent"))
+    found.ok_or_else(|| Error::general("VMDK descriptor has no RW extent"))
 }
 
 enum Extent {
@@ -139,18 +158,37 @@ impl Reader {
         let n = file.read(&mut head).map_err(|e| Error::general(e.to_string()))?;
         if n >= 4 && is_sparse(&head) {
             let s = parse_sparse(&head)?;
-            let nb_grains = (s.capacity * 512).div_ceil(s.grain * 512);
+            let size = s
+                .capacity
+                .checked_mul(512)
+                .ok_or_else(|| Error::general("VMDK size overflow"))?;
+            let grain_bytes = s
+                .grain
+                .checked_mul(512)
+                .ok_or_else(|| Error::general("VMDK grain overflow"))?;
+            let nb_grains = size.div_ceil(grain_bytes);
             let gd_entries = nb_grains.div_ceil(u64::from(s.num_gtes));
-            let mut gd = vec![0u8; (gd_entries as usize).saturating_mul(4)];
+            if gd_entries == 0 || gd_entries > 1_048_576 {
+                return Err(Error::general("VMDK grain directory is out of range"));
+            }
+            let gd_bytes = gd_entries
+                .checked_mul(4)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| Error::general("VMDK grain directory is out of range"))?;
+            let gd_file_off = s
+                .gd_off
+                .checked_mul(512)
+                .ok_or_else(|| Error::general("VMDK grain directory offset overflow"))?;
+            let mut gd = vec![0u8; gd_bytes];
             if !gd.is_empty() {
-                read_exact_at(&mut file, s.gd_off * 512, &mut gd)?;
+                read_exact_at(&mut file, gd_file_off, &mut gd)?;
             }
             let _ = (s.flags, s.rgd_off, s.overhead);
             return Ok(Self {
                 extent: Extent::Sparse(SparseReader {
                     file,
-                    grain_bytes: s.grain * 512,
-                    size: s.capacity * 512,
+                    grain_bytes,
+                    size,
                     gd,
                     num_gtes: s.num_gtes,
                     gt_sector: 0,
@@ -271,15 +309,28 @@ pub fn write_stream(
     let capacity = size / 512;
     let nb_grains = size.div_ceil(GRAIN_BYTES);
     let gd_entries = nb_grains.div_ceil(u64::from(GT_ENTRIES));
-    let mut index = vec![0u32; nb_grains as usize];
 
+    let cylinders = (capacity / (255 * 63)).max(1);
     let desc = format!(
-        "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\ncreateType=\"monolithicSparse\"\n\nRW {capacity} SPARSE \"{}\"\n\nddb.adapterType = \"lsilogic\"\nddb.geometry.sectors = \"63\"\nddb.geometry.heads = \"255\"\nddb.virtualHWVersion = \"4\"\n",
+        "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\ncreateType=\"monolithicSparse\"\n\nRW {capacity} SPARSE \"{}\"\n\nddb.adapterType = \"lsilogic\"\nddb.geometry.cylinders = \"{cylinders}\"\nddb.geometry.sectors = \"63\"\nddb.geometry.heads = \"255\"\nddb.virtualHWVersion = \"4\"\n",
         path.file_name().and_then(|s| s.to_str()).unwrap_or("disk.vmdk")
     );
     let desc_sectors = (desc.len() as u64).div_ceil(512).max(1);
     let desc_off = 1u64;
-    let data_sector = align_up(desc_off + desc_sectors, GRAIN);
+    let gd_off = desc_off + desc_sectors;
+    let gt_sectors = (u64::from(GT_ENTRIES) * 4).div_ceil(512);
+    let gd_sectors = (gd_entries * 4).div_ceil(512).max(1);
+    let gt_base = gd_off
+        .checked_add(gd_sectors)
+        .ok_or_else(|| Error::general("VMDK metadata overflow"))?;
+    let meta_end = gt_base
+        .checked_add(
+            gd_entries
+                .checked_mul(gt_sectors)
+                .ok_or_else(|| Error::general("VMDK metadata overflow"))?,
+        )
+        .ok_or_else(|| Error::general("VMDK metadata overflow"))?;
+    let data_sector = align_up(meta_end, GRAIN);
 
     let mut file = File::create(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
     file.write_all(&[0u8; 512])
@@ -288,10 +339,22 @@ pub fn write_stream(
     desc_buf[..desc.len()].copy_from_slice(desc.as_bytes());
     file.write_all(&desc_buf)
         .map_err(|e| Error::general(e.to_string()))?;
-    let pad = (data_sector - (desc_off + desc_sectors)) * 512;
-    if pad > 0 {
-        file.write_all(&vec![0u8; pad as usize])
-            .map_err(|e| Error::general(e.to_string()))?;
+    let reserved = data_sector
+        .checked_sub(gd_off)
+        .and_then(|n| n.checked_mul(512))
+        .ok_or_else(|| Error::general("VMDK metadata overflow"))?;
+    file.write_all(&vec![0u8; reserved as usize])
+        .map_err(|e| Error::general(e.to_string()))?;
+
+    let mut gts = vec![0u8; (gd_entries * gt_sectors * 512) as usize];
+    let mut gd = vec![0u8; (gd_sectors * 512) as usize];
+    for gd_idx in 0..gd_entries {
+        let gt_sector = gt_base + gd_idx * gt_sectors;
+        if gt_sector > u64::from(u32::MAX) {
+            return Err(Error::general("VMDK grain table sector exceeds u32"));
+        }
+        gd[(gd_idx as usize) * 4..(gd_idx as usize) * 4 + 4]
+            .copy_from_slice(&(gt_sector as u32).to_le_bytes());
     }
 
     let mut grain = vec![0u8; GRAIN_BYTES as usize];
@@ -307,43 +370,26 @@ pub fn write_stream(
         if zero || grain.iter().all(|&b| b == 0) {
             continue;
         }
+        if sector > u64::from(u32::MAX) {
+            return Err(Error::general("VMDK grain sector exceeds u32"));
+        }
         file.seek(SeekFrom::Start(sector * 512))
             .map_err(|e| Error::general(e.to_string()))?;
         file.write_all(&grain)
             .map_err(|e| Error::general(e.to_string()))?;
-        index[i as usize] = sector as u32;
+        let gd_idx = (i / u64::from(GT_ENTRIES)) as usize;
+        let gte = (i % u64::from(GT_ENTRIES)) as usize;
+        let gt_off = gd_idx * (gt_sectors as usize) * 512 + gte * 4;
+        gts[gt_off..gt_off + 4].copy_from_slice(&(sector as u32).to_le_bytes());
         sector += GRAIN;
     }
 
-    let gt_sectors = (u64::from(GT_ENTRIES) * 4).div_ceil(512);
-    let gd_sectors = (gd_entries * 4).div_ceil(512).max(1);
-    let mut gd = vec![0u8; (gd_sectors * 512) as usize];
-    for gd_idx in 0..gd_entries as usize {
-        let mut any = false;
-        let mut gt = vec![0u8; (gt_sectors * 512) as usize];
-        for gte in 0..GT_ENTRIES as usize {
-            let gidx = gd_idx as u64 * u64::from(GT_ENTRIES) + gte as u64;
-            if gidx >= nb_grains {
-                break;
-            }
-            if index[gidx as usize] != 0 {
-                gt[gte * 4..gte * 4 + 4].copy_from_slice(&index[gidx as usize].to_le_bytes());
-                any = true;
-            }
-        }
-        if !any {
-            continue;
-        }
-        gd[gd_idx * 4..gd_idx * 4 + 4].copy_from_slice(&(sector as u32).to_le_bytes());
-        file.seek(SeekFrom::Start(sector * 512))
-            .map_err(|e| Error::general(e.to_string()))?;
-        file.write_all(&gt).map_err(|e| Error::general(e.to_string()))?;
-        sector += gt_sectors;
-    }
-    let gd_off = sector;
     file.seek(SeekFrom::Start(gd_off * 512))
         .map_err(|e| Error::general(e.to_string()))?;
     file.write_all(&gd).map_err(|e| Error::general(e.to_string()))?;
+    file.seek(SeekFrom::Start(gt_base * 512))
+        .map_err(|e| Error::general(e.to_string()))?;
+    file.write_all(&gts).map_err(|e| Error::general(e.to_string()))?;
 
     let mut hdr = [0u8; 512];
     put_le32(&mut hdr[0..], MAGIC);
@@ -387,4 +433,28 @@ pub fn inspect_header(path: &Path) -> Result<(u32, u64, u64, u32)> {
         .map_err(|e| Error::general(e.to_string()))?;
     let s = parse_sparse(&hdr)?;
     Ok((s.flags, s.rgd_off, s.overhead, s.num_gtes))
+}
+
+/// Grain-directory layout used by unit tests: `(gd_off, overhead, gd_entries, zero_gdes)`.
+pub fn inspect_layout(path: &Path) -> Result<(u64, u64, u64, usize)> {
+    let mut f = File::open(path).map_err(|e| Error::general(e.to_string()))?;
+    let mut hdr = [0u8; 512];
+    f.read_exact(&mut hdr)
+        .map_err(|e| Error::general(e.to_string()))?;
+    let s = parse_sparse(&hdr)?;
+    let size = s.capacity.checked_mul(512).unwrap_or(0);
+    let grain_bytes = s.grain.checked_mul(512).unwrap_or(1);
+    let nb_grains = size.div_ceil(grain_bytes);
+    let gd_entries = nb_grains.div_ceil(u64::from(s.num_gtes));
+    let mut gd = vec![0u8; (gd_entries as usize).saturating_mul(4)];
+    let gd_file_off = s
+        .gd_off
+        .checked_mul(512)
+        .ok_or_else(|| Error::general("VMDK grain directory offset overflow"))?;
+    read_exact_at(&mut f, gd_file_off, &mut gd)?;
+    let zeros = gd
+        .chunks_exact(4)
+        .filter(|e| le32(e) == 0)
+        .count();
+    Ok((s.gd_off, s.overhead, gd_entries, zeros))
 }

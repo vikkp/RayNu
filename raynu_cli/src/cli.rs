@@ -320,6 +320,7 @@ pub const COMMANDS: &[Spec] = &[
                 "Image format (default auto)",
             ),
             opt("name", "display_name", "Optional guest display name"),
+            YES,
         ],
         "Import a raw, qcow2, or VMDK image onto a guest disk",
     ),

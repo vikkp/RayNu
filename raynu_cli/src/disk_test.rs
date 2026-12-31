@@ -152,6 +152,22 @@ fn streaming_multi_mib_sparse_qcow2_and_vmdk() {
     assert_eq!(overhead % 128, 0);
     assert!(gtes > 0);
 
+    let (gd_off, over, gd_entries, zeros) = crate::vmdk::inspect_layout(&vmdk).unwrap();
+    assert_eq!(zeros, 0, "every GD entry must point at a grain table");
+    assert_eq!(over, overhead);
+    let gt_sectors = 4u64;
+    let gd_sectors = (gd_entries * 4).div_ceil(512).max(1);
+    assert!(
+        over >= gd_off + gd_sectors + gd_entries * gt_sectors,
+        "overHead {over} must cover GD at {gd_off} and {gd_entries} grain tables"
+    );
+    let desc = std::fs::read(&vmdk).unwrap();
+    let text = String::from_utf8_lossy(&desc[512..1024]);
+    assert!(
+        text.contains("ddb.geometry.cylinders"),
+        "descriptor missing cylinders: {text}"
+    );
+
     let _ = std::fs::remove_file(qcow);
     let _ = std::fs::remove_file(vmdk);
 }
@@ -197,4 +213,96 @@ fn rejects_bad_magic_and_bounds() {
     assert!(crate::raw::virtual_size(&p2).is_err());
     let _ = std::fs::remove_file(p);
     let _ = std::fs::remove_file(p2);
+}
+
+fn qcow_header(backing_off: u64, backing_size: u32, size: u64, l1_size: u32) -> Vec<u8> {
+    let mut h = vec![0u8; 104];
+    h[..4].copy_from_slice(b"QFI\xfb");
+    h[4..8].copy_from_slice(&3u32.to_be_bytes());
+    h[8..16].copy_from_slice(&backing_off.to_be_bytes());
+    h[16..20].copy_from_slice(&backing_size.to_be_bytes());
+    h[20..24].copy_from_slice(&16u32.to_be_bytes());
+    h[24..32].copy_from_slice(&size.to_be_bytes());
+    h[36..40].copy_from_slice(&l1_size.to_be_bytes());
+    h[96..100].copy_from_slice(&4u32.to_be_bytes());
+    h[100..104].copy_from_slice(&104u32.to_be_bytes());
+    h
+}
+
+#[test]
+fn qcow2_rejects_backing_files_and_huge_l1() {
+    let off = tmp("back-off.qcow2");
+    std::fs::write(&off, qcow_header(104, 0, 512, 1)).unwrap();
+    let err = crate::qcow2::virtual_size(&off).unwrap_err();
+    assert!(err.msg.contains("backing files"), "{}", err.msg);
+
+    let size = tmp("back-size.qcow2");
+    std::fs::write(&size, qcow_header(0, 8, 512, 1)).unwrap();
+    let err = crate::qcow2::virtual_size(&size).unwrap_err();
+    assert!(err.msg.contains("backing files"), "{}", err.msg);
+
+    let huge = tmp("huge-l1.qcow2");
+    std::fs::write(&huge, qcow_header(0, 0, 512, 2_000_000)).unwrap();
+    let err = crate::qcow2::virtual_size(&huge).unwrap_err();
+    assert!(err.msg.contains("l1_size"), "{}", err.msg);
+
+    let _ = std::fs::remove_file(off);
+    let _ = std::fs::remove_file(size);
+    let _ = std::fs::remove_file(huge);
+}
+
+fn sparse_hdr(gd_off: u64) -> Vec<u8> {
+    let mut hdr = vec![0u8; 512];
+    hdr[..4].copy_from_slice(&0x564d_444bu32.to_le_bytes());
+    hdr[4..8].copy_from_slice(&1u32.to_le_bytes());
+    hdr[8..12].copy_from_slice(&1u32.to_le_bytes());
+    hdr[12..20].copy_from_slice(&128u64.to_le_bytes());
+    hdr[20..28].copy_from_slice(&128u64.to_le_bytes());
+    hdr[44..48].copy_from_slice(&512u32.to_le_bytes());
+    hdr[56..64].copy_from_slice(&gd_off.to_le_bytes());
+    hdr
+}
+
+#[test]
+fn vmdk_rejects_multi_extent_delta_and_footer() {
+    let multi = tmp("multi.vmdk");
+    std::fs::write(
+        &multi,
+        "# Disk DescriptorFile\nversion=1\nparentCID=ffffffff\nRW 128 SPARSE \"a.vmdk\"\nRW 128 SPARSE \"b.vmdk\"\n",
+    )
+    .unwrap();
+    let err = crate::vmdk::virtual_size(&multi).unwrap_err();
+    assert!(err.msg.contains("multi-extent"), "{}", err.msg);
+
+    let hint = tmp("hint.vmdk");
+    std::fs::write(
+        &hint,
+        "# Disk DescriptorFile\nversion=1\nparentCID=ffffffff\nparentFileNameHint=\"parent.vmdk\"\nRW 128 SPARSE \"a.vmdk\"\n",
+    )
+    .unwrap();
+    let err = crate::vmdk::virtual_size(&hint).unwrap_err();
+    assert!(err.msg.contains("delta/snapshot"), "{}", err.msg);
+
+    let cid = tmp("cid.vmdk");
+    std::fs::write(
+        &cid,
+        "# Disk DescriptorFile\nversion=1\nparentCID=FFFFFFFE\nRW 128 SPARSE \"a.vmdk\"\n",
+    )
+    .unwrap();
+    let err = crate::vmdk::virtual_size(&cid).unwrap_err();
+    assert!(err.msg.contains("delta/snapshot"), "{}", err.msg);
+
+    let footer = tmp("footer.vmdk");
+    std::fs::write(&footer, sparse_hdr(u64::MAX)).unwrap();
+    let err = crate::vmdk::virtual_size(&footer).unwrap_err();
+    assert!(
+        err.msg.contains("streamOptimized") || err.msg.contains("footer"),
+        "{}",
+        err.msg
+    );
+
+    let _ = std::fs::remove_file(multi);
+    let _ = std::fs::remove_file(hint);
+    let _ = std::fs::remove_file(cid);
+    let _ = std::fs::remove_file(footer);
 }

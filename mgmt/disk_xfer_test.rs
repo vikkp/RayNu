@@ -130,6 +130,52 @@ fn write_read_zero_flush_round_trip() {
 }
 
 #[test]
+fn flush_refuses_template_and_running_disk() {
+    let _g = guard();
+    let off = setup();
+    set_template(off, true).unwrap();
+    let (st, _, body) = http(&format!(
+        "POST /perc/disks/{off}/flush HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    ));
+    assert_eq!(st, 409);
+    assert!(String::from_utf8_lossy(&body).contains("template"));
+    set_template(off, false).unwrap();
+    reset_for_test();
+    reset_host_for_test();
+
+    // Tail boot only reports a running disk when the spare offset sits at
+    // or past the 8 GiB image window and the disk is larger than that window.
+    crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+    attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+    let run = crate::mgmt::disk_store::carve(10240).unwrap();
+    crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
+    let applied = crate::guest::slot::with_slot(1, || {
+        crate::mgmt::perc_boot_choice::apply_tail_boot_at(
+            true,
+            IRON_LD1_BYTES,
+            run.spare_off,
+            run.disk_bytes,
+        )
+    });
+    assert_eq!(
+        applied,
+        crate::mgmt::perc_boot_choice::PercChoiceApply::Accepted
+    );
+    crate::guest::slot::set_on(1, true);
+    let (st, _, body) = http(&format!(
+        "POST /perc/disks/{}/flush HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n",
+        run.spare_off
+    ));
+    assert_eq!(st, 409, "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("running"));
+    crate::guest::slot::set_on(1, false);
+    crate::mgmt::perc_boot_choice::clear_perc_spa_choice_for_test();
+    crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+    reset_for_test();
+    reset_host_for_test();
+}
+
+#[test]
 fn template_export_ok_import_refused() {
     let _g = guard();
     let off = setup();

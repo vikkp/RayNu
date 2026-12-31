@@ -1232,7 +1232,9 @@ fn disk_export_import_round_trip_raw_qcow2_vmdk() {
         // Export hashes the carved 64 MiB disk, which is zero-padded past the image.
         assert_eq!(exported.u64_of("bytes"), Some(64 * 1024 * 1024));
         let back = c
-            .run(&format!("{tls} --json disk import {out} --off {off} --format {fmt}"))
+            .run(&format!(
+                "{tls} --json disk import {out} --off {off} --format {fmt} --yes"
+            ))
             .ok()
             .json();
         assert_eq!(back.u64_of("off"), Some(off));
@@ -1245,4 +1247,39 @@ fn disk_export_import_round_trip_raw_qcow2_vmdk() {
         assert_eq!(&got[..img.len()], img.as_slice(), "{fmt}");
         assert!(got[img.len()..].iter().all(|&b| b == 0), "{fmt} pad");
     }
+}
+
+#[test]
+fn disk_import_off_requires_yes() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let pin = fingerprint(&cert);
+    let c = s.cli();
+    let tls = format!("--pin-sha256 {pin}");
+    fw::disk_xfer::reset_host_for_test();
+    fw::megaraid::store_discovered(&[vd(1, false)]);
+    c.run(&format!("{tls} vd attach 1 --yes")).ok();
+    fw::disk_store::restore_table(fw::disk_store::DiskTable::empty(
+        fw::megaraid::PERC_IMAGE_BYTES,
+    ));
+
+    let img = vec![0x11u8; 64 * 1024];
+    let raw_path = s.file("yes.raw", &img);
+    let imported = c
+        .run(&format!(
+            "{tls} --json disk import {raw_path} --format raw --name c14yes"
+        ))
+        .ok()
+        .json();
+    let off = imported.u64_of("off").unwrap();
+    let refused = c
+        .run(&format!(
+            "{tls} disk import {raw_path} --off {off} --format raw"
+        ))
+        .code(2);
+    assert!(refused.err.contains("--yes"), "{}", refused.err);
+    c.run(&format!(
+        "{tls} disk import {raw_path} --off {off} --format raw --yes"
+    ))
+    .ok();
 }

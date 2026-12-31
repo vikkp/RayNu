@@ -370,6 +370,11 @@ impl App<'_, '_> {
                 crate::disk::export_disk(&c, inv, &mut self.ctx.stdout, &mut self.err)
             }
             "disk import" => {
+                if let Some(off) = inv.flag("off") {
+                    self.confirm(&format!(
+                        "Import onto disk {off} and overwrite its contents?"
+                    ))?;
+                }
                 let c = self.authed()?;
                 crate::disk::import_disk(&c, inv, &mut self.ctx.stdout, &mut self.err)
             }

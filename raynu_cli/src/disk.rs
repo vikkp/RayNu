@@ -91,6 +91,19 @@ impl ImageReader {
     }
 }
 
+/// Retry a keep-alive request after a dropped connection. Two retries.
+fn send_retry(c: &KeepAliveSession<'_>, req: &Request) -> Result<crate::http::Response> {
+    let mut last = None;
+    for attempt in 0..=2 {
+        match c.send(req) {
+            Ok(r) => return Ok(r),
+            Err(e) if e.is_transient() && attempt < 2 => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| Error::network("keep-alive retry exhausted")))
+}
+
 fn disk_bytes(c: &KeepAliveSession<'_>, off: u64) -> Result<u64> {
     let r = c.send(&Request::get("/perc/disks"))?;
     if r.status == 401 {
@@ -116,7 +129,7 @@ fn disk_bytes(c: &KeepAliveSession<'_>, off: u64) -> Result<u64> {
 
 fn get_chunk(c: &KeepAliveSession<'_>, off: u64, byte_off: u64, len: usize) -> Result<(Vec<u8>, bool)> {
     let path = format!("/perc/disks/{off}/chunk/{byte_off}/{len}");
-    let r = c.send(&Request::get(&path))?;
+    let r = send_retry(c, &Request::get(&path))?;
     if r.status == 401 {
         return Err(Error::auth("unauthorized; run `raynu login`"));
     }
@@ -142,7 +155,7 @@ fn get_chunk(c: &KeepAliveSession<'_>, off: u64, byte_off: u64, len: usize) -> R
 fn post_chunk(c: &KeepAliveSession<'_>, off: u64, byte_off: u64, body: &[u8]) -> Result<()> {
     let path = format!("/perc/disks/{off}/chunk/{byte_off}");
     let req = Request::post(&path).body("application/octet-stream", body.to_vec());
-    let r = c.send(&req)?;
+    let r = send_retry(c, &req)?;
     if !r.is_success() {
         return Err(Error::api(format!(
             "POST {path} failed: HTTP {} {}",
@@ -158,7 +171,7 @@ fn post_zero(c: &KeepAliveSession<'_>, off: u64, byte_off: u64, len: u64) -> Res
     while done < len {
         let n = (len - done).min(ZERO_MAX);
         let path = format!("/perc/disks/{off}/zero/{}/{n}", byte_off + done);
-        let r = c.send(&Request::post(&path))?;
+        let r = send_retry(c, &Request::post(&path))?;
         if !r.is_success() {
             return Err(Error::api(format!(
                 "POST {path} failed: HTTP {} {}",

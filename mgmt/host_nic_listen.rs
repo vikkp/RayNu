@@ -277,7 +277,7 @@ fn wrap_session_try_exchange(
             return None;
         }
         session.clear_http();
-        return Some(false);
+        return Some(wants_close);
     }
     let raw = core::str::from_utf8(raw_bytes).unwrap_or("");
     // SAFETY: BSP-only coexist; PRE-EBS tables leaked for the HTTP codec.

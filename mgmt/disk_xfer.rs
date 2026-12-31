@@ -477,9 +477,7 @@ fn zero_span(off: u64, byte_off: u64, len: u64) -> Result<(), (u16, &'static str
 }
 
 fn flush_disk(off: u64) -> Result<(), (u16, &'static str)> {
-    let Some(bytes) = crate::mgmt::disk_store::disk_size(off) else {
-        return Err((404, "nodisk"));
-    };
+    let bytes = import_guard(off)?;
     if !spare_flush() {
         return Err((409, "io"));
     }
