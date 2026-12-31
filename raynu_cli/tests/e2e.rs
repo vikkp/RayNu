@@ -1181,3 +1181,60 @@ fn binary_exit_codes() {
     );
     assert_eq!(bin(&["disk", "create", "64"]).status.code(), Some(5));
 }
+
+#[test]
+fn disk_export_import_round_trip_raw_qcow2_vmdk() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let pin = fingerprint(&cert);
+    let c = s.cli();
+    let tls = format!("--pin-sha256 {pin}");
+    fw::disk_xfer::reset_host_for_test();
+    fw::megaraid::store_discovered(&[vd(1, false)]);
+    c.run(&format!("{tls} vd attach 1 --yes")).ok();
+    fw::disk_store::restore_table(fw::disk_store::DiskTable::empty(
+        fw::megaraid::PERC_IMAGE_BYTES,
+    ));
+
+    let mut img = vec![0u8; 256 * 1024];
+    for i in (0..img.len()).step_by(4096) {
+        img[i] = 0xa5;
+        img[i + 1] = (i / 4096) as u8;
+    }
+    let last = img.len() - 1;
+    img[last] = 0x5a;
+    let want = raynu_cli::tls::hex(&raynu_cli::tls::sha256(&img));
+
+    let raw_path = s.file("src.raw", &img);
+    let imported = c
+        .run(&format!("{tls} --json disk import {raw_path} --format raw --name c14raw"))
+        .ok()
+        .json();
+    assert_eq!(imported.str_of("sha256"), Some(want.as_str()));
+    let off = imported.u64_of("off").unwrap();
+
+    for (fmt, name) in [("raw", "out.raw"), ("qcow2", "out.qcow2"), ("vmdk", "out.vmdk")] {
+        let out = s.file(name, []);
+        let exported = c
+            .run(&format!(
+                "{tls} --json disk export {off} --out {out} --format {fmt}"
+            ))
+            .ok()
+            .json();
+        // Export hashes the carved 64 MiB disk, which is zero-padded past the image.
+        assert_eq!(exported.u64_of("bytes"), Some(64 * 1024 * 1024));
+        let back = c
+            .run(&format!("{tls} --json disk import {out} --off {off} --format {fmt}"))
+            .ok()
+            .json();
+        assert_eq!(back.u64_of("off"), Some(off));
+        let raw_back = s.file(&format!("back-{fmt}.raw"), []);
+        c.run(&format!(
+            "{tls} disk export {off} --out {raw_back} --format raw"
+        ))
+        .ok();
+        let got = std::fs::read(&raw_back).unwrap();
+        assert_eq!(&got[..img.len()], img.as_slice(), "{fmt}");
+        assert!(got[img.len()..].iter().all(|&b| b == 0), "{fmt} pad");
+    }
+}

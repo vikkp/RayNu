@@ -300,6 +300,29 @@ pub const COMMANDS: &[Spec] = &[
     ),
     spec("disk clone-status", "", &[], "Show clone progress"),
     spec("disk clone-cancel", "", &[], "Cancel the running clone"),
+    spec(
+        "disk export",
+        "off",
+        &[
+            opt("out", "file", "Destination image path"),
+            opt("format", "raw|qcow2|vmdk", "Image format (default raw)"),
+        ],
+        "Export a stopped guest disk or template",
+    ),
+    spec(
+        "disk import",
+        "file",
+        &[
+            opt("off", "disk", "Existing disk offset (default: carve a new disk)"),
+            opt(
+                "format",
+                "auto|raw|qcow2|vmdk",
+                "Image format (default auto)",
+            ),
+            opt("name", "display_name", "Optional guest display name"),
+        ],
+        "Import a raw, qcow2, or VMDK image onto a guest disk",
+    ),
     spec("iso status", "", &[], "Show the ISO library"),
     spec(
         "iso upload",

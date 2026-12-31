@@ -420,22 +420,25 @@ fn serve_one_tcp4_exchange(
     }
 
     let n = (rx_data.data_length as usize).min(rx_buf.len());
-    let raw = core::str::from_utf8(&rx_buf[..n]).unwrap_or("");
-
     let out = crate::mgmt::http::http_reply_buf();
-    let wn = unsafe {
-        crate::mgmt::pre_ebs_mgmt::with_pre_ebs_mgmt(|m| {
-            handle_http_request(
-                &mut m.vms,
-                &mut m.images,
-                &mut m.iso_plan,
-                &mut m.iso_install,
-                raw,
-                out,
-            )
-        })
-    }
-    .unwrap_or(0);
+    let wn = if let Some(n) = crate::mgmt::disk_xfer::disk_xfer_http_response(&rx_buf[..n], out) {
+        n
+    } else {
+        let raw = core::str::from_utf8(&rx_buf[..n]).unwrap_or("");
+        unsafe {
+            crate::mgmt::pre_ebs_mgmt::with_pre_ebs_mgmt(|m| {
+                handle_http_request(
+                    &mut m.vms,
+                    &mut m.images,
+                    &mut m.iso_plan,
+                    &mut m.iso_install,
+                    raw,
+                    out,
+                )
+            })
+        }
+        .unwrap_or(0)
+    };
     if wn == 0 {
         return Err(MgmtListenError::ServeFailed);
     }

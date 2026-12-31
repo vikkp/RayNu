@@ -207,6 +207,8 @@ const HANDLED: &[&str] = &[
     "host update upload fw.efi",
     "iso upload a.iso --name b.iso --resume",
     "iso upload a.iso --force",
+    "disk export 1048576 --out disk.raw --format raw",
+    "disk import disk.qcow2 --format auto --name lab",
     "logs host --follow --interval 200",
     "logs guest 2",
     "audit export --format csv --out a.csv",

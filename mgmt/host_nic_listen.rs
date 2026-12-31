@@ -272,6 +272,13 @@ fn wrap_session_try_exchange(
         session.clear_http();
         return Some(false);
     }
+    if let Some(n) = crate::mgmt::disk_xfer::disk_xfer_http_response(raw_bytes, out) {
+        if n == 0 || !seal_and_queue(session, sock, &out[..n], wrap) {
+            return None;
+        }
+        session.clear_http();
+        return Some(false);
+    }
     let raw = core::str::from_utf8(raw_bytes).unwrap_or("");
     // SAFETY: BSP-only coexist; PRE-EBS tables leaked for the HTTP codec.
     // KANI-TARGET: host HTTP tests cover the codec; this wrap is firmware-only.

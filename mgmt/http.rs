@@ -548,6 +548,17 @@ pub fn handle_http_request(
         return format_http_html(200, "text/html; charset=utf-8", body, out);
     }
     let authorize = || request_authorized(&parsed);
+    // C14: chunked disk transfer. Binary POST bodies are also handled on
+    // the raw path before this UTF-8 parser.
+    if crate::mgmt::disk_xfer::is_xfer_path(parsed.path) {
+        return crate::mgmt::disk_xfer::disk_xfer_rest(
+            parsed.method,
+            parsed.path,
+            authorize(),
+            http_body(raw).as_bytes(),
+            out,
+        );
+    }
     // E4: host serial log tail (Bearer). Not a guest console.
     if parsed.path == "/perc/library/status" {
         if !matches!(parsed.method, RestMethod::Get) {

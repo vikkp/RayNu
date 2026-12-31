@@ -159,6 +159,7 @@ fn dispatch(raw: &[u8]) -> Vec<u8> {
     // Same order as `wrap_session_try_exchange` in mgmt/host_nic_listen.rs.
     let n = mgmt::fw_update::update_http_response(raw, &mut out)
         .or_else(|| mgmt::iso_library::library_http_response(raw, &mut out))
+        .or_else(|| mgmt::disk_xfer::disk_xfer_http_response(raw, &mut out))
         .unwrap_or_else(|| {
             let mut t = mgmt::VmTable::new();
             let mut i = mgmt::datastore::ImageTable::new();
