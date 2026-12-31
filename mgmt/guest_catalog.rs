@@ -5221,6 +5221,28 @@ mod guest_catalog_test {
                 );
             });
         }
+        // Combined B17 + B18 worst case: every saved row pins all 15
+        // placeable cores, each running guest reports placement, and every
+        // tail carries a full quota object.
+        use crate::arch::host_smp;
+        use crate::guest::slot;
+        use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
+        let prev_topo = crate::idrac::hw_topo::with_topo(|t| *t);
+        crate::idrac::hw_topo::install_for_test(fx::two_node_srat());
+        host_smp::set_two_node_topo_for_test(16, true);
+        guest_pin::reset_for_test();
+        guest_pin::put(0, PinMode::Cores(0x7fff)).unwrap();
+        for d in &disks[..guest_pin::MAX_ROWS - 1] {
+            guest_pin::put(d.spare_off, PinMode::Cores(0x7fff)).unwrap();
+        }
+        for s in 0..4 {
+            let off = disks[s].spare_off;
+            guest_pin::on_accepted_start(s, off, fx::NODE1_HPA);
+            for v in 0..4 {
+                slot::set_vcpu_up(s, v, true);
+                host_smp::assign_unit(slot::unit(s, v), 10 + v);
+            }
+        }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
             &mut buf,
@@ -5235,13 +5257,27 @@ mod guest_catalog_test {
         assert_eq!(full.matches(row).count(), 16, "{full}");
         assert_eq!(full.matches("\"quota\"").count(), 16, "the unlimited window row has none");
         assert_eq!(full.matches("\"agent\":{").count(), 4, "{full}");
+        let all = "\"pin\":\"cores:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14\"";
+        assert_eq!(full.matches(all).count(), 16, "{full}");
+        let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
+        assert_eq!(full.matches(live_cores).count(), 4, "{full}");
         println!("b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
-        assert!(crate::mgmt::host_overview::overview_json(&mut overview) > 0);
+        let on = crate::mgmt::host_overview::overview_json(&mut overview);
+        assert!(on > 0, "overview_json truncated");
+        assert!(
+            n + 2048 < crate::mgmt::host_overview::OVERVIEW_BODY_CAP,
+            "overview cap {} catalog {n}",
+            crate::mgmt::host_overview::OVERVIEW_BODY_CAP
+        );
         for s in 0..4 {
+            host_smp::clear_slot_units(s);
             crate::guest::slot::set_on(s, false);
         }
+        guest_pin::reset_for_test();
+        host_smp::reset_topo_for_test();
+        crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();
         crate::mgmt::guest_cpu::restore(&[0u8; 512]);
         crate::mgmt::guest_agent::reset_for_test();

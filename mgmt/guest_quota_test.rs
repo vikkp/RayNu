@@ -117,9 +117,11 @@ fn quota_lba_is_two_below_the_seeds_and_overlaps_nothing() {
     for bytes in [IRON_LD1_BYTES, megaraid::DATASTORE_MIN_BYTES, 500 << 30] {
         let lba = quota_lba(bytes).unwrap();
         let seed = seed_lba(bytes).unwrap();
-        let pin = seed - B17_PIN_LBA_BELOW_SEED;
+        let pin = crate::mgmt::guest_pin::pin_lba(bytes).unwrap();
+        assert_eq!(pin, seed - B17_PIN_LBA_BELOW_SEED);
         assert_eq!(pin, seed - 1);
         assert_eq!(lba, seed - 2);
+        assert_ne!(lba, pin);
         assert_ne!(lba, 0);
         let last = megaraid::spare_last_lba(bytes).unwrap();
         assert!(lba >= last + 1 - megaraid::HIGH_META_RESERVE / 512 && lba <= last);
