@@ -72,6 +72,11 @@
           "text": "Disks"
         },
         {
+          "id": "thin-provisioning-c12",
+          "level": 3,
+          "text": "Thin provisioning (C12)"
+        },
+        {
           "id": "match-a-disk-to-its-guest",
           "level": 3,
           "text": "Match a disk to its guest"
@@ -380,7 +385,15 @@
             },
             {
               "type": "text",
-              "text": ", the Wave 13 datastore snapshots "
+              "text": ", the Wave 13 thin provisioning "
+            },
+            {
+              "type": "code",
+              "text": "C12"
+            },
+            {
+              "type": "text",
+              "text": ", datastore snapshots "
             },
             {
               "type": "code",
@@ -1768,7 +1781,7 @@
           "spans": [
             {
               "type": "text",
-              "text": "Below the disk table, a CLI hint banner reads "
+              "text": "Above the disk list, a CLI hint banner reads "
             },
             {
               "type": "strong",
@@ -1846,6 +1859,334 @@
             {
               "type": "text",
               "text": ", not from a page button."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "thin-provisioning-c12",
+          "text": "Thin provisioning (C12)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Thin provisioning (C12)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " shows a "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Thin Provisioning"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " card above "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk & Controller Health"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". With no pool it reads "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "No thin pool"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". Enter "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Pool MiB"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Create thin pool"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to reserve one hidden pool extent on the attached virtual disk. Enter "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Virtual MiB"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Carve thin disk"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " to create a thin disk; it appears on "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Guests"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " like any other disk and its Datastore row carries a "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "THIN"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " tag. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Delete thin pool"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " asks for confirmation and is refused while thin disks exist."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "A thin disk presents its full virtual size to the guest but takes space from the pool only as the guest writes, in 1 MiB slabs. Thin disks may together promise more than the pool holds (virtual overcommit). The card line shows "
+            },
+            {
+              "type": "code",
+              "text": "Pool <MiB> · allocated <MiB> / virtual <MiB> · overcommit <pct>%"
+            },
+            {
+              "type": "text",
+              "text": ", each thin disk shows "
+            },
+            {
+              "type": "code",
+              "text": "THIN @<off> MiB · <allocated> / <virtual> MiB"
+            },
+            {
+              "type": "text",
+              "text": ", and the line adds "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "80% WARN"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " or "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "95% FULL"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " as the pool fills. Watch that line: a full pool refuses further guest writes."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The page uses "
+            },
+            {
+              "type": "code",
+              "text": "GET /perc/thin"
+            },
+            {
+              "type": "text",
+              "text": " (passive, "
+            },
+            {
+              "type": "code",
+              "text": "X-Raynu-Idle: 1"
+            },
+            {
+              "type": "text",
+              "text": "), "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/thin/pool"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/thin/pool/delete"
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/thin/disks"
+            },
+            {
+              "type": "text",
+              "text": ". Refusals: "
+            },
+            {
+              "type": "code",
+              "text": "409 busy"
+            },
+            {
+              "type": "text",
+              "text": " on pool delete while thin disks exist, and "
+            },
+            {
+              "type": "code",
+              "text": "409 thin"
+            },
+            {
+              "type": "text",
+              "text": " on "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Grow"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Template"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Clone"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Snapshots"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and the C14 CLI chunk export/import of a thin disk. Thick disks are not affected: creating, filling, or deleting a pool leaves existing disks and their guests untouched."
             }
           ]
         },
@@ -8699,6 +9040,94 @@
                 {
                   "type": "code",
                   "text": "1"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Thin pool"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " per attached VD, "
+                },
+                {
+                  "type": "code",
+                  "text": "64"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "65536"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB, allocated in "
+                },
+                {
+                  "type": "code",
+                  "text": "1 MiB"
+                },
+                {
+                  "type": "text",
+                  "text": " slabs after a "
+                },
+                {
+                  "type": "code",
+                  "text": "1 MiB"
+                },
+                {
+                  "type": "text",
+                  "text": " A/B metadata header"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Thin disks"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Up to "
+                },
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "64"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "65536"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB virtual size each. Together they may overcommit the pool's capacity."
                 }
               ]
             ],
