@@ -676,6 +676,7 @@ pub fn handle_http_request(
             crate::mgmt::guest_quota::METERING_BODY_CAP,
             crate::mgmt::guest_catalog::metering_json,
         );
+    }
     // ADR-021 B16: the polled snapshot reads render in place.
     if matches!(parsed.method, RestMethod::Get)
         && (parsed.path == "/perc/snapshots" || parsed.path == "/perc/snapshot/status")

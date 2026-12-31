@@ -549,6 +549,47 @@ fn busy_disk_refuses_nic_save_and_detach() {
 }
 
 #[test]
+fn busy_disk_refuses_pin_and_quota_edits() {
+    use crate::mgmt::{guest_pin, guest_quota};
+    use RestMethod::*;
+    let off = setup();
+    let other = disk_store::carve(64).unwrap().spare_off;
+    guest_pin::reset_for_test();
+    guest_quota::reset_for_test();
+    let pin = |o: u64| format!("/perc/pin/{o}");
+    let quota = |o: u64| format!("/perc/quota/{o}");
+    let auto = r#"{"mode":"auto"}"#;
+    let half = r#"{"cpu_pct":50}"#;
+    let guarded = || {
+        assert!(is_busy(off));
+        refused(Post, &pin(off), auto, 409, "snapshotting");
+        refused(Delete, &pin(off), "", 409, "snapshotting");
+        refused(Post, &quota(off), half, 409, "snapshotting");
+        refused(Delete, &quota(off), "", 409, "snapshotting");
+    };
+
+    let mut io = Mem::default();
+    let id = start_create(off, "x", false).unwrap();
+    guarded();
+    // Only the disk under the job is guarded.
+    for (m, p, b) in [(Post, pin(other), auto), (Delete, pin(other), ""), (Post, quota(other), half), (Delete, quota(other), "")] {
+        assert_eq!(rest(m, &p, b).0, 200, "{p}");
+    }
+    assert_eq!(finish(&mut io), SnapState::Done, "{}", job().reason);
+    start_revert(id, false).unwrap();
+    guarded();
+    cancel_with(&mut io).unwrap();
+
+    assert_eq!(rest(Post, &pin(off), auto).0, 200);
+    assert_eq!(rest(Delete, &pin(off), "").0, 200);
+    assert_eq!(rest(Post, &quota(off), half).0, 200);
+    assert_eq!(rest(Delete, &quota(off), "").0, 200);
+    guest_pin::reset_for_test();
+    guest_quota::reset_for_test();
+    teardown();
+}
+
+#[test]
 fn live_snapshot_pauses_drains_captures_and_resumes() {
     let off = setup_bootable();
     let mut io = Mem::default();

@@ -653,6 +653,9 @@ fn pin_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) -> G
     if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
         return pin_refused(409, "cloning");
     }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return pin_refused(409, "snapshotting");
+    }
     let mode = if matches!(method, RestMethod::Delete) {
         guest_pin::PinMode::Auto
     } else {
@@ -705,6 +708,9 @@ fn quota_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) ->
     }
     if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
         return quota_refused(409, "cloning");
+    }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return quota_refused(409, "snapshotting");
     }
     let quota = if matches!(method, RestMethod::Delete) {
         guest_quota::GuestQuota::unlimited(off)
@@ -4886,6 +4892,7 @@ mod guest_catalog_test {
                 slot::set_vcpu_up(s, v, true);
                 host_smp::assign_unit(slot::unit(s, v), 10 + v);
             }
+        }
         // B16: the most rows that can carry `"snaps"`.
         crate::mgmt::guest_snap::reset_for_test();
         for i in 0..crate::mgmt::guest_snap::MAX_SNAPS {
@@ -5386,9 +5393,9 @@ mod guest_catalog_test {
                 );
             });
         }
-        // Combined B17 + B18 worst case: every saved row pins all 15
-        // placeable cores, each running guest reports placement, and every
-        // tail carries a full quota object.
+        // Combined B16 + B17 + B18 worst case: every saved row pins all 15
+        // placeable cores, each running guest reports placement, every
+        // tail carries a full quota object, and eight rows carry snaps.
         use crate::arch::host_smp;
         use crate::guest::slot;
         use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
@@ -5408,6 +5415,17 @@ mod guest_catalog_test {
                 host_smp::assign_unit(slot::unit(s, v), 10 + v);
             }
         }
+        crate::mgmt::guest_snap::reset_for_test();
+        for i in 0..crate::mgmt::guest_snap::MAX_SNAPS {
+            let mut snap = crate::mgmt::guest_snap::SnapRow::EMPTY;
+            snap.guest_off = disks[i].spare_off;
+            snap.snap_off = (1 << 40) + (i as u64) * (1 << 20);
+            snap.disk_mib = 64;
+            snap.vcpus = 1;
+            snap.name_len = 1;
+            snap.name[0] = b's';
+            crate::mgmt::guest_snap::insert_for_test(snap);
+        }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
             &mut buf,
@@ -5426,11 +5444,16 @@ mod guest_catalog_test {
         assert_eq!(full.matches(all).count(), 16, "{full}");
         let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
         assert_eq!(full.matches(live_cores).count(), 4, "{full}");
-        println!("b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
+        assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
+        println!("b16+b17+b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
         let on = crate::mgmt::host_overview::overview_json(&mut overview);
         assert!(on > 0, "overview_json truncated");
+        println!(
+            "b16+b17+b18 worst-case overview bytes: {on} of {}",
+            crate::mgmt::host_overview::OVERVIEW_BODY_CAP
+        );
         assert!(
             n + 2048 < crate::mgmt::host_overview::OVERVIEW_BODY_CAP,
             "overview cap {} catalog {n}",
@@ -5440,6 +5463,7 @@ mod guest_catalog_test {
             host_smp::clear_slot_units(s);
             crate::guest::slot::set_on(s, false);
         }
+        crate::mgmt::guest_snap::reset_for_test();
         guest_pin::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);

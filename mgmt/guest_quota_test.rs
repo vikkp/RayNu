@@ -140,12 +140,14 @@ fn quota_lba_is_two_below_the_seeds_and_overlaps_nothing() {
             (crate::mgmt::guest_autostart::autostart_lba(bytes).unwrap(), 1),
             (megaraid::audit_image_lba(bytes).unwrap(), 16),
             (crate::mgmt::guest_nic::catalog_lba(bytes).unwrap(), 1),
+            (crate::mgmt::guest_snap::snap_lba(bytes).unwrap(), 1),
             (last, 1),
             (map.slot_lba[0], map.header_lba - map.slot_lba[0] + 1),
         ];
         for (start, len) in spans {
             assert!(!(start..start + len).contains(&lba), "overlap with {start}");
         }
+        assert_eq!(crate::mgmt::guest_snap::snap_lba(bytes), Some(seed - 3));
     }
     assert_eq!(quota_lba(0), None);
     assert_eq!(quota_lba(512), None);
