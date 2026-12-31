@@ -2,7 +2,7 @@
 
 STATUS=closed
 
-**C12 lived.** Thin provisioning (one hidden pool extent on LD1, lazy 1 MiB slabs, virtual overcommit) lived on the R640 over HTTPS under UEFI Secure Boot through the REST API and the Datastore page. Wave 13 stays current and open (4 lived / 1 in flight / 5 planned: `C12`, `C13`, `C14`, and `C16` lived; `C15` in flight). S1 stays 68 of 68. Final is 91 of 134 (1 in flight, 43 planned). GitHub Latest stays [`v0.1.9-wave9-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.9-wave9-closed). HDA stays **99%** and **0.0 months**. This is not a tag and not Final GA.
+**C12 lived.** Thin provisioning (one hidden pool extent on LD1, lazy 1 MiB slabs, virtual overcommit) lived on the R640 over HTTPS under UEFI Secure Boot through the REST API and the Datastore page. Wave 13 stays current and open (4 lived / 1 in flight / 5 planned: `C12`, `C13`, `C14`, and `C16` lived; `C15` in flight). S1 stays 68 of 68. Final is 91 of 134 (1 in flight, 42 planned). GitHub Latest stays [`v0.1.9-wave9-closed`](https://github.com/vikkp/RayNu/releases/tag/v0.1.9-wave9-closed). HDA stays **99%** and **0.0 months**. This is not a tag and not Final GA.
 
 PR [#547](https://github.com/vikkp/RayNu/pull/547) (`cursor/wave-13-c12-thin-provisioning`) merged to `main` with a regular merge as `ae59aa26c1a0e02a7f9df12dedcd1e9fa4558794`. The audited source HEAD `575b913aa1fb3377cabdf257cacc0aaf3b334334` is a parent of that merge.
 
@@ -80,4 +80,4 @@ Deleted both thin disks (`200 deleted`) and then the thin pool (`200 deleted`). 
 
 ## What this close does not do
 
-**C12 lived.** `C15` is in flight on PR #548. Wave 13 stays current and open (4 lived / 1 in flight / 5 planned: `C12`, `C13`, `C14`, and `C16` lived; `C15` in flight). S1 stays 68 of 68. Final is 91 of 134 (1 in flight, 43 planned). GitHub Latest stays `v0.1.9-wave9-closed`. HDA stays `99%` / `0.0 months`. Not a tag.
+**C12 lived.** `C15` is in flight on PR #548. Wave 13 stays current and open (4 lived / 1 in flight / 5 planned: `C12`, `C13`, `C14`, and `C16` lived; `C15` in flight). S1 stays 68 of 68. Final is 91 of 134 (1 in flight, 42 planned). GitHub Latest stays `v0.1.9-wave9-closed`. HDA stays `99%` / `0.0 months`. Not a tag.
