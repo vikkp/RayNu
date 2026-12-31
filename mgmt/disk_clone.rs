@@ -235,6 +235,9 @@ pub fn start_clone(
     if is_busy(src_off) || crate::mgmt::disk_store::is_cloning_extent(src_off) {
         return Err("cloning");
     }
+    if crate::mgmt::backup::is_busy(src_off) {
+        return Err("backing_up");
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if !crate::mgmt::megaraid::perc_async_ready() {

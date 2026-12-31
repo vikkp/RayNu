@@ -790,6 +790,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    if crate::mgmt::backup::is_busy(off) {
+        return Err("backing_up");
+    }
     snap_guard(off)?;
     let need = mib.checked_mul(MIB).ok_or("small")?;
     let cap = ceiling().ok_or("ceiling")?;
@@ -1381,6 +1384,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("running") => json_reason(409, "running", body),
             Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
+            Err("backing_up") => json_reason(409, "backing_up", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),
             Err("snapshotting") => json_reason(409, "snapshotting", body),
             Err("shrink") => json_reason(400, "shrink", body),

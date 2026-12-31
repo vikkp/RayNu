@@ -595,7 +595,7 @@ pub fn take_audits() -> std::vec::Vec<std::string::String> {
     core::mem::take(&mut *g)
 }
 
-fn finish_locked(sh: &mut Shared, ok: bool, err: &str, sha: [u8; 32], bytes: u64) {
+fn finish_locked(sh: &mut Shared, ok: bool, err: &str, sha: [u8; 32], bytes: u64) -> FinishNote {
     let now = crate::mgmt::host_clock::wall_unix_now().unwrap_or(sh.cfg.last_unix);
     sh.cfg.last_unix = now;
     sh.cfg.last_bytes = bytes;
@@ -605,25 +605,15 @@ fn finish_locked(sh: &mut Shared, ok: bool, err: &str, sha: [u8; 32], bytes: u64
     let off = sh.job.disk_off;
     sh.job = Job::idle();
     mark_dirty(sh);
-    drop_finish_audit(ok, off, bytes, sha, err);
-}
-
-fn drop_finish_audit(ok: bool, off: u64, bytes: u64, sha: [u8; 32], err: &str) {
-    // Audit after the lock is released. Callers finish under the lock, so
-    // the line is queued here and printed by `flush_finish_audit`.
-    FINISH_AUDIT.with(|slot| {
-        *slot = Some(FinishNote {
-            ok,
-            off,
-            bytes,
-            sha,
-            err: {
-                let mut e = [0u8; ERR_MAX];
-                put_err(&mut e, err);
-                e
-            },
-        });
-    });
+    let mut note_err = [0u8; ERR_MAX];
+    put_err(&mut note_err, err);
+    FinishNote {
+        ok,
+        off,
+        bytes,
+        sha,
+        err: note_err,
+    }
 }
 
 struct FinishNote {
@@ -634,23 +624,7 @@ struct FinishNote {
     err: [u8; ERR_MAX],
 }
 
-struct FinishCell(UnsafeCell<Option<FinishNote>>);
-unsafe impl Sync for FinishCell {}
-static FINISH_AUDIT: FinishCell = FinishCell(UnsafeCell::new(None));
-
-impl FinishCell {
-    fn with<R>(&self, f: impl FnOnce(&mut Option<FinishNote>) -> R) -> R {
-        // SAFETY: written only from the stepper / REST after BACKUP_LOCK
-        // work, and consumed on the same core.
-        unsafe { f(&mut *self.0.get()) }
-    }
-}
-
-fn flush_finish_audit() {
-    let note = FINISH_AUDIT.with(|slot| slot.take());
-    let Some(note) = note else {
-        return;
-    };
+fn emit_finish_audit(note: FinishNote) {
     let err = {
         let n = note.err.iter().position(|&b| b == 0).unwrap_or(ERR_MAX);
         core::str::from_utf8(&note.err[..n]).unwrap_or("")
@@ -766,18 +740,19 @@ pub fn start_run(disk_off: Option<u64>) -> Result<(), &'static str> {
 
 /// Cancel an in-flight run. Returns whether a run was active.
 pub fn cancel() -> bool {
-    let active = with_backup(|sh| {
+    let note = with_backup(|sh| {
         if !sh.job.running() {
-            return false;
+            return None;
         }
         let bytes = sh.job.bytes_sent;
-        finish_locked(sh, false, "canceled", [0; 32], bytes);
-        true
+        Some(finish_locked(sh, false, "canceled", [0; 32], bytes))
     });
-    if active {
-        flush_finish_audit();
+    if let Some(note) = note {
+        emit_finish_audit(note);
+        true
+    } else {
+        false
     }
-    active
 }
 
 /// Drop the saved disk when that extent is deleted.
@@ -846,27 +821,31 @@ pub trait ExportIo {
 
 fn fail_run(io: &mut impl ExportIo, err: &str) {
     io.abort();
-    with_backup(|sh| {
+    let note = with_backup(|sh| {
         if !sh.job.running() {
-            return;
+            return None;
         }
         let bytes = sh.job.bytes_sent;
-        finish_locked(sh, false, err, [0; 32], bytes);
+        Some(finish_locked(sh, false, err, [0; 32], bytes))
     });
-    flush_finish_audit();
+    if let Some(note) = note {
+        emit_finish_audit(note);
+    }
 }
 
 fn succeed_run(io: &mut impl ExportIo) {
     io.abort();
-    with_backup(|sh| {
+    let note = with_backup(|sh| {
         if !sh.job.running() {
-            return;
+            return None;
         }
         let bytes = sh.job.bytes_total;
         let sha: [u8; 32] = sh.job.hasher.finalize();
-        finish_locked(sh, true, "", sha, bytes);
+        Some(finish_locked(sh, true, "", sha, bytes))
     });
-    flush_finish_audit();
+    if let Some(note) = note {
+        emit_finish_audit(note);
+    }
 }
 
 /// One bounded export step. Idle when no run is active.
@@ -1095,7 +1074,12 @@ pub fn tick_export(io: &mut impl ExportIo) {
             }
             if let Some(code) = parse_http_status(&rx[..rx_len]) {
                 if status_ok(code) {
-                    succeed_run(io);
+                    let done = with_backup(|sh| sh.job.bytes_sent >= sh.job.bytes_total);
+                    if done {
+                        succeed_run(io);
+                    } else {
+                        fail_run(io, "short");
+                    }
                 } else {
                     let mut msg = [0u8; 16];
                     let n = {

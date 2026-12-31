@@ -562,6 +562,8 @@ fn lock_order_drops_backup_lock_before_perc_and_nic() {
     }
     assert!(include_str!("host_nic_listen.rs").contains("tick_backup"));
     assert!(include_str!("megaraid.rs").contains("perc_load_backup"));
+    assert!(!src.contains("FINISH_AUDIT"));
+    assert!(src.contains("fn emit_finish_audit"));
 }
 
 #[test]
@@ -585,6 +587,70 @@ fn routes_pass_through_http_and_openapi() {
     assert!(js.contains("Scheduled Backup"));
     let css = include_str!("../assets/app.css");
     assert!(css.contains("bk-card"));
+}
+
+#[test]
+fn short_http_success_before_full_body_is_refused() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    arm_target(d.spare_off);
+    start_run(None).unwrap();
+    let disk = vec![3u8; d.disk_bytes as usize];
+    let mut io = Mock::new(disk);
+    io.send_cap = 512;
+    drive(&mut io, 4);
+    assert!(is_running());
+    io.rx = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec();
+    io.closed = true;
+    io.up = false;
+    drive(&mut io, 8);
+    assert!(!is_running());
+    assert!(!config().last_ok);
+    assert_eq!(config().err_str(), "short");
+}
+
+#[test]
+fn mutating_ops_refuse_while_backup_runs() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(10240).unwrap();
+    let off = d.spare_off;
+    arm_target(off);
+    start_run(None).unwrap();
+    assert!(is_busy(off));
+
+    assert_eq!(disk_store::grow(off, 10304).unwrap_err(), "backing_up");
+    let grow = http(&format!(
+        "POST /perc/disks/{off}/grow/10304 HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n"
+    ));
+    assert!(grow.starts_with("HTTP/1.1 409") && grow.contains("backing_up"), "{grow}");
+
+    assert_eq!(
+        crate::mgmt::disk_clone::start_clone(off, None).unwrap_err(),
+        "backing_up"
+    );
+    assert_eq!(
+        crate::mgmt::guest_snap::start_create(off, "pre", false).unwrap_err(),
+        "backing_up"
+    );
+
+    let start = crate::mgmt::guest_catalog::guest_catalog_rest(
+        RestMethod::Post,
+        &format!("/perc/guests/disk/{off}/start"),
+        true,
+    );
+    match start {
+        crate::mgmt::guest_catalog::GuestCatalogHttp::Ready {
+            status, body, len, ..
+        } => {
+            assert_eq!(status, 409);
+            assert_eq!(
+                core::str::from_utf8(&body[..len]).unwrap(),
+                "{\"ok\":false,\"reason\":\"backing_up\"}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    cancel();
 }
 
 #[test]

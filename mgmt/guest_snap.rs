@@ -808,6 +808,9 @@ fn guest_disk(off: u64) -> Result<u64, &'static str> {
     if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
         return Err("cloning");
     }
+    if crate::mgmt::backup::is_busy(off) {
+        return Err("backing_up");
+    }
     if bytes == 0 || bytes % MIB != 0 || bytes / MIB > u64::from(u32::MAX) {
         return Err("align");
     }
