@@ -5548,9 +5548,10 @@ mod guest_catalog_test {
                 );
             });
         }
-        // Combined B16 + B17 + B18 worst case: every saved row pins all 15
-        // placeable cores, each running guest reports placement, every
-        // tail carries a full quota object, and eight rows carry snaps.
+        // Combined B16 + B17 + B18 + Tools worst case: every saved row pins
+        // all 15 placeable cores, each running guest reports placement, every
+        // tail carries a full quota object, eight rows carry snaps, every
+        // tail has Tools armed, and 16 tails carry a max-length display name.
         use crate::arch::host_smp;
         use crate::guest::slot;
         use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
@@ -5582,8 +5583,10 @@ mod guest_catalog_test {
             crate::mgmt::guest_snap::insert_for_test(snap);
         }
         crate::mgmt::guest_name::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
         for d in &disks[..crate::mgmt::guest_name::MAX_ROWS] {
             crate::mgmt::guest_name::put(d.spare_off, b"xxxxxxxxxxxxxxxxxxxxxx").unwrap();
+            assert!(crate::mgmt::guest_tools::arm(d.spare_off));
         }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
@@ -5605,13 +5608,15 @@ mod guest_catalog_test {
         assert_eq!(full.matches(live_cores).count(), 4, "{full}");
         assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
         assert_eq!(full.matches("\"display_name\":\"xxxxxxxxxxxxxxxxxxxxxx\"").count(), 16, "{full}");
-        println!("b16+b17+b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
+        assert_eq!(full.matches(",\"tools\":true").count(), 16, "{full}");
+        assert_eq!(full.matches(",\"slot\":").count(), 4, "{full}");
+        println!("b16+b17+b18+tools worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
         let on = crate::mgmt::host_overview::overview_json(&mut overview);
         assert!(on > 0, "overview_json truncated");
         println!(
-            "b16+b17+b18 worst-case overview bytes: {on} of {}",
+            "b16+b17+b18+tools worst-case overview bytes: {on} of {}",
             crate::mgmt::host_overview::OVERVIEW_BODY_CAP
         );
         assert!(
@@ -5626,6 +5631,7 @@ mod guest_catalog_test {
         crate::mgmt::guest_snap::reset_for_test();
         guest_pin::reset_for_test();
         crate::mgmt::guest_name::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();
