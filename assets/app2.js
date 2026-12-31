@@ -915,3 +915,97 @@
   refresh();
   syncUpload();
 })();
+
+// C12 thin provisioning.
+(function () {
+  var R = window.__raynu; if (!R || !R.api) return;
+  var lastAuth = R.getAuth ? R.getAuth() : null, lastAt = 0, busy = false;
+  function $(id) { return document.getElementById(id); }
+  function mib(n) { return Math.round((n || 0) / 1048576); }
+  function card() {
+    var ds = $("ds"); if (!ds || $("thin-card")) return;
+    var box = document.createElement("div");
+    box.id = "thin-card"; box.className = "thin-card";
+    box.innerHTML = "<h3>Thin Provisioning</h3><p id=\"thin-line\" class=\"empty\">No thin pool</p>"
+      + "<div class=\"toolbar\"><label>Pool MiB <input id=\"thin-pool-mib\" type=\"number\" min=\"64\" value=\"1024\"/></label>"
+      + "<button class=\"pri\" id=\"thin-pool-new\" type=\"button\">Create thin pool</button>"
+      + "<button class=\"ghost\" id=\"thin-pool-del\" type=\"button\">Delete thin pool</button></div>"
+      + "<div class=\"toolbar\"><label>Virtual MiB <input id=\"thin-virt-mib\" type=\"number\" min=\"64\" value=\"10240\"/></label>"
+      + "<button class=\"pri\" id=\"thin-disk-new\" type=\"button\">Carve thin disk</button></div>"
+      + "<div id=\"thin-disks\"></div>";
+    ds.appendChild(box);
+    $("thin-pool-new").onclick = function () { post("/perc/thin/pool", { pool_mib: Number($("thin-pool-mib").value) }); };
+    $("thin-pool-del").onclick = function () { if (!confirm("Delete thin pool?")) return; post("/perc/thin/pool/delete"); };
+    $("thin-disk-new").onclick = function () { post("/perc/thin/disks", { virtual_mib: Number($("thin-virt-mib").value) }); };
+  }
+  function post(path, body) {
+    R.api("POST", path, body ? JSON.stringify(body) : undefined).then(function (res) {
+      if (R.setS) R.setS(res.ok ? "Thin store updated" : ("Thin refused (" + res.status + ")"));
+      load(true); if (R.loadSpare) R.loadSpare();
+      var rf = $("btn-refresh"); if (rf) rf.click();
+    }).catch(function () { if (R.setS) R.setS("Thin request dropped"); });
+  }
+  var lastThin = null;
+  function tagRows(j) {
+    document.querySelectorAll("#ds-disks .row").forEach(function (row) {
+      var cell = row.children[1];
+      var m = cell && /@(\d+) MiB/.exec(cell.textContent || "");
+      if (!m) return;
+      var hit = ((j && j.disks) || []).some(function (d) { return String(Math.round(d.off / 1048576)) === m[1]; });
+      var tag = cell.querySelector(".thin-tag");
+      if (hit && !tag) {
+        tag = document.createElement("span"); tag.className = "thin-tag"; tag.textContent = "THIN";
+        cell.appendChild(tag);
+      } else if (!hit && tag) tag.remove();
+      var acts = row.children[2];
+      if (acts) {
+        var grow = acts.querySelector("button");
+        if (grow && grow.textContent === "Grow") grow.disabled = !!hit || grow.disabled;
+      }
+    });
+  }
+  function paint(j) {
+    lastThin = j;
+    card();
+    var line = $("thin-line"), list = $("thin-disks"); if (!line) return;
+    if (!j || !j.exists) { line.textContent = "No thin pool"; if (list) list.innerHTML = ""; tagRows(j); return; }
+    var warn = j.warn_95 ? " · 95% FULL" : (j.warn_80 ? " · 80% WARN" : "");
+    line.className = j.warn_95 ? "thin-warn95" : (j.warn_80 ? "thin-warn80" : "");
+    line.textContent = "Pool " + mib(j.pool_bytes) + " MiB · allocated " + mib(j.allocated_bytes)
+      + " / virtual " + mib(j.virtual_total_bytes) + " MiB · overcommit " + (j.overcommit_pct || 0) + "%" + warn;
+    if (!list) return;
+    list.innerHTML = "";
+    (j.disks || []).forEach(function (d) {
+      var row = document.createElement("div");
+      row.className = "thin-disk";
+      row.textContent = "THIN @" + mib(d.off) + " MiB · " + mib(d.allocated_bytes) + " / " + mib(d.virtual_bytes) + " MiB";
+      list.appendChild(row);
+    });
+    tagRows(j);
+  }
+  function load(force) {
+    card();
+    if (busy) return;
+    var now = Date.now();
+    if (!force && now - lastAt < 10000) return;
+    lastAt = now; busy = true;
+    R.api("GET", "/perc/thin").then(function (res) {
+      busy = false;
+      if (res.ok) res.json().then(paint).catch(function () {});
+    }).catch(function () { busy = false; });
+  }
+  var prevAuth = R.onAuth;
+  R.onAuth = function (ok) {
+    if (prevAuth) prevAuth(ok);
+    var became = ok === true && lastAuth !== true;
+    lastAuth = ok;
+    if (became) load(true); else if (ok !== false) load(false);
+  };
+  var prevSpare = R.onSpare;
+  R.onSpare = function (b) { if (prevSpare) prevSpare(b); load(false); };
+  var dsDisks = $("ds-disks");
+  if (dsDisks && window.MutationObserver) {
+    new MutationObserver(function () { if (lastThin) tagRows(lastThin); }).observe(dsDisks, { childList: true, subtree: true });
+  }
+  if (!R.getAuth || R.getAuth() !== false) load(true);
+})();

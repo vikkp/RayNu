@@ -691,6 +691,20 @@ pub fn handle_http_request(
     // ADR-019: Guests lists the latched spare image and posts the same
     // choice. A disk past the free tail is refused. The 8 GiB window is not
     // the tail disk. Not an iron marker.
+    match crate::mgmt::thin_store::thin_rest(
+        parsed.method,
+        parsed.path,
+        authorize(),
+        http_body(raw),
+    ) {
+        crate::mgmt::thin_store::ThinHttp::NotMine => {}
+        crate::mgmt::thin_store::ThinHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::thin_store::ThinHttp::Json { status, len, body } => {
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::disk_store::disk_store_rest(
         parsed.method,
         parsed.path,

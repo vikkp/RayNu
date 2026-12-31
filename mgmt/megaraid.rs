@@ -5181,6 +5181,7 @@ fn perc_bind_disk_store(bar: u64, target: u8, bytes: u64, frame: u64, data: u64)
     }
     perc_load_iso_meta(bar, target, bytes, frame, data);
     perc_load_guest_snap(bar, target, bytes, frame, data, table_read);
+    crate::mgmt::thin_store::restore_after_attach();
 }
 
 /// Read the B16 snapshot catalog once the disk table is bound. Without a

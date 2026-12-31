@@ -115,6 +115,9 @@ fn paused(off: u64) -> bool {
 }
 
 fn export_guard(off: u64) -> Result<u64, (u16, &'static str)> {
+    if crate::mgmt::thin_store::is_thin(off) {
+        return Err((409, "thin"));
+    }
     let Some(bytes) = crate::mgmt::disk_store::disk_size(off) else {
         return Err((404, "nodisk"));
     };

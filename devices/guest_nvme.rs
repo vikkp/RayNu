@@ -320,7 +320,9 @@ fn backing_read(off: u64, buf: &mut [u8]) -> bool {
             return true;
         }
     }
-    if crate::mgmt::megaraid::perc_image_boot_latched() {
+    if crate::mgmt::thin_store::guest_thin_off().is_some() {
+        crate::mgmt::thin_store::guest_read(off, buf)
+    } else if crate::mgmt::megaraid::perc_image_boot_latched() {
         crate::mgmt::megaraid::perc_image_read(off, buf)
     } else {
         false
@@ -339,7 +341,9 @@ fn backing_write(off: u64, buf: &[u8]) -> bool {
             return true;
         }
     }
-    if crate::mgmt::megaraid::perc_image_boot_latched() {
+    if crate::mgmt::thin_store::guest_thin_off().is_some() {
+        crate::mgmt::thin_store::guest_write(off, buf)
+    } else if crate::mgmt::megaraid::perc_image_boot_latched() {
         crate::mgmt::megaraid::perc_image_write(off, buf)
     } else {
         false
@@ -1969,7 +1973,7 @@ fn io_rw(
             return Ok(IoRw::Done(0, 0, 0x04));
         }
     }
-    if nvme_async_ready() {
+    if nvme_async_ready() && crate::mgmt::thin_store::guest_thin_off().is_none() {
         let _ = poll_completions(translate);
         match try_async_rw(off, bytes, write, &segs, n, sqid, cqid, sqe.cid) {
             Some(true) => return Ok(IoRw::Pending),

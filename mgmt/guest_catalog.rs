@@ -2844,6 +2844,10 @@ fn write_list_json(
         w.s(if stop { "true" } else { "false" });
         w.s(",\"template\":");
         w.s(if template { "true" } else { "false" });
+        if crate::mgmt::thin_store::is_thin(disk.spare_off) {
+            w.s(",\"thin\":true,\"allocated_bytes\":");
+            w.u(crate::mgmt::thin_store::allocated_bytes_of(disk.spare_off).unwrap_or(0));
+        }
         if cloning {
             w.s(",\"cloning\":true");
         }
@@ -5587,6 +5591,7 @@ mod guest_catalog_test {
         for d in &disks[..crate::mgmt::guest_name::MAX_ROWS] {
             crate::mgmt::guest_name::put(d.spare_off, b"xxxxxxxxxxxxxxxxxxxxxx").unwrap();
             assert!(crate::mgmt::guest_tools::arm(d.spare_off));
+            crate::mgmt::thin_store::mark_thin_for_catalog_test(d.spare_off, d.disk_bytes, 0);
         }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
@@ -5610,6 +5615,8 @@ mod guest_catalog_test {
         assert_eq!(full.matches("\"display_name\":\"xxxxxxxxxxxxxxxxxxxxxx\"").count(), 16, "{full}");
         assert_eq!(full.matches(",\"tools\":true").count(), 16, "{full}");
         assert_eq!(full.matches(",\"slot\":").count(), 4, "{full}");
+        assert_eq!(full.matches("\"thin\":true").count(), 16, "{full}");
+        assert_eq!(full.matches("\"allocated_bytes\":").count(), 16, "{full}");
         println!("b16+b17+b18+tools worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
@@ -5632,6 +5639,7 @@ mod guest_catalog_test {
         guest_pin::reset_for_test();
         crate::mgmt::guest_name::reset_for_test();
         crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::thin_store::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();

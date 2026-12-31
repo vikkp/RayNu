@@ -225,6 +225,37 @@ fn missing_content_length_on_chunk_post_is_400() {
 }
 
 #[test]
+fn thin_disk_chunk_zero_and_flush_are_409() {
+    let _g = guard();
+    reset_for_test();
+    reset_host_for_test();
+    crate::mgmt::disk_clone::reset_for_test();
+    crate::mgmt::guest_snap::reset_for_test();
+    attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+    crate::mgmt::thin_store::create_pool(64).unwrap();
+    let (off, _) = crate::mgmt::thin_store::create_disk(64).unwrap();
+    let get = auth_get(&format!("/perc/disks/{off}/chunk/0/512"));
+    let post = auth_post(&format!("/perc/disks/{off}/chunk/0"), &[0x5au8; 512]);
+    let zero = format!(
+        "POST /perc/disks/{off}/zero/0/512 HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    );
+    let flush = format!(
+        "POST /perc/disks/{off}/flush HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    );
+    for (st, _, body) in [
+        http(&get),
+        http_bytes(&post),
+        http(&zero),
+        http(&flush),
+    ] {
+        assert_eq!(st, 409);
+        assert_eq!(body, br#"{"ok":false,"reason":"thin"}"#);
+    }
+    reset_for_test();
+    reset_host_for_test();
+}
+
+#[test]
 fn binary_body_survives_non_utf8() {
     let _g = guard();
     let off = setup();
