@@ -141,6 +141,7 @@ fn quota_lba_is_two_below_the_seeds_and_overlaps_nothing() {
             (megaraid::audit_image_lba(bytes).unwrap(), 16),
             (crate::mgmt::guest_nic::catalog_lba(bytes).unwrap(), 1),
             (crate::mgmt::guest_snap::snap_lba(bytes).unwrap(), 1),
+            (crate::mgmt::guest_name::name_lba(bytes).unwrap(), 1),
             (last, 1),
             (map.slot_lba[0], map.header_lba - map.slot_lba[0] + 1),
         ];

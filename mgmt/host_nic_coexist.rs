@@ -33,6 +33,7 @@ pub fn tick_native_coexist() {
         crate::mgmt::megaraid::flush_guest_cpu();
         crate::mgmt::megaraid::flush_guest_pin();
         crate::mgmt::megaraid::flush_guest_quota();
+        crate::mgmt::megaraid::flush_guest_name();
         crate::mgmt::megaraid::flush_seeds();
         crate::mgmt::disk_clone::tick_clone();
         crate::mgmt::guest_snap::tick_snap();

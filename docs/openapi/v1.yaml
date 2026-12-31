@@ -175,7 +175,10 @@ paths:
       summary: Delete a snapshot and free its datastore extent
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib. A guest row with snapshots carries snaps.
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement. A disk row with limits has quota. Start is refused with 409 ram_cap when the configured RAM is above ram_cap_mib. A guest row with snapshots carries snaps. A guest with a saved operator name carries display_name.
+  /perc/guests/name:
+    post:
+      summary: Save or clear an operator display name for a guest disk. JSON body off and name. An empty name clears the saved name. 400 on a bad offset, length, or character. 404 when the disk is not found.
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
