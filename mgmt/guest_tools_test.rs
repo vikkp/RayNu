@@ -287,6 +287,7 @@ fn setup() -> u64 {
 
 fn teardown() {
     reset_for_test();
+    crate::mgmt::guest_snap::reset_for_test();
     disk_clone::reset_for_test();
     disk_store::reset_for_test();
     clear_perc_spa_choice_for_test();
@@ -322,6 +323,21 @@ fn rest_validates_and_toggles_a_stopped_disk() {
     crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
     assert_eq!(tools(0, "mount"), reply(true, false, false));
     assert!(rest(RestMethod::Get, "/perc/guests").1.contains("\"tools\":true"));
+    teardown();
+}
+
+#[test]
+fn rest_refuses_tools_while_snapshotting() {
+    let off = setup();
+    assert!(arm(off));
+    crate::mgmt::guest_snap::start_create(off, "x", false).unwrap();
+    assert!(crate::mgmt::guest_snap::is_busy(off));
+    for verb in ["mount", "unmount"] {
+        let (status, body) = tools(off, verb);
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("snapshotting"), "{body}");
+    }
+    assert!(is_armed(off), "a refused mount leaves the disk armed");
     teardown();
 }
 

@@ -2148,6 +2148,9 @@ fn tools_rest(method: RestMethod, route: Result<(u64, bool), ()>, authed: bool) 
     if crate::mgmt::disk_clone::is_busy(off) || crate::mgmt::disk_store::is_cloning_extent(off) {
         return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
     }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return ready(409, SNAPSHOTTING, None);
+    }
     if !mount {
         guest_tools::disarm(off);
     } else if !guest_tools::arm(off) {
@@ -5580,5 +5583,37 @@ mod guest_catalog_test {
         crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
         crate::mgmt::disk_store::reset_for_test();
         clear_perc_spa_choice_for_test();
+    }
+
+    #[test]
+    fn tools_mount_and_unmount_refuse_while_snapshotting() {
+        crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::guest_snap::reset_for_test();
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let off = crate::mgmt::disk_store::carve(10240).unwrap().spare_off;
+        assert!(crate::mgmt::guest_tools::arm(off));
+        crate::mgmt::guest_snap::start_create(off, "x", false).unwrap();
+        assert!(crate::mgmt::guest_snap::is_busy(off));
+        for verb in ["mount", "unmount"] {
+            match guest_catalog_rest(
+                RestMethod::Post,
+                &format!("/perc/guests/disk/{off}/tools/{verb}"),
+                true,
+            ) {
+                GuestCatalogHttp::Ready { status, body, len, .. } => {
+                    let text = core::str::from_utf8(&body[..len]).unwrap();
+                    assert_eq!(status, 409, "{text}");
+                    assert!(text.contains("snapshotting"), "{text}");
+                }
+                other => panic!("{verb}: {other:?}"),
+            }
+        }
+        crate::mgmt::guest_snap::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
     }
 }

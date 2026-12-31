@@ -2864,7 +2864,24 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
         io.bytes(&mut m.ata_lba);
         io.bytes(&mut m.cdb);
     });
-    snap_a!(io, PCI_ENUM, SECTORS, CATALOG_READ, BOOT_IMAGE_READ, LAST_READ_LBA, ATA_IO_N);
+    // The tray itself is the live machine. Live eject changes TOOLS_LEN,
+    // so a revert restores the snapshot length with the eject flags.
+    io.same(ATAPI_TOOLS_VISIBLE.load(Ordering::Acquire));
+    snap_a!(
+        io,
+        PCI_ENUM,
+        SECTORS,
+        CATALOG_READ,
+        BOOT_IMAGE_READ,
+        LAST_READ_LBA,
+        ATA_IO_N,
+        TOOLS_LEN,
+        TOOLS_EJECTED,
+        UNIT_ATTENTION_PENDING
+    );
+    io.av8(&*MEDIA_EVENT, |v| {
+        v == 0 || v == MEDIA_EVENT_NEW || v == MEDIA_EVENT_REMOVED
+    });
 }
 
 #[cfg(test)]
@@ -2887,6 +2904,98 @@ mod snap_test {
                 snapshot_restore,
                 reset,
             );
+            reset();
+        });
+    }
+
+    fn save_tools() -> Vec<u8> {
+        let mut rec = vec![0u8; 64 * 1024];
+        let n = snapshot_save(&mut rec).expect("save");
+        rec.truncate(n);
+        rec
+    }
+
+    #[test]
+    fn tools_live_eject_reverts_with_the_snapshot() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            let rec = save_tools();
+            assert!(eject_tools_live(0));
+            assert!(TOOLS_EJECTED.load(Ordering::Acquire));
+            assert!(UNIT_ATTENTION_PENDING.load(Ordering::Acquire));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), MEDIA_EVENT_REMOVED);
+            assert_eq!(TOOLS_LEN.load(Ordering::Acquire), 0);
+            assert!(snapshot_restore(&rec));
+            assert!(!TOOLS_EJECTED.load(Ordering::Acquire));
+            assert!(!UNIT_ATTENTION_PENDING.load(Ordering::Acquire));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), 0);
+            assert_eq!(
+                TOOLS_LEN.load(Ordering::Acquire),
+                crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64
+            );
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
+            reset();
+        });
+    }
+
+    #[test]
+    fn tools_tray_shape_mismatch_refuses_restore() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            let rec = save_tools();
+            ATAPI_TOOLS_VISIBLE.store(false, Ordering::Release);
+            assert!(!snapshot_check(&rec));
+            assert!(!snapshot_restore(&rec));
+            ATAPI_TOOLS_VISIBLE.store(true, Ordering::Release);
+            TOOLS_LEN.store(1, Ordering::Release);
+            assert!(snapshot_restore(&rec), "revert restores the snapshot tray length");
+            assert_eq!(
+                TOOLS_LEN.load(Ordering::Acquire),
+                crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64
+            );
+            assert!(snapshot_check(&rec));
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
+            reset();
+        });
+    }
+
+    #[test]
+    fn tools_invalid_media_event_refuses_restore() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(0, || {
+            reset();
+            crate::mgmt::iso_library::clear_library_for_test();
+            crate::mgmt::guest_tools::reset_for_test();
+            assert!(present_placeholder());
+            crate::devices::guest_hyperv::enable();
+            assert!(crate::mgmt::guest_tools::arm(42));
+            crate::mgmt::guest_tools::arm_for_slot(42);
+            assert!(present_tools());
+            MEDIA_EVENT.store(1, Ordering::Release);
+            let rec = save_tools();
+            assert!(!snapshot_check(&rec));
+            assert!(!snapshot_restore(&rec));
+            assert_eq!(MEDIA_EVENT.load(Ordering::Acquire), 1);
+            crate::devices::guest_hyperv::reset();
+            crate::mgmt::guest_tools::reset_for_test();
             reset();
         });
     }

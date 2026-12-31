@@ -5623,6 +5623,11 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
     let iso = ISO_VISIBLE.load(Ordering::Acquire);
     io.same(iso);
     io.same(if iso { ISO_LEN.load(Ordering::Acquire) } else { 0 });
+    io.same(if iso {
+        ISO_IS_TOOLS.load(Ordering::Acquire)
+    } else {
+        false
+    });
     if io.loading() {
         bump_blk_reset_gen();
         BLK_RECHECK_MASK.store(0, Ordering::Release);
@@ -5677,6 +5682,39 @@ mod snap_test {
             with_spare(|v| v.visible = !v.visible);
             assert!(!snapshot_check(&rec), "media set must match");
             reset();
+        });
+    }
+
+    #[test]
+    fn tools_iso_flag_mismatch_refuses_restore() {
+        use crate::mgmt::guest_tools;
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(2, || {
+            crate::mgmt::iso_library::clear_library_for_test();
+            guest_tools::reset_for_test();
+            reset();
+            crate::devices::ide_cdrom::reset();
+            crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+            assert!(crate::devices::ide_cdrom::present_placeholder());
+            assert!(guest_tools::arm(42));
+            guest_tools::arm_for_slot(42);
+            assert!(present());
+            sync_tools_iso();
+            assert!(iso_visible());
+            assert!(ISO_IS_TOOLS.load(Ordering::Acquire));
+            let mut rec = vec![0u8; 64 * 1024];
+            let n = snapshot_save(&mut rec).expect("save");
+            rec.truncate(n);
+            ISO_IS_TOOLS.store(false, Ordering::Release);
+            assert!(!snapshot_check(&rec), "Tools ISO flag must match");
+            assert!(!snapshot_restore(&rec));
+            ISO_IS_TOOLS.store(true, Ordering::Release);
+            assert!(snapshot_check(&rec));
+            crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+            guest_tools::reset_for_test();
+            crate::mgmt::iso_library::clear_library_for_test();
+            reset();
+            crate::devices::ide_cdrom::reset();
         });
     }
 }
