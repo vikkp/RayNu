@@ -737,3 +737,308 @@ fn http_mgmt_package() {
     assert!(prop_http_mgmt_package());
     println!("RAYNU-V-M7-HTTP-OK");
 }
+
+fn auth_call(method: &str, path: &str, token: &str, body: &str) -> String {
+    exchange(&format!(
+        "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+fn auth_token(reply: &str) -> String {
+    assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+    let rest = reply.split("\"token\":\"").nth(1).unwrap();
+    rest.split('"').next().unwrap().to_string()
+}
+
+#[test]
+fn e10_status_lines() {
+    let mut out = [0u8; 512];
+    for (code, line) in [
+        (409, "HTTP/1.1 409 Conflict\r\n"),
+        (429, "HTTP/1.1 429 Too Many Requests\r\n"),
+        (503, "HTTP/1.1 503 Service Unavailable\r\n"),
+    ] {
+        let n = format_http_response(code, "application/json", b"{}", &mut out).unwrap();
+        assert!(out[..n].starts_with(line.as_bytes()));
+    }
+}
+
+#[test]
+fn e10_sessions_lockout_and_totp_over_http() {
+    use crate::mgmt::{host_clock, operator, totp};
+    operator::reset_for_test();
+    host_clock::clear_for_test();
+    let creds = "vikkp\ncorrect-horse";
+    let r = auth_call("POST", "/auth/totp/enroll", BRINGUP_AUTH_TOKEN, "");
+    assert!(r.starts_with("HTTP/1.1 409 Conflict"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"no_account\"}"));
+
+    let browser = auth_token(&auth_call(
+        "POST",
+        "/auth/operator",
+        BRINGUP_AUTH_TOKEN,
+        creds,
+    ));
+    let cli = auth_token(&auth_call("POST", "/auth/login", "", creds));
+    for t in [&browser, &cli] {
+        assert!(auth_call("GET", "/host/overview", t, "").starts_with("HTTP/1.1 200"));
+    }
+    let r = auth_call(
+        "POST",
+        "/auth/session-policy",
+        &cli,
+        "{\"idle_mins\":20,\"max_mins\":240}",
+    );
+    assert!(
+        r.ends_with("{\"ok\":true,\"idle_mins\":20,\"max_mins\":240}"),
+        "{r}"
+    );
+
+    let r = auth_call("POST", "/auth/totp/enroll", &browser, "");
+    assert!(r.contains("clock_unsynced"), "{r}");
+    host_clock::note_sync(1_800_000_000);
+    let r = auth_call("POST", "/auth/totp/enroll", &browser, "");
+    let b32 = r
+        .split("\"secret\":\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let mut secret = [0u8; 20];
+    totp::base32_decode(b32, &mut secret).unwrap();
+    let code = |t: u64| String::from_utf8(totp::code_for_step(&secret, t / 30).to_vec()).unwrap();
+    let r = auth_call("POST", "/auth/totp/confirm", &browser, &code(1_800_000_000));
+    assert!(r.ends_with("{\"ok\":true,\"totp\":true}"), "{r}");
+
+    let r = auth_call("GET", "/host/overview", &cli, "");
+    assert!(
+        r.contains("\"totp\":true,\"sessions\":2,\"idle_mins\":20,\"max_mins\":240"),
+        "{r}"
+    );
+    assert!(!r.contains(b32));
+    let r = auth_call("POST", "/auth/login", "", creds);
+    assert!(r.starts_with("HTTP/1.1 401 Unauthorized"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"totp_required\"}"));
+    let third = auth_token(&auth_call(
+        "POST",
+        "/auth/login",
+        "",
+        &format!("{creds}\n{}", code(1_800_000_030)),
+    ));
+    host_clock::clear_for_test();
+    let r = auth_call("POST", "/auth/login", "", creds);
+    assert!(r.starts_with("HTTP/1.1 503 Service Unavailable"), "{r}");
+
+    let r = auth_call("POST", "/auth/logout", &third, "");
+    assert!(r.ends_with("{\"ok\":true,\"revoked\":1}"), "{r}");
+    assert!(auth_call("GET", "/host/overview", &third, "").starts_with("HTTP/1.1 401"));
+
+    for _ in 0..4 {
+        let r = auth_call("POST", "/auth/login", "", "vikkp\nwrong-password");
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    }
+    let r = auth_call("POST", "/auth/login", "", "vikkp\nwrong-password");
+    assert!(r.starts_with("HTTP/1.1 429 Too Many Requests"), "{r}");
+    assert!(r.ends_with("{\"ok\":false,\"reason\":\"locked\",\"retry_after\":300}"));
+    assert!(auth_call("POST", "/auth/login", "", creds).starts_with("HTTP/1.1 429"));
+    let r = auth_call("GET", "/host/overview", &browser, "");
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+    assert!(r.contains("\"locked\":true"));
+
+    let r = auth_call("POST", "/auth/logout/all", &browser, "");
+    assert!(r.ends_with("{\"ok\":true,\"revoked\":2}"), "{r}");
+    assert!(auth_call("GET", "/host/overview", &cli, "").starts_with("HTTP/1.1 401"));
+    operator::reset_for_test();
+}
+
+fn idle_call(method: &str, path: &str, token: &str, body: &str) -> String {
+    exchange(&format!(
+        "{method} {path} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nx-raynu-idle: 1\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    ))
+}
+
+fn e10_session() -> String {
+    crate::mgmt::operator::reset_for_test();
+    auth_token(&auth_call(
+        "POST",
+        "/auth/operator",
+        BRINGUP_AUTH_TOKEN,
+        "vikkp\ncorrect-horse",
+    ))
+}
+
+#[test]
+fn e10_idle_header_parsing() {
+    let idle = |raw: &str| parse_http_request(raw).unwrap().idle;
+    assert!(idle("GET /vms HTTP/1.1\r\nX-Raynu-Idle: 1\r\n\r\n"));
+    assert!(idle("GET /vms HTTP/1.1\r\nx-RAYNU-idle:   1  \r\n\r\n"));
+    assert!(idle("GET /vms HTTP/1.1\nx-raynu-idle:1\n\n"));
+    assert!(!idle("GET /vms HTTP/1.1\r\n\r\n"));
+    assert!(!idle("GET /vms HTTP/1.1\r\nX-Raynu-Idle: 0\r\n\r\n"));
+    assert!(!idle("GET /vms HTTP/1.1\r\nX-Raynu-Idle: 11\r\n\r\n"));
+    assert!(!idle("GET /vms HTTP/1.1\r\nX-Other: 1\r\n\r\n"));
+    assert!(!idle("GET /vms HTTP/1.1\r\n\r\nX-Raynu-Idle: 1\r\n"));
+}
+
+#[test]
+fn e10_idle_polls_expire_and_active_gets_do_not() {
+    use crate::mgmt::operator::{advance_for_test, last_seen_for_test, logs_for_test};
+    let tab = e10_session();
+    let cli = auth_token(&auth_call(
+        "POST",
+        "/auth/login",
+        "",
+        "vikkp\ncorrect-horse",
+    ));
+    let start = last_seen_for_test(&tab).unwrap();
+    for i in 1..6 {
+        advance_for_test(300);
+        let r = idle_call("GET", "/host/overview", &tab, "");
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert_eq!(last_seen_for_test(&tab), Some(start));
+        let r = auth_call("GET", "/host/overview", &cli, "");
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert_eq!(last_seen_for_test(&cli), Some(start + i * 300));
+    }
+    advance_for_test(300);
+    let r = idle_call("GET", "/host/overview", &tab, "");
+    assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+    assert_eq!(logs_for_test(), ["boot: E10 session expired"]);
+
+    // The active session lasts until the 480 min limit.
+    for _ in 0..23 {
+        advance_for_test(1200);
+        let r = auth_call("GET", "/host/overview", &cli, "");
+        let age = last_seen_for_test(&cli).map(|t| t - start);
+        if let Some(age) = age {
+            assert!(r.starts_with("HTTP/1.1 200") && age < 480 * 60, "{r}");
+        } else {
+            assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+        }
+    }
+    assert_eq!(last_seen_for_test(&cli), None);
+    assert_eq!(logs_for_test().len(), 2);
+    crate::mgmt::operator::reset_for_test();
+}
+
+#[test]
+fn e10_every_get_route_honors_the_idle_header() {
+    use crate::mgmt::operator::{advance_for_test, last_seen_for_test};
+    let tok = e10_session();
+    let seen = last_seen_for_test(&tok).unwrap();
+    advance_for_test(60);
+    let mut now = seen + 60;
+    let mut paths: Vec<String> = crate::mgmt::openapi::API_V1_PATHS
+        .iter()
+        .map(|p| {
+            p.replace("{slot}", "0")
+                .replace("{y}", "0")
+                .replace("{hash}", "0")
+                .replace("{id}", "1")
+                .replace("{off}", "0")
+                .replace("{mib}", "1024")
+                .replace("{ram}", "2048")
+                .replace("{cpu}", "1")
+        })
+        .collect();
+    for p in ["/vms/1", "/images/1", "/iso/uefi", "/fw", "/unknown"] {
+        paths.push(p.into());
+    }
+    for p in &paths {
+        let passive = idle_call("GET", p, &tok, "");
+        assert!(!passive.starts_with("HTTP/1.1 401"), "{p}: {passive}");
+        assert_eq!(last_seen_for_test(&tok), Some(seen), "{p}");
+    }
+    for p in [
+        "/host/overview",
+        "/host/hardware",
+        "/host/idrac",
+        "/host/clock",
+        "/host/cert",
+        "/host/update",
+        "/host/ports",
+        "/logs/serial",
+        "/logs/guest",
+        "/logs/guest/0",
+        "/console/fb",
+        "/perc/guests",
+        "/perc/disks",
+        "/perc/library/status",
+        "/perc/topology",
+        "/perc/metering",
+        "/perc/snapshots",
+        "/perc/snapshot/status",
+        "/audit/export.json",
+        "/vms",
+        "/images",
+        "/iso/deploy",
+        "/iso/install",
+        "/iso/attach",
+        "/iso/firmware",
+        "/iso/uefi",
+        "/fw",
+    ] {
+        advance_for_test(1);
+        now += 1;
+        auth_call("GET", p, &tok, "");
+        assert_eq!(last_seen_for_test(&tok), Some(now), "{p}");
+        assert!(
+            idle_call("GET", p, "00", "").starts_with("HTTP/1.1 401"),
+            "{p}"
+        );
+    }
+    for (method, p, body) in [
+        (
+            "POST",
+            "/auth/session-policy",
+            "{\"idle_mins\":30,\"max_mins\":480}",
+        ),
+        ("POST", "/host/ports/reset", ""),
+        ("POST", "/vms/1/stop", ""),
+        ("DELETE", "/vms/1", ""),
+        ("DELETE", "/perc/guests/disk/0/seed", ""),
+    ] {
+        advance_for_test(1);
+        now += 1;
+        idle_call(method, p, &tok, body);
+        assert_eq!(last_seen_for_test(&tok), Some(now), "{method} {p}");
+    }
+    crate::mgmt::operator::reset_for_test();
+    let r = idle_call("GET", "/vms", BRINGUP_AUTH_TOKEN, "");
+    assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+}
+
+#[test]
+fn e10_lru_evicts_the_unattended_tab() {
+    use crate::mgmt::operator::advance_for_test;
+    let tab = e10_session();
+    let login = || {
+        auth_token(&auth_call(
+            "POST",
+            "/auth/login",
+            "",
+            "vikkp\ncorrect-horse",
+        ))
+    };
+    let cli: Vec<String> = (1..8)
+        .map(|_| {
+            advance_for_test(1);
+            login()
+        })
+        .collect();
+    advance_for_test(10);
+    for t in &cli {
+        auth_call("GET", "/vms", t, "");
+    }
+    advance_for_test(10);
+    assert!(idle_call("GET", "/host/overview", &tab, "").starts_with("HTTP/1.1 200"));
+    login();
+    assert!(idle_call("GET", "/host/overview", &tab, "").starts_with("HTTP/1.1 401"));
+    for t in &cli {
+        assert!(auth_call("GET", "/vms", t, "").starts_with("HTTP/1.1 200"));
+    }
+    crate::mgmt::operator::reset_for_test();
+}

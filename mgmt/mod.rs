@@ -475,6 +475,7 @@ pub mod tls;
 pub mod tls12;
 pub mod tls12_client;
 pub mod tls_coexist;
+pub mod totp;
 pub mod usb_bot;
 pub mod webui;
 pub mod x509_spki;

@@ -2487,7 +2487,15 @@ fn guest_fw_err_status(e: GuestFwError) -> u16 {
 /// GET paths return counts. Not a shipped EDK2 `OVMF.fd`. Not VMLAUNCH.
 /// Not a live E4 SHELL EPT write.
 pub fn dispatch_guest_fw_rest(req: RestRequest<'_>) -> RestResponse {
-    if !auth_allows(req.auth_token) {
+    dispatch_guest_fw_rest_authed(req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_guest_fw_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_guest_fw_rest_authed(
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,

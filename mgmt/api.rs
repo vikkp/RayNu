@@ -196,6 +196,17 @@ fn rest_method_tag(m: RestMethod) -> u8 {
 /// only the operator token (honest step beyond the toy for iron).
 #[inline]
 pub fn auth_allows(token: Option<&str>) -> bool {
+    auth_check(token, crate::mgmt::operator::session_matches)
+}
+
+/// [`auth_allows`] for background polls (E10). A valid session is
+/// accepted without restarting its idle timer.
+#[inline]
+pub fn auth_allows_passive(token: Option<&str>) -> bool {
+    auth_check(token, crate::mgmt::operator::session_matches_passive)
+}
+
+fn auth_check(token: Option<&str>, session: fn(&str) -> bool) -> bool {
     let _ = AUTH_GAP_NOTE;
     let _ = AUTH_TOKEN_SOURCE_NOTE;
     let _ = M6_AUTH_OK_MARKER;
@@ -205,7 +216,7 @@ pub fn auth_allows(token: Option<&str>) -> bool {
     // A saved operator account replaces the lab latch and any ESP token.
     // The bearer is the session from sign-in, not the password.
     if crate::mgmt::operator::account_armed() {
-        return crate::mgmt::operator::session_matches(t);
+        return session(t);
     }
     if let Some(op) = operator_token_str() {
         return t == op;
@@ -308,8 +319,17 @@ pub fn parse_rest_method(s: &str) -> Result<RestMethod, ApiParseError> {
 /// - `POST /vms/{id}/stop`    → stop
 /// - `DELETE /vms/{id}`       → destroy
 pub fn dispatch_rest(table: &mut VmTable, req: RestRequest<'_>) -> RestResponse {
+    dispatch_rest_authed(table, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_rest_authed(
+    table: &mut VmTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
     let tag = rest_method_tag(req.method);
-    if !auth_allows(req.auth_token) {
+    if !allowed {
         audit_log!(AuditEvent::AuthDenied { method_tag: tag });
         return RestResponse {
             status: 401,

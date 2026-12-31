@@ -689,7 +689,17 @@ pub fn dispatch_iso_attach_rest(
     cdrom: &mut CdromTable,
     req: RestRequest<'_>,
 ) -> RestResponse {
-    if !auth_allows(req.auth_token) {
+    dispatch_iso_attach_rest_authed(store, cdrom, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_iso_attach_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_iso_attach_rest_authed(
+    store: &mut ImageTable,
+    cdrom: &mut CdromTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,
@@ -745,6 +755,14 @@ pub fn dispatch_iso_attach_locked(store: &mut ImageTable, req: RestRequest<'_>) 
     with_host_cdrom(|cdrom| dispatch_iso_attach_rest(store, cdrom, req))
 }
 
+pub(crate) fn dispatch_iso_attach_locked_authed(
+    store: &mut ImageTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    with_host_cdrom(|cdrom| dispatch_iso_attach_rest_authed(store, cdrom, req, allowed))
+}
+
 fn route_iso_firmware(method: RestMethod, path: &str) -> Result<IsoFirmwareOp, ()> {
     let path = path.trim().trim_end_matches('/');
     if path == "/iso/firmware" {
@@ -773,8 +791,18 @@ pub fn dispatch_iso_firmware_rest(
     cdrom: &mut CdromTable,
     req: RestRequest<'_>,
 ) -> RestResponse {
+    dispatch_iso_firmware_rest_authed(store, cdrom, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_iso_firmware_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_iso_firmware_rest_authed(
+    store: &mut ImageTable,
+    cdrom: &mut CdromTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
     let _ = store;
-    if !auth_allows(req.auth_token) {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,
@@ -833,6 +861,14 @@ pub fn dispatch_iso_firmware_locked(store: &mut ImageTable, req: RestRequest<'_>
     with_host_cdrom(|cdrom| dispatch_iso_firmware_rest(store, cdrom, req))
 }
 
+pub(crate) fn dispatch_iso_firmware_locked_authed(
+    store: &mut ImageTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    with_host_cdrom(|cdrom| dispatch_iso_firmware_rest_authed(store, cdrom, req, allowed))
+}
+
 fn route_iso_uefi(method: RestMethod, path: &str) -> Result<IsoUefiOp, ()> {
     let path = path.trim().trim_end_matches('/');
     if path == "/iso/uefi" {
@@ -860,8 +896,18 @@ pub fn dispatch_iso_uefi_rest(
     cdrom: &mut CdromTable,
     req: RestRequest<'_>,
 ) -> RestResponse {
+    dispatch_iso_uefi_rest_authed(store, cdrom, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_iso_uefi_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_iso_uefi_rest_authed(
+    store: &mut ImageTable,
+    cdrom: &mut CdromTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
     let _ = store;
-    if !auth_allows(req.auth_token) {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,
@@ -902,6 +948,14 @@ pub fn dispatch_iso_uefi_locked(store: &mut ImageTable, req: RestRequest<'_>) ->
     with_host_cdrom(|cdrom| dispatch_iso_uefi_rest(store, cdrom, req))
 }
 
+pub(crate) fn dispatch_iso_uefi_locked_authed(
+    store: &mut ImageTable,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    with_host_cdrom(|cdrom| dispatch_iso_uefi_rest_authed(store, cdrom, req, allowed))
+}
+
 /// REST: `POST /iso/{id}/deploy` registers ISO (if needed) + binds extract-boot;
 /// `GET /iso/deploy` returns plan readiness via Listed count (0/1).
 pub fn dispatch_iso_rest(
@@ -909,7 +963,17 @@ pub fn dispatch_iso_rest(
     plan: &mut IsoDeployPlan,
     req: RestRequest<'_>,
 ) -> RestResponse {
-    if !auth_allows(req.auth_token) {
+    dispatch_iso_rest_authed(store, plan, req, auth_allows(req.auth_token))
+}
+
+/// [`dispatch_iso_rest`] with the bearer decision already made.
+pub(crate) fn dispatch_iso_rest_authed(
+    store: &mut ImageTable,
+    plan: &mut IsoDeployPlan,
+    req: RestRequest<'_>,
+    allowed: bool,
+) -> RestResponse {
+    if !allowed {
         return RestResponse {
             status: 401,
             reply: None,

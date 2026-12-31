@@ -524,6 +524,21 @@ impl App<'_, '_> {
             .profiles
             .get_mut(&name)
             .ok_or_else(|| Error::general(format!("no such profile '{name}'")))?;
+        // E10 keeps sessions side by side, so forgetting the token is not
+        // enough: revoke this session on the host. A session the host no
+        // longer knows (401) is already gone.
+        if let Some(token) = p.token.clone() {
+            let s = settings::resolve(&self.inv.global, self.ctx.env, &cfg)?;
+            if !s.withheld {
+                let c = self.client(&s, Some(token))?;
+                let req = Request::post("/auth/logout");
+                let resp = c.send(&req)?;
+                if resp.status != 401 {
+                    check_status(&req, resp)?;
+                }
+            }
+        }
+        let p = cfg.profiles.get_mut(&name).expect("profile checked above");
         let had = p.token.take().is_some();
         if had {
             cfg.save(&path)?;
