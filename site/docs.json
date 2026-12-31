@@ -1140,7 +1140,7 @@
             },
             {
               "type": "text",
-              "text": " in the rail. A green dot means running and an amber dot means paused. A guest with a connected agent shows its hostname. Other guests show "
+              "text": " in the rail. A green dot means running and an amber dot means paused. A saved display name replaces the rail label. Otherwise a guest with a connected agent shows its hostname, and other guests show "
             },
             {
               "type": "code",
@@ -1221,7 +1221,28 @@
             },
             {
               "type": "text",
-              "text": " (the staged ISO). The result of your last action appears in the top bar."
+              "text": " (the staged ISO). While an ISO upload is running, the "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Install media"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " tile shows live progress as "
+            },
+            {
+              "type": "code",
+              "text": "Uploading ..."
+            },
+            {
+              "type": "text",
+              "text": " and restores its normal staged-ISO state when the upload finishes. The result of your last action appears in the top bar."
             }
           ]
         },
@@ -1290,7 +1311,7 @@
           "spans": [
             {
               "type": "text",
-              "text": "Under that panel, the "
+              "text": "Inside that panel, the "
             },
             {
               "type": "strong",
@@ -1467,7 +1488,28 @@
                 },
                 {
                   "type": "text",
-                  "text": ". The top bar shows progress, rate, and time left. "
+                  "text": ". The top bar shows progress, rate, and time left. The "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Install media"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " tile also shows "
+                },
+                {
+                  "type": "code",
+                  "text": "Uploading ..."
+                },
+                {
+                  "type": "text",
+                  "text": " until the upload finishes, then returns to the staged ISO. "
                 },
                 {
                   "type": "strong",
@@ -1707,7 +1749,7 @@
               [
                 {
                   "type": "text",
-                  "text": "Removes the disk after you confirm, along with its saved CPU/RAM profile and seed."
+                  "text": "Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state."
                 }
               ]
             ]
@@ -1811,6 +1853,47 @@
             {
               "type": "text",
               "text": "Guest numbers follow disk order and can shift when you carve or delete a disk. Use the offset to be sure."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Datastore rows also show a guest badge, "
+            },
+            {
+              "type": "code",
+              "text": "#<id> · <name>"
+            },
+            {
+              "type": "text",
+              "text": ". The name prefers the saved operator display name, then the guest agent hostname, the cloud-init seed hostname, or the catalog name. The badge adds "
+            },
+            {
+              "type": "code",
+              "text": "(Windows)"
+            },
+            {
+              "type": "text",
+              "text": " or "
+            },
+            {
+              "type": "code",
+              "text": "(Template)"
+            },
+            {
+              "type": "text",
+              "text": " when those apply. The "
+            },
+            {
+              "type": "code",
+              "text": "@<MiB>"
+            },
+            {
+              "type": "text",
+              "text": " offset remains the stable identifier across renumbering."
             }
           ]
         },
@@ -2526,6 +2609,169 @@
                 {
                   "type": "text",
                   "text": " removes it."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Console"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Shown on a running guest. Switches to "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Console & Activity → Display & Serial"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", selects that guest's running slot, and starts the live display."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Mount Tools"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " / "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Eject Tools"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Attaches or detaches the embedded read-only RayNu Tools ISO ("
+                },
+                {
+                  "type": "code",
+                  "text": "POST /perc/guests/disk/{off}/tools/mount"
+                },
+                {
+                  "type": "text",
+                  "text": " and "
+                },
+                {
+                  "type": "code",
+                  "text": "/unmount"
+                },
+                {
+                  "type": "text",
+                  "text": "). On a Linux guest the ISO attaches on the next Start, or after a reboot if the guest is already running. Mount "
+                },
+                {
+                  "type": "code",
+                  "text": "/dev/disk/by-label/RAYNUTOOLS"
+                },
+                {
+                  "type": "text",
+                  "text": " and run "
+                },
+                {
+                  "type": "code",
+                  "text": "install-linux.sh"
+                },
+                {
+                  "type": "text",
+                  "text": ". On a Windows guest the ISO hot-inserts or ejects on the ATAPI CD-ROM. Run "
+                },
+                {
+                  "type": "code",
+                  "text": "D:\\install-windows.ps1"
+                },
+                {
+                  "type": "text",
+                  "text": ". Mount and eject are refused with "
+                },
+                {
+                  "type": "code",
+                  "text": "409 snapshotting"
+                },
+                {
+                  "type": "text",
+                  "text": " while a snapshot is active. The buttons are not shown on templates or disks being cloned."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Rename"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Prompts for a 1-22 character printable ASCII operator display name ("
+                },
+                {
+                  "type": "code",
+                  "text": "POST /perc/guests/name"
+                },
+                {
+                  "type": "text",
+                  "text": "). Empty input clears the name. Saved names persist across host reboots in the PERC high-metadata reserve ("
+                },
+                {
+                  "type": "code",
+                  "text": "RAYNUNAM"
+                },
+                {
+                  "type": "text",
+                  "text": ") and appear in the left sidebar, the Guests list, the full-screen console hover bar, and Datastore disk badges. The top bar shows "
+                },
+                {
+                  "type": "code",
+                  "text": "Name saved"
+                },
+                {
+                  "type": "text",
+                  "text": " or "
+                },
+                {
+                  "type": "code",
+                  "text": "Name cleared"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             ],
@@ -5741,6 +5987,104 @@
             {
               "spans": [
                 {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Fullscreen"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " opens the framebuffer full screen. A floating top hover bar shows the active guest as "
+                },
+                {
+                  "type": "code",
+                  "text": "Console owner"
+                },
+                {
+                  "type": "text",
+                  "text": " or "
+                },
+                {
+                  "type": "code",
+                  "text": "Slot N · #<id> <name>"
+                },
+                {
+                  "type": "text",
+                  "text": ", with "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Ctrl+Alt+Del"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Esc"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Tab"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Enter"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": ", and "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Exit"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
                   "type": "text",
                   "text": "Click the display to capture the mouse and type on the PS/2 keyboard. Press Esc on your keyboard to release the mouse. Use the "
                 },
@@ -7833,6 +8177,86 @@
                 {
                   "type": "text",
                   "text": ", one per datastore disk"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Saved custom guest display names"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": ", one per datastore disk ("
+                },
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": "-"
+                },
+                {
+                  "type": "code",
+                  "text": "22"
+                },
+                {
+                  "type": "text",
+                  "text": " printable ASCII characters; quotes, backslash, backtick, "
+                },
+                {
+                  "type": "code",
+                  "text": "<"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": ">"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "&"
+                },
+                {
+                  "type": "text",
+                  "text": ", and leading/trailing spaces refused)."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Embedded RayNu Tools ISO"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Read-only in-firmware ISO with the Linux and Windows guest-agent installers. Armed per disk, up to "
+                },
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": " disks."
                 }
               ]
             ],

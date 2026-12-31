@@ -53,17 +53,17 @@ The Navigator rail on the left holds every page.
 | Console & Activity | Guest display and serial console, host log, audit export |
 | Configure | Network, access, TLS, iDRAC, and firmware update |
 
-Each guest appears under **Guests** in the rail. A green dot means running and an amber dot means paused. A guest with a connected agent shows its hostname. Other guests show `#id`, type, and disk size.
+Each guest appears under **Guests** in the rail. A green dot means running and an amber dot means paused. A saved display name replaces the rail label. Otherwise a guest with a connected agent shows its hostname, and other guests show `#id`, type, and disk size.
 
 ### Status tiles
 
-Four tiles stay above every page: **Host** (the server answers), **RayNu-V** (the hypervisor is running), **Guest** (how many guests run), and **Install media** (the staged ISO). The result of your last action appears in the top bar.
+Four tiles stay above every page: **Host** (the server answers), **RayNu-V** (the hypervisor is running), **Guest** (how many guests run), and **Install media** (the staged ISO). While an ISO upload is running, the **Install media** tile shows live progress as `Uploading ...` and restores its normal staged-ISO state when the upload finishes. The result of your last action appears in the top bar.
 
 ### Hardware and ports
 
 The **Hardware** panel on Overview shows DIMM population, total RAM, and NUMA nodes. With iDRAC configured it also shows temperature, fans, power supplies, and watts. Open **Lists** for each sensor and **Events** for recorded hardware events.
 
-Under that panel, the **Storage** summary badge shows disk and controller health from iDRAC Redfish. Clicking the badge opens **Datastore**.
+Inside that panel, the **Storage** summary badge shows disk and controller health from iDRAC Redfish. Clicking the badge opens **Datastore**.
 
 Below that, Port 3 and Port 4 show their role (`SPA` or `Guest LAN`), MAC, link speed, duplex, and how often the link changed. By default LOM 3 carries management and LOM 4 carries guests. The **Host & Compute** panel confirms this as `This boot: dual LOM 3 mgmt / LOM 4 guest`.
 
@@ -76,7 +76,7 @@ Guest disks and install media live on one virtual disk of the `PERC H740P`. Each
 The ISO Library holds one ISO at a time, stored at the high end of the PERC virtual disk. It survives a host reboot.
 
 1. Open **Install Media** and drop or choose an `.iso` file.
-2. Press **Upload ISO**. The top bar shows progress, rate, and time left. **Pause** stops the upload, and **Resume ISO** continues it with the same file, even after a reload.
+2. Press **Upload ISO**. The top bar shows progress, rate, and time left. The **Install media** tile also shows `Uploading ...` until the upload finishes, then returns to the staged ISO. **Pause** stops the upload, and **Resume ISO** continues it with the same file, even after a reload.
 3. When the upload finishes, the page shows the SHA-256 of the stored file. Press **Copy** and compare it with the published checksum before you install.
 4. To stage a different ISO, press **Clear ISO** first. Clearing the ISO leaves guest disks alone.
 
@@ -93,7 +93,7 @@ The top line of **Datastore** shows total, used, and free space, and the largest
 | **Carve disk** | Creates an empty disk of the size in **MiB** (64 MiB minimum). The disk then appears on **Guests**. |
 | **Grow** | Enlarges a disk in place. Enter the new total size, up to the `max` on the row. Disks cannot shrink. Extend the partition and filesystem inside the guest afterward. |
 | **Install ISO** | Boots the staged ISO with this disk attached and opens the console. The installer can overwrite what is on the disk. |
-| **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile and seed. |
+| **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. |
 
 ### Match a disk to its guest
 
@@ -105,6 +105,8 @@ Datastore rows name disks by their offset on the virtual disk. The same number f
 | Guests | Row `5`, `linux_iso 12288 MiB@69633` |
 
 Guest numbers follow disk order and can shift when you carve or delete a disk. Use the offset to be sure.
+
+Datastore rows also show a guest badge, `#<id> · <name>`. The name prefers the saved operator display name, then the guest agent hostname, the cloud-init seed hostname, or the catalog name. The badge adds `(Windows)` or `(Template)` when those apply. The `@<MiB>` offset remains the stable identifier across renumbering.
 
 ### Disk and controller health (C16)
 
@@ -141,6 +143,9 @@ Up to four guests run at once. A paused guest keeps its slot.
 | **Shut down** / **Reboot** | Asks the guest to power off or restart cleanly. With the guest agent connected (`B11`) the request goes through the agent. Otherwise it uses the ACPI power button (`B4`). |
 | **Sync time** (`B11`) | Sets the guest clock from the host clock. Shown only while the agent is connected. |
 | **Boot next** (`B5`) | Starts this guest automatically when the host boots. **Clear boot-next** removes it. |
+| **Console** | Shown on a running guest. Switches to **Console & Activity → Display & Serial**, selects that guest's running slot, and starts the live display. |
+| **Mount Tools** / **Eject Tools** | Attaches or detaches the embedded read-only RayNu Tools ISO (`POST /perc/guests/disk/{off}/tools/mount` and `/unmount`). On a Linux guest the ISO attaches on the next Start, or after a reboot if the guest is already running. Mount `/dev/disk/by-label/RAYNUTOOLS` and run `install-linux.sh`. On a Windows guest the ISO hot-inserts or ejects on the ATAPI CD-ROM. Run `D:\install-windows.ps1`. Mount and eject are refused with `409 snapshotting` while a snapshot is active. The buttons are not shown on templates or disks being cloned. |
+| **Rename** | Prompts for a 1-22 character printable ASCII operator display name (`POST /perc/guests/name`). Empty input clears the name. Saved names persist across host reboots in the PERC high-metadata reserve (`RAYNUNAM`) and appear in the left sidebar, the Guests list, the full-screen console hover bar, and Datastore disk badges. The top bar shows `Name saved` or `Name cleared`. |
 | vCPU selector | Sets `1` to `4` vCPUs for the next Start. Available while the guest is stopped. |
 
 A connected agent adds the hostname to the row and shows `RUNNING · AGENT` with the guest's IP address. The line under the guest list gives the reason the last guest stopped.
@@ -365,6 +370,7 @@ Open **Console & Activity → Display & Serial**.
 
 - The selector picks a running slot, `Guest 0` to `Guest 3`. Each Start takes the lowest free slot, so slot numbers differ from the guest numbers on **Guests**. **Console owner** follows the guest that holds the default console, normally the first one started.
 - **Connect display** shows the live 1024×768 VGA framebuffer. **Pause display** stops refreshing it.
+- **Fullscreen** opens the framebuffer full screen. A floating top hover bar shows the active guest as `Console owner` or `Slot N · #<id> <name>`, with **Ctrl+Alt+Del**, **Esc**, **Tab**, **Enter**, and **Exit**.
 - Click the display to capture the mouse and type on the PS/2 keyboard. Press Esc on your keyboard to release the mouse. Use the **Ctrl+Alt+Del**, **Esc**, and **Tab** buttons to send those keys to the guest.
 - The pane below shows the guest serial log. **Refresh guest** reloads it. Type in the box and press **Send** to send a line to guest serial. Serial input ignores the slot selector, so use the display when several guests run.
 
@@ -519,6 +525,8 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Saved cloud-init seeds | `16` |
 | Saved CPU pin policies | `16`, one per datastore disk |
 | Saved quota policies | `16`, one per datastore disk |
+| Saved custom guest display names | `16`, one per datastore disk (`1`-`22` printable ASCII characters; quotes, backslash, backtick, `<`, `>`, `&`, and leading/trailing spaces refused). |
+| Embedded RayNu Tools ISO | Read-only in-firmware ISO with the Linux and Windows guest-agent installers. Armed per disk, up to `16` disks. |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
 | Snapshots, host-wide | `8` |
