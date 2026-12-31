@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 81,
-      "in flight": 7,
+      "lived": 82,
+      "in flight": 6,
       "planned": 46,
       "total": 134
     }
@@ -271,10 +271,10 @@
         {
           "id": "B14",
           "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-014",
-          "note": "PR #521 (cursor/wave-12-b14-linux-distros, d6883aab): Nindak Pass-4 GO for R640 UEFI Secure Boot flash; R640 iron verification underway (Debian 13, openSUSE Leap 15.6, Rocky 9.9).",
+          "note": "Iron PR #521, regular merge `8f7d4a9d4e8779adf8c673468393163add3cf3a1`. Audited source `d6883aabb73c7b7c270699aee14137f0203e13f0`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=8e13c3780cb4` / run `52744800140`. Signed stick SHA-256 `723e55e7137581fbcda2dd5e8a7406ba5763fd43960ffa4513ec773a7bfa6791`. openSUSE Leap 15.6 disk #7 (`off=98785296384`, 12288 MiB, 2 vCPUs, 2048 MiB): ISO install and cold disk boot via RayNu-F 2.0 (`\\EFI\\opensuse\\`); SSH `10.99.99.124` kernel `6.4.0-150600.21-default`, `nproc=2`, `Mem=1967 MiB`, `current_clocksource=tsc`. Debian GNU/Linux 13 (trixie) disk #8 (`off=111670198272`, 12288 MiB, 2 vCPUs, 2048 MiB): ISO install and cold disk boot (`RAYNU-V-RAYNU-F-EBS-OK`, `initrd.img` 52,135,717 B); SSH `10.99.99.119` `VERSION_ID=\"13\"`, kernel `6.12.122+deb13-amd64`, `nproc=2`, `Mem=1968 MiB`, `current_clocksource=tsc`. Rocky Linux 9.9 (Blue Onyx) disk #9 (`off=124555100160`, 12288 MiB, 2 vCPUs, 4096 MiB): `Rocky-9.9-x86_64-minimal.iso` SHA-256 `56772c6c07464ea8e55b64cb5ec2448d16e1b4673b8041678dacfd540131401c`, cold disk boot; SSH `10.99.99.133` `VERSION_ID=\"9.9\"`, kernel `5.14.0-741.22.1.el9_9.x86_64`, `nproc=2`, `Mem=3650 MiB`, `current_clocksource=tsc`, `/boot/efi/EFI/rocky/` (`grubx64.efi`, `grub.cfg`, `shimx64.efi`, `BOOTX64.CSV`). Ubuntu 26.04 `raynusrv2` disk #3 (`off=19327352832`, `10.99.99.200`, `7.0.0-48-generic`, `tsc`, agent online) ran beside Rocky (`on=2`, `B21 cores 0:[1.0] 1:[0.1] 2:[0.0] 3:[1.1]`, `lock_wait_max_us=33572`, `life_wait_max_us=0`, `PEER_TCP_22_OK`). Audit `tip_hash=0xe2f1415b2a1ed7d9` `total=256` (`vmcs=4`, `lifecycle=4`, `other=248`) `chain_ok=true`. Windows Server 2022 (#4, `RAUNUSRV3`) was not separately booted during this `8e13c3780cb4` session. Debian 13 `/boot/efi/EFI` returned Permission denied as unprivileged `vikkp` (Rocky `/boot/efi/EFI/rocky` was listed via `sudo`). Evidence `docs/evidence/r640/2026-12-30-8e13c378-wave-12-b14-linux-distros-ok.md`. Wave 12 stays open (6 lived / 3 in flight / 0 planned: `B10`–`B15` lived; `B16`–`B18` in flight). S1 stays 68 of 68. Final is 82 of 134 (6 in flight, 46 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,8 +367,8 @@
           "total": 11
         },
         "Final": {
-          "lived": 18,
-          "in flight": 4,
+          "lived": 19,
+          "in flight": 3,
           "planned": 1,
           "total": 23
         }
@@ -1750,10 +1750,10 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). Wave 12 stays open: `B10`–`B13` and `B15` are lived; `B14` and `B16`–`B18` are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). B14 lived 2026-12-30 (PR #521). Wave 12 stays open: B10–B15 are lived; B16–B18 are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 5,
-        "in flight": 4,
+        "lived": 6,
+        "in flight": 3,
         "planned": 0,
         "total": 9
       },
@@ -1917,12 +1917,6 @@
   ],
   "current_wave": "12",
   "next_up": [
-    {
-      "id": "B14",
-      "capability": "Other Linux distros verified: Debian, RHEL-family, SUSE",
-      "status": "in flight",
-      "role": "host-first"
-    },
     {
       "id": "B16",
       "capability": "Snapshots of guest disk and memory; revert",

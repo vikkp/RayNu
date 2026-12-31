@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, and `B15`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, and `B15`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -103,7 +103,9 @@ Guest numbers follow disk order and can shift when you carve or delete a disk. U
 
 ## Creating and Operating Guests
 
-Press **+ Create Guest** on **Guests**, choose **Linux ISO** or `windows_iso`, set **Disk MiB**, and press **Create guest**. RayNu-V carves the disk and boots the staged ISO immediately. Stage the ISO first.
+Press **+ Create Guest** on **Guests**, choose **Linux ISO** or `windows_iso`, set **Disk MiB**, **RAM MiB**, and **CPU**, and press **Create guest**. RayNu-V carves the disk and boots the staged ISO immediately. Stage the ISO first.
+
+A Linux guest accepts `2048`–`16384` MiB of RAM in even steps. The form starts at `2048` MiB and `1` CPU. Choosing **Linux ISO** after `windows_iso` puts RAM back to `2048` when it is `4096`, and CPU back to `1` when it is `2`. A RAM or CPU value other than those defaults uses one of the 8 saved CPU/RAM profiles.
 
 Up to four guests run at once. A paused guest keeps its slot.
 
@@ -123,9 +125,24 @@ A connected agent adds the hostname to the row and shows `RUNNING · AGENT` with
 
 **Boot next** starts one guest per host boot, the first one on the saved list. Start any others from the page. On the lab R640 that guest is Guest 3, Ubuntu, and it was running while the hypervisor image was staged.
 
+### Linux guests
+
+Verified on the lab R640 (`B14`, and Ubuntu before it):
+
+| Distribution | RAM used on the lab | Notes |
+|--------------|---------------------|-------|
+| Ubuntu 26.04 LTS | `2048` MiB | Live-server ISO. Unattended install is below. |
+| openSUSE Leap 15.6 | `2048` MiB | Installed, then cold-booted from disk. |
+| Debian GNU/Linux 13 (trixie) | `2048` MiB | Installed, then cold-booted from disk. |
+| Rocky Linux 9.9 (Blue Onyx) | `4096` MiB | The minimal installer needs `4096` MiB. |
+
+Set **RAM MiB** and **CPU** on the create form. You can still change vCPUs on the guest row while the guest is stopped.
+
+**Create guest** boots the installer before you can save a vNIC. When the installer needs the network, [carve the disk first](#install-with-the-network-attached), or attach the vNIC after the install and restart the guest.
+
 ### Ubuntu 26.04 LTS
 
-Use the Ubuntu live-server ISO. A Linux guest runs with 2048 MiB of RAM. The **CPU** and **RAM MiB** fields in the create form do not apply to Linux guests, so set vCPUs on the guest row afterward.
+Use the Ubuntu live-server ISO. The lab install used `2048` MiB of RAM.
 
 For an unattended Subiquity install (`B12`):
 
@@ -415,11 +432,11 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 |-------|-------|
 | Concurrent running guests | `4` |
 | PERC datastore disks | `16`, shared with hidden system extents, such as the one used for an ISO near 4 GiB or larger |
-| Saved custom CPU/RAM profiles | `8`. Each Windows guest and each guest with a changed vCPU count uses one. |
+| Saved custom CPU/RAM profiles | `8`. Each Windows guest uses one. A Linux guest uses one when RAM is not `2048` MiB or the CPU count is not `1`. |
 | Saved autostart entries | `8`. The first entry starts at boot. |
 | Saved vNICs | `8`, one per guest |
 | Saved cloud-init seeds | `16` |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
-| Guest RAM | `2048`–`16384` MiB in even steps for Windows. Linux guests use `2048` MiB. |
+| Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
 | Guest vCPUs | `1`–`4` per guest, and no more than the host cores online. The lab R640 has 16 cores, so the limit there is `4`. |
