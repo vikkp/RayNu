@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 82,
-      "in flight": 6,
+      "lived": 83,
+      "in flight": 5,
       "planned": 46,
       "total": 134
     }
@@ -298,10 +298,10 @@
         {
           "id": "B17",
           "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "PR #527 (cursor/wave-12-b17-cpu-pin-numa, 81881768): Nindak Pass-2 GO for R640 UEFI Secure Boot flash.",
+          "note": "Iron PR #527, regular merge `d44b84581e077d60d72658c01307fe4bf858ec05`. Audited source `818817681422485d541f8906803aa20a5ac4e1dc`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=e14553175b7e` / run `52809320060`. Unsigned EFI SHA-256 `00a94dd0e0c3d03b0ff28745ed22ac3a805e182b413ec08bc921db955678f24a`. Signed stick SHA-256 `6c67dc96b826fda85f5b458ece93bc8c2c0a46900f40bb56b53bde6db32faaf5`, `sbverify` OK. `/perc/topology` `source=\"srat\"`: Node 0 32768 MiB, cores 0..7, `core_mask=255`, SLIT `[10,21]`; Node 1 32768 MiB, cores 8..15, `core_mask=32512`, SLIT `[21,10]`; `watchdog_core=15` excluded. Unpinned #3 `raynusrv2` (`off=19327352832`, 2 vCPUs) `boot: B17 place slot=0 vcpu=1 core=1 numa=0 ram_numa=0 mode=auto`. Pinned #6 (`off=85900394496`, `mode=numa`, Node 1) on Socket 1: `boot: B21 cores 0:[0.0] 1:[0.1] ... 8:[1.1] 9:[1.0]`, `recalls=1`, `steady_wait_max_us=52298`, `life_wait_max_us=0`. Stopping #3 left #6 alone: `1.0` on core 0, `1.1` on core 8, COM2 `boot: B17 hold slot=1 vcpu=0 core=0 reason=i4-anchor mode=cores`. Restarting #3 returned #6 to `8:[1.1] 9:[1.0]` (`recalls=3`, `life_wait_max_us=8`). `POST /perc/pin/85900394496` `{\"mode\":\"cores\",\"cores\":[10]}` placed both vCPUs on core 10 (`10:[1.0 1.1]`, `recalls=5`); stop while co-located completed with no panic. Clear logged `boot: B17 pin wr lba=6190268853 match` and `RAYNU-V-AUDIT: GuestPinCleared off_mib=81921 prev=cores:10 pin=auto`. `raynusrv2` `nproc=2`, `current_clocksource=tsc`. Audit `tip_hash=0x8c577467e942ef96` `total=256` (`vmcs=3`, `lifecycle=3`, `other=250`) `chain_ok=true`. Cross-host-reboot persistence (B17 pin rd) and Windows Server 2022 (#4) coexistence were verified by host tests/prior boots, not via a second R640 reboot on e14553175b7e. #6 co-located on core 10 (10:[1.0 1.1]) was verified active via guest serial (systemd running) and cleanly stopped/recalled while co-located (early-boot SSH to 10.99.99.206 returned Connection refused before sshd started). Evidence `docs/evidence/r640/2026-12-30-e1455317-wave-12-b17-cpu-pin-numa-ok.md`. Wave 12 stays open (7 lived / 2 in flight / 0 planned: `B10`–`B15` and `B17` lived; `B16` and `B18` in flight). S1 stays 68 of 68. Final is 83 of 134 (5 in flight, 46 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,8 +367,8 @@
           "total": 11
         },
         "Final": {
-          "lived": 19,
-          "in flight": 3,
+          "lived": 20,
+          "in flight": 2,
           "planned": 1,
           "total": 23
         }
@@ -1750,10 +1750,10 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). B14 lived 2026-12-30 (PR #521). Wave 12 stays open: B10–B15 are lived; B16–B18 are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). B14 lived 2026-12-30 (PR #521). B17 lived 2026-12-30 (PR #527). Wave 12 stays open: B10–B15 and B17 are lived; B16 and B18 are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 6,
-        "in flight": 3,
+        "lived": 7,
+        "in flight": 2,
         "planned": 0,
         "total": 9
       },
@@ -1920,12 +1920,6 @@
     {
       "id": "B16",
       "capability": "Snapshots of guest disk and memory; revert",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
-      "id": "B17",
-      "capability": "CPU pinning and NUMA-aware placement on the two R640 sockets",
       "status": "in flight",
       "role": "host-first"
     },

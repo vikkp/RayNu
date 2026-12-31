@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, and `B15`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, and `B17`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -124,6 +124,24 @@ Up to four guests run at once. A paused guest keeps its slot.
 A connected agent adds the hostname to the row and shows `RUNNING · AGENT` with the guest's IP address. The line under the guest list gives the reason the last guest stopped.
 
 **Boot next** starts one guest per host boot, the first one on the saved list. Start any others from the page. On the lab R640 that guest is Guest 3, Ubuntu, and it was running while the hypervisor image was staged.
+
+### CPU pinning and NUMA placement (`B17`)
+
+**Overview → CPU & NUMA Placement** shows each host core, grouped by NUMA node. On the lab R640 that is two sockets. The watchdog core is marked and is not used for guests.
+
+On a stopped guest, press **Pin / NUMA**. The drawer offers three modes:
+
+| Mode | What it does |
+|------|----------------|
+| **Auto (NUMA-aware)** | Places vCPUs on the socket that holds most of the guest's memory when that socket has free cores. |
+| **Socket / NUMA Node** | Keeps the guest on one node. A node with no usable cores cannot be selected. |
+| **Explicit Cores** | Keeps the guest on the cores you check. The watchdog core cannot be checked. |
+
+**Save** stores the choice for that disk. It applies on the next Start. **Reset to Auto** clears it. Up to 16 policies are stored on the PERC virtual disk, one per datastore disk. A disk with no saved policy uses Auto.
+
+Host core 0 always runs one vCPU. If a pin leaves core 0 outside the guest's cores and no other guest can run there, one vCPU of the pinned guest stays on core 0. When an unpinned guest is running, that guest can take core 0 and the pinned vCPU moves to its own cores.
+
+`GET /perc/topology` returns the nodes, cores, watchdog core, and the vCPUs on each core. `POST /perc/pin/{off}` saves a policy and `DELETE /perc/pin/{off}` resets it to Auto. `{off}` is the disk offset in bytes. A save or clear is written to the host log as `RAYNU-V-AUDIT: GuestPinSaved` or `GuestPinCleared`. That line is not part of the chained audit export.
 
 ### Linux guests
 
@@ -436,6 +454,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Saved autostart entries | `8`. The first entry starts at boot. |
 | Saved vNICs | `8`, one per guest |
 | Saved cloud-init seeds | `16` |
+| Saved CPU pin policies | `16`, one per datastore disk |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
