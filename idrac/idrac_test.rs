@@ -67,6 +67,7 @@ fn srat_table(entries: &[&[u8]]) -> Vec<u8> {
 
 #[test]
 fn b17_srat_maps_apic_ids_and_hpas_to_compact_nodes() {
+    let _g = crate::idrac::hw_events::lock_hw_for_test();
     use crate::idrac::hw_topo::*;
     const GIB: u64 = 1 << 30;
     // Sparse proximity domains 1 and 3 become nodes 0 and 1.
@@ -570,6 +571,7 @@ mod c16 {
 
     #[test]
     fn walk_visits_every_phase_and_publishes() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         tier1_up();
         let mut w = Box::new(StorageWalk::empty());
         w.start();
@@ -750,6 +752,7 @@ mod c16 {
 
     #[test]
     fn storage_failure_leaves_tier1_alone() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         tier1_up();
         let mut w = Box::new(StorageWalk::empty());
         // Fail at each of the 14 requests in turn, three ways.

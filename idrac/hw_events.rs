@@ -337,6 +337,13 @@ fn reset_notes_for_test() {
     with_ring(|r| *r = Ring::empty());
 }
 
+/// Host tests share the snapshot, event ring, topology, and iDRAC config.
+#[cfg(test)]
+pub(crate) fn lock_hw_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|p| p.into_inner())
+}
+
 pub fn hardware_json(out: &mut [u8]) -> usize {
     let mut n = 0usize;
     put(out, &mut n, b"{\"topo\":");
@@ -829,6 +836,7 @@ mod tests {
 
     #[test]
     fn dimm_event_keeps_the_chain_and_the_page_ring() {
+        let _g = lock_hw_for_test();
         let mut ring = AuditRing::new();
         ring.append(AuditEvent::HardwareDimm {
             populated: 2,
@@ -885,6 +893,7 @@ mod tests {
 
     #[test]
     fn thermal_change_does_not_emit_a_psu_event() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         note_redfish_snapshot(40, 1, 0, 1, 2);
         note_redfish_snapshot(40, 1, 0, 1, 2);
@@ -903,6 +912,7 @@ mod tests {
 
     #[test]
     fn json_escapes_quotes_and_skips_controls() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         let mut topo = HwTopology::empty();
         let raw = b"A\"B\\C\nD";
@@ -960,6 +970,7 @@ mod tests {
 
     #[test]
     fn vd_events_fire_once_per_change() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         let mut s = healthy();
         note_storage_snapshot(&s);
@@ -1006,6 +1017,7 @@ mod tests {
 
     #[test]
     fn drive_events_fire_once_per_change() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         let mut s = healthy();
         s.drives[0].failure_predicted = true;
@@ -1046,6 +1058,7 @@ mod tests {
 
     #[test]
     fn new_idrac_target_resets_storage_dedup() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         clear_idrac();
         let save = |host: &str, port: u16, user: &str| {
@@ -1084,6 +1097,7 @@ mod tests {
 
     #[test]
     fn storage_json_and_tier1_isolation() {
+        let _g = lock_hw_for_test();
         reset_notes_for_test();
         let mut t = ThermalSnap::empty();
         t.temp_n = 1;
@@ -1266,6 +1280,7 @@ mod tests {
 
     #[test]
     fn worst_case_hardware_json_fits_the_reply_buffer() {
+        let _g = lock_hw_for_test();
         let cap = crate::mgmt::http::HTTP_RESPONSE_CAP;
         let plain = worst_case('x');
         // Every character escaped doubles each string.

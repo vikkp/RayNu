@@ -2287,6 +2287,7 @@ mod tests {
 
     #[test]
     fn chunked_http_and_basic_token_and_sector() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
         let mut body = [0u8; 64];
         let (st, n) = http_complete(raw, &mut body).unwrap();
@@ -2375,6 +2376,7 @@ mod tests {
 
     #[test]
     fn ram_only_save_stages_an_empty_sector() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         let mut cfg = IdracConfig::empty();
         cfg.configured = true;
         cfg.pass[..6].copy_from_slice(b"calvin");
