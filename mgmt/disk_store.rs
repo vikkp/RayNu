@@ -24,16 +24,58 @@ pub const DISK_FLAG_NVRAM_POOL: u32 = 1 << 1;
 pub const DISK_FLAG_LARGE_ISO: u32 = 1 << 2;
 pub const DISK_FLAG_SNAPSHOT: u32 = 1 << 3;
 pub const DISK_FLAG_CLONING: u32 = 1 << 4;
+pub const DISK_FLAG_THIN_POOL: u32 = 1 << 5;
+pub const DISK_FLAG_THIN: u32 = 1 << 6;
+/// Physical token a thin disk occupies in the LD1 table. Virtual size lives
+/// in `disk_bytes` and in the thin pool map.
+pub const THIN_TOKEN_BYTES: u64 = 1024 * 1024;
 /// One 1 MiB pool: 16 slots of 64 KiB.
 pub const NVRAM_POOL_BYTES: u64 = 1024 * 1024;
 pub const NVRAM_SLOT_BYTES: u64 = 64 * 1024;
 
 fn protected_flags(flags: u32) -> bool {
-    flags & (DISK_FLAG_NVRAM_POOL | DISK_FLAG_LARGE_ISO | DISK_FLAG_SNAPSHOT) != 0
+    flags & (DISK_FLAG_NVRAM_POOL | DISK_FLAG_LARGE_ISO | DISK_FLAG_SNAPSHOT | DISK_FLAG_THIN_POOL)
+        != 0
 }
 
 fn guest_visible(flags: u32) -> bool {
-    flags == DISK_FLAG_GUEST_DISK || flags == DISK_FLAG_TEMPLATE || flags == DISK_FLAG_CLONING
+    flags == DISK_FLAG_GUEST_DISK
+        || flags == DISK_FLAG_TEMPLATE
+        || flags == DISK_FLAG_CLONING
+        || flags == DISK_FLAG_THIN
+}
+
+fn occ_bytes(e: DiskEnt) -> u64 {
+    if e.flags == DISK_FLAG_THIN {
+        THIN_TOKEN_BYTES
+    } else {
+        e.disk_bytes
+    }
+}
+
+pub fn disk_ent_flags(off: u64) -> Option<u32> {
+    disk_ent_of(off).map(|e| e.flags)
+}
+
+pub fn is_thin_disk(off: u64) -> bool {
+    off != 0 && disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_THIN)
+}
+
+pub fn thin_pool_extent() -> Option<(u64, u64)> {
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .find(|e| e.flags == DISK_FLAG_THIN_POOL)
+            .map(|e| (e.spare_off, e.disk_bytes))
+    })
+}
+
+pub fn any_thin_disk() -> bool {
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .any(|e| e.flags == DISK_FLAG_THIN)
+    })
 }
 const MIB: u64 = 1024 * 1024;
 const ALIGN: u64 = MIB;
@@ -80,14 +122,32 @@ static ATTACHED: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicU8 = AtomicU8::new(0);
 static VD_BYTES: AtomicU64 = AtomicU64::new(0);
 static LOCK: AtomicBool = AtomicBool::new(false);
+static HAS_THIN_ENT: AtomicBool = AtomicBool::new(false);
 static mut TABLE: DiskTable = DiskTable::empty(MIB);
+
+fn note_thin_ents(t: &DiskTable) {
+    let any = t.ents[..t.count as usize]
+        .iter()
+        .any(|e| e.flags == DISK_FLAG_THIN);
+    HAS_THIN_ENT.store(any, Ordering::Release);
+}
+
+/// True when the LD1 table holds at least one `DISK_FLAG_THIN` token.
+/// Lock-free so guest I/O can fail closed before thin-store restore.
+pub fn has_thin_entries() -> bool {
+    HAS_THIN_ENT.load(Ordering::Acquire)
+}
 
 fn with_table<R>(f: impl FnOnce(&mut DiskTable) -> R) -> R {
     while LOCK.swap(true, Ordering::Acquire) {
         core::hint::spin_loop();
     }
     // SAFETY: the lock is held. One writer.
-    let out = unsafe { f(&mut TABLE) };
+    let out = unsafe {
+        let out = f(&mut TABLE);
+        note_thin_ents(&TABLE);
+        out
+    };
     LOCK.store(false, Ordering::Release);
     out
 }
@@ -113,6 +173,7 @@ pub fn reset_for_test() {
     VD_BYTES.store(0, Ordering::Release);
     with_table(|t| *t = DiskTable::empty(MIB));
     crate::mgmt::megaraid::clear_discovered_for_test();
+    crate::mgmt::thin_store::reset_for_test();
 }
 
 fn checksum(bytes: &[u8]) -> u32 {
@@ -194,7 +255,19 @@ pub fn signed_count(vds: &[DiscoveredVd]) -> usize {
         .count()
 }
 
+#[cfg(test)]
+static FAIL_NEXT_COMMIT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(test)]
+pub fn fail_next_commit() {
+    FAIL_NEXT_COMMIT.store(true, Ordering::Release);
+}
+
 fn commit(table: &DiskTable) -> bool {
+    #[cfg(test)]
+    if FAIL_NEXT_COMMIT.swap(false, Ordering::AcqRel) {
+        return false;
+    }
     let mut sector = [0u8; 512];
     if !encode_table(table, &mut sector) {
         return false;
@@ -263,12 +336,18 @@ pub fn fits_attached(off: u64, bytes: u64) -> bool {
     let Some(cap) = ceiling() else {
         return false;
     };
-    if off < data_start() || off.saturating_add(bytes) > cap {
+    if off < data_start() {
         return false;
     }
     let Some(ent) = disk_ent_of(off) else {
         return false;
     };
+    if ent.flags == DISK_FLAG_THIN {
+        return ent.disk_bytes == bytes && off.saturating_add(THIN_TOKEN_BYTES) <= cap;
+    }
+    if off.saturating_add(bytes) > cap {
+        return false;
+    }
     ent.disk_bytes == bytes && ent.flags == DISK_FLAG_GUEST_DISK
 }
 
@@ -493,6 +572,9 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
         if protected_flags(t.ents[i].flags) {
             return Err("protected_extent");
         }
+        if t.ents[i].flags == DISK_FLAG_THIN {
+            return Err("thin");
+        }
         let prev = *t;
         t.ents[i].flags = if on {
             DISK_FLAG_TEMPLATE
@@ -530,7 +612,7 @@ fn last_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
     let n = table.count as usize;
     for e in table.ents[..n].iter().rev() {
         let start = end.checked_sub(need)? & !(ALIGN - 1);
-        let occupied_end = e.spare_off.saturating_add(e.disk_bytes);
+        let occupied_end = e.spare_off.saturating_add(occ_bytes(*e));
         if start >= occupied_end && start >= table.data_start_off && start.saturating_add(need) <= end {
             return Some(start);
         }
@@ -555,7 +637,7 @@ fn first_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
         if cursor.saturating_add(need) <= e.spare_off {
             return Some(cursor);
         }
-        let end = e.spare_off.saturating_add(e.disk_bytes);
+        let end = e.spare_off.saturating_add(occ_bytes(*e));
         if end > cursor {
             cursor = end;
             if cursor % ALIGN != 0 {
@@ -577,7 +659,7 @@ pub fn largest_gap(table: &DiskTable, ceiling: u64) -> u64 {
         if e.spare_off > cursor {
             best = best.max(e.spare_off - cursor);
         }
-        let end = e.spare_off.saturating_add(e.disk_bytes);
+        let end = e.spare_off.saturating_add(occ_bytes(*e));
         if end > cursor {
             cursor = end;
         }
@@ -734,6 +816,153 @@ fn carve_with_flags(mib: u64, flags: u32) -> Result<DiskEnt, &'static str> {
     Ok(made)
 }
 
+/// Carve the hidden thin-pool extent. `pool_mib` is at least 64.
+pub fn carve_thin_pool(mib: u64) -> Result<DiskEnt, &'static str> {
+    if thin_pool_extent().is_some() {
+        return Err("exists");
+    }
+    carve_with_flags(mib, DISK_FLAG_THIN_POOL)
+}
+
+/// Place a 1 MiB token for a thin disk. `virtual_bytes` is the guest size.
+pub fn insert_thin_disk(virtual_bytes: u64) -> Result<DiskEnt, &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if virtual_bytes < DISK_MIN_MIB * MIB || virtual_bytes % ALIGN != 0 {
+        return Err("small");
+    }
+    let cap = ceiling().ok_or("ceiling")?;
+    let made = with_table(|t| {
+        if t.count as usize >= DATASTORE_DISK_MAX {
+            return Err("full");
+        }
+        let Some(off) = first_fit(t, THIN_TOKEN_BYTES, cap) else {
+            return Err("full");
+        };
+        let Some(lba) = extent_lba0(off) else {
+            return Err("lba0");
+        };
+        if lba < 2048 {
+            return Err("lba0");
+        }
+        let ent = DiskEnt {
+            spare_off: off,
+            disk_bytes: virtual_bytes,
+            flags: DISK_FLAG_THIN,
+        };
+        let prev = *t;
+        let n = t.count as usize;
+        t.ents[n] = ent;
+        t.count += 1;
+        t.gen = t.gen.wrapping_add(1);
+        sort_table(t);
+        if !crate::mgmt::megaraid::perc_zero_extent_header(off) {
+            *t = prev;
+            return Err("zero");
+        }
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(ent)
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskCarved {
+        spare_off: made.spare_off,
+        disk_bytes: made.disk_bytes,
+    });
+    Ok(made)
+}
+
+/// Drop a thin-disk table token without touching the thin pool map.
+pub fn drop_thin_disk_token(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_THIN {
+            return Err("not_thin");
+        }
+        let prev = *t;
+        t.ents.copy_within(i + 1..n, i);
+        t.ents[n - 1] = DiskEnt {
+            spare_off: 0,
+            disk_bytes: 0,
+            flags: 0,
+        };
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
+}
+
+/// Live `DISK_FLAG_THIN` offsets.
+pub fn thin_disk_offs() -> ([u64; DATASTORE_DISK_MAX], usize) {
+    with_table(|t| {
+        let mut out = [0u64; DATASTORE_DISK_MAX];
+        let mut n = 0usize;
+        for e in t.ents[..t.count as usize].iter() {
+            if e.flags == DISK_FLAG_THIN {
+                out[n] = e.spare_off;
+                n += 1;
+            }
+        }
+        (out, n)
+    })
+}
+
+/// Drop the hidden thin-pool extent. Refuses while any thin disk remains.
+pub fn delete_thin_pool_extent(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    if any_thin_disk() {
+        return Err("busy");
+    }
+    let Some(ent) = disk_ent_of(off) else {
+        return Err("missing");
+    };
+    if ent.flags != DISK_FLAG_THIN_POOL {
+        return Err("not_pool");
+    }
+    if !crate::mgmt::megaraid::perc_zero_extent_header(off) {
+        return Err("zero");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_THIN_POOL {
+            return Err("not_pool");
+        }
+        let prev = *t;
+        t.ents.copy_within(i + 1..n, i);
+        t.ents[n - 1] = DiskEnt {
+            spare_off: 0,
+            disk_bytes: 0,
+            flags: 0,
+        };
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })?;
+    crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    Ok(())
+}
+
 /// Carve a destination that stays unbootable until [`finish_cloning`].
 pub fn carve_cloning(mib: u64) -> Result<DiskEnt, &'static str> {
     carve_with_flags(mib, DISK_FLAG_CLONING)
@@ -787,6 +1016,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if is_template(off) {
         return Err("template");
     }
+    if is_thin_disk(off) {
+        return Err("thin");
+    }
     if clone_blocked(off) {
         return Err("cloning");
     }
@@ -803,6 +1035,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
         };
         if protected_flags(t.ents[i].flags) {
             return Err("protected_extent");
+        }
+        if t.ents[i].flags == DISK_FLAG_THIN {
+            return Err("thin");
         }
         if need <= t.ents[i].disk_bytes {
             return Err("shrink");
@@ -864,6 +1099,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     if disk_ent_of(off).is_some_and(|e| protected_flags(e.flags)) {
         return Err("protected_extent");
     }
+    let was_thin = is_thin_disk(off);
     let Some(lba) = extent_lba0(off) else {
         return Err("lba0");
     };
@@ -894,6 +1130,12 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
         Ok(())
     })?;
     crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
+    if was_thin {
+        if crate::mgmt::thin_store::reclaim_disk(off).is_err() {
+            #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+            crate::boot::serial::write_line_nowait("boot: C12 thin reclaim failed");
+        }
+    }
     crate::mgmt::guest_tools::forget(off);
     if crate::mgmt::cloud_init::remove(off).is_some() {
         crate::mgmt::megaraid::flush_seeds();
@@ -968,7 +1210,7 @@ pub fn disks_json(buf: &mut [u8]) -> usize {
     });
     let used = table.ents[..table.count as usize]
         .iter()
-        .fold(0u64, |a, e| a.saturating_add(e.disk_bytes));
+        .fold(0u64, |a, e| a.saturating_add(occ_bytes(*e)));
     let free = cap.saturating_sub(start).saturating_sub(used);
     let gap = largest_gap(&table, cap);
     if !put(buf, &mut n, b"{\"ok\":true,\"attached\":") {
@@ -1186,7 +1428,9 @@ pub enum StoreHttp {
 /// are owned by the guest catalog.
 pub fn disk_store_rest(method: RestMethod, path: &str, auth: bool) -> StoreHttp {
     if path.starts_with("/perc/disks/")
-        && (path.ends_with("/clone") || path.ends_with("/snapshots"))
+        && (path.ends_with("/clone")
+            || path.ends_with("/snapshots")
+            || crate::mgmt::disk_xfer::is_xfer_path(path))
     {
         return StoreHttp::NotMine;
     }
@@ -1386,6 +1630,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("protected") => json_reason(409, "protected", body),
             Err("running") => json_reason(409, "running", body),
             Err("template") => json_reason(409, "template", body),
+            Err("thin") => json_reason(409, "thin", body),
             Err("cloning") => json_reason(409, "cloning", body),
             Err("backing_up") => json_reason(409, "backing_up", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),

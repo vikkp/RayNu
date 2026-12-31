@@ -2046,7 +2046,15 @@ fn blk_sector_rw_with(
         if buf.is_empty() {
             return VIRTIO_BLK_S_IOERR;
         }
-        let ok = if ty == VIRTIO_BLK_T_OUT {
+        let ok = if crate::mgmt::thin_store::guest_thin_off().is_some() {
+            if ty == VIRTIO_BLK_T_OUT {
+                crate::mgmt::thin_store::guest_write(off, buf)
+            } else if ty == VIRTIO_BLK_T_IN {
+                crate::mgmt::thin_store::guest_read(off, buf)
+            } else {
+                false
+            }
+        } else if ty == VIRTIO_BLK_T_OUT {
             crate::mgmt::megaraid::perc_image_write(off, buf)
         } else if ty == VIRTIO_BLK_T_IN {
             crate::mgmt::megaraid::perc_image_read(off, buf)
@@ -2185,7 +2193,11 @@ pub fn take_iso_install_ok() -> bool {
 /// the request against media geometry.
 pub fn raynu_f_disk_read(off: u64, buf: &mut [u8]) -> bool {
     if crate::mgmt::megaraid::perc_image_boot_latched() {
-        let ok = crate::mgmt::megaraid::perc_image_read(off, buf);
+        let ok = if crate::mgmt::thin_store::guest_thin_off().is_some() {
+            crate::mgmt::thin_store::guest_read(off, buf)
+        } else {
+            crate::mgmt::megaraid::perc_image_read(off, buf)
+        };
         if ok {
             let _ = crate::mgmt::guest_addr::amend_linux_view(buf);
         }
@@ -2236,7 +2248,11 @@ pub fn raynu_f_disk_read(off: u64, buf: &mut [u8]) -> bool {
 /// This is the path a real installer's GPT/ESP writes will take.
 pub fn raynu_f_disk_write(off: u64, buf: &[u8]) -> bool {
     if crate::mgmt::megaraid::perc_image_boot_latched() {
-        let ok = crate::mgmt::megaraid::perc_image_write(off, buf);
+        let ok = if crate::mgmt::thin_store::guest_thin_off().is_some() {
+            crate::mgmt::thin_store::guest_write(off, buf)
+        } else {
+            crate::mgmt::megaraid::perc_image_write(off, buf)
+        };
         if ok {
             BYTES_WRITTEN.fetch_add(buf.len() as u64, Ordering::AcqRel);
         }
@@ -2769,6 +2785,7 @@ fn process_blk_queue(
             status = VIRTIO_BLK_S_IOERR;
         } else if !perc_spare
             && !readonly
+            && crate::mgmt::thin_store::guest_thin_off().is_none()
             && try_async_blk(
                 translate, ty, sector, &segs, nseg, data_sum, head, status_gpa, used_gpa, qsize,
             )

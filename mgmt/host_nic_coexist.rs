@@ -39,6 +39,7 @@ pub fn tick_native_coexist() {
         crate::mgmt::disk_clone::tick_clone();
         crate::mgmt::guest_snap::tick_snap();
         crate::mgmt::megaraid::flush_guest_snap();
+        crate::mgmt::thin_store::restore_after_attach();
         crate::mgmt::megaraid::flush_idrac();
         crate::mgmt::megaraid::flush_host_cert();
     }

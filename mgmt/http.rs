@@ -548,6 +548,17 @@ pub fn handle_http_request(
         return format_http_html(200, "text/html; charset=utf-8", body, out);
     }
     let authorize = || request_authorized(&parsed);
+    // C14: chunked disk transfer. Binary POST bodies are also handled on
+    // the raw path before this UTF-8 parser.
+    if crate::mgmt::disk_xfer::is_xfer_path(parsed.path) {
+        return crate::mgmt::disk_xfer::disk_xfer_rest(
+            parsed.method,
+            parsed.path,
+            authorize(),
+            http_body(raw).as_bytes(),
+            out,
+        );
+    }
     // E4: host serial log tail (Bearer). Not a guest console.
     if parsed.path == "/perc/library/status" {
         if !matches!(parsed.method, RestMethod::Get) {
@@ -680,6 +691,20 @@ pub fn handle_http_request(
     // ADR-019: Guests lists the latched spare image and posts the same
     // choice. A disk past the free tail is refused. The 8 GiB window is not
     // the tail disk. Not an iron marker.
+    match crate::mgmt::thin_store::thin_rest(
+        parsed.method,
+        parsed.path,
+        authorize(),
+        http_body(raw),
+    ) {
+        crate::mgmt::thin_store::ThinHttp::NotMine => {}
+        crate::mgmt::thin_store::ThinHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::thin_store::ThinHttp::Json { status, len, body } => {
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::disk_store::disk_store_rest(
         parsed.method,
         parsed.path,
