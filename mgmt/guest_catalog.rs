@@ -5472,6 +5472,10 @@ mod guest_catalog_test {
             snap.name[0] = b's';
             crate::mgmt::guest_snap::insert_for_test(snap);
         }
+        crate::mgmt::guest_name::reset_for_test();
+        for d in &disks[..crate::mgmt::guest_name::MAX_ROWS] {
+            crate::mgmt::guest_name::put(d.spare_off, b"xxxxxxxxxxxxxxxxxxxxxx").unwrap();
+        }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
             &mut buf,
@@ -5491,6 +5495,7 @@ mod guest_catalog_test {
         let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
         assert_eq!(full.matches(live_cores).count(), 4, "{full}");
         assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
+        assert_eq!(full.matches("\"display_name\":\"xxxxxxxxxxxxxxxxxxxxxx\"").count(), 16, "{full}");
         println!("b16+b17+b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
@@ -5511,6 +5516,7 @@ mod guest_catalog_test {
         }
         crate::mgmt::guest_snap::reset_for_test();
         guest_pin::reset_for_test();
+        crate::mgmt::guest_name::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();

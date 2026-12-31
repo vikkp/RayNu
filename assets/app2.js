@@ -36,28 +36,30 @@
     var cur = customOf(vm);
     var next = window.prompt("Guest name (1-22 characters, empty clears)", cur);
     if (next === null) return;
-    next = String(next);
+    next = String(next).trim();
     R.api("POST", "/perc/guests/name", JSON.stringify({ off: Number(off), name: next })).then(function (res) {
       if (R.setS) {
         R.setS(res.ok ? (next ? "Name saved" : "Name cleared") : ("Rename refused (" + res.status + ")"));
       }
       if (R.loadSpare) R.loadSpare();
-    });
+    }).catch(function () { if (R.setS) R.setS("Rename dropped"); });
   }
 
   function paintGuests(b) {
     var box = document.getElementById("spare-list");
     if (!box) return;
     var vms = (b && b.guests) || [];
-    var rows = box.querySelectorAll(".row");
+    var rows = box.querySelectorAll(":scope > .row");
     vms.forEach(function (vm, i) {
       var row = rows[i];
       if (!row || vm.act === "ISO") return;
       var name = customOf(vm);
       var meta = row.querySelector(".meta");
-      if (name && meta) {
-        var rest = meta.textContent || "";
-        if (rest.indexOf(name) !== 0) meta.textContent = name + " · " + rest;
+      if (meta) {
+        if (!Object.prototype.hasOwnProperty.call(meta.dataset, "base")) {
+          meta.dataset.base = meta.textContent || "";
+        }
+        meta.textContent = name ? (name + " · " + meta.dataset.base) : meta.dataset.base;
       }
       var acts = row.querySelector(".acts");
       if (!acts || acts.querySelector("[data-rename]")) return;
