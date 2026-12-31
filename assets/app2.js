@@ -553,10 +553,14 @@
     setTimeout(function () { dhLoad(false); }, 300);
   }
 
+  var lastAuth = R.getAuth ? R.getAuth() : null;
   var prevAuth = R.onAuth;
   R.onAuth = function (ok) {
     if (prevAuth) prevAuth(ok);
-    if (ok !== false) dhLoad(true);
+    var became = ok === true && lastAuth !== true;
+    lastAuth = ok;
+    if (became) dhLoad(true);
+    else if (ok !== false) dhLoad(false);
   };
   var prevSpare = R.onSpare;
   R.onSpare = function (b) {
