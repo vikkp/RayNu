@@ -97,6 +97,11 @@
           "text": "Resource Quotas and FinOps Metering (B18, G5)"
         },
         {
+          "id": "snapshots-and-revert-b16-c13",
+          "level": 3,
+          "text": "Snapshots and Revert (B16, C13)"
+        },
+        {
           "id": "linux-guests",
           "level": 3,
           "text": "Linux guests"
@@ -293,7 +298,7 @@
           "spans": [
             {
               "type": "text",
-              "text": "Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features "
+              "text": "Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features "
             },
             {
               "type": "code",
@@ -345,6 +350,14 @@
             },
             {
               "type": "code",
+              "text": "B16"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
               "text": "B17"
             },
             {
@@ -354,6 +367,14 @@
             {
               "type": "code",
               "text": "B18"
+            },
+            {
+              "type": "text",
+              "text": ", the Wave 13 datastore snapshots "
+            },
+            {
+              "type": "code",
+              "text": "C13"
             },
             {
               "type": "text",
@@ -423,7 +444,7 @@
                 },
                 {
                   "type": "text",
-                  "text": ". The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on "
+                  "text": ". The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on "
                 },
                 {
                   "type": "code",
@@ -2910,6 +2931,361 @@
             {
               "type": "code",
               "text": "GuestQuotaCleared"
+            },
+            {
+              "type": "text",
+              "text": ". That line is not part of the chained audit export."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "snapshots-and-revert-b16-c13",
+          "text": "Snapshots and Revert (B16, C13)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Snapshots and Revert (B16, C13)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "On a guest that is not a template and is not cloning, press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Snapshots"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". The drawer is titled "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Snapshots · guest"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and its number. The host keeps up to 8 snapshots in total, stored in hidden datastore extents, and runs one snapshot job at a time."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Type a name of 1 to 12 letters, digits, dots, dashes, or underscores, then press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Take Snapshot"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Guest"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What you can take"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Stopped"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "A disk-only snapshot. Leave "
+                },
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Include live memory (pauses briefly)"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " unchecked."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Running or paused"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "A live snapshot of disk and memory. The guest pauses while its state is saved, then resumes on its own if it was running. A guest that was paused stays paused."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "A stopped guest cannot take a live snapshot, and a running guest cannot take a disk-only one."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Each row shows the name, "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk only"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " or "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk + RAM"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", the size, and when it was taken. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Revert"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " returns the guest to that moment. A running guest can revert only to a snapshot that includes memory. For a stopped guest with a memory snapshot, the button reads "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Revert disk"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and restores only the disk. A live revert needs the guest to have the same memory, vCPU count, and devices as when the snapshot was taken. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Delete"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " removes a snapshot. While a job runs, the drawer shows its progress. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Cancel"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " stops a snapshot, or a revert that has not started writing the disk. Once a revert begins overwriting the disk, it cannot be canceled."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "While a job runs on a disk, changes to that disk are refused with "
+            },
+            {
+              "type": "code",
+              "text": "409 snapshotting"
+            },
+            {
+              "type": "text",
+              "text": ": Start, Stop, Pause, Resume, the vCPU count, boot-next, the vNIC, pin and quota saves, and the cloud-init seed. A disk that has snapshots cannot be deleted, grown, or made a template until they are deleted."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "GET /perc/snapshots"
+            },
+            {
+              "type": "text",
+              "text": " lists snapshots and the current job. "
+            },
+            {
+              "type": "code",
+              "text": "GET /perc/snapshot/status"
+            },
+            {
+              "type": "text",
+              "text": " reports the job. "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/snapshot/cancel"
+            },
+            {
+              "type": "text",
+              "text": " cancels it. "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/disks/{off}/snapshots"
+            },
+            {
+              "type": "text",
+              "text": " takes a snapshot from a JSON body with "
+            },
+            {
+              "type": "code",
+              "text": "name"
+            },
+            {
+              "type": "text",
+              "text": " and optional "
+            },
+            {
+              "type": "code",
+              "text": "memory"
+            },
+            {
+              "type": "text",
+              "text": ". "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/snapshots/{id}/revert"
+            },
+            {
+              "type": "text",
+              "text": " reverts, with optional "
+            },
+            {
+              "type": "code",
+              "text": "disk_only"
+            },
+            {
+              "type": "text",
+              "text": ". "
+            },
+            {
+              "type": "code",
+              "text": "DELETE /perc/snapshots/{id}"
+            },
+            {
+              "type": "text",
+              "text": " deletes one. "
+            },
+            {
+              "type": "code",
+              "text": "{off}"
+            },
+            {
+              "type": "text",
+              "text": " is the disk offset in bytes. Each create, revert, and delete is written to the host log as "
+            },
+            {
+              "type": "code",
+              "text": "RAYNU-V-AUDIT: GuestSnapshotCreated"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "GuestSnapshotReverted"
+            },
+            {
+              "type": "text",
+              "text": ", or "
+            },
+            {
+              "type": "code",
+              "text": "GuestSnapshotDeleted"
             },
             {
               "type": "text",
@@ -6992,6 +7368,34 @@
                 {
                   "type": "text",
                   "text": "Concurrent clone jobs"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Snapshots, host-wide"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "8"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Concurrent snapshot jobs"
                 }
               ],
               [
