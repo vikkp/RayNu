@@ -395,7 +395,8 @@
     nocores: "Select at least one core.",
     offline: "A selected core is offline.",
     watchdog: "The watchdog core is reserved.",
-    pinfull: "All 16 pin slots are in use."
+    pinfull: "All 16 pin slots are in use.",
+    snapshotting: "A snapshot job is running for this disk."
   };
 
   function el(tag, cls, text) {
@@ -783,7 +784,8 @@
     nodisk: "This disk is no longer listed.",
     quotafull: "All 16 quota slots are in use. Clear another guest's quotas first.",
     ram_exceeds_cap: "This guest is running with more RAM than that cap. Stop it first or raise the cap.",
-    ram_cap: "The guest's RAM is above its RAM cap."
+    ram_cap: "The guest's RAM is above its RAM cap.",
+    snapshotting: "A snapshot job is running for this disk."
   };
   FIELDS.forEach(function (f) {
     WHY[f[0]] = f[1] + " must be " + f[2] + " to " + f[3] + ", or 0 for unlimited.";

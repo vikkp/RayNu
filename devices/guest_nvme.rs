@@ -2314,7 +2314,7 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
         orphan_all_inflight();
         NVME_RECHECK_MASK.store(0, Ordering::Release);
     }
-    with_nvme(|n| {
+    let held = with_nvme(|n| {
         io.fv(&mut n.aer_n, |k| k <= 4);
         for q in n.sq.iter_mut() {
             io.fv(q, |q| {
@@ -2327,7 +2327,18 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
         snap_f!(io, n.pci_addr, n.pci_cmd, n.bar_lo, n.bar_hi, n.bar0_probing, n.bar1_probing,
             n.irq_line, n.pmcsr, n.msix_ctrl, n.msix, n.pba, n.intms, n.cc, n.csts, n.aqa, n.asq,
             n.acq, n.aer, n.feat, n.devctl, n.lnkctl, n.intx);
+        n.sq
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, q)| q.active && q.head != q.tail)
+            .fold(0u16, |m, (qid, _)| m | crate::mgmt::guest_quota::q_nvme(qid))
     });
+    // A restored queue may hold a command the quota deferred. The reset
+    // above dropped that mark, and no guest doorbell will come for it.
+    if io.loading() && held != 0 {
+        crate::mgmt::guest_quota::mark_deferred(held);
+    }
 }
 
 #[cfg(test)]

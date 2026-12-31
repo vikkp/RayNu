@@ -2484,6 +2484,64 @@ fn b18_quota_defers_a_request_and_redrains_without_a_kick() {
 }
 
 #[test]
+fn b16_restore_rearms_a_deferred_request_for_redrain() {
+    use crate::mgmt::guest_quota::{self as q, GuestQuota};
+    use core::sync::atomic::Ordering;
+    crate::guest::slot::with_slot(0, || {
+        reset();
+        q::arm_for_test(0, GuestQuota { disk_iops: 10, ..GuestQuota::unlimited(7) });
+        let mut guest = vec![0u8; 4096];
+        let mut disk = vec![0u8; 4096];
+        disk[0] = 0x11;
+        let (avail, used) = (0x200usize, 0x280usize);
+        for i in 0..2usize {
+            let (hdr, st, data) = (0x300 + i * 0x40, 0x320 + i * 0x40, 0x800 + i * 0x400);
+            guest[hdr..hdr + 4].copy_from_slice(&VIRTIO_BLK_T_IN.to_le_bytes());
+            guest[hdr + 8] = i as u8;
+            guest[st] = 0xEE;
+            let d = i as u16 * 3;
+            put_desc(&mut guest, d as usize * 16, hdr as u64, 16, 1, d + 1);
+            put_desc(&mut guest, d as usize * 16 + 16, data as u64, 512, 3, d + 2);
+            put_desc(&mut guest, d as usize * 16 + 32, st as u64, 1, 2, 0);
+            guest[avail + 4 + i * 2] = d as u8;
+        }
+        guest[avail + 2] = 2;
+        let base = guest.as_mut_ptr() as u64;
+        let translate = |gpa: u64| (gpa < 4096).then(|| base + gpa);
+        super::DISK_HPA.store(disk.as_mut_ptr() as u64, Ordering::Release);
+        super::DISK_LEN.store(4096, Ordering::Release);
+        super::with_virtio(|v| {
+            v.queue_enable = 1;
+            v.queue_size = 8;
+            v.queue_desc = 0;
+            v.queue_driver = avail as u64;
+            v.queue_device = used as u64;
+        });
+        let _ = super::drain_queue(&translate);
+        assert_eq!(guest[used + 2], 1, "one request fits the burst");
+        assert!(q::needs_tick(0));
+        let throttled = q::live(0).get("disk_throttled");
+
+        let mut rec = vec![0u8; 16 * 1024];
+        let n = super::snapshot_save(&mut rec).expect("capture");
+        assert!(super::snapshot_restore(&rec[..n]));
+        assert!(q::needs_tick(0), "the restored ring still holds the deferred request");
+        assert_eq!(q::live(0).get("disk_throttled"), throttled, "re-arming is not a new throttle");
+
+        super::redrain_deferred(&translate);
+        assert_eq!(guest[used + 2], 1, "still held until the quota refills");
+        q::advance_ms_for_test(100);
+        assert!(q::disk_wake(0));
+        super::redrain_deferred(&translate);
+        assert_eq!(guest[used + 2], 2, "served without a new kick");
+        assert_eq!(guest[0x360], VIRTIO_BLK_S_OK);
+        assert_eq!(guest[0x800], 0x11);
+        reset();
+        q::reset_for_test();
+    });
+}
+
+#[test]
 fn b18_redrain_serves_a_kick_posted_during_the_drain() {
     use crate::mgmt::guest_quota::{self as q, GuestQuota};
     use core::sync::atomic::Ordering;

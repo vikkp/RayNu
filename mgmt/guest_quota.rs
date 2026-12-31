@@ -1230,6 +1230,15 @@ pub fn take_deferred(mask: u16) -> u16 {
     DEFERRED[s].fetch_and(!mask, Ordering::AcqRel) & mask
 }
 
+/// The device still holds requests on these queues, for example after a
+/// snapshot restore put back a ring the quota had held. Not a new throttle.
+pub fn mark_deferred(mask: u16) {
+    let s = slot::current();
+    if s < MAX_GUESTS && mask != 0 {
+        DEFERRED[s].fetch_or(mask, Ordering::AcqRel);
+    }
+}
+
 /// The device dropped these queues.
 pub fn drop_deferred(mask: u16) {
     let s = slot::current();

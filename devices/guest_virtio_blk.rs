@@ -5547,13 +5547,19 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
         BLK_RECHECK_MASK.store(0, Ordering::Release);
         BLK_DISCARD.store(false, Ordering::Release);
     }
-    with_box(|b| {
+    let armed = with_box(|b| {
         io.f(&mut b.pci_addr);
         snap_fn(io, &mut b.disk);
         snap_fn(io, &mut b.iso);
         snap_fn(io, &mut b.spare);
+        b.disk.queue_enable != 0 || b.iso.queue_enable != 0 || b.spare.queue_enable != 0
     });
     snap_a!(io, PCI_ENUM, PEI_I440FX_DID, BYTES_WRITTEN);
+    // A restored ring may hold a request the quota deferred. The reset
+    // above dropped that mark, and no guest kick will come for it.
+    if io.loading() && armed {
+        crate::mgmt::guest_quota::mark_deferred(crate::mgmt::guest_quota::Q_VIRTIO);
+    }
 }
 
 #[cfg(test)]
