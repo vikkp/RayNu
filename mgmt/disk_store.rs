@@ -122,14 +122,32 @@ static ATTACHED: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicU8 = AtomicU8::new(0);
 static VD_BYTES: AtomicU64 = AtomicU64::new(0);
 static LOCK: AtomicBool = AtomicBool::new(false);
+static HAS_THIN_ENT: AtomicBool = AtomicBool::new(false);
 static mut TABLE: DiskTable = DiskTable::empty(MIB);
+
+fn note_thin_ents(t: &DiskTable) {
+    let any = t.ents[..t.count as usize]
+        .iter()
+        .any(|e| e.flags == DISK_FLAG_THIN);
+    HAS_THIN_ENT.store(any, Ordering::Release);
+}
+
+/// True when the LD1 table holds at least one `DISK_FLAG_THIN` token.
+/// Lock-free so guest I/O can fail closed before thin-store restore.
+pub fn has_thin_entries() -> bool {
+    HAS_THIN_ENT.load(Ordering::Acquire)
+}
 
 fn with_table<R>(f: impl FnOnce(&mut DiskTable) -> R) -> R {
     while LOCK.swap(true, Ordering::Acquire) {
         core::hint::spin_loop();
     }
     // SAFETY: the lock is held. One writer.
-    let out = unsafe { f(&mut TABLE) };
+    let out = unsafe {
+        let out = f(&mut TABLE);
+        note_thin_ents(&TABLE);
+        out
+    };
     LOCK.store(false, Ordering::Release);
     out
 }

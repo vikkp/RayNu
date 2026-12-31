@@ -111,6 +111,7 @@ static mut POOL: Pool = Pool::EMPTY;
 static mut DISKS: [ThinDisk; MAX_THIN_DISKS] = [ThinDisk::EMPTY; MAX_THIN_DISKS];
 static mut MAP: [MapEnt; MAX_MAP] = [MapEnt::EMPTY; MAX_MAP];
 static mut FREE: [u8; MAX_MAP / 8] = [0; MAX_MAP / 8];
+static mut PSLAB_OWNER: [(u8, u32); MAX_MAP] = [(0, 0); MAX_MAP];
 static ZERO_CHUNK: [u8; 64 * 1024] = [0; 64 * 1024];
 
 #[cfg(test)]
@@ -191,6 +192,18 @@ fn map() -> &'static mut [MapEnt; MAX_MAP] {
 
 fn free_bits() -> &'static mut [u8; MAX_MAP / 8] {
     unsafe { &mut FREE }
+}
+
+fn pslab_owner() -> &'static mut [(u8, u32); MAX_MAP] {
+    unsafe { &mut PSLAB_OWNER }
+}
+
+fn clear_map_locked() {
+    for e in map().iter_mut() {
+        *e = MapEnt::EMPTY;
+    }
+    free_bits().fill(0);
+    pslab_owner().fill((0, 0));
 }
 
 fn note_io() {
@@ -322,16 +335,23 @@ fn map_find(disk_id: u8, vslab: u32) -> Option<u32> {
 }
 
 fn map_insert(disk_id: u8, vslab: u32, pslab: u32) -> bool {
+    if pslab as usize >= MAX_MAP {
+        return false;
+    }
     let m = map();
     let mut i = hash_slot(disk_id, vslab);
     for _ in 0..MAX_MAP {
         if !m[i].used || (m[i].disk_id == disk_id && m[i].vslab == vslab) {
+            if m[i].used && m[i].pslab != pslab && (m[i].pslab as usize) < MAX_MAP {
+                pslab_owner()[m[i].pslab as usize] = (0, 0);
+            }
             m[i] = MapEnt {
                 used: true,
                 disk_id,
                 vslab,
                 pslab,
             };
+            pslab_owner()[pslab as usize] = (disk_id, vslab);
             return true;
         }
         i = (i + 1) % MAX_MAP;
@@ -347,6 +367,9 @@ fn map_remove(disk_id: u8, vslab: u32) {
             return;
         }
         if e.disk_id == disk_id && e.vslab == vslab {
+            if (e.pslab as usize) < MAX_MAP {
+                pslab_owner()[e.pslab as usize] = (0, 0);
+            }
             map_shift_delete(i);
             return;
         }
@@ -384,6 +407,9 @@ fn map_drop_disk(disk_id: u8) -> [u32; 256] {
         let e = map()[i];
         if e.used && e.disk_id == disk_id {
             bit_set(bits, e.pslab, false);
+            if (e.pslab as usize) < MAX_MAP {
+                pslab_owner()[e.pslab as usize] = (0, 0);
+            }
             if n < pslabs.len() {
                 pslabs[n] = e.pslab;
                 n += 1;
@@ -510,14 +536,15 @@ fn encode_map_sector(p: Pool, sector: u64, sec: &mut [u8; 512]) {
     let base = ((sector - 3) as usize) * MAP_PER_SEC;
     for slot in 0..MAP_PER_SEC {
         let pslab = base + slot;
-        if pslab >= p.pool_slabs as usize {
+        if pslab >= p.pool_slabs as usize || pslab >= MAX_MAP {
             break;
         }
-        if let Some(ent) = map().iter().copied().find(|e| e.used && e.pslab as usize == pslab) {
+        let (disk_id, vslab) = pslab_owner()[pslab];
+        if disk_id != 0 {
             let at = 8 + slot * MAP_ROW;
-            sec[at] = ent.disk_id;
-            sec[at + 4..at + 8].copy_from_slice(&ent.vslab.to_le_bytes());
-            sec[at + 8..at + 12].copy_from_slice(&ent.pslab.to_le_bytes());
+            sec[at] = disk_id;
+            sec[at + 4..at + 8].copy_from_slice(&vslab.to_le_bytes());
+            sec[at + 8..at + 12].copy_from_slice(&(pslab as u32).to_le_bytes());
         }
     }
     crc_sector(sec);
@@ -534,6 +561,30 @@ fn persist_map_sector(p: Pool, sector: u64) -> bool {
 
 fn persist_all_map(p: Pool) -> bool {
     let sectors = (p.pool_slabs as usize).div_ceil(MAP_PER_SEC).max(1);
+    if p.allocated_slabs == 0 {
+        let mut sec = [0u8; 512];
+        with_thin(|| encode_map_sector(p, 3, &mut sec));
+        let mut chunk = [0u8; 4096];
+        for i in 0..(chunk.len() / 512) {
+            chunk[i * 512..(i + 1) * 512].copy_from_slice(&sec);
+        }
+        let mut left = sectors;
+        let mut sector = 3u64;
+        while left > 0 {
+            let n = core::cmp::min(left, chunk.len() / 512);
+            let bytes = n * 512;
+            let off = p.pool_off + sector * 512;
+            if off + bytes as u64 > p.pool_off + HEADER_BYTES {
+                return false;
+            }
+            if !ld_write_bulk(off, &chunk[..bytes]) {
+                return false;
+            }
+            left -= n;
+            sector += n as u64;
+        }
+        return true;
+    }
     for s in 0..sectors {
         if !persist_map_sector(p, 3 + s as u64) {
             return false;
@@ -623,10 +674,7 @@ fn load_header(pool_off: u64, pool_bytes: u64) -> Result<(), &'static str> {
         for d in disks().iter_mut() {
             *d = ThinDisk::EMPTY;
         }
-        for e in map().iter_mut() {
-            *e = MapEnt::EMPTY;
-        }
-        free_bits().fill(0);
+        clear_map_locked();
         let mut loaded = 0u8;
         for i in 0..p.disk_count as usize {
             let at = 8 + i * DISK_ROW;
@@ -652,8 +700,6 @@ fn load_header(pool_off: u64, pool_bytes: u64) -> Result<(), &'static str> {
     });
     let map_secs = (p.pool_slabs as usize).div_ceil(MAP_PER_SEC).max(1);
     let mut seen = 0u32;
-    let mut seen_pslab = [false; 256];
-    let _ = seen_pslab;
     for s in 0..map_secs {
         if !ld_read(pool_off + (3 + s as u64) * 512, &mut sec) {
             return Err("io");
@@ -754,10 +800,7 @@ pub fn reset_for_test() {
         for d in disks().iter_mut() {
             *d = ThinDisk::EMPTY;
         }
-        for e in map().iter_mut() {
-            *e = MapEnt::EMPTY;
-        }
-        free_bits().fill(0);
+        clear_map_locked();
         HAS_THIN_DISKS.store(false, Ordering::Release);
     });
     #[cfg(test)]
@@ -872,17 +915,59 @@ pub fn forget_ram_keep_ld() {
         for d in disks().iter_mut() {
             *d = ThinDisk::EMPTY;
         }
-        for e in map().iter_mut() {
-            *e = MapEnt::EMPTY;
-        }
-        free_bits().fill(0);
+        clear_map_locked();
         HAS_THIN_DISKS.store(false, Ordering::Release);
     });
 }
 
+/// Plant one mapping in each of `sectors` distinct `RAYNUMAP` sectors.
+#[cfg(test)]
+pub fn plant_scattered_map_for_test(spare_off: u64, sectors: u32) -> Result<(), &'static str> {
+    let disk = with_thin(|| disk_by_off(spare_off)).ok_or("nodisk")?;
+    let p = with_thin(pool);
+    if sectors == 0 || sectors > 128 {
+        return Err("range");
+    }
+    let last = sectors.saturating_mul(MAP_PER_SEC as u32);
+    if last >= p.pool_slabs {
+        return Err("range");
+    }
+    let mut dirty = [0u64; 128];
+    let mut dn = 0usize;
+    with_thin(|| {
+        for i in 0..sectors {
+            let pslab = (i + 1) * MAP_PER_SEC as u32;
+            let _ = map_insert(disk.disk_id, i, pslab);
+            bit_set(free_bits(), pslab, true);
+            let sec = map_sector_index(pslab);
+            if dn < dirty.len() && !dirty[..dn].contains(&sec) {
+                dirty[dn] = sec;
+                dn += 1;
+            }
+        }
+        let mut p = pool();
+        p.allocated_slabs = map().iter().filter(|e| e.used).count() as u32;
+        p.generation = p.generation.wrapping_add(1);
+        set_pool(p);
+        if let Some(idx) = disk_index(spare_off) {
+            disks()[idx].allocated_slabs = sectors;
+        }
+    });
+    if persist_commit(&dirty[..dn], false) {
+        Ok(())
+    } else {
+        Err("io")
+    }
+}
+
 /// True when `spare_off` is a guest-visible thin disk.
+/// Fail closed: a `DISK_FLAG_THIN` token never looks like a thick disk,
+/// even before restore or after a CRC load failure.
 pub fn is_thin(spare_off: u64) -> bool {
-    if spare_off == 0 || !HAS_THIN_DISKS.load(Ordering::Acquire) {
+    if spare_off == 0 {
+        return false;
+    }
+    if !disk_store::has_thin_entries() && !HAS_THIN_DISKS.load(Ordering::Acquire) {
         return false;
     }
     restore_after_attach();
@@ -1168,10 +1253,7 @@ fn create_pool_locked(pool_mib: u64) -> Result<u64, &'static str> {
         for d in disks().iter_mut() {
             *d = ThinDisk::EMPTY;
         }
-        for e in map().iter_mut() {
-            *e = MapEnt::EMPTY;
-        }
-        free_bits().fill(0);
+        clear_map_locked();
         HAS_THIN_DISKS.store(false, Ordering::Release);
     });
     if persist_unlocked(true).is_err() {
@@ -1269,13 +1351,18 @@ fn reclaim_disk_locked(spare_off: u64) -> Result<(), &'static str> {
     };
     let mut dirty = [0u64; 64];
     let mut dn = 0usize;
+    let mut overflow = false;
     with_thin(|| {
         for e in map().iter() {
             if e.used && e.disk_id == disk.disk_id {
                 let sec = map_sector_index(e.pslab);
-                if !dirty[..dn].contains(&sec) && dn < dirty.len() {
-                    dirty[dn] = sec;
-                    dn += 1;
+                if !dirty[..dn].contains(&sec) {
+                    if dn >= dirty.len() {
+                        overflow = true;
+                    } else {
+                        dirty[dn] = sec;
+                        dn += 1;
+                    }
                 }
             }
         }
@@ -1290,7 +1377,7 @@ fn reclaim_disk_locked(spare_off: u64) -> Result<(), &'static str> {
         set_pool(p);
         note_thin_disks();
     });
-    if persist_commit(&dirty[..dn], false) {
+    if persist_commit(if overflow { &[] } else { &dirty[..dn] }, overflow) {
         Ok(())
     } else {
         Err("io")
@@ -1654,7 +1741,7 @@ fn write_created(buf: &mut [u8], n: &mut usize, off: u64, bytes: u64, pool: bool
 
 /// Guest I/O helper: current slot disk is thin.
 pub fn guest_thin_off() -> Option<u64> {
-    if !HAS_THIN_DISKS.load(Ordering::Acquire) {
+    if !disk_store::has_thin_entries() && !HAS_THIN_DISKS.load(Ordering::Acquire) {
         return None;
     }
     let (off, _) = crate::mgmt::megaraid::perc_guest_extent()?;

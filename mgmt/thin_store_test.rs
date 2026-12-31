@@ -346,27 +346,106 @@ fn concurrent_writes_same_vslab_do_not_double_alloc() {
 }
 
 #[test]
-fn disk_id_reuse_across_many_create_delete_cycles() {
+fn disk_id_reuse_keeps_live_disk_isolated() {
     let _g = guard();
     ready();
     create_pool(64).unwrap();
-    let mut seen = [false; 256];
-    for _ in 0..260 {
+    let (keep, _) = create_disk(64).unwrap();
+    let keep_id = with_thin(|| disk_by_off(keep).unwrap().disk_id);
+    let mut keep_data = [0u8; 512];
+    keep_data[0] = 0xC1;
+    keep_data[7] = 0xC2;
+    write(keep, 0, &keep_data).unwrap();
+    for n in 0..260 {
         let (off, _) = create_disk(64).unwrap();
         let id = with_thin(|| disk_by_off(off).unwrap().disk_id);
         assert!(id >= 1);
-        assert!(!seen[id as usize] || true);
-        seen[id as usize] = true;
+        assert_ne!(id, keep_id);
+        assert_ne!(off, keep);
         let mut data = [0u8; 512];
-        data[0] = id;
+        data[0] = 0xD0;
+        data[1] = (n % 251) as u8;
         write(off, 0, &data).unwrap();
+        let mut back = [0u8; 512];
+        read(keep, 0, &mut back).unwrap();
+        assert_eq!(back[0], 0xC1);
+        assert_eq!(back[7], 0xC2);
+        read(off, 0, &mut back).unwrap();
+        assert_eq!(back[0], 0xD0);
         disk_store::delete_disk(off).unwrap();
-        assert!(!is_thin(off) || !disk_store::disk_known(off));
+        assert!(!disk_store::disk_known(off));
+        assert!(is_thin(keep));
+        read(keep, 0, &mut back).unwrap();
+        assert_eq!(back[0], 0xC1);
+        assert_eq!(back[7], 0xC2);
     }
     let (off, _) = create_disk(64).unwrap();
     let id = with_thin(|| disk_by_off(off).unwrap().disk_id);
-    assert_eq!(id, 1);
+    assert_ne!(id, keep_id);
     disk_store::delete_disk(off).unwrap();
+    disk_store::delete_disk(keep).unwrap();
+    let (again, _) = create_disk(64).unwrap();
+    let id = with_thin(|| disk_by_off(again).unwrap().disk_id);
+    assert_eq!(id, 1);
+    disk_store::delete_disk(again).unwrap();
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn reclaim_spanning_more_than_64_map_sectors_survives_reboot() {
+    let _g = guard();
+    ready();
+    create_pool(2667).unwrap();
+    let (keep, _) = create_disk(64).unwrap();
+    let mut keep_data = [0u8; 512];
+    keep_data[0] = 0xEE;
+    write(keep, 0, &keep_data).unwrap();
+    let (off, _) = create_disk(128).unwrap();
+    let gone_id = with_thin(|| disk_by_off(off).unwrap().disk_id);
+    plant_scattered_map_for_test(off, 65).unwrap();
+    assert_eq!(allocated_bytes_of(off), Some(65 * SLAB_BYTES));
+    disk_store::delete_disk(off).unwrap();
+    forget_ram_keep_ld();
+    restore_after_attach();
+    assert!(is_thin(keep));
+    assert!(!disk_store::disk_known(off));
+    assert_eq!(allocated_bytes_of(keep), Some(SLAB_BYTES));
+    let mut back = [0u8; 512];
+    read(keep, 0, &mut back).unwrap();
+    assert_eq!(back[0], 0xEE);
+    let mut buf = [0u8; 4096];
+    let n = status_json(&mut buf);
+    let text = core::str::from_utf8(&buf[..n]).unwrap();
+    assert!(text.contains("\"allocated_bytes\":1048576"), "{text}");
+    for s in 0..66u64 {
+        let sec = header_sector(3 + s);
+        assert_eq!(&sec[..8], b"RAYNUMAP");
+        for slot in 0..MAP_PER_SEC {
+            let at = 8 + slot * 12;
+            assert_ne!(sec[at], gone_id, "stale map owner in sector {}", 3 + s);
+        }
+    }
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn is_thin_fails_closed_when_header_crc_fails() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[0] = 3;
+    write(off, 0, &data).unwrap();
+    corrupt_super_slot(0);
+    corrupt_super_slot(1);
+    forget_ram_keep_ld();
+    restore_after_attach();
+    assert!(disk_store::has_thin_entries());
+    assert_eq!(disk_store::disk_ent_flags(off), Some(DISK_FLAG_THIN));
+    assert!(is_thin(off));
+    let mut back = [0u8; 512];
+    assert_eq!(read(off, 0, &mut back).unwrap_err(), "nodisk");
     disk_store::reset_for_test();
 }
 
