@@ -1031,7 +1031,7 @@ impl crate::mgmt::backup::ExportIo for BkIo<'_, '_> {
             BK_SEQ = BK_SEQ.wrapping_add(1);
             BK_SEQ
         };
-        let local = 49152 + (seq % 16383);
+        let local = 57344 + (seq % 8191);
         let remote = (
             IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])),
             port,
@@ -1062,6 +1062,9 @@ impl crate::mgmt::backup::ExportIo for BkIo<'_, '_> {
     fn abort(&mut self) {
         self.sockets.get_mut::<tcp::Socket>(self.handle).abort();
     }
+    fn close(&mut self) {
+        self.sockets.get_mut::<tcp::Socket>(self.handle).close();
+    }
     fn read_disk(&mut self, spare_off: u64, at: u64, buf: &mut [u8]) -> bool {
         crate::mgmt::backup::perc_read_slice(spare_off, at, buf)
     }
@@ -1079,12 +1082,17 @@ fn tick_backup(iface: &mut Interface, sockets: &mut SocketSet) {
         return;
     };
     if !crate::mgmt::backup::is_running() {
-        let sock = sockets.get_mut::<tcp::Socket>(handle);
-        if sock.is_active() {
-            sock.abort();
+        // A 200 OK path calls close() and must keep the FIN. Abort only when
+        // cancel() asked for it, or fail_run already aborted the socket.
+        if crate::mgmt::backup::take_sock_abort() {
+            let sock = sockets.get_mut::<tcp::Socket>(handle);
+            if sock.is_active() {
+                sock.abort();
+            }
         }
         return;
     }
+    let _ = crate::mgmt::backup::take_sock_abort();
     let mut io = BkIo {
         iface,
         sockets,

@@ -1311,6 +1311,9 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         if !disk_known(off) {
             return json_reason(404, "missing", body);
         }
+        if crate::mgmt::backup::is_busy(off) {
+            return json_reason(409, "backing_up", body);
+        }
         if is_template(off) {
             return json_reason(409, "template", body);
         }

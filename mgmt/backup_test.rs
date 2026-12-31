@@ -84,6 +84,8 @@ struct Mock {
     disk: Vec<u8>,
     up: bool,
     closed: bool,
+    graceful: bool,
+    aborted: bool,
     tx: Vec<u8>,
     rx: Vec<u8>,
     now: u64,
@@ -97,6 +99,8 @@ impl Mock {
             disk,
             up: false,
             closed: false,
+            graceful: false,
+            aborted: false,
             tx: Vec::new(),
             rx: Vec::new(),
             now: 1_000,
@@ -134,6 +138,14 @@ impl ExportIo for Mock {
     fn abort(&mut self) {
         self.up = false;
         self.closed = true;
+        self.aborted = true;
+        self.graceful = false;
+    }
+    fn close(&mut self) {
+        self.up = false;
+        self.closed = true;
+        self.graceful = true;
+        self.aborted = false;
     }
     fn read_disk(&mut self, _spare_off: u64, at: u64, buf: &mut [u8]) -> bool {
         let at = at as usize;
@@ -169,6 +181,27 @@ fn drive(io: &mut Mock, steps: usize) {
         }
         tick_export(io);
         io.now = io.now.saturating_add(1);
+    }
+}
+
+/// Drive until the PUT body is fully offered, then wait for the HTTP status.
+fn drive_until_body(io: &mut Mock) {
+    let mut idle = 0usize;
+    for _ in 0..30_000 {
+        if !is_running() {
+            break;
+        }
+        let tx = io.tx.len();
+        tick_export(io);
+        io.now = io.now.saturating_add(1);
+        if io.tx.len() == tx && io.reads > 0 && io.tx.len() > io.disk.len() {
+            idle += 1;
+            if idle > 3 {
+                break;
+            }
+        } else {
+            idle = 0;
+        }
     }
 }
 
@@ -273,6 +306,8 @@ fn path_and_token_reject_header_injection() {
     assert!(!path_ok(b"/tab\there"));
     assert!(!path_ok(&[b'/'; PATH_MAX + 1]));
     assert!(!path_ok(b"/\x7f"));
+    assert!(!path_ok(b"/has\"quote"));
+    assert!(!path_ok(b"/has\\slash"));
     assert!(token_ok(b""));
     assert!(token_ok(b"abcXYZ09-_"));
     assert!(!token_ok(b"has space"));
@@ -460,8 +495,10 @@ fn stream_sha256_matches_and_http_status_is_honored() {
             io.tx.windows(4).any(|w| w == b"PUT "),
             "headers missing for {code}"
         );
+        drive_until_body(&mut io);
+        assert!(is_running(), "body finished before status for {code}");
         io.rx = format!("HTTP/1.1 {code} X\r\nContent-Length: 0\r\n\r\n").into_bytes();
-        drive(&mut io, 30_000);
+        drive(&mut io, 8);
         assert!(!is_running(), "still running after {code}");
         let cfg = config();
         assert_eq!(cfg.last_ok, ok, "code {code} err={}", cfg.err_str());
@@ -470,8 +507,11 @@ fn stream_sha256_matches_and_http_status_is_honored() {
             want.copy_from_slice(&expect);
             assert_eq!(cfg.last_sha256, want);
             assert_eq!(cfg.last_bytes, d.disk_bytes);
+            assert!(io.graceful, "200 must close, not abort");
+            assert!(!io.aborted, "200 must not abort");
         } else {
             assert!(cfg.err_str().contains("500"), "{}", cfg.err_str());
+            assert!(io.aborted, "error must abort");
         }
     }
 }
@@ -650,7 +690,105 @@ fn mutating_ops_refuse_while_backup_runs() {
         }
         other => panic!("{other:?}"),
     }
+    let install = disk_store::disk_store_rest(
+        RestMethod::Post,
+        &format!("/perc/disks/{off}/install"),
+        true,
+    );
+    match install {
+        disk_store::StoreHttp::Json { status, body, len } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&body[..len]).unwrap();
+            assert!(text.contains("backing_up"), "{text}");
+        }
+        _ => panic!("install"),
+    }
     cancel();
+}
+
+#[test]
+fn hidden_system_extents_are_refused() {
+    let _rig = Rig::new();
+    let guest = disk_store::carve(64).unwrap();
+    let pool = disk_store::ensure_nvram_pool().unwrap();
+    let iso = disk_store::ensure_large_iso_extent(2 * 1024 * 1024).unwrap();
+    let snap = disk_store::carve_snapshot(64).unwrap();
+    for off in [pool, iso, snap.spare_off] {
+        assert!(disk_store::disk_known(off), "extent {off} missing");
+        assert!(disk_store::disk_size(off).is_none(), "extent {off} visible");
+        assert_eq!(
+            save_config(
+                true,
+                off,
+                60,
+                [10, 99, 99, 10],
+                9000,
+                b"/backup/disk.raw",
+                Some(b"secret"),
+            )
+            .unwrap_err(),
+            "nodisk",
+            "hidden {off}"
+        );
+        arm_target(guest.spare_off);
+        assert_eq!(start_run(Some(off)).unwrap_err(), "nodisk", "run {off}");
+    }
+}
+
+#[test]
+fn cloning_extent_is_refused() {
+    let _rig = Rig::new();
+    let dst = disk_store::carve_cloning(64).unwrap();
+    assert!(disk_store::is_cloning_extent(dst.spare_off));
+    assert_eq!(disk_guard(dst.spare_off), Some("cloning"));
+    arm_target_ready_only();
+    assert_eq!(start_run(Some(dst.spare_off)).unwrap_err(), "cloning");
+}
+
+fn arm_target_ready_only() {
+    save_config(
+        false,
+        0,
+        60,
+        [10, 99, 99, 10],
+        9000,
+        b"/backup/disk.raw",
+        Some(b"secret"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn early_http_401_during_stream_is_reported() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    arm_target(d.spare_off);
+    start_run(None).unwrap();
+    let disk = vec![9u8; d.disk_bytes as usize];
+    let mut io = Mock::new(disk);
+    io.send_cap = 512;
+    drive(&mut io, 8);
+    assert!(is_running());
+    io.rx = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n".to_vec();
+    drive(&mut io, 8);
+    assert!(!is_running());
+    assert!(!config().last_ok);
+    assert!(
+        config().err_str().contains("401"),
+        "{}",
+        config().err_str()
+    );
+    assert!(io.aborted);
+}
+
+#[test]
+fn perc_read_slice_rejects_unaligned_overflow_and_lba0() {
+    let mut buf = [0u8; 512];
+    assert!(!perc_read_slice(1, 0, &mut buf));
+    assert!(!perc_read_slice(512, 1, &mut buf));
+    assert!(!perc_read_slice(u64::MAX - 511, 512, &mut buf));
+    assert!(!perc_read_slice(0, 0, &mut buf));
+    assert!(!perc_read_slice(512, 0, &mut buf[..100]));
 }
 
 #[test]

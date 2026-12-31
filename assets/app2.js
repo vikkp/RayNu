@@ -919,14 +919,15 @@ var $=function(id){return document.getElementById(id)},A=R.getAuth?R.getAuth():n
 function disks(keep){var map={},g=((R.getSpare&&R.getSpare())||{}).guests||[];g.forEach(function(vm){var m=String(vm.boot||"").match(/\/disk\/(\d+)\//),off=m?m[1]:(vm.id===1?"0":"");if(off)map[off]=vm.display_name||vm.name||off});
 R.api("GET","/perc/disks").then(function(r){return r.json()}).then(function(j){var sel=$("bk-disk"),cur=keep||sel.value;sel.innerHTML="";(j.disks||[]).forEach(function(d){var o=document.createElement("option");o.value=d.off;o.textContent=(map[d.off]||d.off)+" "+d.mib+"M";sel.appendChild(o)});if(cur)sel.value=cur}).catch(function(){})}
 function paint(j){run=!!j.running;$("bk-prog").textContent=run?("Sending "+(j.bytes_sent/1048576).toFixed(1)+" / "+(j.bytes_total/1048576).toFixed(1)+" MiB ("+j.pct+"%)"):""
-var sha=String(j.last_sha256||"").slice(0,16);$("bk-last").textContent=j.last_unix?((j.last_ok?"OK":"Error "+(j.last_err||""))+" "+j.last_unix+(sha?" "+sha:"")):"none";
-$("bk-last").className="bk-badge"+(j.last_unix?(j.last_ok?" ok":" bad"):"");
+var sha=String(j.last_sha256||"").slice(0,16),seen=!!(j.last_ok||j.last_err);$("bk-last").textContent=seen?((j.last_ok?"OK":"Error "+(j.last_err||""))+(j.last_unix?" "+j.last_unix:"")+(sha?" "+sha:"")):"none";
+$("bk-last").className="bk-badge"+(seen?(j.last_ok?" ok":" bad"):"");
 if(!filled){$("bk-host").value=j.host!=="0.0.0.0"?j.host:"";$("bk-port").value=j.port||9000;$("bk-path").value=j.path||"/backup/disk.raw";$("bk-int").value=j.interval_mins;$("bk-on").checked=!!j.enabled;$("bk-tok").placeholder=j.has_token?"saved":"";disks(String(j.disk_off||""));filled=1}}
-function load(f){if(R.getAuth&&R.getAuth()===false)return;var n=Date.now();if(!f&&n-t0<(run?2000:7000))return;t0=n;R.api("GET","/perc/backup").then(function(r){return r.ok?r.json():0}).then(function(j){if(j)paint(j)}).catch(function(){})}
+function load(f){if(R.getAuth&&R.getAuth()===false)return;if(!f&&!run&&ds.offsetParent===null)return;var n=Date.now();if(!f&&n-t0<(run?2000:7000))return;t0=n;R.api("GET","/perc/backup").then(function(r){return r.ok?r.json():0}).then(function(j){if(j)paint(j)}).catch(function(){})}
 function post(p,b,ok){R.api("POST",p,b).then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(R.setS)R.setS(r.ok?ok:"Refused ("+(j.reason||r.status)+")")})}).then(function(){if(p.indexOf("config")>=0)filled=0;load(1)}).catch(function(){if(R.setS)R.setS("Dropped")})}
 $("bk-save").onclick=function(){var b={enabled:$("bk-on").checked,disk_off:+$("bk-disk").value||0,interval_mins:+$("bk-int").value||0,host:$("bk-host").value.trim(),port:+$("bk-port").value||0,path:$("bk-path").value.trim()};if($("bk-tok").value)b.token=$("bk-tok").value;post("/perc/backup/config",JSON.stringify(b),"Backup saved");$("bk-tok").value=""};
 $("bk-run").onclick=function(){post("/perc/backup/run","{}","Backup started")};
 $("bk-can").onclick=function(){post("/perc/backup/cancel","{}","Backup canceled")};
 var prev=R.onAuth;R.onAuth=function(ok){if(prev)prev(ok);var became=ok===true&&A!==true;A=ok;if(became){filled=0;load(1)}};
+var prevSpare=R.onSpare;R.onSpare=function(b){if(prevSpare)prevSpare(b);disks()};
 setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
 })();

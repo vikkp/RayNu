@@ -121,14 +121,14 @@ impl Config {
     }
 }
 
-/// 1..=96 printable ASCII starting with `/`. Whitespace and controls are refused
-/// so a path cannot split an HTTP header.
+/// 1..=96 printable ASCII starting with `/`. Whitespace, controls, `"`, and
+/// `\` are refused so a path cannot split an HTTP header or break JSON.
 pub fn path_ok(path: &[u8]) -> bool {
     if path.is_empty() || path.len() > PATH_MAX || path[0] != b'/' {
         return false;
     }
     path.iter()
-        .all(|&c| (0x21..=0x7e).contains(&c))
+        .all(|&c| (0x21..=0x7e).contains(&c) && c != b'"' && c != b'\\')
 }
 
 /// 0..=96 printable ASCII. Empty is allowed. CR, LF, and controls are refused.
@@ -415,6 +415,8 @@ struct Cell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Cell<T> {}
 
 static BACKUP_LOCK: AtomicBool = AtomicBool::new(false);
+/// Set by `cancel()` so the LOM stepper can abort the socket after the job is idle.
+static SOCK_ABORT: AtomicBool = AtomicBool::new(false);
 static SHARED: Cell<Shared> = Cell(UnsafeCell::new(Shared {
     cfg: Config::empty(),
     job: Job::idle(),
@@ -449,14 +451,24 @@ fn mark_dirty(sh: &mut Shared) {
 
 /// Load the boot sector. A bad sector leaves the schedule empty.
 pub fn restore(sector: &[u8]) -> bool {
-    let cfg = decode(sector).unwrap_or_else(Config::empty);
-    let ok = decode(sector).is_some();
-    with_backup(|sh| {
-        sh.cfg = cfg;
-        sh.job = Job::idle();
-        sh.dirty = false;
-    });
-    ok
+    match decode(sector) {
+        Some(cfg) => {
+            with_backup(|sh| {
+                sh.cfg = cfg;
+                sh.job = Job::idle();
+                sh.dirty = false;
+            });
+            true
+        }
+        None => {
+            with_backup(|sh| {
+                sh.cfg = Config::empty();
+                sh.job = Job::idle();
+                sh.dirty = false;
+            });
+            false
+        }
+    }
 }
 
 pub fn copy_dirty() -> Option<(u32, [u8; 512])> {
@@ -493,24 +505,29 @@ pub fn is_busy(off: u64) -> bool {
 #[cfg(test)]
 pub fn reset_for_test() {
     restore(&[0u8; 512]);
+    SOCK_ABORT.store(false, Ordering::Release);
+}
+
+/// True when `cancel()` asked the LOM stepper to abort the backup socket.
+pub fn take_sock_abort() -> bool {
+    SOCK_ABORT.swap(false, Ordering::AcqRel)
 }
 
 fn disk_present(off: u64) -> bool {
     if off == 0 {
-        return crate::mgmt::megaraid::perc_image_boot_latched()
-            || crate::mgmt::disk_store::attached();
+        return crate::mgmt::megaraid::perc_image_boot_latched();
     }
-    crate::mgmt::disk_store::disk_size(off).is_some() || crate::mgmt::disk_store::disk_known(off)
+    crate::mgmt::disk_store::disk_size(off).is_some()
 }
 
 fn disk_bytes(off: u64) -> Option<u64> {
     if off == 0 {
-        if disk_present(0) {
+        if crate::mgmt::megaraid::perc_image_boot_latched() {
             return Some(crate::mgmt::megaraid::PERC_IMAGE_BYTES);
         }
         return None;
     }
-    crate::mgmt::disk_store::disk_size(off).or_else(|| crate::mgmt::disk_store::disk_bytes_of(off))
+    crate::mgmt::disk_store::disk_size(off)
 }
 
 fn disk_live(off: u64) -> bool {
@@ -533,7 +550,7 @@ pub fn disk_guard(off: u64) -> Option<&'static str> {
     if disk_live(off) {
         return Some("running");
     }
-    if crate::mgmt::disk_clone::is_busy(off) {
+    if crate::mgmt::disk_clone::is_busy(off) || crate::mgmt::disk_store::is_cloning_extent(off) {
         return Some("cloning");
     }
     if crate::mgmt::guest_snap::is_busy(off) {
@@ -749,6 +766,7 @@ pub fn cancel() -> bool {
     });
     if let Some(note) = note {
         emit_finish_audit(note);
+        SOCK_ABORT.store(true, Ordering::Release);
         true
     } else {
         false
@@ -815,6 +833,7 @@ pub trait ExportIo {
     fn recv(&mut self, buf: &mut [u8]) -> Result<usize, &'static str>;
     fn peer_closed(&self) -> bool;
     fn abort(&mut self);
+    fn close(&mut self);
     fn read_disk(&mut self, spare_off: u64, at: u64, buf: &mut [u8]) -> bool;
     fn now_ms(&self) -> u64;
 }
@@ -834,7 +853,7 @@ fn fail_run(io: &mut impl ExportIo, err: &str) {
 }
 
 fn succeed_run(io: &mut impl ExportIo) {
-    io.abort();
+    io.close();
     let note = with_backup(|sh| {
         if !sh.job.running() {
             return None;
@@ -866,7 +885,6 @@ pub fn tick_export(io: &mut impl ExportIo) {
             sh.job.hdr_len,
             sh.job.slice_len,
             sh.job.slice_off,
-            sh.job.hashed,
             sh.job.last_progress_ms,
             sh.job.started_ms,
         ))
@@ -883,7 +901,6 @@ pub fn tick_export(io: &mut impl ExportIo) {
         _hdr_len,
         slice_len,
         slice_off,
-        hashed,
         last_progress,
         started,
     )) = snap
@@ -970,6 +987,29 @@ pub fn tick_export(io: &mut impl ExportIo) {
             }
         }
         Phase::Stream => {
+            let mut tmp = [0u8; 128];
+            match io.recv(&mut tmp) {
+                Ok(0) => {}
+                Ok(n) => {
+                    with_backup(|sh| {
+                        if !sh.job.running() {
+                            return;
+                        }
+                        let room = RX_CAP.saturating_sub(sh.job.rx_len);
+                        let take = n.min(room);
+                        let at = sh.job.rx_len;
+                        sh.job.rx[at..at + take].copy_from_slice(&tmp[..take]);
+                        sh.job.rx_len += take;
+                        sh.job.phase = Phase::Status;
+                        sh.job.last_progress_ms = now;
+                    });
+                    return;
+                }
+                Err(why) => {
+                    fail_run(io, why);
+                    return;
+                }
+            }
             if io.peer_closed() && !io.is_up() {
                 // The target may answer before the body ends.
                 with_backup(|sh| {
@@ -994,17 +1034,6 @@ pub fn tick_export(io: &mut impl ExportIo) {
                 }
                 return;
             }
-            if hashed < bytes_sent {
-                // Hash the slice that just finished sending.
-                let buf = slice_buf();
-                let n = slice_len;
-                with_backup(|sh| {
-                    if sh.job.running() && sh.job.hashed < sh.job.bytes_sent {
-                        sh.job.hasher.update(&buf[..n]);
-                        sh.job.hashed = sh.job.hashed.saturating_add(n as u64);
-                    }
-                });
-            }
             if bytes_sent >= bytes_total {
                 with_backup(|sh| {
                     if sh.job.running() {
@@ -1028,6 +1057,8 @@ pub fn tick_export(io: &mut impl ExportIo) {
             }
             with_backup(|sh| {
                 if sh.job.running() {
+                    sh.job.hasher.update(&buf[..want]);
+                    sh.job.hashed = sh.job.hashed.saturating_add(want as u64);
                     sh.job.slice_len = want;
                     sh.job.slice_off = 0;
                     sh.job.last_progress_ms = now;
@@ -1056,22 +1087,7 @@ pub fn tick_export(io: &mut impl ExportIo) {
                     return;
                 }
             }
-            let (rx, rx_len, hashed_now, total) = with_backup(|sh| {
-                (sh.job.rx, sh.job.rx_len, sh.job.hashed, sh.job.bytes_total)
-            });
-            if hashed_now < total {
-                // Body finished sending; hash any slice still unhashed.
-                let buf = slice_buf();
-                let n = with_backup(|sh| sh.job.slice_len);
-                if n > 0 && hashed_now + n as u64 <= total {
-                    with_backup(|sh| {
-                        if sh.job.running() && sh.job.hashed < sh.job.bytes_total {
-                            sh.job.hasher.update(&buf[..n]);
-                            sh.job.hashed = sh.job.bytes_total;
-                        }
-                    });
-                }
-            }
+            let (rx, rx_len) = with_backup(|sh| (sh.job.rx, sh.job.rx_len));
             if let Some(code) = parse_http_status(&rx[..rx_len]) {
                 if status_ok(code) {
                     let done = with_backup(|sh| sh.job.bytes_sent >= sh.job.bytes_total);
@@ -1105,7 +1121,16 @@ pub fn perc_read_slice(spare_off: u64, at: u64, buf: &mut [u8]) -> bool {
     if buf.is_empty() || buf.len() % 512 != 0 {
         return false;
     }
-    let lba = spare_off.saturating_add(at) / 512;
+    if spare_off % 512 != 0 || at % 512 != 0 {
+        return false;
+    }
+    let Some(abs) = spare_off.checked_add(at) else {
+        return false;
+    };
+    let lba = abs / 512;
+    if lba == 0 {
+        return false;
+    }
     crate::mgmt::megaraid::perc_spare_read(lba, buf)
 }
 
