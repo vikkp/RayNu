@@ -146,6 +146,39 @@ fn template_export_ok_import_refused() {
 }
 
 #[test]
+fn pipelined_bytes_past_content_length_are_ignored() {
+    let _g = guard();
+    let off = setup();
+    let mut chunk = vec![0u8; 512];
+    chunk[0] = 0x11;
+    chunk[511] = 0x22;
+    let mut raw = auth_post(&format!("/perc/disks/{off}/chunk/0"), &chunk);
+    raw.extend_from_slice(&[0xff; 512]);
+    let (st, _, body) = http_bytes(&raw);
+    assert_eq!(st, 200, "{}", String::from_utf8_lossy(&body));
+    assert!(String::from_utf8_lossy(&body).contains("\"len\":512"));
+    let (_, _, got) = http(&auth_get(&format!("/perc/disks/{off}/chunk/0/512")));
+    assert_eq!(got, chunk);
+    reset_for_test();
+    reset_host_for_test();
+}
+
+#[test]
+fn missing_content_length_on_chunk_post_is_400() {
+    let _g = guard();
+    let off = setup();
+    let mut raw = format!(
+        "POST /perc/disks/{off}/chunk/0 HTTP/1.1\r\nAuthorization: Bearer {BRINGUP_AUTH_TOKEN}\r\n\r\n"
+    )
+    .into_bytes();
+    raw.extend_from_slice(&[1u8; 512]);
+    let (st, _, body) = http_bytes(&raw);
+    assert_eq!(st, 400);
+    assert!(String::from_utf8_lossy(&body).contains("badlen"));
+    reset_for_test();
+}
+
+#[test]
 fn binary_body_survives_non_utf8() {
     let _g = guard();
     let off = setup();

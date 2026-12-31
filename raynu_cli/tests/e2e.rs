@@ -1212,6 +1212,14 @@ fn disk_export_import_round_trip_raw_qcow2_vmdk() {
         .json();
     assert_eq!(imported.str_of("sha256"), Some(want.as_str()));
     let off = imported.u64_of("off").unwrap();
+    let zero_calls = s
+        .seen()
+        .iter()
+        .filter(|r| r.path.contains("/zero/"))
+        .count();
+    // 64 MiB minus a sparse 256 KiB image is far more than 4 MiB of zeros.
+    // Coalescing keeps the call count well below one POST per 48 KiB chunk.
+    assert!(zero_calls > 0 && zero_calls < 64, "zero calls {zero_calls}");
 
     for (fmt, name) in [("raw", "out.raw"), ("qcow2", "out.qcow2"), ("vmdk", "out.vmdk")] {
         let out = s.file(name, []);

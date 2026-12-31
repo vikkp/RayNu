@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 const MAGIC: u32 = 0x564d_444b; // 'KDMV' little-endian
 const GRAIN: u64 = 128; // sectors
-const GRAIN_BYTES: u64 = GRAIN * 512;
+pub const GRAIN_BYTES: u64 = GRAIN * 512;
 const GT_ENTRIES: u32 = 512;
 
 fn le32(b: &[u8]) -> u32 {
@@ -40,9 +40,12 @@ fn read_exact_at(f: &mut File, off: u64, buf: &mut [u8]) -> Result<()> {
 }
 
 struct Sparse {
-    capacity: u64, // sectors
-    grain: u64,    // sectors
-    gd_off: u64,   // sectors
+    capacity: u64,
+    grain: u64,
+    flags: u32,
+    rgd_off: u64,
+    gd_off: u64,
+    overhead: u64,
     num_gtes: u32,
 }
 
@@ -58,15 +61,23 @@ fn parse_sparse(hdr: &[u8]) -> Result<Sparse> {
     if flags & (1 << 16) != 0 {
         return Err(Error::general("compressed VMDK grains are not supported"));
     }
+    let capacity = le64(&hdr[12..]);
     let grain = le64(&hdr[20..]);
-    if grain == 0 {
-        return Err(Error::general("VMDK grain size is zero"));
+    let num_gtes = le32(&hdr[44..]);
+    if capacity == 0 || grain == 0 || num_gtes == 0 {
+        return Err(Error::general("VMDK capacity, grain, and numGTEsPerGT must be nonzero"));
+    }
+    if capacity.checked_mul(512).is_none() || grain.checked_mul(512).is_none() {
+        return Err(Error::general("VMDK size overflow"));
     }
     Ok(Sparse {
-        capacity: le64(&hdr[12..]),
+        capacity,
         grain,
+        flags,
+        rgd_off: le64(&hdr[48..]),
         gd_off: le64(&hdr[56..]),
-        num_gtes: le32(&hdr[44..]),
+        overhead: le64(&hdr[64..]),
+        num_gtes,
     })
 }
 
@@ -80,10 +91,7 @@ fn descriptor_extent(text: &str, base: &Path) -> Result<(PathBuf, bool, u64)> {
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| Error::general("VMDK descriptor extent size missing"))?;
             let kind = parts.next().unwrap_or("");
-            let name = parts
-                .next()
-                .unwrap_or("")
-                .trim_matches('"');
+            let name = parts.next().unwrap_or("").trim_matches('"');
             let path = if name.is_empty() {
                 base.to_path_buf()
             } else {
@@ -94,104 +102,168 @@ fn descriptor_extent(text: &str, base: &Path) -> Result<(PathBuf, bool, u64)> {
             if !sparse && !flat {
                 return Err(Error::general(format!("unsupported VMDK extent type {kind}")));
             }
-            return Ok((path, sparse, sectors * 512));
+            let size = sectors
+                .checked_mul(512)
+                .ok_or_else(|| Error::general("VMDK extent size overflow"))?;
+            return Ok((path, sparse, size));
         }
     }
     Err(Error::general("VMDK descriptor has no RW extent"))
 }
 
-pub fn virtual_size(path: &Path) -> Result<u64> {
-    let mut f = File::open(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
-    let mut head = vec![0u8; 512];
-    let n = f.read(&mut head).map_err(|e| Error::general(e.to_string()))?;
-    head.truncate(n);
-    if is_sparse(&head) {
-        let s = parse_sparse(&head)?;
-        return Ok(s.capacity * 512);
-    }
-    if is_descriptor(&head) {
-        let text = std::fs::read_to_string(path).map_err(|e| Error::general(e.to_string()))?;
-        let (extent, sparse, size) = descriptor_extent(&text, path)?;
-        if sparse {
-            return virtual_size(&extent);
+enum Extent {
+    Sparse(SparseReader),
+    Flat { file: File, size: u64 },
+}
+
+/// Open VMDK reader. Header and grain directory stay in RAM.
+pub struct Reader {
+    extent: Extent,
+}
+
+struct SparseReader {
+    file: File,
+    grain_bytes: u64,
+    size: u64,
+    gd: Vec<u8>,
+    num_gtes: u32,
+    gt_sector: u32,
+    gt: Vec<u8>,
+}
+
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut file =
+            File::open(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
+        let mut head = [0u8; 512];
+        let n = file.read(&mut head).map_err(|e| Error::general(e.to_string()))?;
+        if n >= 4 && is_sparse(&head) {
+            let s = parse_sparse(&head)?;
+            let nb_grains = (s.capacity * 512).div_ceil(s.grain * 512);
+            let gd_entries = nb_grains.div_ceil(u64::from(s.num_gtes));
+            let mut gd = vec![0u8; (gd_entries as usize).saturating_mul(4)];
+            if !gd.is_empty() {
+                read_exact_at(&mut file, s.gd_off * 512, &mut gd)?;
+            }
+            let _ = (s.flags, s.rgd_off, s.overhead);
+            return Ok(Self {
+                extent: Extent::Sparse(SparseReader {
+                    file,
+                    grain_bytes: s.grain * 512,
+                    size: s.capacity * 512,
+                    gd,
+                    num_gtes: s.num_gtes,
+                    gt_sector: 0,
+                    gt: Vec::new(),
+                }),
+            });
         }
-        let _ = size;
-        let meta = std::fs::metadata(&extent).map_err(|e| Error::general(e.to_string()))?;
-        return Ok(meta.len());
+        drop(file);
+        let text = std::fs::read(path).map_err(|e| Error::general(e.to_string()))?;
+        if is_descriptor(&text) {
+            let text = String::from_utf8_lossy(&text);
+            let (extent, sparse, size) = descriptor_extent(&text, path)?;
+            if sparse {
+                return Self::open(&extent);
+            }
+            let meta = std::fs::metadata(&extent).map_err(|e| Error::general(e.to_string()))?;
+            if meta.len() < size || meta.len() % 512 != 0 {
+                return Err(Error::general("VMDK flat extent is short or unaligned"));
+            }
+            let file = File::open(&extent).map_err(|e| Error::general(e.to_string()))?;
+            return Ok(Self {
+                extent: Extent::Flat { file, size },
+            });
+        }
+        Err(Error::general("not a VMDK image"))
     }
-    Err(Error::general("not a VMDK image"))
+
+    pub fn size(&self) -> u64 {
+        match &self.extent {
+            Extent::Sparse(s) => s.size,
+            Extent::Flat { size, .. } => *size,
+        }
+    }
+
+    pub fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        match &mut self.extent {
+            Extent::Flat { file, size } => {
+                if off + buf.len() as u64 > *size {
+                    return Err(Error::general("vmdk read past virtual size"));
+                }
+                read_exact_at(file, off, buf)
+            }
+            Extent::Sparse(s) => s.read_at(off, buf),
+        }
+    }
+}
+
+impl SparseReader {
+    fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        let mut done = 0usize;
+        while done < buf.len() {
+            let pos = off + done as u64;
+            if pos >= self.size {
+                return Err(Error::general("vmdk read past virtual size"));
+            }
+            let grain_idx = pos / self.grain_bytes;
+            let in_grain = pos % self.grain_bytes;
+            let n = ((self.grain_bytes - in_grain) as usize)
+                .min(buf.len() - done)
+                .min((self.size - pos) as usize);
+            let gd_idx = (grain_idx / u64::from(self.num_gtes)) as usize;
+            let gt_idx = grain_idx % u64::from(self.num_gtes);
+            if gd_idx * 4 + 4 > self.gd.len() {
+                buf[done..done + n].fill(0);
+                done += n;
+                continue;
+            }
+            let gt_sector = le32(&self.gd[gd_idx * 4..]);
+            if gt_sector == 0 {
+                buf[done..done + n].fill(0);
+                done += n;
+                continue;
+            }
+            if self.gt_sector != gt_sector {
+                let gt_bytes = (u64::from(self.num_gtes) * 4).div_ceil(512) * 512;
+                self.gt.resize(gt_bytes as usize, 0);
+                read_exact_at(&mut self.file, u64::from(gt_sector) * 512, &mut self.gt)?;
+                self.gt_sector = gt_sector;
+            }
+            let grain_sector = le32(&self.gt[(gt_idx as usize) * 4..]);
+            if grain_sector == 0 {
+                buf[done..done + n].fill(0);
+            } else {
+                read_exact_at(
+                    &mut self.file,
+                    u64::from(grain_sector) * 512 + in_grain,
+                    &mut buf[done..done + n],
+                )?;
+            }
+            done += n;
+        }
+        Ok(())
+    }
+}
+
+pub fn virtual_size(path: &Path) -> Result<u64> {
+    Ok(Reader::open(path)?.size())
 }
 
 pub fn read_at(path: &Path, off: u64, buf: &mut [u8]) -> Result<()> {
-    let mut f = File::open(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
-    let mut head = [0u8; 512];
-    let n = f.read(&mut head).map_err(|e| Error::general(e.to_string()))?;
-    if n >= 4 && is_sparse(&head) {
-        return read_sparse(&mut f, &head, off, buf);
-    }
-    drop(f);
-    let text = std::fs::read(path).map_err(|e| Error::general(e.to_string()))?;
-    if is_descriptor(&text) {
-        let text = String::from_utf8_lossy(&text);
-        let (extent, sparse, _) = descriptor_extent(&text, path)?;
-        if sparse {
-            return read_at(&extent, off, buf);
-        }
-        return crate::raw::read_at(&extent, off, buf);
-    }
-    Err(Error::general("not a VMDK image"))
+    Reader::open(path)?.read_at(off, buf)
 }
 
-fn read_sparse(f: &mut File, hdr: &[u8], off: u64, buf: &mut [u8]) -> Result<()> {
-    let s = parse_sparse(hdr)?;
-    let grain_bytes = s.grain * 512;
-    let size = s.capacity * 512;
-    let mut done = 0usize;
-    while done < buf.len() {
-        let pos = off + done as u64;
-        if pos >= size {
-            return Err(Error::general("vmdk read past virtual size"));
-        }
-        let grain_idx = pos / grain_bytes;
-        let in_grain = pos % grain_bytes;
-        let n = ((grain_bytes - in_grain) as usize)
-            .min(buf.len() - done)
-            .min((size - pos) as usize);
-        let gd_idx = grain_idx / u64::from(s.num_gtes);
-        let gt_idx = grain_idx % u64::from(s.num_gtes);
-        let mut gde = [0u8; 4];
-        read_exact_at(f, s.gd_off * 512 + gd_idx * 4, &mut gde)?;
-        let gt_sector = le32(&gde);
-        if gt_sector == 0 {
-            buf[done..done + n].fill(0);
-            done += n;
-            continue;
-        }
-        let mut gte = [0u8; 4];
-        read_exact_at(f, u64::from(gt_sector) * 512 + gt_idx * 4, &mut gte)?;
-        let grain_sector = le32(&gte);
-        if grain_sector == 0 {
-            buf[done..done + n].fill(0);
-        } else {
-            read_exact_at(
-                f,
-                u64::from(grain_sector) * 512 + in_grain,
-                &mut buf[done..done + n],
-            )?;
-        }
-        done += n;
-    }
-    Ok(())
+fn align_up(v: u64, a: u64) -> u64 {
+    v.div_ceil(a) * a
 }
 
-fn all_zero(buf: &[u8]) -> bool {
-    buf.iter().all(|&b| b == 0)
-}
-
-pub fn write_from_reader(
+/// Stream a monolithicSparse VMDK. `next` fills one grain and returns true
+/// when the grain is all zeros. Only grain sector offsets stay in RAM.
+pub fn write_stream(
     path: &Path,
     size: u64,
-    mut read_grain: impl FnMut(u64, &mut [u8]) -> Result<()>,
+    mut next: impl FnMut(u64, &mut [u8]) -> Result<bool>,
 ) -> Result<()> {
     if size == 0 || size % 512 != 0 {
         return Err(Error::general("VMDK virtual size must be a multiple of 512"));
@@ -199,20 +271,7 @@ pub fn write_from_reader(
     let capacity = size / 512;
     let nb_grains = size.div_ceil(GRAIN_BYTES);
     let gd_entries = nb_grains.div_ceil(u64::from(GT_ENTRIES));
-    let mut grains: Vec<Option<Vec<u8>>> = vec![None; nb_grains as usize];
-    let mut buf = vec![0u8; GRAIN_BYTES as usize];
-    for i in 0..nb_grains {
-        let off = i * GRAIN_BYTES;
-        let n = (size - off).min(GRAIN_BYTES) as usize;
-        buf[..n].fill(0);
-        read_grain(off, &mut buf[..n])?;
-        if n < GRAIN_BYTES as usize {
-            buf[n..].fill(0);
-        }
-        if !all_zero(&buf) {
-            grains[i as usize] = Some(buf.clone());
-        }
-    }
+    let mut index = vec![0u32; nb_grains as usize];
 
     let desc = format!(
         "# Disk DescriptorFile\nversion=1\nCID=fffffffe\nparentCID=ffffffff\ncreateType=\"monolithicSparse\"\n\nRW {capacity} SPARSE \"{}\"\n\nddb.adapterType = \"lsilogic\"\nddb.geometry.sectors = \"63\"\nddb.geometry.heads = \"255\"\nddb.virtualHWVersion = \"4\"\n",
@@ -220,81 +279,112 @@ pub fn write_from_reader(
     );
     let desc_sectors = (desc.len() as u64).div_ceil(512).max(1);
     let desc_off = 1u64;
-    let gt_sectors = (u64::from(GT_ENTRIES) * 4).div_ceil(512);
-    let gd_sectors = (gd_entries * 4).div_ceil(512).max(1);
-    let gd_off = desc_off + desc_sectors;
-    let gt_off = gd_off + gd_sectors;
-    let mut gt_needed = vec![false; gd_entries as usize];
-    for i in 0..nb_grains {
-        if grains[i as usize].is_some() {
-            gt_needed[(i / u64::from(GT_ENTRIES)) as usize] = true;
-        }
-    }
-    let gt_count = gt_needed.iter().filter(|x| **x).count() as u64;
-    let data_off = gt_off + gt_count * gt_sectors;
+    let data_sector = align_up(desc_off + desc_sectors, GRAIN);
 
     let mut file = File::create(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
-    let mut hdr = [0u8; 512];
-    put_le32(&mut hdr[0..], MAGIC);
-    put_le32(&mut hdr[4..], 1);
-    put_le32(&mut hdr[8..], 3); // valid newline + redundant grain
-    put_le64(&mut hdr[12..], capacity);
-    put_le64(&mut hdr[20..], GRAIN);
-    put_le64(&mut hdr[28..], desc_off);
-    put_le64(&mut hdr[36..], desc_sectors);
-    put_le32(&mut hdr[44..], GT_ENTRIES);
-    put_le64(&mut hdr[48..], gd_off); // rgd = gd for simplicity
-    put_le64(&mut hdr[56..], gd_off);
-    put_le64(&mut hdr[64..], data_off);
-    hdr[73] = b'\n';
-    hdr[74] = b' ';
-    hdr[75] = b'\r';
-    hdr[76] = b'\n';
-    file.write_all(&hdr).map_err(|e| Error::general(e.to_string()))?;
-
+    file.write_all(&[0u8; 512])
+        .map_err(|e| Error::general(e.to_string()))?;
     let mut desc_buf = vec![0u8; (desc_sectors * 512) as usize];
     desc_buf[..desc.len()].copy_from_slice(desc.as_bytes());
     file.write_all(&desc_buf)
         .map_err(|e| Error::general(e.to_string()))?;
+    let pad = (data_sector - (desc_off + desc_sectors)) * 512;
+    if pad > 0 {
+        file.write_all(&vec![0u8; pad as usize])
+            .map_err(|e| Error::general(e.to_string()))?;
+    }
 
-    let mut gd = vec![0u8; (gd_sectors * 512) as usize];
-    let mut next_gt = gt_off;
-    let mut next_data = data_off;
-    let mut gt_tables: Vec<(u64, Vec<u8>)> = Vec::new();
-    for gd_idx in 0..gd_entries as usize {
-        if !gt_needed[gd_idx] {
+    let mut grain = vec![0u8; GRAIN_BYTES as usize];
+    let mut sector = data_sector;
+    for i in 0..nb_grains {
+        let off = i * GRAIN_BYTES;
+        let n = (size - off).min(GRAIN_BYTES) as usize;
+        grain[..n].fill(0);
+        let zero = next(off, &mut grain[..n])?;
+        if n < GRAIN_BYTES as usize {
+            grain[n..].fill(0);
+        }
+        if zero || grain.iter().all(|&b| b == 0) {
             continue;
         }
-        gd[gd_idx * 4..gd_idx * 4 + 4].copy_from_slice(&(next_gt as u32).to_le_bytes());
+        file.seek(SeekFrom::Start(sector * 512))
+            .map_err(|e| Error::general(e.to_string()))?;
+        file.write_all(&grain)
+            .map_err(|e| Error::general(e.to_string()))?;
+        index[i as usize] = sector as u32;
+        sector += GRAIN;
+    }
+
+    let gt_sectors = (u64::from(GT_ENTRIES) * 4).div_ceil(512);
+    let gd_sectors = (gd_entries * 4).div_ceil(512).max(1);
+    let mut gd = vec![0u8; (gd_sectors * 512) as usize];
+    for gd_idx in 0..gd_entries as usize {
+        let mut any = false;
         let mut gt = vec![0u8; (gt_sectors * 512) as usize];
         for gte in 0..GT_ENTRIES as usize {
             let gidx = gd_idx as u64 * u64::from(GT_ENTRIES) + gte as u64;
             if gidx >= nb_grains {
                 break;
             }
-            if grains[gidx as usize].is_some() {
-                gt[gte * 4..gte * 4 + 4].copy_from_slice(&(next_data as u32).to_le_bytes());
-                next_data += GRAIN;
+            if index[gidx as usize] != 0 {
+                gt[gte * 4..gte * 4 + 4].copy_from_slice(&index[gidx as usize].to_le_bytes());
+                any = true;
             }
         }
-        gt_tables.push((next_gt, gt));
-        next_gt += gt_sectors;
+        if !any {
+            continue;
+        }
+        gd[gd_idx * 4..gd_idx * 4 + 4].copy_from_slice(&(sector as u32).to_le_bytes());
+        file.seek(SeekFrom::Start(sector * 512))
+            .map_err(|e| Error::general(e.to_string()))?;
+        file.write_all(&gt).map_err(|e| Error::general(e.to_string()))?;
+        sector += gt_sectors;
     }
+    let gd_off = sector;
     file.seek(SeekFrom::Start(gd_off * 512))
         .map_err(|e| Error::general(e.to_string()))?;
     file.write_all(&gd).map_err(|e| Error::general(e.to_string()))?;
-    for (sec, table) in &gt_tables {
-        file.seek(SeekFrom::Start(*sec * 512))
-            .map_err(|e| Error::general(e.to_string()))?;
-        file.write_all(table)
-            .map_err(|e| Error::general(e.to_string()))?;
-    }
-    for g in &grains {
-        if let Some(bytes) = g {
-            file.write_all(bytes)
-                .map_err(|e| Error::general(e.to_string()))?;
-        }
-    }
+
+    let mut hdr = [0u8; 512];
+    put_le32(&mut hdr[0..], MAGIC);
+    put_le32(&mut hdr[4..], 1);
+    put_le32(&mut hdr[8..], 1); // NL_DETECT, no redundant grain table
+    put_le64(&mut hdr[12..], capacity);
+    put_le64(&mut hdr[20..], GRAIN);
+    put_le64(&mut hdr[28..], desc_off);
+    put_le64(&mut hdr[36..], desc_sectors);
+    put_le32(&mut hdr[44..], GT_ENTRIES);
+    put_le64(&mut hdr[48..], 0); // rgd unused
+    put_le64(&mut hdr[56..], gd_off);
+    put_le64(&mut hdr[64..], data_sector);
+    hdr[73] = b'\n';
+    hdr[74] = b' ';
+    hdr[75] = b'\r';
+    hdr[76] = b'\n';
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| Error::general(e.to_string()))?;
+    file.write_all(&hdr).map_err(|e| Error::general(e.to_string()))?;
     file.flush().map_err(|e| Error::general(e.to_string()))?;
     Ok(())
+}
+
+pub fn write_from_reader(
+    path: &Path,
+    size: u64,
+    mut read_grain: impl FnMut(u64, &mut [u8]) -> Result<()>,
+) -> Result<()> {
+    write_stream(path, size, |off, buf| {
+        read_grain(off, buf)?;
+        Ok(buf.iter().all(|&b| b == 0))
+    })
+}
+
+/// Header fields used by unit tests.
+pub fn inspect_header(path: &Path) -> Result<(u32, u64, u64, u32)> {
+    let mut f = File::open(path).map_err(|e| Error::general(e.to_string()))?;
+    let mut hdr = [0u8; 512];
+    f.read_exact(&mut hdr)
+        .map_err(|e| Error::general(e.to_string()))?;
+    let s = parse_sparse(&hdr)?;
+    Ok((s.flags, s.rgd_off, s.overhead, s.num_gtes))
 }

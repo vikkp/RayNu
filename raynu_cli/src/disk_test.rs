@@ -121,6 +121,73 @@ fn qcow2_and_vmdk_round_trip_sparse_pattern() {
 }
 
 #[test]
+fn streaming_multi_mib_sparse_qcow2_and_vmdk() {
+    let img = pattern(2 * 1024 * 1024);
+    let want = hash(&img);
+
+    let qcow = tmp("stream.qcow2");
+    crate::qcow2::write_stream(&qcow, img.len() as u64, |off, buf| {
+        buf.copy_from_slice(&img[off as usize..off as usize + buf.len()]);
+        Ok(buf.iter().all(|&b| b == 0))
+    })
+    .unwrap();
+    let got = decode(&qcow, Format::Qcow2, img.len() as u64);
+    assert_eq!(hash(&got), want);
+    assert_eq!(got, img);
+
+    let vmdk = tmp("stream.vmdk");
+    crate::vmdk::write_stream(&vmdk, img.len() as u64, |off, buf| {
+        let start = off as usize;
+        buf.copy_from_slice(&img[start..start + buf.len()]);
+        Ok(buf.iter().all(|&b| b == 0))
+    })
+    .unwrap();
+    let got = decode(&vmdk, Format::Vmdk, img.len() as u64);
+    assert_eq!(hash(&got), want);
+    assert_eq!(got, img);
+
+    let (flags, rgd, overhead, gtes) = crate::vmdk::inspect_header(&vmdk).unwrap();
+    assert_eq!(flags, 1);
+    assert_eq!(rgd, 0);
+    assert_eq!(overhead % 128, 0);
+    assert!(gtes > 0);
+
+    let _ = std::fs::remove_file(qcow);
+    let _ = std::fs::remove_file(vmdk);
+}
+
+#[test]
+fn vmdk_rejects_zero_gtes_and_short_flat() {
+    let p = tmp("bad-gtes.vmdk");
+    let mut hdr = vec![0u8; 512];
+    hdr[..4].copy_from_slice(&0x564d_444bu32.to_le_bytes());
+    hdr[4..8].copy_from_slice(&1u32.to_le_bytes());
+    hdr[8..12].copy_from_slice(&1u32.to_le_bytes());
+    hdr[12..20].copy_from_slice(&128u64.to_le_bytes());
+    hdr[20..28].copy_from_slice(&128u64.to_le_bytes());
+    hdr[44..48].copy_from_slice(&0u32.to_le_bytes());
+    std::fs::write(&p, &hdr).unwrap();
+    assert!(crate::vmdk::virtual_size(&p).is_err());
+
+    let desc = tmp("flat.desc");
+    let flat = tmp("flat.raw");
+    std::fs::write(&flat, vec![0u8; 512]).unwrap();
+    std::fs::write(
+        &desc,
+        format!(
+            "# Disk DescriptorFile\nversion=1\nRW 1024 FLAT \"{}\"\n",
+            flat.file_name().unwrap().to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    assert!(crate::vmdk::virtual_size(&desc).is_err());
+
+    let _ = std::fs::remove_file(p);
+    let _ = std::fs::remove_file(desc);
+    let _ = std::fs::remove_file(flat);
+}
+
+#[test]
 fn rejects_bad_magic_and_bounds() {
     let p = tmp("bad.qcow2");
     std::fs::write(&p, b"QFI\xfb\x00\x00\x00\x09").unwrap();

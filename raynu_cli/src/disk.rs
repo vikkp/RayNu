@@ -12,9 +12,12 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 pub const CHUNK: usize = 48 * 1024;
+/// Export fetch size. Two of these fill one 64 KiB cluster or grain.
+pub const EXPORT_CHUNK: usize = 32 * 1024;
 const ZERO_MAX: u64 = 4 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const MIN_MIB: u64 = 64;
+const CLUSTER: u64 = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -55,19 +58,36 @@ pub fn detect(path: &Path) -> Result<Format> {
     Ok(Format::Raw)
 }
 
-fn virtual_size(path: &Path, fmt: Format) -> Result<u64> {
-    match fmt {
-        Format::Raw => raw::virtual_size(path),
-        Format::Qcow2 => qcow2::virtual_size(path),
-        Format::Vmdk => vmdk::virtual_size(path),
-    }
+/// Opens an import image once and keeps parsed tables in RAM.
+pub enum ImageReader {
+    Raw(raw::Reader),
+    Qcow2(qcow2::Reader),
+    Vmdk(vmdk::Reader),
 }
 
-fn read_image(path: &Path, fmt: Format, off: u64, buf: &mut [u8]) -> Result<()> {
-    match fmt {
-        Format::Raw => raw::read_at(path, off, buf),
-        Format::Qcow2 => qcow2::read_at(path, off, buf),
-        Format::Vmdk => vmdk::read_at(path, off, buf),
+impl ImageReader {
+    pub fn open(path: &Path, fmt: Format) -> Result<Self> {
+        Ok(match fmt {
+            Format::Raw => Self::Raw(raw::Reader::open(path)?),
+            Format::Qcow2 => Self::Qcow2(qcow2::Reader::open(path)?),
+            Format::Vmdk => Self::Vmdk(vmdk::Reader::open(path)?),
+        })
+    }
+
+    pub fn size(&self) -> u64 {
+        match self {
+            Self::Raw(r) => r.size(),
+            Self::Qcow2(r) => r.size(),
+            Self::Vmdk(r) => r.size(),
+        }
+    }
+
+    pub fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        match self {
+            Self::Raw(r) => r.read_at(off, buf),
+            Self::Qcow2(r) => r.read_at(off, buf),
+            Self::Vmdk(r) => r.read_at(off, buf),
+        }
     }
 }
 
@@ -173,6 +193,28 @@ fn progress(err: &mut dyn Write, done: u64, total: u64) {
     let _ = writeln!(err, "  {done}/{total} bytes");
 }
 
+fn fetch_span(
+    c: &KeepAliveSession<'_>,
+    off: u64,
+    byte_off: u64,
+    buf: &mut [u8],
+    hasher: &mut Sha256,
+) -> Result<bool> {
+    let mut filled = 0usize;
+    let mut all_zero = true;
+    while filled < buf.len() {
+        let n = (buf.len() - filled).min(EXPORT_CHUNK);
+        let (chunk, zero) = get_chunk(c, off, byte_off + filled as u64, n)?;
+        hasher.update(&chunk);
+        if !zero {
+            all_zero = false;
+        }
+        buf[filled..filled + n].copy_from_slice(&chunk);
+        filled += n;
+    }
+    Ok(all_zero)
+}
+
 pub fn export_disk(
     c: &Client,
     inv: &Invocation,
@@ -191,49 +233,50 @@ pub fn export_disk(
     let c = &session;
     let size = disk_bytes(c, off)?;
     let mut hasher = Sha256::new();
-    let mut done = 0u64;
-    let mut raw_bytes = Vec::with_capacity(size as usize);
-    while done < size {
-        let n = ((size - done) as usize).min(CHUNK);
-        let n = n - (n % 512);
-        if n == 0 {
-            break;
+    match fmt {
+        Format::Raw => {
+            let mut file = File::create(out).map_err(|e| Error::general(e.to_string()))?;
+            let mut done = 0u64;
+            while done < size {
+                let n = ((size - done) as usize).min(CHUNK);
+                let n = n - (n % 512);
+                if n == 0 {
+                    break;
+                }
+                let (chunk, _) = get_chunk(c, off, done, n)?;
+                hasher.update(&chunk);
+                file.write_all(&chunk)
+                    .map_err(|e| Error::general(e.to_string()))?;
+                done += n as u64;
+                if done == size || done % (4 * MIB) < CHUNK as u64 {
+                    progress(stderr, done, size);
+                }
+            }
+            file.flush().map_err(|e| Error::general(e.to_string()))?;
         }
-        let (chunk, _zero) = get_chunk(c, off, done, n)?;
-        hasher.update(&chunk);
-        raw_bytes.extend_from_slice(&chunk);
-        done += n as u64;
-        if done == size || done % (4 * MIB) < CHUNK as u64 {
-            progress(stderr, done, size);
+        Format::Qcow2 => {
+            qcow2::write_stream(Path::new(out), size, |cluster_off, buf| {
+                let zero = fetch_span(c, off, cluster_off, buf, &mut hasher)?;
+                if cluster_off + CLUSTER >= size || (cluster_off / CLUSTER) % 64 == 0 {
+                    progress(stderr, (cluster_off + CLUSTER).min(size), size);
+                }
+                Ok(zero)
+            })?;
+        }
+        Format::Vmdk => {
+            vmdk::write_stream(Path::new(out), size, |grain_off, buf| {
+                let zero = fetch_span(c, off, grain_off, buf, &mut hasher)?;
+                if grain_off + CLUSTER >= size || (grain_off / CLUSTER) % 64 == 0 {
+                    progress(stderr, (grain_off + CLUSTER).min(size), size);
+                }
+                Ok(zero)
+            })?;
         }
     }
     let digest = hex(&{
         let d: [u8; 32] = hasher.finalize().into();
         d
     });
-    match fmt {
-        Format::Raw => {
-            std::fs::write(out, &raw_bytes).map_err(|e| Error::general(e.to_string()))?;
-        }
-        Format::Qcow2 => {
-            qcow2::write_from_reader(Path::new(out), size, |cluster_off, buf| {
-                let start = cluster_off as usize;
-                buf.copy_from_slice(&raw_bytes[start..start + buf.len()]);
-                Ok(())
-            })?;
-        }
-        Format::Vmdk => {
-            vmdk::write_from_reader(Path::new(out), size, |grain_off, buf| {
-                let start = grain_off as usize;
-                let end = (start + buf.len()).min(raw_bytes.len());
-                buf[..end - start].copy_from_slice(&raw_bytes[start..end]);
-                if end - start < buf.len() {
-                    buf[end - start..].fill(0);
-                }
-                Ok(())
-            })?;
-        }
-    }
     if inv.global.json {
         let j = Json::object()
             .with("ok", true)
@@ -266,7 +309,8 @@ pub fn import_disk(
         "auto" => detect(path)?,
         other => Format::parse(other)?,
     };
-    let virt = virtual_size(path, fmt)?;
+    let mut image = ImageReader::open(path, fmt)?;
+    let virt = image.size();
     let session = c.keep_alive();
     let c = &session;
     let (off, disk_bytes) = if let Some(existing) = inv.flag("off") {
@@ -288,11 +332,22 @@ pub fn import_disk(
     let mut hasher = Sha256::new();
     let mut pos = 0u64;
     let mut buf = vec![0u8; CHUNK];
+    let mut zero_start: Option<u64> = None;
+    let mut zero_len = 0u64;
+    let flush_zeros = |c: &KeepAliveSession<'_>, start: &mut Option<u64>, len: &mut u64| -> Result<()> {
+        if let Some(s) = start.take() {
+            if *len > 0 {
+                post_zero(c, off, s, *len)?;
+            }
+            *len = 0;
+        }
+        Ok(())
+    };
     while pos < disk_bytes {
         let n = ((disk_bytes - pos) as usize).min(CHUNK);
         if pos < virt {
             let take = ((virt - pos) as usize).min(n);
-            read_image(path, fmt, pos, &mut buf[..take])?;
+            image.read_at(pos, &mut buf[..take])?;
             hasher.update(&buf[..take]);
             if take < n {
                 buf[take..n].fill(0);
@@ -301,8 +356,15 @@ pub fn import_disk(
             buf[..n].fill(0);
         }
         if buf[..n].iter().all(|&b| b == 0) {
-            post_zero(c, off, pos, n as u64)?;
+            if zero_start.is_none() {
+                zero_start = Some(pos);
+            }
+            zero_len += n as u64;
+            if zero_len >= ZERO_MAX {
+                flush_zeros(c, &mut zero_start, &mut zero_len)?;
+            }
         } else {
+            flush_zeros(c, &mut zero_start, &mut zero_len)?;
             post_chunk(c, off, pos, &buf[..n])?;
         }
         pos += n as u64;
@@ -310,6 +372,7 @@ pub fn import_disk(
             progress(stderr, pos.min(virt), virt);
         }
     }
+    flush_zeros(c, &mut zero_start, &mut zero_len)?;
     let digest = hex(&{
         let d: [u8; 32] = hasher.finalize().into();
         d
@@ -323,7 +386,7 @@ pub fn import_disk(
         )));
     }
     if let Some(name) = inv.flag("name") {
-        let body = format!("{{\"off\":{off},\"name\":\"{name}\"}}");
+        let body = Json::object().with("off", off).with("name", name).compact();
         let r = c.send(&Request::post("/perc/guests/name").body("application/json", body))?;
         if !r.is_success() {
             return Err(Error::api(format!(

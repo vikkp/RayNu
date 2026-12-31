@@ -159,6 +159,9 @@ fn zero_buf() -> &'static [u8; CHUNK_MAX] {
 }
 
 fn spare_read(lba: u64, buf: &mut [u8]) -> bool {
+    if lba < 2048 {
+        return false;
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         crate::mgmt::megaraid::perc_spare_read(lba, buf)
@@ -170,14 +173,23 @@ fn spare_read(lba: u64, buf: &mut [u8]) -> bool {
 }
 
 fn spare_write(lba: u64, buf: &[u8]) -> bool {
+    if lba < 2048 {
+        return false;
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        crate::mgmt::megaraid::perc_spare_write(lba, buf)
+        crate::mgmt::megaraid::perc_spare_write_bulk(lba, buf)
     }
     #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
     {
         host_write(lba, buf)
     }
+}
+
+fn spare_lba(off: u64, byte_off: u64) -> Option<u64> {
+    let abs = off.checked_add(byte_off)?;
+    let lba = abs / SECTOR;
+    (lba >= 2048).then_some(lba)
 }
 
 fn spare_flush() -> bool {
@@ -411,8 +423,11 @@ fn read_chunk(off: u64, byte_off: u64, len: usize) -> Result<bool, (u16, &'stati
     if !range_ok(byte_off, len as u64, disk_bytes, CHUNK_MIN as u64, CHUNK_MAX as u64) {
         return Err((400, "badrange"));
     }
+    let Some(lba) = spare_lba(off, byte_off) else {
+        return Err((400, "badrange"));
+    };
     let buf = &mut xfer_buf()[..len];
-    if !spare_read((off + byte_off) / SECTOR, buf) {
+    if !spare_read(lba, buf) {
         return Err((409, "io"));
     }
     Ok(all_zero(buf))
@@ -429,7 +444,10 @@ fn write_chunk(off: u64, byte_off: u64, body: &[u8]) -> Result<(), (u16, &'stati
     ) {
         return Err((400, "badrange"));
     }
-    if !spare_write((off + byte_off) / SECTOR, body) {
+    let Some(lba) = spare_lba(off, byte_off) else {
+        return Err((400, "badrange"));
+    };
+    if !spare_write(lba, body) {
         return Err((409, "io"));
     }
     Ok(())
@@ -444,7 +462,13 @@ fn zero_span(off: u64, byte_off: u64, len: u64) -> Result<(), (u16, &'static str
     let mut done = 0u64;
     while done < len {
         let n = ((len - done) as usize).min(CHUNK_MAX);
-        if !spare_write((off + byte_off + done) / SECTOR, &zeros[..n]) {
+        let Some(rel) = byte_off.checked_add(done) else {
+            return Err((400, "badrange"));
+        };
+        let Some(lba) = spare_lba(off, rel) else {
+            return Err((400, "badrange"));
+        };
+        if !spare_write(lba, &zeros[..n]) {
             return Err((409, "io"));
         }
         done += n as u64;
@@ -459,9 +483,35 @@ fn flush_disk(off: u64) -> Result<(), (u16, &'static str)> {
     if !spare_flush() {
         return Err((409, "io"));
     }
-    let _ = bytes;
-    crate::audit_log!(crate::audit::AuditEvent::AuthAllowed { method_tag: 1 });
+    let mut line = [0u8; 80];
+    let prefix = b"RAYNU-V-AUDIT: DiskFlushed off=";
+    line[..prefix.len()].copy_from_slice(prefix);
+    let mut n = prefix.len();
+    n += write_u64(&mut line[n..], off);
+    let mid = b" bytes=";
+    line[n..n + mid.len()].copy_from_slice(mid);
+    n += mid.len();
+    n += write_u64(&mut line[n..], bytes);
+    if let Ok(s) = core::str::from_utf8(&line[..n]) {
+        crate::boot::serial::write_line_nowait(s);
+    }
     Ok(())
+}
+
+fn content_length(head: &str) -> Option<usize> {
+    for line in head.lines().skip(1) {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.trim().eq_ignore_ascii_case("content-length") {
+            let v = value.trim();
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return v.parse().ok();
+        }
+    }
+    None
 }
 
 fn method_of(head: &str) -> Option<RestMethod> {
@@ -560,7 +610,21 @@ pub fn disk_xfer_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let Some(method) = method_of(head) else {
         return json_reason(400, "method", out);
     };
-    dispatch(method, kind, &raw[header_end + 4..], out)
+    let body_start = header_end + 4;
+    let avail = raw.len().saturating_sub(body_start);
+    let needs_body = matches!(kind, Kind::PutChunk { .. });
+    let content_len = match content_length(head) {
+        Some(n) => n,
+        None if needs_body => return json_reason(400, "badlen", out),
+        None => 0,
+    };
+    if needs_body && content_len == 0 {
+        return json_reason(400, "badlen", out);
+    }
+    if avail < content_len {
+        return json_reason(400, "badlen", out);
+    }
+    dispatch(method, kind, &raw[body_start..body_start + content_len], out)
 }
 
 /// UTF-8 HTTP path used by host tests that already parsed the request.

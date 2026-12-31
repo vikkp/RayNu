@@ -14,12 +14,34 @@ pub fn virtual_size(path: &Path) -> Result<u64> {
     Ok(n)
 }
 
+pub struct Reader {
+    file: File,
+    size: u64,
+}
+
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let size = virtual_size(path)?;
+        let file = File::open(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
+        Ok(Self { file, size })
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn read_at(&mut self, off: u64, buf: &mut [u8]) -> Result<()> {
+        self.file
+            .seek(SeekFrom::Start(off))
+            .map_err(|e| Error::general(e.to_string()))?;
+        self.file
+            .read_exact(buf)
+            .map_err(|e| Error::general(format!("raw read: {e}")))
+    }
+}
+
 pub fn read_at(path: &Path, off: u64, buf: &mut [u8]) -> Result<()> {
-    let mut f = File::open(path).map_err(|e| Error::general(format!("{}: {e}", path.display())))?;
-    f.seek(SeekFrom::Start(off))
-        .map_err(|e| Error::general(e.to_string()))?;
-    f.read_exact(buf)
-        .map_err(|e| Error::general(format!("raw read: {e}")))
+    Reader::open(path)?.read_at(off, buf)
 }
 
 pub struct RawWriter {
