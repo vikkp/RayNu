@@ -812,6 +812,7 @@ pub fn handle_http_request(
         }
     }
     // ADR-021 F3/F4/F5. Tier 1 Redfish and SMBIOS on the Overview page.
+    // C16 adds Tier 2 storage health to the same document.
     // GET /host/hardware
     // GET /host/idrac
     // POST /host/idrac
@@ -829,9 +830,11 @@ pub fn handle_http_request(
             if !matches!(parsed.method, RestMethod::Get) {
                 return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
             }
-            let mut body = [0u8; 16384];
-            let n = crate::idrac::hw_events::hardware_json(&mut body);
-            return format_http_response(200, "application/json", &body[..n], out);
+            return render_json_in_place(
+                out,
+                HTTP_RESPONSE_CAP,
+                crate::idrac::hw_events::hardware_json,
+            );
         }
         if parsed.path == "/host/idrac" && matches!(parsed.method, RestMethod::Get) {
             let mut body = [0u8; 512];

@@ -1,4 +1,5 @@
-//! Durable iDRAC settings and Redfish Tier 1 JSON (ADR-021 F3, ADR-005).
+//! Durable iDRAC settings, Redfish Tier 1 JSON (ADR-021 F3, ADR-005), and
+//! the optional Tier 2 storage walk (ADR-021 C16).
 //!
 //! Pillar: [D]
 //! Proven Core: **outside**
@@ -149,6 +150,8 @@ pub struct RedfishSnapshot {
     pub last_poll_unix: u64,
     pub cert: [u8; 32],
     pub have_cert: bool,
+    /// Tier 2. Its `ok` and `err` never feed the Tier 1 fields.
+    pub storage: StorageSnap,
 }
 
 impl RedfishSnapshot {
@@ -162,6 +165,7 @@ impl RedfishSnapshot {
             last_poll_unix: 0,
             cert: [0; 32],
             have_cert: false,
+            storage: StorageSnap::empty(),
         }
     }
 }
@@ -230,7 +234,10 @@ pub fn legacy_v1_loaded() -> bool {
 /// come back on the next boot.
 pub fn store_config(mut cfg: IdracConfig, persist: bool) {
     cfg.persist = persist;
-    with_lock(|c, _, f| {
+    with_lock(|c, s, f| {
+        if c.host != cfg.host || c.port != cfg.port {
+            s.storage.clear();
+        }
         *c = cfg;
         f.wipe = !persist;
         f.dirty_gen = f.dirty_gen.wrapping_add(1);
@@ -241,8 +248,9 @@ pub fn store_config(mut cfg: IdracConfig, persist: bool) {
 }
 
 pub fn clear_config() {
-    with_lock(|c, _, f| {
+    with_lock(|c, s, f| {
         *c = IdracConfig::empty();
+        s.storage.clear();
         f.wipe = true;
         f.dirty_gen = f.dirty_gen.wrapping_add(1);
         f.dirty = true;
@@ -265,6 +273,40 @@ pub fn poll_due(now_ms: u64, last_ms: u64, interval_ms: u64) -> bool {
 
 pub fn publish_snapshot(snap: RedfishSnapshot) {
     with_lock(|_, s, _| *s = snap);
+}
+
+/// Read the snapshot in place. The firmware stack is too small for copies.
+pub fn with_snapshot<R>(f: impl FnOnce(&RedfishSnapshot) -> R) -> R {
+    with_lock(|_, s, _| f(s))
+}
+
+pub fn is_configured() -> bool {
+    with_lock(|c, _, _| c.configured)
+}
+
+/// Publish Tier 1 in place. The last storage result stays until the
+/// storage walk that follows replaces it.
+pub fn publish_tier1(thermal: &ThermalSnap, power: &PowerSnap, unix: u64, cert: Option<[u8; 32]>) {
+    with_lock(|_, s, _| {
+        s.ok = true;
+        s.err = [0; 24];
+        s.err_len = 0;
+        s.thermal = *thermal;
+        s.power = *power;
+        s.last_poll_unix = unix;
+        s.cert = cert.unwrap_or([0; 32]);
+        s.have_cert = cert.is_some();
+    });
+}
+
+/// Replace the Tier 2 storage result. Tier 1 fields are not written.
+pub fn publish_storage(storage: &StorageSnap) {
+    with_lock(|_, s, _| s.storage = *storage);
+}
+
+/// Record a Tier 2 failure and drop the rows. Tier 1 fields are not written.
+pub fn set_storage_error(msg: &[u8]) {
+    with_lock(|_, s, _| s.storage.fail(msg));
 }
 
 pub fn set_error(msg: &[u8]) {
@@ -816,6 +858,1375 @@ fn parse_i32(s: &str) -> Option<i32> {
     Some(if neg { -n } else { n })
 }
 
+// ---------------------------------------------------------------------------
+// ADR-021 C16: Tier 2 storage health (ADR-005). DMTF Storage, Volume, and
+// Drive schemas plus the Dell iDRAC9 OEM extensions.
+// ---------------------------------------------------------------------------
+
+pub const CTRL_CAP: usize = 4;
+pub const VOL_CAP: usize = 8;
+pub const DRIVE_CAP: usize = 16;
+/// Longest `@odata.id` followed. A Dell drive path is about 130 bytes.
+pub const PATH_N: usize = 192;
+pub const STORAGE_PATH: &str = "/redfish/v1/Systems/System.Embedded.1/Storage";
+const REDFISH_PREFIX: &str = "/redfish/v1/";
+
+/// Fixed-capacity UTF-8 text. Longer input is cut on a character boundary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FixedStr<const N: usize> {
+    buf: [u8; N],
+    len: u8,
+}
+
+impl<const N: usize> FixedStr<N> {
+    pub const fn empty() -> Self {
+        assert!(N <= 255);
+        Self {
+            buf: [0; N],
+            len: 0,
+        }
+    }
+
+    pub fn from_text(s: &str) -> Self {
+        let mut out = Self::empty();
+        out.set(s);
+        out
+    }
+
+    pub fn set(&mut self, s: &str) {
+        self.clear();
+        for c in s.chars() {
+            if !self.push(c) {
+                break;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buf = [0; N];
+        self.len = 0;
+    }
+
+    fn push(&mut self, c: char) -> bool {
+        let at = self.len as usize;
+        let n = c.len_utf8();
+        if at + n > N {
+            return false;
+        }
+        c.encode_utf8(&mut self.buf[at..at + n]);
+        self.len += n as u8;
+        true
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[..(self.len as usize).min(N)]
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(self.as_bytes()).unwrap_or("")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn is(&self, other: &str) -> bool {
+        same_word(self.as_str(), other)
+    }
+}
+
+impl<const N: usize> core::fmt::Debug for FixedStr<N> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+pub type CtrlId = FixedStr<32>;
+pub type RowId = FixedStr<64>;
+pub type RowName = FixedStr<40>;
+pub type StateText = FixedStr<20>;
+pub type RaidText = FixedStr<16>;
+pub type RedfishPath = FixedStr<PATH_N>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControllerRow {
+    pub id: CtrlId,
+    pub name: RowName,
+    pub model: RowName,
+    pub firmware: FixedStr<24>,
+    pub health: HealthState,
+    pub state: StateText,
+}
+
+impl ControllerRow {
+    pub const fn empty() -> Self {
+        Self {
+            id: FixedStr::empty(),
+            name: FixedStr::empty(),
+            model: FixedStr::empty(),
+            firmware: FixedStr::empty(),
+            health: HealthState::Unknown,
+            state: FixedStr::empty(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeRow {
+    pub id: RowId,
+    pub name: RowName,
+    pub controller_id: CtrlId,
+    pub raid_type: FixedStr<24>,
+    pub capacity_bytes: u64,
+    pub health: HealthState,
+    pub state: StateText,
+    pub raid_status: RaidText,
+    /// Progress of the operation named in `op_name`.
+    pub rebuild_pct: Option<u8>,
+    pub op_name: FixedStr<24>,
+    pub remaining_redundancy: Option<u8>,
+}
+
+impl VolumeRow {
+    pub const fn empty() -> Self {
+        Self {
+            id: FixedStr::empty(),
+            name: FixedStr::empty(),
+            controller_id: FixedStr::empty(),
+            raid_type: FixedStr::empty(),
+            capacity_bytes: 0,
+            health: HealthState::Unknown,
+            state: FixedStr::empty(),
+            raid_status: FixedStr::empty(),
+            rebuild_pct: None,
+            op_name: FixedStr::empty(),
+            remaining_redundancy: None,
+        }
+    }
+
+    pub fn rebuilding(&self) -> bool {
+        self.raid_status.is("Rebuilding") || is_rebuild_op(self.op_name.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DriveRow {
+    pub id: RowId,
+    pub name: RowName,
+    pub controller_id: CtrlId,
+    pub model: RowName,
+    pub media_type: FixedStr<8>,
+    pub protocol: FixedStr<8>,
+    pub capacity_bytes: u64,
+    pub health: HealthState,
+    pub state: StateText,
+    pub raid_status: RaidText,
+    /// Empty when the drive is not a hot spare.
+    pub hotspare: FixedStr<16>,
+    pub failure_predicted: bool,
+    pub life_left_pct: Option<u8>,
+    pub rebuild_pct: Option<u8>,
+    pub slot: Option<u16>,
+}
+
+impl DriveRow {
+    pub const fn empty() -> Self {
+        Self {
+            id: FixedStr::empty(),
+            name: FixedStr::empty(),
+            controller_id: FixedStr::empty(),
+            model: FixedStr::empty(),
+            media_type: FixedStr::empty(),
+            protocol: FixedStr::empty(),
+            capacity_bytes: 0,
+            health: HealthState::Unknown,
+            state: FixedStr::empty(),
+            raid_status: FixedStr::empty(),
+            hotspare: FixedStr::empty(),
+            failure_predicted: false,
+            life_left_pct: None,
+            rebuild_pct: None,
+            slot: None,
+        }
+    }
+
+    pub fn rebuilding(&self) -> bool {
+        self.rebuild_pct.is_some() || self.raid_status.is("Rebuilding")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageSnap {
+    pub ok: bool,
+    pub err: [u8; 24],
+    pub err_len: u8,
+    pub controllers: [ControllerRow; CTRL_CAP],
+    pub ctrl_n: u8,
+    pub volumes: [VolumeRow; VOL_CAP],
+    pub vol_n: u8,
+    pub drives: [DriveRow; DRIVE_CAP],
+    pub drive_n: u8,
+}
+
+impl StorageSnap {
+    pub const fn empty() -> Self {
+        Self {
+            ok: false,
+            err: [0; 24],
+            err_len: 0,
+            controllers: [ControllerRow::empty(); CTRL_CAP],
+            ctrl_n: 0,
+            volumes: [VolumeRow::empty(); VOL_CAP],
+            vol_n: 0,
+            drives: [DriveRow::empty(); DRIVE_CAP],
+            drive_n: 0,
+        }
+    }
+
+    /// Reset in place, one row at a time.
+    pub fn clear(&mut self) {
+        self.ok = false;
+        self.err = [0; 24];
+        self.err_len = 0;
+        for row in self.controllers.iter_mut() {
+            *row = ControllerRow::empty();
+        }
+        for row in self.volumes.iter_mut() {
+            *row = VolumeRow::empty();
+        }
+        for row in self.drives.iter_mut() {
+            *row = DriveRow::empty();
+        }
+        self.ctrl_n = 0;
+        self.vol_n = 0;
+        self.drive_n = 0;
+    }
+
+    pub fn fail(&mut self, msg: &[u8]) {
+        self.clear();
+        let n = msg.len().min(self.err.len());
+        self.err[..n].copy_from_slice(&msg[..n]);
+        self.err_len = n as u8;
+    }
+
+    pub fn err_bytes(&self) -> &[u8] {
+        &self.err[..(self.err_len as usize).min(self.err.len())]
+    }
+
+    pub fn ctrl_rows(&self) -> &[ControllerRow] {
+        &self.controllers[..(self.ctrl_n as usize).min(CTRL_CAP)]
+    }
+
+    pub fn vol_rows(&self) -> &[VolumeRow] {
+        &self.volumes[..(self.vol_n as usize).min(VOL_CAP)]
+    }
+
+    pub fn drive_rows(&self) -> &[DriveRow] {
+        &self.drives[..(self.drive_n as usize).min(DRIVE_CAP)]
+    }
+
+    pub fn pred_fail_count(&self) -> u8 {
+        self.drive_rows().iter().filter(|d| d.failure_predicted).count() as u8
+    }
+
+    /// Virtual disks and drives with a rebuild in progress.
+    pub fn rebuild_count(&self) -> u8 {
+        let v = self.vol_rows().iter().filter(|v| v.rebuilding()).count();
+        let d = self.drive_rows().iter().filter(|d| d.rebuilding()).count();
+        (v + d) as u8
+    }
+}
+
+/// Validated `@odata.id` paths. `rejected` counts links that failed
+/// [`valid_redfish_path`] and will never be fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathList<const N: usize> {
+    paths: [RedfishPath; N],
+    n: u8,
+    pub rejected: u8,
+}
+
+impl<const N: usize> PathList<N> {
+    pub const fn empty() -> Self {
+        Self {
+            paths: [FixedStr::empty(); N],
+            n: 0,
+            rejected: 0,
+        }
+    }
+
+    fn clear(&mut self) {
+        self.n = 0;
+        self.rejected = 0;
+    }
+
+    pub fn as_slice(&self) -> &[RedfishPath] {
+        &self.paths[..(self.n as usize).min(N)]
+    }
+
+    pub fn len(&self) -> usize {
+        self.as_slice().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.n == 0
+    }
+
+    pub fn get(&self, i: usize) -> Option<&RedfishPath> {
+        self.as_slice().get(i)
+    }
+
+    fn contains(&self, p: &str) -> bool {
+        self.as_slice().iter().any(|q| q.as_str() == p)
+    }
+
+    fn push(&mut self, p: &str) {
+        let i = self.n as usize;
+        if i < N && !self.contains(p) {
+            self.paths[i].set(p);
+            self.n += 1;
+        }
+    }
+}
+
+/// True when `path` is safe to place in a `GET <path> HTTP/1.1` line.
+/// Only origin-form paths under `/redfish/v1/` pass. The allowlist leaves
+/// out whitespace, control bytes, backslashes, quotes, and fragments.
+pub fn valid_redfish_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    if !path.starts_with(REDFISH_PREFIX) || b.len() <= REDFISH_PREFIX.len() || b.len() > PATH_N {
+        return false;
+    }
+    if path.contains("..") || path.contains("//") {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => {}
+            b'/' | b'.' | b'_' | b'-' | b':' | b'~' | b'?' | b'=' | b'$' | b'(' | b')' | b'*'
+            | b',' => {}
+            b'%' => {
+                let (Some(hi), Some(lo)) = (hex_val(b.get(i + 1)), hex_val(b.get(i + 2))) else {
+                    return false;
+                };
+                let c = (hi << 4) | lo;
+                if c <= 0x20 || c >= 0x7f || matches!(c, b'/' | b'\\' | b'.' | b'%' | b'"') {
+                    return false;
+                }
+                i += 2;
+            }
+            _ => return false,
+        }
+        i += 1;
+    }
+    true
+}
+
+fn hex_val(c: Option<&u8>) -> Option<u8> {
+    (*c? as char).to_digit(16).map(|v| v as u8)
+}
+
+fn last_segment(path: &str) -> &str {
+    let p = path.split('?').next().unwrap_or(path).trim_end_matches('/');
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+fn has_prefix(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+/// Lower is fetched first. iDRAC lists up to six or more controllers, and
+/// the chipset `AHCI.Embedded.*` pair is usually empty. `CPU.*` carries
+/// the direct-attached NVMe drives on iDRAC9.
+fn ctrl_rank(id: &str) -> u8 {
+    if has_prefix(id, "RAID.") {
+        0
+    } else if has_prefix(id, "PCIeSSD.")
+        || has_prefix(id, "NonRAID.")
+        || has_prefix(id, "CPU.")
+        || (has_prefix(id, "AHCI.") && !has_prefix(id, "AHCI.Embedded."))
+    {
+        1
+    } else if has_prefix(id, "AHCI.") {
+        2
+    } else {
+        3
+    }
+}
+
+// --- Structural JSON reader. The Tier 1 `json_str` finds the first key at
+// any depth, and Dell nests `Name`, `Id`, and `RAIDType` under `Oem`. ---
+
+fn ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\r' | b'\n') {
+        i += 1;
+    }
+    i
+}
+
+/// Index just past the string that opens at `i`.
+fn str_end(b: &[u8], i: usize) -> Option<usize> {
+    if b.get(i) != Some(&b'"') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'"' => return Some(j + 1),
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// Index just past the value that starts at `i`. Iterative, so nesting
+/// depth costs no stack.
+fn val_end(b: &[u8], i: usize) -> Option<usize> {
+    match *b.get(i)? {
+        b'"' => str_end(b, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut j = i;
+            while j < b.len() {
+                match b[j] {
+                    b'"' => {
+                        j = str_end(b, j)?;
+                        continue;
+                    }
+                    b'{' | b'[' => depth += 1,
+                    b'}' | b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return Some(j + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+            None
+        }
+        b'}' | b']' | b',' | b':' => None,
+        _ => {
+            let mut j = i;
+            while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            Some(j)
+        }
+    }
+}
+
+/// The one complete JSON object in `body`.
+fn root_obj(body: &str) -> Result<&str, &'static str> {
+    let b = body.as_bytes();
+    let start = ws(b, 0);
+    if b.get(start) != Some(&b'{') {
+        return Err("parse");
+    }
+    let end = val_end(b, start).ok_or("parse")?;
+    if b[end - 1] != b'}' || ws(b, end) != b.len() {
+        return Err("parse");
+    }
+    Ok(&body[start..end])
+}
+
+/// Raw value of a direct member of `obj`.
+fn member<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    let b = obj.as_bytes();
+    if b.first() != Some(&b'{') {
+        return None;
+    }
+    let mut i = ws(b, 1);
+    loop {
+        let kend = str_end(b, i)?;
+        let k = &b[i + 1..kend - 1];
+        i = ws(b, kend);
+        if b.get(i) != Some(&b':') {
+            return None;
+        }
+        i = ws(b, i + 1);
+        let vend = val_end(b, i)?;
+        if k == key.as_bytes() {
+            return obj.get(i..vend);
+        }
+        i = ws(b, vend);
+        if b.get(i) != Some(&b',') {
+            return None;
+        }
+        i = ws(b, i + 1);
+    }
+}
+
+fn child<'a>(obj: &'a str, key: &str) -> &'a str {
+    match member(obj, key) {
+        Some(v) if v.starts_with('{') => v,
+        _ => "",
+    }
+}
+
+fn array<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    member(obj, key).filter(|v| v.starts_with('['))
+}
+
+struct Items<'a> {
+    s: &'a str,
+    i: usize,
+}
+
+fn items(arr: &str) -> Items<'_> {
+    Items { s: arr, i: 1 }
+}
+
+impl<'a> Iterator for Items<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> {
+        let b = self.s.as_bytes();
+        let i = ws(b, self.i);
+        let end = val_end(b, i)?;
+        let after = ws(b, end);
+        self.i = if b.get(after) == Some(&b',') { after + 1 } else { b.len() };
+        self.s.get(i..end)
+    }
+}
+
+fn obj_items<'a>(obj: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+    items(array(obj, key).unwrap_or("")).filter(|v| v.starts_with('{'))
+}
+
+fn raw_str(v: &str) -> Option<&str> {
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
+        Some(&v[1..v.len() - 1])
+    } else {
+        None
+    }
+}
+
+/// Undecoded string member. `null` and the empty string read as absent.
+fn text<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    raw_str(member(obj, key)?).filter(|s| !s.is_empty())
+}
+
+/// String member that carries information. Dell fills gaps with
+/// `"None"`, `"Unknown"`, and `"NotApplicable"`.
+fn known<'a>(obj: &'a str, key: &str) -> Option<&'a str> {
+    text(obj, key).filter(|s| {
+        !["None", "Unknown", "NotApplicable", "N/A", "NA", "No", "Null"]
+            .iter()
+            .any(|w| s.eq_ignore_ascii_case(w))
+    })
+}
+
+/// Non-negative integer. A fraction (`99.0`) is dropped.
+fn uint(obj: &str, key: &str) -> Option<u64> {
+    let v = member(obj, key)?;
+    let (int, frac) = match v.split_once('.') {
+        Some((a, f)) => (a, Some(f)),
+        None => (v, None),
+    };
+    if let Some(f) = frac {
+        if f.is_empty() || !f.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    parse_u64(int)
+}
+
+fn flag(obj: &str, key: &str) -> bool {
+    member(obj, key) == Some("true")
+}
+
+fn pct(obj: &str, key: &str) -> Option<u8> {
+    uint(obj, key).filter(|v| *v <= 100).map(|v| v as u8)
+}
+
+fn hex4(b: &[u8]) -> Option<u32> {
+    let mut v = 0u32;
+    for i in 0..4 {
+        v = (v << 4) | u32::from(hex_val(b.get(i))?);
+    }
+    Some(v)
+}
+
+/// Decode a JSON string body into `dst`. Control characters are dropped.
+fn put_text<const N: usize>(dst: &mut FixedStr<N>, raw: Option<&str>) {
+    dst.clear();
+    let raw = raw.unwrap_or("").trim();
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let (c, used) = if b[i] == b'\\' {
+            match b.get(i + 1) {
+                Some(b'u') => {
+                    let hi = hex4(&b[i + 2..]);
+                    match hi {
+                        Some(h @ 0xD800..=0xDBFF) => {
+                            let lo = if b.get(i + 6..i + 8) == Some(b"\\u") {
+                                hex4(&b[i + 8..])
+                            } else {
+                                None
+                            };
+                            match lo {
+                                Some(l @ 0xDC00..=0xDFFF) => (
+                                    char::from_u32(0x10000 + ((h - 0xD800) << 10) + (l - 0xDC00)),
+                                    12,
+                                ),
+                                _ => (Some('\u{fffd}'), 6),
+                            }
+                        }
+                        Some(v) => (char::from_u32(v).or(Some('\u{fffd}')), 6),
+                        None => (Some('?'), 2),
+                    }
+                }
+                Some(b'"') => (Some('"'), 2),
+                Some(b'\\') => (Some('\\'), 2),
+                Some(b'/') => (Some('/'), 2),
+                Some(b'n' | b'r' | b't' | b'b' | b'f') => (None, 2),
+                _ => (Some('?'), 1),
+            }
+        } else {
+            let c = raw.get(i..).and_then(|s| s.chars().next());
+            match c {
+                Some(c) => (Some(c), c.len_utf8()),
+                None => break,
+            }
+        };
+        i += used;
+        if let Some(c) = c {
+            if !c.is_control() && !dst.push(c) {
+                break;
+            }
+        }
+    }
+}
+
+/// Case-insensitive match that ignores spaces, dashes, and underscores.
+/// iDRAC writes both `CheckConsistency` and `Check Consistency`.
+fn same_word(a: &str, b: &str) -> bool {
+    fn norm(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.bytes()
+            .filter(|c| !matches!(c, b' ' | b'-' | b'_'))
+            .map(|c| c.to_ascii_lowercase())
+    }
+    norm(a).eq(norm(b))
+}
+
+fn any_word(s: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| same_word(s, w))
+}
+
+fn is_rebuild_op(s: &str) -> bool {
+    any_word(s, &["Rebuild", "Rebuilding"])
+}
+
+fn is_tracked_op(s: &str) -> bool {
+    is_rebuild_op(s)
+        || any_word(
+            s,
+            &[
+                "BackgroundInitialization",
+                "BackgroundInit",
+                "CheckConsistency",
+                "ConsistencyCheck",
+            ],
+        )
+}
+
+fn health_word(s: Option<&str>) -> HealthState {
+    match s {
+        Some(s) if s.eq_ignore_ascii_case("OK") => HealthState::Ok,
+        Some(s) if s.eq_ignore_ascii_case("Warning") => HealthState::Warning,
+        Some(s) if s.eq_ignore_ascii_case("Critical") => HealthState::Critical,
+        _ => HealthState::Unknown,
+    }
+}
+
+fn status_health(obj: &str) -> HealthState {
+    let st = child(obj, "Status");
+    match health_word(text(st, "Health")) {
+        HealthState::Unknown => health_word(text(st, "HealthRollup")),
+        h => h,
+    }
+}
+
+fn status_state(obj: &str) -> Option<&str> {
+    text(child(obj, "Status"), "State")
+}
+
+fn dell(obj: &str) -> &str {
+    child(child(obj, "Oem"), "Dell")
+}
+
+fn derived_status(health: HealthState, state: Option<&str>) -> &'static str {
+    match health {
+        HealthState::Critical => "Failed",
+        HealthState::Warning => "Degraded",
+        _ if state.is_some_and(|s| any_word(s, &["UnavailableOffline", "Disabled"])) => "Offline",
+        HealthState::Ok => "Online",
+        HealthState::Unknown => "Unknown",
+    }
+}
+
+fn set_raid_status(dst: &mut RaidText, s: &str) {
+    if is_rebuild_op(s) {
+        dst.set("Rebuilding");
+    } else if same_word(s, "HotSpare") {
+        dst.set("HotSpare");
+    } else {
+        put_text(dst, Some(s));
+    }
+}
+
+/// Active tracked operation. A rebuild wins over a background task.
+/// Reads `Operations[]`, then the Dell `OperationName` pair, then the
+/// newer Dell `OperationalStates` and `ProgressPercent`.
+fn find_op<'a>(obj: &'a str, oem: &[&'a str], rebuild_only: bool) -> Option<(&'a str, Option<u8>)> {
+    let mut best: Option<(&'a str, Option<u8>)> = None;
+    let mut offer = |name: Option<&'a str>, done: Option<u8>| {
+        let Some(name) = name else { return };
+        let rebuild = is_rebuild_op(name);
+        if !rebuild && (rebuild_only || !is_tracked_op(name)) {
+            return;
+        }
+        match best {
+            None => best = Some((name, done)),
+            Some((cur, cur_done)) => {
+                let cur_rebuild = is_rebuild_op(cur);
+                if (rebuild && !cur_rebuild) || (rebuild == cur_rebuild && cur_done.is_none()) {
+                    best = Some((name, done));
+                }
+            }
+        }
+    };
+    for op in obj_items(obj, "Operations") {
+        let name = text(op, "OperationName").or_else(|| text(op, "Operation"));
+        offer(name, pct(op, "PercentageComplete"));
+    }
+    for o in oem {
+        let done = pct(o, "OperationPercentComplete")
+            .or_else(|| pct(o, "OperationPercentCompletePercent"))
+            .or_else(|| pct(o, "ProgressPercent"));
+        offer(text(o, "OperationName"), done);
+        for st in items(array(o, "OperationalStates").unwrap_or("")) {
+            offer(raw_str(st), pct(o, "ProgressPercent").or(done));
+        }
+    }
+    best
+}
+
+fn link(obj: &str) -> Option<&str> {
+    text(obj, "@odata.id")
+}
+
+fn resource_id(obj: &str) -> Option<&str> {
+    text(obj, "Id").or_else(|| link(obj).map(last_segment).filter(|s| !s.is_empty()))
+}
+
+/// Controller paths, RAID controllers first, capped at [`CTRL_CAP`].
+pub fn parse_storage_collection_json(body: &str) -> Result<PathList<CTRL_CAP>, &'static str> {
+    let mut out = PathList::empty();
+    fill_storage_collection(body, &mut out)?;
+    Ok(out)
+}
+
+fn fill_storage_collection(body: &str, out: &mut PathList<CTRL_CAP>) -> Result<(), &'static str> {
+    out.clear();
+    let root = root_obj(body)?;
+    array(root, "Members").ok_or("parse")?;
+    for m in obj_items(root, "Members") {
+        if !link(m).is_some_and(valid_redfish_path) {
+            out.rejected = out.rejected.saturating_add(1);
+        }
+    }
+    for rank in 0..4 {
+        for p in obj_items(root, "Members").filter_map(link) {
+            if valid_redfish_path(p) && ctrl_rank(last_segment(p)) == rank {
+                out.push(p);
+            }
+        }
+    }
+    if out.is_empty() && out.rejected > 0 {
+        return Err("path");
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControllerDoc {
+    pub controller: ControllerRow,
+    pub volumes_path: Option<RedfishPath>,
+    pub drives: PathList<DRIVE_CAP>,
+}
+
+pub fn parse_storage_controller_json(body: &str) -> Result<ControllerDoc, &'static str> {
+    let mut doc = ControllerDoc {
+        controller: ControllerRow::empty(),
+        volumes_path: None,
+        drives: PathList::empty(),
+    };
+    doc.volumes_path = fill_controller(body, &mut doc.controller, &mut doc.drives)?;
+    Ok(doc)
+}
+
+/// Appends drive links to `drives` until it is full.
+fn fill_controller(
+    body: &str,
+    row: &mut ControllerRow,
+    drives: &mut PathList<DRIVE_CAP>,
+) -> Result<Option<RedfishPath>, &'static str> {
+    let root = root_obj(body)?;
+    let id = resource_id(root).ok_or("parse")?;
+    let inner = obj_items(root, "StorageControllers").next().unwrap_or("");
+    let oem = child(dell(root), "DellController");
+    put_text(&mut row.id, Some(id));
+    put_text(&mut row.name, text(root, "Name").or_else(|| text(inner, "Name")));
+    put_text(
+        &mut row.model,
+        text(inner, "Model")
+            .or_else(|| text(root, "Model"))
+            .or_else(|| text(inner, "Name")),
+    );
+    put_text(
+        &mut row.firmware,
+        text(inner, "FirmwareVersion")
+            .or_else(|| text(root, "FirmwareVersion"))
+            .or_else(|| text(oem, "ControllerFirmwareVersion")),
+    );
+    row.health = match status_health(root) {
+        HealthState::Unknown => status_health(inner),
+        h => h,
+    };
+    put_text(&mut row.state, status_state(root).or_else(|| status_state(inner)));
+
+    let volumes = match link(child(root, "Volumes")) {
+        Some(p) if valid_redfish_path(p) => Some(RedfishPath::from_text(p)),
+        _ => None,
+    };
+    for d in obj_items(root, "Drives") {
+        match link(d) {
+            Some(p) if valid_redfish_path(p) => drives.push(p),
+            _ => drives.rejected = drives.rejected.saturating_add(1),
+        }
+    }
+    Ok(volumes)
+}
+
+/// Expanded members land in `inline`. Plain links land in `paths`.
+/// Together they hold at most [`VOL_CAP`] volumes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumesCollection {
+    pub inline: [VolumeRow; VOL_CAP],
+    pub inline_n: u8,
+    pub paths: PathList<VOL_CAP>,
+}
+
+impl VolumesCollection {
+    pub fn inline_rows(&self) -> &[VolumeRow] {
+        &self.inline[..(self.inline_n as usize).min(VOL_CAP)]
+    }
+}
+
+pub fn parse_volumes_collection_json(body: &str) -> Result<VolumesCollection, &'static str> {
+    let mut out = VolumesCollection {
+        inline: [VolumeRow::empty(); VOL_CAP],
+        inline_n: 0,
+        paths: PathList::empty(),
+    };
+    let n = fill_volumes(body, "", &mut out.inline, &mut out.paths)?;
+    out.inline_n = n as u8;
+    Ok(out)
+}
+
+fn fill_volumes(
+    body: &str,
+    ctrl_id: &str,
+    rows: &mut [VolumeRow],
+    paths: &mut PathList<VOL_CAP>,
+) -> Result<usize, &'static str> {
+    paths.clear();
+    let root = root_obj(body)?;
+    array(root, "Members").ok_or("parse")?;
+    let mut n = 0usize;
+    for m in obj_items(root, "Members") {
+        let expanded = ["CapacityBytes", "Status", "RAIDType", "VolumeType"]
+            .iter()
+            .any(|k| member(m, k).is_some());
+        let room = n + paths.len() < rows.len().min(VOL_CAP);
+        if expanded {
+            if room {
+                rows[n] = volume_row(m, ctrl_id)?;
+                n += 1;
+            }
+            continue;
+        }
+        match link(m) {
+            Some(p) if valid_redfish_path(p) => {
+                if room {
+                    paths.push(p);
+                }
+            }
+            _ => paths.rejected = paths.rejected.saturating_add(1),
+        }
+    }
+    if n == 0 && paths.is_empty() && paths.rejected > 0 && !rows.is_empty() {
+        return Err("path");
+    }
+    Ok(n)
+}
+
+pub fn parse_volume_json(body: &str, ctrl_id: &str) -> Result<VolumeRow, &'static str> {
+    volume_row(root_obj(body)?, ctrl_id)
+}
+
+fn raid_type_of(obj: &str) -> Option<&str> {
+    match text(obj, "RAIDType") {
+        Some(t) if t.eq_ignore_ascii_case("None") => return Some("NonRAID"),
+        Some(t) => return Some(t),
+        None => {}
+    }
+    // iDRAC 3.x has only `VolumeType`. Dell reports RAID 5 and RAID 6
+    // alike as `StripedWithParity`, so that name is kept as sent.
+    Some(match text(obj, "VolumeType")? {
+        "RawDevice" => "NonRAID",
+        "NonRedundant" => "RAID0",
+        "Mirrored" => "RAID1",
+        "SpannedMirrors" => "RAID10",
+        other => other,
+    })
+}
+
+fn volume_row(obj: &str, ctrl_id: &str) -> Result<VolumeRow, &'static str> {
+    let id = resource_id(obj).ok_or("parse")?;
+    let d = dell(obj);
+    // iDRAC9 serves this object as `DellVirtualDisk`.
+    let oem = [child(d, "DellVolume"), child(d, "DellVirtualDisk")];
+    let oem_text = |k: &str| oem.iter().find_map(|o| known(o, k));
+
+    let mut row = VolumeRow::empty();
+    put_text(&mut row.id, Some(id));
+    put_text(&mut row.name, text(obj, "Name").or_else(|| text(obj, "Description")));
+    row.controller_id.set(ctrl_id);
+    put_text(&mut row.raid_type, raid_type_of(obj));
+    row.capacity_bytes = uint(obj, "CapacityBytes").unwrap_or(0);
+    row.health = status_health(obj);
+    let state = status_state(obj);
+    put_text(&mut row.state, state);
+    row.remaining_redundancy = oem
+        .iter()
+        .find_map(|o| uint(o, "RemainingRedundancy"))
+        .map(|v| v.min(255) as u8);
+
+    let mut rebuilding = false;
+    if let Some((name, done)) = find_op(obj, &oem, false) {
+        put_text(&mut row.op_name, Some(name));
+        row.rebuild_pct = done;
+        rebuilding = is_rebuild_op(name);
+    }
+    // Dell's `RaidStatus` enum has no rebuild value. A rebuilding volume
+    // reads `Degraded` there with a `Rebuild` operation beside it.
+    let status = oem_text("RAIDStatus").or_else(|| oem_text("RaidStatus"));
+    match status {
+        Some(s) if rebuilding && !same_word(s, "Failed") => row.raid_status.set("Rebuilding"),
+        Some(s) => set_raid_status(&mut row.raid_status, s),
+        None if rebuilding && row.health != HealthState::Critical => {
+            row.raid_status.set("Rebuilding")
+        }
+        None => row.raid_status.set(derived_status(row.health, state)),
+    }
+    Ok(row)
+}
+
+pub fn parse_drive_json(body: &str, ctrl_id: &str) -> Result<DriveRow, &'static str> {
+    let obj = root_obj(body)?;
+    let id = resource_id(obj).ok_or("parse")?;
+    let d = dell(obj);
+    let oem = [
+        child(d, "DellPhysicalDisk"),
+        child(d, "DellPCIeSSD"),
+        child(d, "DellDrive"),
+    ];
+    let oem_text = |k: &str| oem.iter().find_map(|o| known(o, k));
+    let oem_uint = |k: &str| oem.iter().find_map(|o| uint(o, k));
+
+    let mut row = DriveRow::empty();
+    put_text(&mut row.id, Some(id));
+    put_text(&mut row.name, text(obj, "Name").or_else(|| text(obj, "Description")));
+    row.controller_id.set(ctrl_id);
+    put_text(&mut row.model, text(obj, "Model"));
+    let media = match text(obj, "MediaType").or_else(|| oem_text("MediaType")) {
+        Some("SolidStateDrive") => Some("SSD"),
+        Some("HardDiskDrive") => Some("HDD"),
+        other => other,
+    };
+    put_text(&mut row.media_type, media);
+    let nvme = oem_text("DeviceProtocol").is_some_and(|p| has_prefix(p, "NVMe"));
+    let proto = match text(obj, "Protocol") {
+        Some(p) if nvme && p.eq_ignore_ascii_case("PCIe") => Some("NVMe"),
+        other => other,
+    };
+    put_text(&mut row.protocol, proto);
+    row.capacity_bytes = uint(obj, "CapacityBytes").unwrap_or(0);
+    row.health = status_health(obj);
+    let state = status_state(obj);
+    put_text(&mut row.state, state);
+
+    put_text(
+        &mut row.hotspare,
+        known(obj, "HotspareType")
+            .or_else(|| oem_text("HotspareStatus"))
+            .or_else(|| oem_text("HotSpareStatus")),
+    );
+    row.failure_predicted = flag(obj, "FailurePredicted")
+        || oem_text("PredictiveFailureState").is_some_and(|s| same_word(s, "SmartAlertPresent"));
+    // 255 is the Dell "not available" wear value.
+    row.life_left_pct = pct(obj, "PredictedMediaLifeLeftPercent").or_else(|| {
+        oem.iter()
+            .find_map(|o| pct(o, "RemainingRatedWriteEndurancePercent"))
+    });
+    let indicator = text(obj, "StatusIndicator").unwrap_or("");
+    let op = find_op(obj, &oem, true);
+    row.rebuild_pct = op.and_then(|(_, done)| done);
+    let rebuilding = op.is_some() || is_rebuild_op(indicator);
+
+    let status = oem_text("RaidStatus").or_else(|| oem_text("RAIDStatus"));
+    let spare = !row.hotspare.is_empty() || same_word(indicator, "Hotspare");
+    let failed = match status {
+        Some(s) => same_word(s, "Failed"),
+        None => row.health == HealthState::Critical || same_word(indicator, "Fail"),
+    };
+    if rebuilding && !failed {
+        row.raid_status.set("Rebuilding");
+    } else if spare && status.map_or(!failed, |s| any_word(s, &["Ready", "Online"])) {
+        row.raid_status.set("HotSpare");
+    } else if let Some(s) = status {
+        set_raid_status(&mut row.raid_status, s);
+    } else if failed {
+        row.raid_status.set("Failed");
+    } else {
+        row.raid_status.set(derived_status(row.health, state));
+    }
+
+    row.slot = oem_uint("Slot")
+        .or_else(|| uint(child(child(obj, "PhysicalLocation"), "PartLocation"), "LocationOrdinalValue"))
+        .or_else(|| bay_of(id))
+        .and_then(|v| u16::try_from(v).ok());
+    Ok(row)
+}
+
+/// `Disk.Bay.3:Enclosure...` names bay 3 on iDRAC releases without `Slot`.
+fn bay_of(id: &str) -> Option<u64> {
+    let rest = id.strip_prefix("Disk.Bay.")?;
+    parse_u64(rest.split(':').next()?)
+}
+
+/// Step of one storage walk. [`WalkPhase::code`] is the `F3_PHASE` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkPhase {
+    Idle,
+    Collection,
+    Controller,
+    Volumes,
+    Volume,
+    Drive,
+}
+
+impl WalkPhase {
+    pub fn code(self) -> u8 {
+        match self {
+            WalkPhase::Idle => 0,
+            WalkPhase::Collection => 3,
+            WalkPhase::Controller => 4,
+            WalkPhase::Volumes | WalkPhase::Volume => 5,
+            WalkPhase::Drive => 6,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            WalkPhase::Idle | WalkPhase::Collection => "storage",
+            WalkPhase::Controller => "ctrl",
+            WalkPhase::Volumes => "volumes",
+            WalkPhase::Volume => "volume",
+            WalkPhase::Drive => "drive",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WalkStep {
+    /// Fetch [`StorageWalk::path`] next.
+    Next,
+    /// [`StorageWalk::snap`] holds a complete result.
+    Done,
+    /// [`StorageWalk::snap`] holds `ok = false` and the reason.
+    Failed,
+}
+
+/// Transport-free storage walk. The caller owns the socket and the
+/// per-request timeout. A failed step ends the walk, except the optional
+/// 404 and 501 replies that [`StorageWalk::on_response`] steps over.
+pub struct StorageWalk {
+    phase: WalkPhase,
+    ctrls: PathList<CTRL_CAP>,
+    /// Index into `ctrls` in the Controller phase, and into the densely
+    /// packed `snap.controllers` and `vol_colls` after it.
+    ctrl_i: usize,
+    vol_colls: [RedfishPath; CTRL_CAP],
+    vols: PathList<VOL_CAP>,
+    vol_i: usize,
+    drives: PathList<DRIVE_CAP>,
+    drive_owner: [u8; DRIVE_CAP],
+    drive_i: usize,
+    snap: StorageSnap,
+}
+
+impl StorageWalk {
+    pub const fn empty() -> Self {
+        Self {
+            phase: WalkPhase::Idle,
+            ctrls: PathList::empty(),
+            ctrl_i: 0,
+            vol_colls: [FixedStr::empty(); CTRL_CAP],
+            vols: PathList::empty(),
+            vol_i: 0,
+            drives: PathList::empty(),
+            drive_owner: [0; DRIVE_CAP],
+            drive_i: 0,
+            snap: StorageSnap::empty(),
+        }
+    }
+
+    pub fn start(&mut self) {
+        self.ctrls.clear();
+        self.vols.clear();
+        self.drives.clear();
+        self.vol_colls = [FixedStr::empty(); CTRL_CAP];
+        self.ctrl_i = 0;
+        self.vol_i = 0;
+        self.drive_i = 0;
+        self.snap.clear();
+        self.phase = WalkPhase::Collection;
+    }
+
+    pub fn stop(&mut self) {
+        self.phase = WalkPhase::Idle;
+    }
+
+    pub fn phase(&self) -> WalkPhase {
+        self.phase
+    }
+
+    pub fn snap(&self) -> &StorageSnap {
+        &self.snap
+    }
+
+    /// Path of the request in flight. Empty when idle.
+    pub fn path(&self) -> &str {
+        let p = match self.phase {
+            WalkPhase::Idle => return "",
+            WalkPhase::Collection => return STORAGE_PATH,
+            WalkPhase::Controller => self.ctrls.get(self.ctrl_i),
+            WalkPhase::Volumes => self.vol_colls.get(self.ctrl_i),
+            WalkPhase::Volume => self.vols.get(self.vol_i),
+            WalkPhase::Drive => self.drives.get(self.drive_i),
+        };
+        p.map_or("", |p| p.as_str())
+    }
+
+    /// End the walk. The reason reads like `ctrl http 404`.
+    pub fn fail(&mut self, reason: &str, status: Option<u16>) -> WalkStep {
+        let mut msg = FixedStr::<24>::empty();
+        for c in self.phase.label().chars().chain(" ".chars()).chain(reason.chars()) {
+            msg.push(c);
+        }
+        if let Some(code) = status {
+            let code = code.min(999);
+            msg.push(' ');
+            for div in [100, 10, 1] {
+                msg.push(char::from(b'0' + ((code / div) % 10) as u8));
+            }
+        }
+        self.snap.fail(msg.as_bytes());
+        self.phase = WalkPhase::Idle;
+        WalkStep::Failed
+    }
+
+    /// Consume the response to [`Self::path`].
+    ///
+    /// iDRAC9 can answer 404 or 501 for the `Volumes` link of a chipset
+    /// AHCI, `NonRAID.*`, or `PCIeSSD.*` controller. That reply counts as
+    /// zero volumes. The same reply for a non-RAID controller skips it.
+    pub fn on_response(&mut self, status: u16, body: &[u8]) -> WalkStep {
+        if self.phase == WalkPhase::Idle {
+            return WalkStep::Failed;
+        }
+        if status == 404 || status == 501 {
+            match self.phase {
+                WalkPhase::Volumes => {
+                    self.vols.clear();
+                    self.ctrl_i += 1;
+                    return self.advance();
+                }
+                WalkPhase::Controller if ctrl_rank(last_segment(self.path())) != 0 => {
+                    self.ctrl_i += 1;
+                    return self.advance();
+                }
+                _ => {}
+            }
+        }
+        if status != 200 {
+            return self.fail("http", Some(status));
+        }
+        let Ok(text) = core::str::from_utf8(body) else {
+            return self.fail("parse", None);
+        };
+        if let Err(e) = self.consume(text) {
+            return self.fail(e, None);
+        }
+        self.advance()
+    }
+
+    fn consume(&mut self, body: &str) -> Result<(), &'static str> {
+        match self.phase {
+            WalkPhase::Idle => {}
+            WalkPhase::Collection => {
+                fill_storage_collection(body, &mut self.ctrls)?;
+                self.ctrl_i = 0;
+                self.phase = WalkPhase::Controller;
+            }
+            WalkPhase::Controller => {
+                let i = self.snap.ctrl_n as usize;
+                let before = self.drives.len();
+                let vols = fill_controller(body, &mut self.snap.controllers[i], &mut self.drives)?;
+                self.vol_colls[i] = vols.unwrap_or(FixedStr::empty());
+                for owner in &mut self.drive_owner[before..self.drives.len()] {
+                    *owner = i as u8;
+                }
+                self.snap.ctrl_n += 1;
+                self.ctrl_i += 1;
+            }
+            WalkPhase::Volumes => {
+                let id = self.snap.controllers[self.ctrl_i].id;
+                let at = self.snap.vol_n as usize;
+                let n = fill_volumes(body, id.as_str(), &mut self.snap.volumes[at..], &mut self.vols)?;
+                self.snap.vol_n += n as u8;
+                self.vol_i = 0;
+                self.phase = WalkPhase::Volume;
+            }
+            WalkPhase::Volume => {
+                let id = self.snap.controllers[self.ctrl_i].id;
+                let at = self.snap.vol_n as usize;
+                self.snap.volumes[at] = parse_volume_json(body, id.as_str())?;
+                self.snap.vol_n += 1;
+                self.vol_i += 1;
+            }
+            WalkPhase::Drive => {
+                let owner = self.drive_owner[self.drive_i] as usize;
+                let id = self.snap.controllers[owner].id;
+                self.snap.drives[self.drive_i] = parse_drive_json(body, id.as_str())?;
+                self.drive_i += 1;
+                self.snap.drive_n = self.drive_i as u8;
+            }
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self) -> WalkStep {
+        loop {
+            match self.phase {
+                WalkPhase::Controller => {
+                    if self.ctrl_i < self.ctrls.len() {
+                        return WalkStep::Next;
+                    }
+                    self.ctrl_i = 0;
+                    self.phase = WalkPhase::Volumes;
+                }
+                WalkPhase::Volumes => {
+                    if self.ctrl_i >= self.snap.ctrl_n as usize || self.snap.vol_n as usize >= VOL_CAP {
+                        self.drive_i = 0;
+                        self.phase = WalkPhase::Drive;
+                    } else if self.vol_colls[self.ctrl_i].is_empty() {
+                        self.ctrl_i += 1;
+                    } else {
+                        return WalkStep::Next;
+                    }
+                }
+                WalkPhase::Volume => {
+                    if self.vol_i < self.vols.len() {
+                        return WalkStep::Next;
+                    }
+                    self.vols.clear();
+                    self.ctrl_i += 1;
+                    self.phase = WalkPhase::Volumes;
+                }
+                WalkPhase::Drive => {
+                    if self.drive_i < self.drives.len() {
+                        return WalkStep::Next;
+                    }
+                    self.drop_empty_controllers();
+                    self.snap.ok = true;
+                    self.phase = WalkPhase::Idle;
+                    return WalkStep::Done;
+                }
+                WalkPhase::Idle | WalkPhase::Collection => return WalkStep::Next,
+            }
+        }
+    }
+
+    /// Hide non-RAID controllers that have neither volumes nor drives.
+    fn drop_empty_controllers(&mut self) {
+        let n = self.snap.ctrl_n as usize;
+        let mut kept = 0usize;
+        for i in 0..n {
+            let id = self.snap.controllers[i].id;
+            let used = ctrl_rank(id.as_str()) == 0
+                || self.drive_owner[..self.drives.len()].contains(&(i as u8))
+                || self.snap.vol_rows().iter().any(|v| v.controller_id == id);
+            if used {
+                self.snap.controllers[kept] = self.snap.controllers[i];
+                kept += 1;
+            }
+        }
+        for row in &mut self.snap.controllers[kept..n] {
+            *row = ControllerRow::empty();
+        }
+        self.snap.ctrl_n = kept as u8;
+    }
+}
+
+/// `boot: C16 storage ok ctrls=1 vds=2 drives=5 pred_fail=0 rebuild=0`
+/// or `boot: C16 storage err=storage http 404`.
+pub fn format_c16_line(s: &StorageSnap, out: &mut [u8]) -> usize {
+    fn put(out: &mut [u8], n: &mut usize, b: &[u8]) {
+        let k = b.len().min(out.len() - *n);
+        out[*n..*n + k].copy_from_slice(&b[..k]);
+        *n += k;
+    }
+    let mut n = 0usize;
+    if !s.ok {
+        put(out, &mut n, b"boot: C16 storage err=");
+        put(out, &mut n, s.err_bytes());
+        return n;
+    }
+    put(out, &mut n, b"boot: C16 storage ok");
+    let fields: [(&[u8], u8); 5] = [
+        (b" ctrls=", s.ctrl_n),
+        (b" vds=", s.vol_n),
+        (b" drives=", s.drive_n),
+        (b" pred_fail=", s.pred_fail_count()),
+        (b" rebuild=", s.rebuild_count()),
+    ];
+    for (label, v) in fields {
+        put(out, &mut n, label);
+        let digits = [b'0' + v / 100, b'0' + (v / 10) % 10, b'0' + v % 10];
+        let skip = if v >= 100 { 0 } else if v >= 10 { 1 } else { 2 };
+        put(out, &mut n, &digits[skip..]);
+    }
+    n
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -876,6 +2287,7 @@ mod tests {
 
     #[test]
     fn chunked_http_and_basic_token_and_sector() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
         let mut body = [0u8; 64];
         let (st, n) = http_complete(raw, &mut body).unwrap();
@@ -964,6 +2376,7 @@ mod tests {
 
     #[test]
     fn ram_only_save_stages_an_empty_sector() {
+        let _g = crate::idrac::hw_events::lock_hw_for_test();
         let mut cfg = IdracConfig::empty();
         cfg.configured = true;
         cfg.pass[..6].copy_from_slice(b"calvin");

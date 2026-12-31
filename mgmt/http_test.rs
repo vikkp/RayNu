@@ -1042,3 +1042,45 @@ fn e10_lru_evicts_the_unattended_tab() {
     }
     crate::mgmt::operator::reset_for_test();
 }
+
+#[test]
+fn in_place_json_matches_the_copied_reply() {
+    let body = br#"{"ok":true,"rows":[1,2,3]}"#;
+    let mut copied = [0u8; 1024];
+    let want = format_http_response(200, "application/json", body, &mut copied).unwrap();
+    let mut out = [0u8; 1024];
+    let got = super::render_json_in_place(&mut out, 512, |b| {
+        b[..body.len()].copy_from_slice(body);
+        body.len()
+    })
+    .unwrap();
+    assert_eq!(&out[..got], &copied[..want]);
+
+    let n = super::render_json_in_place(&mut out, 512, |_| 0).unwrap();
+    assert!(out[..n].starts_with(b"HTTP/1.1 409"));
+    let mut tiny = [0u8; 300];
+    let n = super::render_json_in_place(&mut tiny, 512, |_| unreachable!()).unwrap();
+    assert!(tiny[..n].starts_with(b"HTTP/1.1 409"));
+
+    let _ = crate::mgmt::operator::restore(&[]);
+    let hw = exchange("GET /host/hardware HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n");
+    assert!(hw.starts_with("HTTP/1.1 200"), "{hw}");
+    let (head, json) = hw.split_once("\r\n\r\n").unwrap();
+    assert!(head.contains(&format!("Content-Length: {}\r\n", json.len())));
+    assert!(json.starts_with("{\"topo\":") && json.ends_with("]}"), "{json}");
+    assert!(json.contains("\"storage\":{"), "{json}");
+
+    // E10: a background /host/hardware poll uses passive auth and does not
+    // extend the idle session timer.
+    let tab = e10_session();
+    let seen = crate::mgmt::operator::last_seen_for_test(&tab).unwrap();
+    crate::mgmt::operator::advance_for_test(60);
+    let idle_hw = idle_call("GET", "/host/hardware", &tab, "");
+    assert!(idle_hw.starts_with("HTTP/1.1 200"), "{idle_hw}");
+    assert_eq!(
+        crate::mgmt::operator::last_seen_for_test(&tab),
+        Some(seen),
+        "idle /host/hardware must not extend the session"
+    );
+    crate::mgmt::operator::reset_for_test();
+}
