@@ -254,6 +254,11 @@ fn app2_js_fits_cap_and_is_loaded_by_app_js() {
     let loader = include_str!("../assets/app.js");
     assert!(loader.contains("if (!document.querySelector('script[src=\"/app2.js\"]'))"));
     assert!(loader.contains(".src = \"/app2.js\";"));
+    let tail = loader.trim_end();
+    assert!(
+        tail.ends_with("document.head.appendChild(app2);\n}"),
+        "app2.js loads after every app.js module"
+    );
 }
 
 fn css_braces_balanced(css: &str) -> bool {
