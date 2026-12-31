@@ -2603,3 +2603,173 @@ fn b18_redrain_serves_a_kick_posted_during_the_drain() {
     assert!(body("fn drain_blk_queues(").contains("BLK_RECHECK_MASK.swap(0"));
     assert!(body("pub fn redrain_deferred(").contains("let _ = drain_blk_queues(translate);"));
 }
+
+/// One request through the live `drain_queue` path of `00:03.0`.
+fn tools_iso_request(ty: u32, sector: u64) -> (u8, Vec<u8>) {
+    let mut mem = vec![0u8; 0x2000];
+    let (desc, avail, used, hdr, data, st) = (0x100u64, 0x200u64, 0x300u64, 0x400u64, 0x1000u64, 0x500u64);
+    let put = |mem: &mut Vec<u8>, i: usize, addr: u64, len: u32, flags: u16, next: u16| {
+        let o = desc as usize + i * 16;
+        mem[o..o + 8].copy_from_slice(&addr.to_le_bytes());
+        mem[o + 8..o + 12].copy_from_slice(&len.to_le_bytes());
+        mem[o + 12..o + 14].copy_from_slice(&flags.to_le_bytes());
+        mem[o + 14..o + 16].copy_from_slice(&next.to_le_bytes());
+    };
+    mem[hdr as usize..hdr as usize + 4].copy_from_slice(&ty.to_le_bytes());
+    mem[hdr as usize + 8..hdr as usize + 16].copy_from_slice(&sector.to_le_bytes());
+    mem[st as usize] = 0xFF;
+    put(&mut mem, 0, hdr, 16, 1, 1);
+    put(&mut mem, 1, data, 2048, if ty == VIRTIO_BLK_T_IN { 3 } else { 1 }, 2);
+    put(&mut mem, 2, st, 1, 2, 0);
+    mem[avail as usize + 2] = 1;
+    mmio_write_iso(0x14, 1, 0);
+    mmio_write_iso(0x18, 2, 8);
+    mmio_write_iso(0x20, 8, desc);
+    mmio_write_iso(0x28, 8, avail);
+    mmio_write_iso(0x30, 8, used);
+    mmio_write_iso(0x1C, 2, 1);
+    mmio_write_iso(0x14, 1, 0x0F);
+    mmio_write_iso(0x300, 2, 0);
+    let base = mem.as_mut_ptr() as u64;
+    let len = mem.len() as u64;
+    super::drain_queue(|gpa| (gpa < len).then(|| base + gpa));
+    (mem[st as usize], mem[data as usize..data as usize + 2048].to_vec())
+}
+
+fn tools_setup() {
+    use crate::mgmt::{cloud_init, guest_tools, iso_library, megaraid};
+    iso_library::clear_library_for_test();
+    cloud_init::reset_for_test();
+    guest_tools::reset_for_test();
+    reset();
+    ide_cdrom::reset();
+    megaraid::set_perc_image_boot_latched_for_test(true);
+    assert!(ide_cdrom::present_placeholder());
+}
+
+fn tools_teardown() {
+    crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+    crate::mgmt::cloud_init::reset_for_test();
+    crate::mgmt::guest_tools::reset_for_test();
+    crate::mgmt::iso_library::clear_library_for_test();
+    crate::devices::guest_nvme::reset();
+    reset();
+    ide_cdrom::reset();
+}
+
+#[test]
+fn tools_iso_is_readonly_beside_cidata() {
+    use crate::mgmt::{cloud_init, guest_tools};
+    let _iso = crate::mgmt::iso_library::iso_test_lock();
+    tools_setup();
+    let spec = cloud_init::validate_seed(
+        "web01",
+        "ubuntu",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab",
+        cloud_init::SeedMode::Cloud,
+    )
+    .unwrap();
+    cloud_init::save(42, spec).unwrap();
+    cloud_init::on_accepted_start(42);
+    let spare = || super::with_spare(|v| (v.visible, v.cap_kind, v.readonly, v.bar0, super::capacity_sectors_for(v)));
+
+    assert!(present());
+    assert!(!iso_visible(), "no Tools device until armed");
+    let before = spare();
+    assert_eq!((before.0, before.1), (true, 3));
+
+    assert!(guest_tools::arm(42));
+    guest_tools::arm_for_slot(42);
+    assert!(present());
+    assert!(iso_visible());
+    assert_eq!(spare(), before);
+    assert!(latch_dxe_virtio_did());
+    pci_write_addr(pci_config_addr_iso());
+    assert_ne!(pci_read_data(0xCFC, 4), 0xFFFF_FFFF);
+    assert_eq!(super::with_iso(|v| (v.cap_kind, v.readonly)), (4, true));
+    assert_eq!(mmio_read_iso(0x200, 8), guest_tools::TOOLS_ISO_SECTORS);
+    assert_ne!(mmio_read_iso(0x04, 4) & VIRTIO_BLK_F_RO, 0);
+
+    let (status, pvd) = tools_iso_request(VIRTIO_BLK_T_IN, 64);
+    assert_eq!(status, VIRTIO_BLK_S_OK);
+    assert_eq!(&pvd[1..6], b"CD001");
+    assert_eq!(&pvd[40..50], b"RAYNUTOOLS");
+    mmio_write(0x14, 1, 0x0F);
+    assert!(!super::virtio_both_driver_ok(), "installer PIT policy stays off");
+    assert!(!virtio_needs_pit_over_uart());
+    assert_eq!(tools_iso_request(VIRTIO_BLK_T_OUT, 0).0, VIRTIO_BLK_S_IOERR);
+    assert_eq!(tools_iso_request(VIRTIO_BLK_T_IN, guest_tools::TOOLS_ISO_SECTORS).0, VIRTIO_BLK_S_IOERR);
+
+    let mut seed = [0u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut [], VIRTIO_BLK_T_IN, 64, &mut seed, false, true),
+        VIRTIO_BLK_S_OK
+    );
+    assert_eq!(&seed[40..46], b"CIDATA");
+
+    // The launch path settles Tools after `present`.
+    guest_tools::clear_slot(0);
+    super::sync_tools_iso();
+    assert!(!iso_visible());
+    guest_tools::arm_for_slot(42);
+    super::sync_tools_iso();
+    assert!(iso_visible());
+    assert_eq!(spare(), before);
+    crate::devices::guest_nvme::enable();
+    super::sync_tools_iso();
+    assert!(!iso_visible(), "Windows uses ATAPI");
+    assert!(present());
+    assert!(!iso_visible());
+    tools_teardown();
+}
+
+#[test]
+fn library_iso_wins_over_tools_iso() {
+    use crate::mgmt::{guest_tools, iso_library};
+    let _iso = iso_library::iso_test_lock();
+    tools_setup();
+    iso_library::begin_library(
+        crate::mgmt::megaraid::IRON_LD1_BYTES,
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        1 << 30,
+    )
+    .unwrap();
+    assert!(iso_library::arm_cd_boot());
+    assert!(guest_tools::arm(42));
+    guest_tools::arm_for_slot(42);
+    assert!(present());
+    super::sync_tools_iso();
+    assert_eq!(super::with_iso(|v| v.cap_kind), 1);
+    assert_eq!(mmio_read_iso(0x200, 8), (1 << 30) / 512);
+    // Host tests have no spare, so the library read fails untouched.
+    let mut buf = [0x11u8; 512];
+    assert_eq!(
+        super::blk_sector_rw_with(&mut [], VIRTIO_BLK_T_IN, 64, &mut buf, false, false),
+        VIRTIO_BLK_S_IOERR
+    );
+    assert_eq!(buf, [0x11u8; 512]);
+    tools_teardown();
+}
+
+#[test]
+fn sync_tools_iso_keeps_an_exposed_installer_iso() {
+    use crate::mgmt::iso_library;
+    use core::sync::atomic::Ordering;
+    let _iso = iso_library::iso_test_lock();
+    tools_setup();
+    iso_library::begin_library(
+        crate::mgmt::megaraid::IRON_LD1_BYTES,
+        crate::mgmt::megaraid::PERC_IMAGE_BYTES,
+        1 << 30,
+    )
+    .unwrap();
+    assert!(iso_library::arm_cd_boot());
+    assert!(present());
+    super::ISO_IS_TOOLS.store(true, Ordering::Release);
+    super::sync_tools_iso();
+    assert!(!super::ISO_IS_TOOLS.load(Ordering::Acquire));
+    assert!(iso_visible());
+    assert_eq!(super::with_iso(|v| (v.visible, v.cap_kind)), (true, 1));
+    assert_eq!(mmio_read_iso(0x200, 8), (1 << 30) / 512);
+    tools_teardown();
+}

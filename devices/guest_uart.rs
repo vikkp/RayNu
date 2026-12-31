@@ -594,6 +594,11 @@ pub fn take_host_rx() -> Option<u8> {
     })
 }
 
+/// True when `n` bytes fit an empty COM1 FIFO but not the room left now.
+pub fn host_rx_would_split(n: usize) -> bool {
+    n <= RX_CAP && n > rx_free()
+}
+
 fn rx_free() -> usize {
     with_uart(|u| RX_CAP.saturating_sub(u.com1.rx_len as usize))
 }

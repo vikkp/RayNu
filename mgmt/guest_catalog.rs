@@ -44,6 +44,9 @@ const GUEST_DISK_AGENT_REBOOT_PATH: &str = "/perc/guests/disk/{off}/agent/reboot
 const GUEST_DISK_AGENT_TIME_PATH: &str = "/perc/guests/disk/{off}/agent/time-sync";
 /// OpenAPI contract path (B12). Firmware matches `/perc/guests/disk/{off}/seed`.
 const GUEST_DISK_SEED_PATH: &str = "/perc/guests/disk/{off}/seed";
+/// OpenAPI contract paths (ADR-029 §3.1). Firmware matches by prefix.
+const GUEST_DISK_TOOLS_MOUNT_PATH: &str = "/perc/guests/disk/{off}/tools/mount";
+const GUEST_DISK_TOOLS_UNMOUNT_PATH: &str = "/perc/guests/disk/{off}/tools/unmount";
 /// OpenAPI contract paths (B15). Firmware matches the clone forms by prefix.
 const DISK_CLONE_PATH: &str = "/perc/disks/{off}/clone";
 const CLONE_STATUS_PATH: &str = "/perc/clone/status";
@@ -348,6 +351,9 @@ pub fn guest_catalog_rest_with_body(
     }
     if let Some(clone) = parse_clone_route(path) {
         return clone_rest(method, clone, authed, body);
+    }
+    if let Some(tools) = parse_tools_route(path) {
+        return tools_rest(method, tools, authed);
     }
     if let Some(off) = parse_seed_route(path) {
         return seed_rest(method, off, authed, body);
@@ -2101,6 +2107,80 @@ fn seed_rest(method: RestMethod, off: u64, authed: bool, body: &str) -> GuestCat
     }
 }
 
+/// `(spare_off, mount)`. `Err` is a Tools route with a bad offset.
+fn parse_tools_route(path: &str) -> Option<Result<(u64, bool), ()>> {
+    let _ = (GUEST_DISK_TOOLS_MOUNT_PATH, GUEST_DISK_TOOLS_UNMOUNT_PATH);
+    let (off, verb) = path.strip_prefix("/perc/guests/disk/")?.split_once("/tools/")?;
+    let mount = match verb {
+        "mount" => true,
+        "unmount" => false,
+        _ => return None,
+    };
+    Some(parse_u64_token(off).map(|o| (o, mount)).ok_or(()))
+}
+
+/// Mount or eject the Tools ISO. A Windows guest whose ATAPI tray is
+/// visible changes live. Every other running guest takes it on reboot.
+fn tools_rest(method: RestMethod, route: Result<(u64, bool), ()>, authed: bool) -> GuestCatalogHttp {
+    use crate::devices::ide_cdrom;
+    use crate::mgmt::guest_tools;
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Post) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let Ok((off, mount)) = route else {
+        return GuestCatalogHttp::BadMethod;
+    };
+    let known = if off == 0 {
+        crate::mgmt::megaraid::perc_image_boot_latched()
+    } else {
+        let (tails, n) = discovered_tails();
+        tails[..n].iter().any(|d| d.spare_off == off)
+    };
+    if !known {
+        return ready(404, b"{\"ok\":false,\"reason\":\"nodisk\"}", None);
+    }
+    if crate::mgmt::disk_store::is_template(off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"template\"}", None);
+    }
+    if crate::mgmt::disk_clone::is_busy(off) || crate::mgmt::disk_store::is_cloning_extent(off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cloning\"}", None);
+    }
+    if crate::mgmt::guest_snap::is_busy(off) {
+        return ready(409, SNAPSHOTTING, None);
+    }
+    if !mount {
+        guest_tools::disarm(off);
+    } else if !guest_tools::arm(off) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None);
+    }
+    let (mut live, mut pending) = (false, false);
+    if let Some(slot) = crate::mgmt::guest_slots::slot_of_row(off) {
+        if crate::mgmt::guest_cpu::is_windows(off) && ide_cdrom::tools_tray_visible(slot) {
+            live = if mount {
+                ide_cdrom::insert_tools_live(slot)
+            } else {
+                ide_cdrom::eject_tools_live(slot)
+            };
+        }
+        pending = !live && guest_tools::slot_mounted_at(slot) != mount;
+    }
+    let flag = |v: bool| if v { "true" } else { "false" };
+    let mut buf = [0u8; 96];
+    let mut w = JsonBuf::new(&mut buf);
+    w.s("{\"ok\":true,\"mounted\":");
+    w.s(flag(mount));
+    w.s(",\"live\":");
+    w.s(flag(live));
+    w.s(",\"pending_reboot\":");
+    w.s(flag(pending));
+    w.s("}");
+    let n = if w.fit { w.n } else { 0 };
+    ready(200, &buf[..n], None)
+}
+
 fn start_tail() -> GuestCatalogHttp {
     use super::perc_boot_choice::{
         apply_tail_boot_choice, PercChoiceApply, VmcsGuest, CHOICE_TAIL_BOOT,
@@ -2661,8 +2741,11 @@ fn write_list_json(
             let paused = crate::mgmt::guest_slots::slot_of_row(0)
                 .is_some_and(crate::mgmt::guest_pause::frozen);
             w.s(if paused { "true" } else { "false" });
-            write_agent_compact(&mut w, running_slot_for_window(views));
+            let slot = running_slot_for_window(views);
+            write_slot_compact(&mut w, slot);
+            write_agent_compact(&mut w, slot);
         }
+        write_tools_compact(&mut w, 0);
         write_seed_compact(&mut w, 0);
         crate::mgmt::guest_pin::write_row(&mut w, 0, running_slot_for_window(views));
         crate::mgmt::guest_quota::write_row(&mut w, 0);
@@ -2729,8 +2812,11 @@ fn write_list_json(
             let paused = crate::mgmt::guest_slots::slot_of_row(disk.spare_off)
                 .is_some_and(crate::mgmt::guest_pause::frozen);
             w.s(if paused { "true" } else { "false" });
-            write_agent_compact(&mut w, running_slot_for_tail(views, disk.spare_off));
+            let slot = running_slot_for_tail(views, disk.spare_off);
+            write_slot_compact(&mut w, slot);
+            write_agent_compact(&mut w, slot);
         }
+        write_tools_compact(&mut w, disk.spare_off);
         write_seed_compact(&mut w, disk.spare_off);
         crate::mgmt::guest_pin::write_row(
             &mut w,
@@ -2786,6 +2872,7 @@ fn write_list_json(
                 .enumerate()
                 .any(|(s, v)| v.cd && v.on() && crate::mgmt::guest_pause::frozen(s));
             w.s(if paused { "true" } else { "false" });
+            write_slot_compact(&mut w, views.iter().position(|v| v.cd && !v.stopped));
         }
         w.s(",\"act\":\"ISO\"}");
     }
@@ -2818,6 +2905,20 @@ fn running_slot_for_tail(views: &[crate::mgmt::guest_slots::SlotView], off: u64)
         .enumerate()
         .find(|(_, v)| v.holds_tail(off) && v.on())
         .map(|(i, _)| i)
+}
+
+/// Guest slot of a running row, for the Console shortcut.
+fn write_slot_compact(w: &mut JsonBuf<'_>, slot: Option<usize>) {
+    if let Some(slot) = slot {
+        w.s(",\"slot\":");
+        w.u(slot as u64);
+    }
+}
+
+fn write_tools_compact(w: &mut JsonBuf<'_>, spare_off: u64) {
+    if crate::mgmt::guest_tools::is_armed(spare_off) {
+        w.s(",\"tools\":true");
+    }
 }
 
 fn write_seed_compact(w: &mut JsonBuf<'_>, spare_off: u64) {
@@ -4404,6 +4505,7 @@ mod guest_catalog_test {
                 disk_bytes: ten,
             };
             crate::mgmt::cloud_init::save(disks[i].spare_off, spec).unwrap();
+            assert!(crate::mgmt::guest_tools::arm(disks[i].spare_off));
         }
         let host = "abcdefghijklmnopqrstuvwxyz0123456789._-abcdefghijklmnopqrstuvwx";
         let views = [
@@ -4454,6 +4556,9 @@ mod guest_catalog_test {
         assert!(n > 0 && n < CATALOG_BODY_CAP, "{n} {full}");
         assert!(full.contains("\"seed\":{\"hostname\":"), "{full}");
         assert_eq!(full.matches("\"seed\":").count(), 16, "{full}");
+        assert_eq!(full.matches("\"tools\":true").count(), 16, "{full}");
+        assert!(n + 1024 < CATALOG_BODY_CAP, "catalog headroom {n}");
+        crate::mgmt::guest_tools::reset_for_test();
         for s in 0..4 {
             crate::guest::slot::set_on(s, false);
         }
@@ -4816,6 +4921,7 @@ mod guest_catalog_test {
                 spare_off: carved.spare_off,
                 disk_bytes: carved.disk_bytes,
             };
+            assert!(crate::mgmt::guest_tools::arm(carved.spare_off));
         }
         let mut pairs = [(0u64, 0u64); GUEST_DISK_MAX];
         assert_eq!(
@@ -4922,6 +5028,8 @@ mod guest_catalog_test {
         assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
         assert!(n + 1024 < CATALOG_BODY_CAP, "catalog headroom {n}");
         assert!(full.contains("\"name\":\"alpine\""), "{full}");
+        assert_eq!(full.matches("\"tools\":true").count(), 16, "{full}");
+        assert_eq!(full.matches("\"slot\":").count(), 4, "{full}");
         assert!(full.contains("\"act\":\"ISO\""), "{full}");
         assert!(full.contains("\"agent\":{\"online\":true"), "{full}");
         assert!(full.contains(host), "{full}");
@@ -4973,6 +5081,7 @@ mod guest_catalog_test {
             "overview cap {} catalog {n}",
             crate::mgmt::host_overview::OVERVIEW_BODY_CAP
         );
+        crate::mgmt::guest_tools::reset_for_test();
 
         crate::mgmt::guest_snap::reset_for_test();
         for s in 0..4 {
@@ -5474,5 +5583,37 @@ mod guest_catalog_test {
         crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
         crate::mgmt::disk_store::reset_for_test();
         clear_perc_spa_choice_for_test();
+    }
+
+    #[test]
+    fn tools_mount_and_unmount_refuse_while_snapshotting() {
+        crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::guest_snap::reset_for_test();
+        crate::mgmt::disk_clone::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let off = crate::mgmt::disk_store::carve(10240).unwrap().spare_off;
+        assert!(crate::mgmt::guest_tools::arm(off));
+        crate::mgmt::guest_snap::start_create(off, "x", false).unwrap();
+        assert!(crate::mgmt::guest_snap::is_busy(off));
+        for verb in ["mount", "unmount"] {
+            match guest_catalog_rest(
+                RestMethod::Post,
+                &format!("/perc/guests/disk/{off}/tools/{verb}"),
+                true,
+            ) {
+                GuestCatalogHttp::Ready { status, body, len, .. } => {
+                    let text = core::str::from_utf8(&body[..len]).unwrap();
+                    assert_eq!(status, 409, "{text}");
+                    assert!(text.contains("snapshotting"), "{text}");
+                }
+                other => panic!("{verb}: {other:?}"),
+            }
+        }
+        crate::mgmt::guest_snap::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
     }
 }

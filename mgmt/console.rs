@@ -155,6 +155,11 @@ pub fn inject_operator_keys(mode: ConsoleMode, keys: &[u8]) -> usize {
     match mode {
         ConsoleMode::SerialLogOnly => 0,
         ConsoleMode::FirmwareSpaKeys | ConsoleMode::HostReady => {
+            // ADR-029 §2.3: a chunk that fits the FIFO goes in whole or
+            // not at all, so the SPA can retry it after a 503.
+            if crate::devices::guest_uart::host_rx_would_split(keys.len()) {
+                return 0;
+            }
             let mut n = 0;
             let mut prev = None;
             for &b in keys {

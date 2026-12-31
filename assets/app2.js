@@ -576,3 +576,255 @@
   // app2.js loads after app.js, so auth and overview may already be live.
   if (!R.getAuth || R.getAuth() !== false) dhLoad(true);
 })();
+
+// ADR-029 §2 console polish and §3.1 Mount Tools.
+(function () {
+  var R = window.__raynu;
+  if (!R || !R.api) return;
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text, parent) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text) n.textContent = text;
+    if (parent) parent.appendChild(n);
+    return n;
+  }
+  function btn(text, fn, parent, cls) {
+    var b = el("button", cls || "ghost", text, parent);
+    b.type = "button";
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function post(path, body) {
+    return fetch(path, { method: "POST", headers: { Authorization: R.auth(), "Content-Type": "text/plain" }, body: body });
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function watch(node, fn, opts) {
+    if (node) new MutationObserver(fn).observe(node, opts || { childList: true });
+  }
+  function guests() { var b = R.getSpare && R.getSpare(); return (b && b.guests) || []; }
+  function vmName(vm) { return (vm.agent && vm.agent.hostname) || (vm.seed && vm.seed.hostname) || vm.name || "guest"; }
+  function isWin(vm) { return vm.image_type === "windows_iso"; }
+  function vmOff(vm) {
+    var m = /\/disk\/(\d+)\//.exec(vm.boot || "");
+    return m ? m[1] : (vm.id === 1 ? "0" : "");
+  }
+  function releaseCapture() {
+    try { if (document.exitPointerLock) document.exitPointerLock(); } catch (e) {}
+  }
+  function go(page) { if (R.show) R.show(page); }
+
+  var cv = $("fb-cv");
+  var sel = $("g-slot"), fbBtn = $("btn-fb"), bezel = cv && cv.parentNode;
+  var kq = Promise.resolve();
+  var paintWho = null;
+  function fbOn() { return fbBtn && fbBtn.textContent.indexOf("Pause") === 0; }
+  function focusCv() { if (cv && cv.focus) cv.focus({ preventScroll: true }); }
+  function kbd(codes) {
+    var path = "/console/kbd" + (!sel || sel.value === "" ? "" : "/" + sel.value);
+    kq = kq.then(function () { return post(path, codes); }).catch(function () {});
+  }
+  function fsEl() { return document.fullscreenElement || document.webkitFullscreenElement; }
+
+  if (cv && sel && fbBtn && !$("btn-fs")) {
+    var bar = el("div", "fs-bar", "", bezel);
+    var who = el("span", "fs-who", "", bar);
+    paintWho = function () {
+      var on = guests().filter(function (vm) { return vm.stop && vm.act !== "ISO"; });
+      var vm = sel.value === "" ? (on.length === 1 ? on[0] : null) : on.filter(function (g) { return String(g.slot) === sel.value; })[0];
+      who.textContent = (sel.value === "" ? "Console owner" : "Slot " + sel.value) + (vm ? " · #" + vm.id + " " + vmName(vm) : "");
+    };
+    [["Ctrl+Alt+Del", "1d 38 e0 53 e0 d3 b8 9d"], ["Esc", "01 81"], ["Tab", "0f 8f"], ["Enter", "1c 9c"]].forEach(function (k) {
+      btn(k[0], function () { kbd(k[1]); }, bar);
+    });
+    btn("Exit", function () { (document.exitFullscreen || document.webkitExitFullscreen).call(document); }, bar, "pri");
+    var fsBtn = btn("Fullscreen", function () {
+      var req = bezel.requestFullscreen || bezel.webkitRequestFullscreen;
+      Promise.resolve(req ? req.call(bezel) : Promise.reject()).catch(function () { R.setS("Fullscreen unavailable"); });
+    }, fbBtn.parentNode);
+    fsBtn.id = "btn-fs";
+    fbBtn.parentNode.insertBefore(fsBtn, $("fb-st"));
+    [fbBtn.parentNode, bar].forEach(function (row) {
+      row.addEventListener("click", function (e) {
+        if (e.target.tagName !== "BUTTON") return;
+        if (fbOn() || row === bar) { e.target.blur(); focusCv(); }
+      });
+    });
+    ["fullscreenchange", "webkitfullscreenchange"].forEach(function (ev) {
+      document.addEventListener(ev, function () {
+        var on = fsEl() === bezel;
+        bezel.classList.toggle("fs", on);
+        if (on) { paintWho(); focusCv(); } else releaseCapture();
+      });
+    });
+    ["keydown", "keyup"].forEach(function (ev) {
+      cv.addEventListener(ev, function (e) {
+        if (e.code !== "NumpadEnter") return;
+        e.preventDefault();
+        if (!e.repeat) kbd(ev === "keydown" ? "e0 1c" : "e0 9c");
+      });
+    });
+  }
+
+  var keys = $("g-keys"), keysBtn = $("btn-keys"), sending = false;
+  function sendChunk(chunk, tries) {
+    return post("/console/keys", chunk).then(function (res) {
+      if (res.status === 503 && tries < 5) return wait(100).then(function () { return sendChunk(chunk, tries + 1); });
+      if (!res.ok) throw res.status;
+    });
+  }
+  function sendPaced(e) {
+    if (e.type === "keydown" && e.key !== "Enter") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    var text = keys.value;
+    if (!text || sending) return;
+    sending = true;
+    var enc = new TextEncoder(), parts = [], cur = "", n = 0;
+    Array.from(text.charCodeAt(text.length - 1) === 13 ? text : text + "\r").forEach(function (ch) {
+      var len = enc.encode(ch).length;
+      if (n + len > 12) { parts.push(cur); cur = ""; n = 0; }
+      cur += ch;
+      n += len;
+    });
+    parts.push(cur);
+    parts.reduce(function (p, part, i) {
+      return p.then(function () { return i ? wait(60) : 0; }).then(function () { return sendChunk(part, 0); });
+    }, Promise.resolve()).then(function () {
+      if (keys.value === text) keys.value = "";
+      R.setS("Sent keys");
+    }, function (err) {
+      R.setS("Keys failed" + (typeof err === "number" ? " (" + err + ")" : ""));
+    }).then(function () { sending = false; });
+  }
+  if (keys && keysBtn && !keysBtn.getAttribute("data-paced")) {
+    keysBtn.setAttribute("data-paced", "1");
+    keysBtn.addEventListener("click", sendPaced, true);
+    keys.addEventListener("keydown", sendPaced, true);
+  }
+
+  function openConsole(vm) {
+    if (vm.slot != null && sel && sel.value !== String(vm.slot)) {
+      sel.value = String(vm.slot);
+      sel.dispatchEvent(new Event("change"));
+    }
+    go("activity");
+    var display = document.querySelector('[data-asub="display"]');
+    if (display) display.click();
+    if (fbBtn && !fbOn()) fbBtn.click();
+    focusCv();
+  }
+
+  var list = $("spare-list");
+  var note = list && list.parentNode ? list.parentNode.querySelector(".tools-note") : null;
+  if (list && !note) {
+    note = el("p", "tools-note");
+    note.setAttribute("role", "status");
+    list.before(note);
+  }
+  function say(text) { if (note) note.textContent = text; R.setS(text); }
+  function toggleTools(vm) {
+    if (R.isUp && R.isUp()) return;
+    var on = !vm.tools, id = "Guest " + vm.id + ": ";
+    R.api("POST", "/perc/guests/disk/" + vmOff(vm) + "/tools/" + (on ? "mount" : "unmount")).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        var cmd = isWin(vm) ? "powershell -ExecutionPolicy Bypass -File D:\\install-windows.ps1"
+          : "sudo mount -o ro /dev/disk/by-label/RAYNUTOOLS /mnt && sudo bash /mnt/install-linux.sh";
+        if (!res.ok) say(id + "Tools refused (" + (j.reason || res.status) + ")");
+        else if (!on) say(id + (j.pending_reboot ? "Reboot guest to detach Tools ISO" : "Tools ISO ejected"));
+        else if (j.pending_reboot) say(id + "Reboot guest to attach Tools ISO, then run: " + cmd);
+        else say(id + (j.live || vm.stop ? "Tools ISO mounted. Run: " : "Tools ISO attaches on Start. Then run: ") + cmd);
+        return R.loadSpare();
+      });
+    }).catch(function () { say(id + "Tools request dropped"); });
+  }
+  function placeAfterStop(acts, node) {
+    var stop = null;
+    Array.prototype.forEach.call(acts.children, function (child) {
+      if (!stop && child.tagName === "BUTTON" && child.textContent === "Stop") stop = child;
+    });
+    var anchor = stop ? stop.nextSibling : null;
+    while (anchor && anchor.classList && (anchor.classList.contains("console-btn") || anchor.classList.contains("tools-btn"))) {
+      anchor = anchor.nextSibling;
+    }
+    acts.insertBefore(node, anchor);
+  }
+  function decorateGuests() {
+    if (!list) return;
+    var all = guests();
+    list.querySelectorAll(":scope > .row").forEach(function (row) {
+      var acts = row.querySelector(".acts");
+      var idEl = row.querySelector(".id");
+      if (!acts || !idEl || row.getAttribute("data-rx")) return;
+      var id = idEl.textContent;
+      var vm = all.filter(function (g) { return String(g.id) === id; })[0];
+      if (!vm) return;
+      row.setAttribute("data-rx", "1");
+      if (vm.stop && cv && !acts.querySelector(".console-btn")) {
+        placeAfterStop(acts, btn("Console", function () { openConsole(vm); }, null, "ghost console-btn"));
+      }
+      if (vm.act !== "ISO" && vmOff(vm) && !vm.template && !vm.cloning && !acts.querySelector(".tools-btn")) {
+        placeAfterStop(acts, btn(vm.tools ? "Eject Tools" : "Mount Tools", function () { toggleTools(vm); }, null, vm.tools ? "ghost tools-btn tools-on" : "ghost tools-btn"));
+      }
+    });
+  }
+
+  var disks = $("ds-disks");
+  function labelDisks() {
+    if (!disks) return;
+    var all = guests();
+    disks.querySelectorAll(".row").forEach(function (row) {
+      var cell = row.children[1];
+      var m = cell && /@(\d+) MiB/.exec(cell.firstChild ? cell.firstChild.textContent : "");
+      if (!m) return;
+      var vm = all.filter(function (g) { return g.act !== "ISO" && String(g.off_mib) === m[1]; })[0];
+      var text = vm ? "#" + vm.id + " · " + vmName(vm) + (isWin(vm) ? " (Windows)" : "") + (vm.template ? " (Template)" : "") : "";
+      if (row.getAttribute("data-label") === text) return;
+      row.setAttribute("data-label", text);
+      var badge = cell.querySelector(".ds-label");
+      if (!text) { if (badge) badge.remove(); return; }
+      (badge || el("span", "ds-label", "", cell)).textContent = text;
+    });
+  }
+  watch(disks, labelDisks);
+
+  var fill = $("iso-fill"), tile = $("t-iso"), isoDot = $("d-iso"), status = $("status");
+  var file = $("f-file");
+  var upName = "", saved = null;
+  function syncUpload() {
+    if (!tile || !fill || !isoDot || !status) return;
+    var mine = tile.textContent.indexOf("Uploading ") === 0;
+    // R.isUp() also covers firmware staging.
+    if (R.isUp && R.isUp() && !upName && /^ISO \d+%/.test(status.textContent)) upName = (file && file.files[0] || {}).name || "ISO";
+    if (R.isUp && R.isUp() && upName) {
+      if (!mine) saved = [tile.textContent, isoDot.className];
+      var want = "Uploading " + (parseInt(fill.style.width, 10) || 0) + "%";
+      if (!mine || !tile.firstChild || tile.firstChild.textContent !== want) {
+        tile.replaceChildren(want, el("small", "kpi-sub", upName));
+        isoDot.className = "dot wn";
+      }
+      return;
+    }
+    if (saved) {
+      if (mine) { tile.textContent = saved[0]; isoDot.className = saved[1]; }
+      saved = null;
+      upName = "";
+    }
+  }
+  watch(fill, syncUpload, { attributes: true });
+  watch(status, syncUpload);
+  watch(tile, syncUpload);
+
+  var vnic = $("vnic");
+  if (vnic && !$("vnic-note")) {
+    el("p", "vnic-note", "A saved Manual or DHCP-pinned IP is delivered as an SMBIOS Type 11 credential and auto-configures systemd-networkd guests (Ubuntu) on boot. Windows, Debian, openSUSE, and Rocky guests ignore it and use LAN DHCP or a static IP set inside the guest OS. Saving a vNIC still assigns its deterministic MAC address.", vnic).id = "vnic-note";
+  }
+
+  var prevSpare = R.onSpare, prevSync = R.syncOverview;
+  function refresh() { decorateGuests(); labelDisks(); if (paintWho) paintWho(); }
+  R.onSpare = function (b) { if (prevSpare) prevSpare(b); refresh(); };
+  R.syncOverview = function () { if (prevSync) prevSync(); syncUpload(); };
+  refresh();
+  syncUpload();
+})();

@@ -196,7 +196,8 @@ struct VirtioPci {
     /// Last guest avail.idx seen by drain (COM2 stall dump).
     seen_avail: u16,
     readonly: bool,
-    /// 0 = install disk, 1 = product ISO, 2 = PERC spare.
+    /// 0 = install disk, 1 = product ISO, 2 = PERC spare, 3 = CIDATA,
+    /// 4 = RayNu Tools ISO.
     /// A readonly device with kind 0 still reports the ISO size (older tests).
     cap_kind: u8,
     /// Non-zero overrides the readonly→ISO default BAR during sizing.
@@ -696,6 +697,16 @@ static ISO_READ: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
 static XLATE_FAIL: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
 static ISO_VISIBLE: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
 static ISO_OK: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+/// `00:03.0` serves the embedded Tools ISO (ADR-029 §3.1). `ISO_PTR` and
+/// `ISO_LEN` keep whatever the installer ISO left there.
+static ISO_IS_TOOLS: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
+const CAP_TOOLS_ISO: u8 = 4;
+
+/// The installer ISO and its PIT heuristics. The Tools ISO stays out of
+/// them, like CIDATA, so a disk boot keeps its interrupt policy.
+fn installer_iso(v: &VirtioPci) -> bool {
+    v.cap_kind != CAP_TOOLS_ISO
+}
 /// PEI `PciRead16(00:00.0 DID)` must be i440FX so `HostBridgeDevId==0x1237`.
 /// Sticky-false after [`latch_dxe_virtio_did`] (virtio appears at `00:02.0`).
 static PEI_I440FX_DID: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(true));
@@ -851,7 +862,7 @@ pub fn virtio_needs_pit_over_uart() -> bool {
         fn pending(v: &VirtioPci) -> bool {
             v.queues_armed && (v.status & VIRTIO_STATUS_DRIVER_OK) == 0
         }
-        pending(&b.disk) || pending(&b.iso)
+        pending(&b.disk) || (installer_iso(&b.iso) && pending(&b.iso))
     })
 }
 
@@ -861,7 +872,7 @@ pub fn virtio_needs_pit_over_uart() -> bool {
 /// during APIC setup (`reason=0x1e` I/O then `restore host xcr0`).
 /// linux PIT after virtio probe. Not `ISO-INSTALL-OK`.
 pub fn virtio_linux_probe_started() -> bool {
-    with_box(|b| b.disk.status != 0 || b.iso.status != 0)
+    with_box(|b| b.disk.status != 0 || (installer_iso(&b.iso) && b.iso.status != 0))
 }
 
 /// Both product-ISO virtio functions have DRIVER_OK. Overlay PIT hold
@@ -870,6 +881,7 @@ pub fn virtio_linux_probe_started() -> bool {
 pub fn virtio_both_driver_ok() -> bool {
     with_box(|b| {
         (b.disk.status & VIRTIO_STATUS_DRIVER_OK) != 0
+            && installer_iso(&b.iso)
             && (b.iso.status & VIRTIO_STATUS_DRIVER_OK) != 0
     })
 }
@@ -891,6 +903,7 @@ pub fn reset() {
     ISO_READ.store(0, Ordering::Release);
     ISO_VISIBLE.store(false, Ordering::Release);
     ISO_OK.store(false, Ordering::Release);
+    ISO_IS_TOOLS.store(false, Ordering::Release);
     PEI_I440FX_DID.store(true, Ordering::Release);
     bump_blk_reset_gen();
 }
@@ -920,6 +933,8 @@ pub fn reset_keep_disk() {
 pub fn present() -> bool {
     let queues = crate::devices::ide_cdrom::product_iso_window_armed();
     let iso_win = crate::devices::ide_cdrom::product_iso_window_ptr();
+    let tools = tools_iso_wanted(queues, iso_win.is_some());
+    ISO_IS_TOOLS.store(tools, Ordering::Release);
     let iso_on = with_box(|b| {
         *b = VirtioBox::empty();
         b.disk.visible = true;
@@ -955,6 +970,8 @@ pub fn present() -> bool {
                     b.iso.queue_size = QUEUE_MAX;
                     b.iso.readonly = true;
                 }
+            } else if tools {
+                expose_tools_iso(&mut b.iso);
             }
             let spare_bytes = crate::mgmt::megaraid::perc_spare_bytes();
             if crate::mgmt::cloud_init::slot_seed_present()
@@ -989,6 +1006,54 @@ pub fn present() -> bool {
     ISO_VISIBLE.store(iso_on, Ordering::Release);
     PEI_I440FX_DID.store(true, Ordering::Release);
     true
+}
+
+/// Install media always wins over the Tools ISO. Windows uses ATAPI.
+fn tools_iso_wanted(queues: bool, iso_win: bool) -> bool {
+    queues
+        && !iso_win
+        && !crate::mgmt::iso_library::present_as_cd()
+        && !crate::devices::guest_nvme::enabled()
+        && crate::mgmt::guest_tools::slot_mounted()
+}
+
+fn expose_tools_iso(v: &mut VirtioPci) {
+    *v = VirtioPci::empty();
+    v.visible = true;
+    v.bar0 = GUEST_VIRTIO_ISO_BAR0_DEFAULT;
+    v.default_bar = GUEST_VIRTIO_ISO_BAR0_DEFAULT;
+    v.cap_kind = CAP_TOOLS_ISO;
+    v.queues_armed = true;
+    v.queue_size = QUEUE_MAX;
+    v.readonly = true;
+}
+
+/// [`present`] runs before the launch path knows this boot's Tools state
+/// and OS profile. Bring `00:03.0` in line. No-op when it already matches.
+pub fn sync_tools_iso() {
+    let want = tools_iso_wanted(
+        queues_armed(),
+        crate::devices::ide_cdrom::product_iso_window_ptr().is_some(),
+    );
+    if want == ISO_IS_TOOLS.load(Ordering::Acquire) {
+        return;
+    }
+    let library = crate::mgmt::iso_library::present_as_cd();
+    let changed = with_iso(|v| {
+        if want {
+            expose_tools_iso(v);
+        } else if v.cap_kind == CAP_TOOLS_ISO && !library {
+            *v = VirtioPci::empty();
+        } else {
+            // An installer ISO at `00:03.0` is not ours to hide.
+            return false;
+        }
+        true
+    });
+    ISO_IS_TOOLS.store(want, Ordering::Release);
+    if changed {
+        ISO_VISIBLE.store(want, Ordering::Release);
+    }
 }
 
 /// True when the product window revealed read-only ISO virtio at `00:03.0`.
@@ -1411,6 +1476,7 @@ fn features_for(v: &VirtioPci, sel: u32) -> u32 {
 
 fn capacity_sectors_for(v: &VirtioPci) -> u64 {
     let bytes = match v.cap_kind {
+        CAP_TOOLS_ISO => crate::mgmt::guest_tools::TOOLS_ISO_BYTES as u64,
         3 => crate::mgmt::cloud_init::SEED_IMAGE_SECTORS * SECTOR as u64,
         2 => crate::mgmt::megaraid::perc_spare_bytes(),
         1 => ISO_LEN.load(Ordering::Acquire),
@@ -1953,6 +2019,20 @@ fn blk_sector_rw_with(
             None => return VIRTIO_BLK_S_IOERR,
         };
         return if crate::mgmt::iso_library::read_at(off, buf) {
+            VIRTIO_BLK_S_OK
+        } else {
+            VIRTIO_BLK_S_IOERR
+        };
+    }
+    if !perc_spare
+        && !allow_lun
+        && !crate::mgmt::iso_library::present_as_cd()
+        && ISO_IS_TOOLS.load(Ordering::Acquire)
+    {
+        return if ty == VIRTIO_BLK_T_IN
+            && crate::mgmt::guest_tools::slot_mounted()
+            && crate::mgmt::guest_tools::read_sectors(sector, buf)
+        {
             VIRTIO_BLK_S_OK
         } else {
             VIRTIO_BLK_S_IOERR
@@ -2965,7 +3045,8 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
     }
     let ptr = ISO_PTR.load(Ordering::Acquire);
     let ilen = ISO_LEN.load(Ordering::Acquire) as usize;
-    if crate::mgmt::iso_library::present_as_cd() {
+    let tools = ISO_IS_TOOLS.load(Ordering::Acquire);
+    if tools || crate::mgmt::iso_library::present_as_cd() {
         let mut dummy = [0u8; 0];
         let mut last_avail = last;
         let mut used_idx = used_i;
@@ -2998,7 +3079,7 @@ fn drain_iso(translate: &impl Fn(u64) -> Option<u64>) {
         if notified || nreq > 0 {
             raise_blk(VirtioFn::Iso);
         }
-        if written > 0 {
+        if written > 0 && !tools {
             ISO_READ.fetch_add(u64::from(written), Ordering::AcqRel);
         }
         return;
@@ -5542,6 +5623,11 @@ fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
     let iso = ISO_VISIBLE.load(Ordering::Acquire);
     io.same(iso);
     io.same(if iso { ISO_LEN.load(Ordering::Acquire) } else { 0 });
+    io.same(if iso {
+        ISO_IS_TOOLS.load(Ordering::Acquire)
+    } else {
+        false
+    });
     if io.loading() {
         bump_blk_reset_gen();
         BLK_RECHECK_MASK.store(0, Ordering::Release);
@@ -5596,6 +5682,39 @@ mod snap_test {
             with_spare(|v| v.visible = !v.visible);
             assert!(!snapshot_check(&rec), "media set must match");
             reset();
+        });
+    }
+
+    #[test]
+    fn tools_iso_flag_mismatch_refuses_restore() {
+        use crate::mgmt::guest_tools;
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::guest::slot::with_slot(2, || {
+            crate::mgmt::iso_library::clear_library_for_test();
+            guest_tools::reset_for_test();
+            reset();
+            crate::devices::ide_cdrom::reset();
+            crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+            assert!(crate::devices::ide_cdrom::present_placeholder());
+            assert!(guest_tools::arm(42));
+            guest_tools::arm_for_slot(42);
+            assert!(present());
+            sync_tools_iso();
+            assert!(iso_visible());
+            assert!(ISO_IS_TOOLS.load(Ordering::Acquire));
+            let mut rec = vec![0u8; 64 * 1024];
+            let n = snapshot_save(&mut rec).expect("save");
+            rec.truncate(n);
+            ISO_IS_TOOLS.store(false, Ordering::Release);
+            assert!(!snapshot_check(&rec), "Tools ISO flag must match");
+            assert!(!snapshot_restore(&rec));
+            ISO_IS_TOOLS.store(true, Ordering::Release);
+            assert!(snapshot_check(&rec));
+            crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+            guest_tools::reset_for_test();
+            crate::mgmt::iso_library::clear_library_for_test();
+            reset();
+            crate::devices::ide_cdrom::reset();
         });
     }
 }

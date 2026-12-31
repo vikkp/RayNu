@@ -180,3 +180,19 @@ fn spa_post_console_keys_reach_guest_com1() {
     crate::devices::guest_irq::reset();
     println!("{M8_CONSOLE_HOST_OK_MARKER}");
 }
+
+#[test]
+fn a_chunk_that_does_not_fit_is_refused_whole() {
+    use crate::devices::guest_uart::take_host_rx;
+    uart_reset();
+    crate::devices::guest_irq::reset();
+    let chunk = b"abcdefghijkl";
+    assert_eq!(inject_operator_keys(ConsoleMode::FirmwareSpaKeys, chunk), 12);
+    assert_eq!(inject_operator_keys(ConsoleMode::FirmwareSpaKeys, chunk), 0);
+    for _ in 0..8 {
+        assert!(take_host_rx().is_some());
+    }
+    assert_eq!(inject_operator_keys(ConsoleMode::FirmwareSpaKeys, chunk), 12);
+    uart_reset();
+    crate::devices::guest_irq::reset();
+}
