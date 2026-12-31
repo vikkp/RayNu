@@ -15,8 +15,8 @@ use super::megaraid::{
     classify_ld_bytes, place_in_free_tail, LdClass, PERC_IMAGE_BYTES, SPARE_HIGH_RESERVE,
 };
 use super::perc_boot_choice::{
-    apply_spa_choice, apply_tail_choice, perc_spa_wait_required, PercChoiceApply,
-    PercSpaChoice, CHOICE_BOOT, CHOICE_REINSTALL, CHOICE_TAIL,
+    apply_spa_choice, apply_tail_choice, perc_spa_wait_required, PercChoiceApply, PercSpaChoice,
+    CHOICE_BOOT, CHOICE_REINSTALL, CHOICE_TAIL,
 };
 
 /// `GET` — spare bytes, the window, and the installed guest if the latch is set.
@@ -51,6 +51,10 @@ const CLONE_CANCEL_PATH: &str = "/perc/clone/cancel";
 const LINUX_PREFIX: &str = "/perc/guests/1/linux/";
 /// OpenAPI contract path (B12). Firmware matches [`LINUX_PREFIX`].
 const LINUX_CREATE_PATH: &str = "/perc/guests/1/linux/{mib}";
+/// OpenAPI contract path (B14). Optional RAM on Linux create.
+const LINUX_CREATE_RAM_PATH: &str = "/perc/guests/1/linux/{mib}/{ram}";
+/// OpenAPI contract path (B14). Optional RAM and vCPU on Linux create.
+const LINUX_CREATE_RAM_CPU_PATH: &str = "/perc/guests/1/linux/{mib}/{ram}/{cpu}";
 const WINDOWS_PREFIX: &str = "/perc/guests/1/windows/";
 
 /// Bytes the Guests page is allowed to place in slice 1.
@@ -60,7 +64,11 @@ pub const SLICE1_WINDOW_BYTES: u64 = PERC_IMAGE_BYTES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatalogAction {
     Start,
-    Linux { disk_mib: u32 },
+    Linux {
+        disk_mib: u32,
+        ram_mib: u32,
+        cpu: u8,
+    },
     Windows {
         disk_mib: u32,
         ram_mib: u32,
@@ -177,7 +185,7 @@ pub fn decide_with_layout(
             }
         }
         CatalogAction::Windows { .. } => CatalogDecision::Refuse(CatalogRefuse::WindowsLater),
-        CatalogAction::Linux { disk_mib } => {
+        CatalogAction::Linux { disk_mib, .. } => {
             let Some(disk_bytes) = mib_to_bytes(disk_mib) else {
                 return CatalogDecision::Refuse(CatalogRefuse::BadDisk);
             };
@@ -236,7 +244,7 @@ pub fn decide(
             }
         }
         CatalogAction::Windows { .. } => CatalogDecision::Refuse(CatalogRefuse::WindowsLater),
-        CatalogAction::Linux { disk_mib } => {
+        CatalogAction::Linux { disk_mib, .. } => {
             let Some(disk_bytes) = mib_to_bytes(disk_mib) else {
                 return CatalogDecision::Refuse(CatalogRefuse::BadDisk);
             };
@@ -401,7 +409,15 @@ pub fn guest_catalog_rest_with_body(
         Some(GuestRoute::ResumeDisk(off)) => {
             return pause_or_resume(method, authed, Some(off), false);
         }
-        Some(GuestRoute::Linux(mib)) => CatalogAction::Linux { disk_mib: mib },
+        Some(GuestRoute::Linux {
+            disk_mib,
+            ram_mib,
+            cpu,
+        }) => CatalogAction::Linux {
+            disk_mib,
+            ram_mib,
+            cpu,
+        },
         Some(GuestRoute::Windows {
             disk_mib,
             ram_mib,
@@ -439,7 +455,11 @@ enum GuestRoute {
     PauseDisk(u64),
     Resume,
     ResumeDisk(u64),
-    Linux(u32),
+    Linux {
+        disk_mib: u32,
+        ram_mib: u32,
+        cpu: u8,
+    },
     Windows {
         disk_mib: u32,
         ram_mib: u32,
@@ -480,11 +500,10 @@ fn parse_guest_route(path: &str) -> Option<GuestRoute> {
         return Some(GuestRoute::ResumeDisk(off));
     }
     let _ = LINUX_CREATE_PATH;
+    let _ = LINUX_CREATE_RAM_PATH;
+    let _ = LINUX_CREATE_RAM_CPU_PATH;
     if let Some(rest) = path.strip_prefix(LINUX_PREFIX) {
-        return Some(match parse_mib(rest) {
-            Some(mib) => GuestRoute::Linux(mib),
-            None => GuestRoute::Bad,
-        });
+        return Some(parse_linux(rest));
     }
     if let Some(rest) = path.strip_prefix(WINDOWS_PREFIX) {
         return Some(parse_windows(rest));
@@ -792,9 +811,7 @@ fn power_rest(
         Err(_) => crate::mgmt::guest_slots::free_slot().unwrap_or(0),
     };
     if let Some(a) = want {
-        if crate::mgmt::guest_slots::view(slot).on()
-            && crate::mgmt::guest_agent::is_online(slot)
-        {
+        if crate::mgmt::guest_slots::view(slot).on() && crate::mgmt::guest_agent::is_online(slot) {
             let dispatched = match a {
                 PowerAsk::Shutdown => crate::mgmt::guest_agent::request_shutdown(slot),
                 PowerAsk::Reboot => crate::mgmt::guest_agent::request_reboot(slot),
@@ -955,11 +972,19 @@ fn agent_rest(
             ready(200, &body[..n], None)
         }
         AgentRoute::Shutdown => match crate::mgmt::guest_agent::request_shutdown(slot) {
-            Ok(()) => ready(200, b"{\"ok\":true,\"ask\":\"shutdown\",\"via\":\"agent\"}", None),
+            Ok(()) => ready(
+                200,
+                b"{\"ok\":true,\"ask\":\"shutdown\",\"via\":\"agent\"}",
+                None,
+            ),
             Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
         },
         AgentRoute::Reboot => match crate::mgmt::guest_agent::request_reboot(slot) {
-            Ok(()) => ready(200, b"{\"ok\":true,\"ask\":\"reboot\",\"via\":\"agent\"}", None),
+            Ok(()) => ready(
+                200,
+                b"{\"ok\":true,\"ask\":\"reboot\",\"via\":\"agent\"}",
+                None,
+            ),
             Err(e) => ready(409, crate::mgmt::guest_agent::refuse_body(e), None),
         },
         AgentRoute::TimeSync => match crate::mgmt::guest_agent::request_time_sync(slot) {
@@ -1135,9 +1160,7 @@ fn pause_or_resume(
 /// Slot a Start of `want` takes. `Err` is the 200 body that answers
 /// without starting anything: the disk is already in a slot, or every
 /// slot has a guest.
-fn slot_for_start(
-    want: crate::mgmt::perc_boot_choice::VmcsGuest,
-) -> Result<usize, &'static [u8]> {
+fn slot_for_start(want: crate::mgmt::perc_boot_choice::VmcsGuest) -> Result<usize, &'static [u8]> {
     if crate::mgmt::guest_slots::slot_running(want).is_some() {
         return Err(b"{\"ok\":true,\"running\":true}");
     }
@@ -1155,6 +1178,35 @@ fn slot_for_install() -> Result<usize, &'static [u8]> {
 fn note_launch(slot: usize, restarted: bool) {
     if restarted || slot != 0 {
         crate::mgmt::perc_boot_choice::note_perc_relaunch();
+    }
+}
+
+fn parse_linux(rest: &str) -> GuestRoute {
+    let mut parts = rest.split('/');
+    let Some(disk) = parts.next().and_then(parse_mib) else {
+        return GuestRoute::Bad;
+    };
+    let ram = match parts.next() {
+        None => crate::mgmt::guest_cpu::DEFAULT_RAM_MIB,
+        Some(s) => match parse_mib(s) {
+            Some(v) => v,
+            None => return GuestRoute::Bad,
+        },
+    };
+    let cpu = match parts.next() {
+        None => 1,
+        Some(s) => match parse_mib(s) {
+            Some(v) if v <= u32::from(u8::MAX) => v as u8,
+            _ => return GuestRoute::Bad,
+        },
+    };
+    if parts.next().is_some() {
+        return GuestRoute::Bad;
+    }
+    GuestRoute::Linux {
+        disk_mib: disk,
+        ram_mib: ram,
+        cpu,
     }
 }
 
@@ -1219,10 +1271,7 @@ fn clone_seed_from_body(
     if body.trim().is_empty() {
         return Ok(None);
     }
-    match crate::mgmt::cloud_init::parse_seed_json(
-        body,
-        crate::mgmt::cloud_init::SeedMode::Cloud,
-    ) {
+    match crate::mgmt::cloud_init::parse_seed_json(body, crate::mgmt::cloud_init::SeedMode::Cloud) {
         Ok(input) => Ok(Some(input.spec)),
         Err(_) => Err(ready(400, b"{\"ok\":false,\"reason\":\"badseed\"}", None)),
     }
@@ -1261,7 +1310,24 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
     }
     let mut window_seed = None;
     let mut window_prior = None;
-    if let CatalogAction::Linux { disk_mib } = action {
+    let mut window_profile_prior = None;
+    let mut window_profile_saved = false;
+    if let CatalogAction::Linux {
+        disk_mib,
+        ram_mib,
+        cpu,
+    } = action
+    {
+        if !(2048..=16384).contains(&ram_mib) || ram_mib % 2 != 0 {
+            return ready(400, b"{\"ok\":false,\"reason\":\"ram\"}", None);
+        }
+        let cap = crate::mgmt::guest_cpu::cpu_max();
+        if cpu == 0 {
+            return ready(400, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+        }
+        if cpu > cap {
+            return cpu_refused(cpu, cap);
+        }
         let seed = match linux_seed_from_body(body) {
             Ok(s) => s,
             Err(resp) => return resp,
@@ -1273,11 +1339,15 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
                 if seed.is_some() && !crate::mgmt::cloud_init::has_capacity_for(u64::MAX) {
                     return ready(409, b"{\"ok\":false,\"reason\":\"seedfull\"}", None);
                 }
-                return carve_linux_tail_seed(disk_mib, true, spare, seed);
+                return carve_linux_tail_seed(disk_mib, ram_mib, cpu, true, spare, seed);
             }
             if let Some(spec) = seed {
                 if spec.mode == crate::mgmt::cloud_init::SeedMode::Autoinstall {
-                    return ready(409, b"{\"ok\":false,\"reason\":\"window_autoinstall\"}", None);
+                    return ready(
+                        409,
+                        b"{\"ok\":false,\"reason\":\"window_autoinstall\"}",
+                        None,
+                    );
                 }
                 if !crate::mgmt::cloud_init::has_capacity_for(0) {
                     return ready(409, b"{\"ok\":false,\"reason\":\"seedfull\"}", None);
@@ -1288,7 +1358,30 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
                 }
                 window_seed = Some(spec);
             }
-        } else if seed.is_some() {
+            let prior = crate::mgmt::guest_cpu::saved_profile(0);
+            if linux_profile_needed(ram_mib, cpu) {
+                if !crate::mgmt::guest_cpu::has_capacity_for(0) {
+                    if window_seed.is_some() {
+                        restore_window_seed(window_prior);
+                    }
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                window_profile_prior = Some(prior);
+                if crate::mgmt::guest_cpu::save_profile(0, cpu, false, ram_mib).is_err() {
+                    if window_seed.is_some() {
+                        restore_window_seed(window_prior);
+                    }
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                crate::mgmt::megaraid::flush_guest_cpu();
+                window_profile_saved = true;
+            } else if prior.is_some() {
+                crate::mgmt::guest_cpu::remove(0);
+                crate::mgmt::megaraid::flush_guest_cpu();
+                window_profile_prior = Some(prior);
+                window_profile_saved = true;
+            }
+        } else if seed.is_some() || linux_profile_needed(ram_mib, cpu) {
             return ready(409, b"{\"ok\":false,\"reason\":\"nodisk\"}", None);
         }
     }
@@ -1339,20 +1432,33 @@ fn apply_action_with_body(action: CatalogAction, body: &str) -> GuestCatalogHttp
             ready(409, &body[..n], None)
         }
     };
+    let accepted = matches!(
+        decided,
+        GuestCatalogHttp::Ready {
+            status: 200,
+            audit_choice: Some(_),
+            ..
+        }
+    );
+    if window_profile_saved && !accepted {
+        restore_window_profile(window_profile_prior.flatten());
+    }
     if window_seed.is_some() {
-        if matches!(
-            decided,
-            GuestCatalogHttp::Ready {
-                status: 200,
-                audit_choice: Some(_),
-                ..
-            }
-        ) {
+        if accepted {
             return seed_true(decided);
         }
         restore_window_seed(window_prior);
     }
     decided
+}
+
+fn restore_window_profile(prior: Option<(u8, bool, u32)>) {
+    if let Some((cpu, windows, ram_mib)) = prior {
+        let _ = crate::mgmt::guest_cpu::restore_profile(0, cpu, windows, ram_mib);
+    } else {
+        crate::mgmt::guest_cpu::remove(0);
+    }
+    crate::mgmt::megaraid::flush_guest_cpu();
 }
 
 fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCatalogHttp {
@@ -1406,12 +1512,37 @@ fn create_windows(disk_mib: u32, ram_mib: u32, cpu: u8, spare: u64) -> GuestCata
     }
 }
 
+#[allow(dead_code)]
 fn carve_linux_tail(disk_mib: u32, installed: bool, spare: u64) -> GuestCatalogHttp {
-    carve_linux_tail_seed(disk_mib, installed, spare, None)
+    carve_linux_tail_seed(
+        disk_mib,
+        crate::mgmt::guest_cpu::DEFAULT_RAM_MIB,
+        1,
+        installed,
+        spare,
+        None,
+    )
+}
+
+fn linux_profile_needed(ram_mib: u32, cpu: u8) -> bool {
+    ram_mib != crate::mgmt::guest_cpu::DEFAULT_RAM_MIB || cpu != 1
+}
+
+fn rollback_linux_tail(spare_off: u64, seed: bool, profile: bool) {
+    if seed && crate::mgmt::cloud_init::remove(spare_off).is_some() {
+        crate::mgmt::megaraid::flush_seeds();
+    }
+    if profile {
+        crate::mgmt::guest_cpu::remove(spare_off);
+        crate::mgmt::megaraid::flush_guest_cpu();
+    }
+    let _ = crate::mgmt::disk_store::delete_disk(spare_off);
 }
 
 fn carve_linux_tail_seed(
     disk_mib: u32,
+    ram_mib: u32,
+    cpu: u8,
     installed: bool,
     spare: u64,
     seed: Option<crate::mgmt::cloud_init::SeedSpec>,
@@ -1420,6 +1551,10 @@ fn carve_linux_tail_seed(
         Ok(s) => s,
         Err(body) => return ready(200, body, None),
     };
+    let profile = linux_profile_needed(ram_mib, cpu);
+    if profile && !crate::mgmt::guest_cpu::has_capacity_for(u64::MAX) {
+        return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+    }
     match crate::mgmt::disk_store::carve(u64::from(disk_mib)) {
         Ok(e) => {
             if let Some(spec) = seed {
@@ -1428,18 +1563,31 @@ fn carve_linux_tail_seed(
                     return ready(409, b"{\"ok\":false,\"reason\":\"seedfull\"}", None);
                 }
             }
+            if profile {
+                if !crate::mgmt::guest_cpu::has_capacity_for(e.spare_off) {
+                    rollback_linux_tail(e.spare_off, seed.is_some(), false);
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                if crate::mgmt::guest_cpu::save_profile(e.spare_off, cpu, false, ram_mib).is_err() {
+                    rollback_linux_tail(e.spare_off, seed.is_some(), false);
+                    return ready(409, b"{\"ok\":false,\"reason\":\"cpu\"}", None);
+                }
+                crate::mgmt::megaraid::flush_guest_cpu();
+            }
             let res = crate::guest::slot::with_slot(slot, || {
                 store_tail(slot, installed, spare, e.spare_off, e.disk_bytes)
             });
-            if seed.is_some() {
-                if matches!(res, GuestCatalogHttp::Ready { status: 200, .. }) {
-                    return seed_true(res);
+            if matches!(
+                res,
+                GuestCatalogHttp::Ready {
+                    status: 200,
+                    audit_choice: Some(_),
+                    ..
                 }
-                if crate::mgmt::cloud_init::remove(e.spare_off).is_some() {
-                    crate::mgmt::megaraid::flush_seeds();
-                }
-                let _ = crate::mgmt::disk_store::delete_disk(e.spare_off);
+            ) {
+                return if seed.is_some() { seed_true(res) } else { res };
             }
+            rollback_linux_tail(e.spare_off, seed.is_some(), profile);
             res
         }
         Err("full") => ready(409, b"{\"ok\":false,\"reason\":\"full\"}", None),
@@ -1701,9 +1849,7 @@ fn start_tail() -> GuestCatalogHttp {
                 let n = if w.fit { w.n } else { 0 };
                 ready(200, &body[..n], Some(CHOICE_TAIL_BOOT))
             }
-            PercChoiceApply::NoImage => {
-                ready(409, b"{\"ok\":false,\"reason\":\"notail\"}", None)
-            }
+            PercChoiceApply::NoImage => ready(409, b"{\"ok\":false,\"reason\":\"notail\"}", None),
             PercChoiceApply::AlreadyChosen => {
                 ready(409, b"{\"ok\":false,\"reason\":\"chosen\"}", None)
             }
@@ -1754,9 +1900,7 @@ fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
                 let len = if w.fit { w.n } else { 0 };
                 ready(200, &body[..len], Some(CHOICE_TAIL_BOOT))
             }
-            PercChoiceApply::NoImage => {
-                ready(409, b"{\"ok\":false,\"reason\":\"notail\"}", None)
-            }
+            PercChoiceApply::NoImage => ready(409, b"{\"ok\":false,\"reason\":\"notail\"}", None),
             PercChoiceApply::AlreadyChosen => {
                 ready(409, b"{\"ok\":false,\"reason\":\"chosen\"}", None)
             }
@@ -1770,9 +1914,8 @@ fn stop_guest(row: Option<u64>) -> GuestCatalogHttp {
         Ok(s) => s,
         Err(body) => return ready(409, body, None),
     };
-    let asked = crate::guest::slot::with_slot(slot, || {
-        crate::mgmt::perc_boot_choice::request_guest_stop()
-    });
+    let asked =
+        crate::guest::slot::with_slot(slot, || crate::mgmt::perc_boot_choice::request_guest_stop());
     if asked {
         crate::guest::slot::wake(slot);
         ready(200, b"{\"ok\":true,\"choice\":\"stop\"}", None)
@@ -1837,8 +1980,8 @@ fn store_choice(choice: u8, installed: bool) -> GuestCatalogHttp {
                 } else {
                     crate::boot::raynu_f_flag::request_installed_boot();
                     crate::mgmt::guest_nic_start::on_accepted_start(0);
-                    crate::mgmt::guest_cpu::on_accepted_start(0);
                 }
+                crate::mgmt::guest_cpu::on_accepted_start(0);
                 crate::mgmt::cloud_init::on_accepted_start(0);
                 let body: &[u8] = if choice == CHOICE_REINSTALL {
                     b"{\"ok\":true,\"choice\":\"reinstall\"}"
@@ -1847,9 +1990,7 @@ fn store_choice(choice: u8, installed: bool) -> GuestCatalogHttp {
                 };
                 ready(200, body, Some(choice))
             }
-            PercChoiceApply::NoImage => {
-                ready(409, b"{\"ok\":false,\"reason\":\"noimage\"}", None)
-            }
+            PercChoiceApply::NoImage => ready(409, b"{\"ok\":false,\"reason\":\"noimage\"}", None),
             PercChoiceApply::AlreadyChosen => {
                 ready(409, b"{\"ok\":false,\"reason\":\"chosen\"}", None)
             }
@@ -2068,8 +2209,11 @@ fn cached_tails() -> ([FoundDisk; GUEST_DISK_MAX], usize) {
         let spare = crate::mgmt::megaraid::perc_spare_bytes();
         let installed = crate::mgmt::megaraid::perc_image_boot_latched();
         let limit = if installed {
-            crate::mgmt::iso_library::library_floor(spare, crate::mgmt::iso_library::high_end_held_bytes())
-                .unwrap_or(spare)
+            crate::mgmt::iso_library::library_floor(
+                spare,
+                crate::mgmt::iso_library::high_end_held_bytes(),
+            )
+            .unwrap_or(spare)
         } else {
             0
         };
@@ -2193,7 +2337,9 @@ fn write_list_json(
         });
         w.s("\",\"disk_mib\":");
         w.u(numbers.used_bytes / (1024 * 1024));
-        w.s(",\"image_type\":\"linux_iso\",\"start\":");
+        w.s(",\"image_type\":\"linux_iso\",\"ram_mib\":");
+        w.u(u64::from(crate::mgmt::guest_cpu::ram_mib(0)));
+        w.s(",\"start\":");
         w.s(if start { "true" } else { "false" });
         w.s(",\"stop\":");
         w.s(if stop { "true" } else { "false" });
@@ -2238,7 +2384,9 @@ fn write_list_json(
             w.u(u64::from(crate::mgmt::guest_cpu::ram_mib(disk.spare_off)));
             w.s(",\"start\":");
         } else {
-            w.s(",\"image_type\":\"linux_iso\",\"start\":");
+            w.s(",\"image_type\":\"linux_iso\",\"ram_mib\":");
+            w.u(u64::from(crate::mgmt::guest_cpu::ram_mib(disk.spare_off)));
+            w.s(",\"start\":");
         }
         let template = crate::mgmt::disk_store::is_template(disk.spare_off);
         let cloning = crate::mgmt::disk_clone::is_busy(disk.spare_off)
@@ -2284,10 +2432,14 @@ fn write_list_json(
         } else {
             core::str::from_utf8(&iso_name[..iso_n]).unwrap_or("ubuntu")
         };
-        let safe = shown.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')
+        let safe = shown
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        w.s(if safe && !shown.is_empty() {
+            shown
+        } else {
+            "ubuntu"
         });
-        w.s(if safe && !shown.is_empty() { shown } else { "ubuntu" });
         w.s("\",\"state\":\"");
         w.s(if chosen { "loading" } else { "waiting" });
         w.s("\",\"disk_mib\":");
@@ -2302,9 +2454,10 @@ fn write_list_json(
         w.s(if stop { "true" } else { "false" });
         if stop {
             w.s(",\"paused\":");
-            let paused = views.iter().enumerate().any(|(s, v)| {
-                v.cd && v.on() && crate::mgmt::guest_pause::frozen(s)
-            });
+            let paused = views
+                .iter()
+                .enumerate()
+                .any(|(s, v)| v.cd && v.on() && crate::mgmt::guest_pause::frozen(s));
             w.s(if paused { "true" } else { "false" });
         }
         w.s(",\"act\":\"ISO\"}");
@@ -2332,10 +2485,7 @@ fn running_slot_for_window(views: &[crate::mgmt::guest_slots::SlotView]) -> Opti
         .map(|(i, _)| i)
 }
 
-fn running_slot_for_tail(
-    views: &[crate::mgmt::guest_slots::SlotView],
-    off: u64,
-) -> Option<usize> {
+fn running_slot_for_tail(views: &[crate::mgmt::guest_slots::SlotView], off: u64) -> Option<usize> {
     views
         .iter()
         .enumerate()
@@ -3029,7 +3179,14 @@ mod guest_catalog_test {
             spare_off: SLICE1_WINDOW_BYTES,
             disk_bytes: ten,
         }];
-        let n = write_list_json(&mut buf, n, true, &[crate::mgmt::guest_slots::SlotView::EMPTY], true, &disks);
+        let n = write_list_json(
+            &mut buf,
+            n,
+            true,
+            &[crate::mgmt::guest_slots::SlotView::EMPTY],
+            true,
+            &disks,
+        );
         let body = core::str::from_utf8(&buf[..n]).unwrap_or("");
         assert!(body.ends_with('}'), "{body}");
         assert!(body.contains("\"build_sha\":\""), "{body}");
@@ -3181,11 +3338,29 @@ mod guest_catalog_test {
             CatalogDecision::Refuse(CatalogRefuse::WindowsLater)
         );
         assert_eq!(
-            decide(spare, window, true, CatalogAction::Linux { disk_mib: 0 }),
+            decide(
+                spare,
+                window,
+                true,
+                CatalogAction::Linux {
+                    disk_mib: 0,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
+            ),
             CatalogDecision::Refuse(CatalogRefuse::BadDisk)
         );
         assert_eq!(
-            decide(spare, window, true, CatalogAction::Linux { disk_mib: 8192 }),
+            decide(
+                spare,
+                window,
+                true,
+                CatalogAction::Linux {
+                    disk_mib: 8192,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
+            ),
             CatalogDecision::InstallLinux {
                 disk_bytes: SLICE1_WINDOW_BYTES
             }
@@ -3195,7 +3370,11 @@ mod guest_catalog_test {
                 spare,
                 window,
                 true,
-                CatalogAction::Linux { disk_mib: 10240 }
+                CatalogAction::Linux {
+                    disk_mib: 10240,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
             ),
             CatalogDecision::PlaceTail {
                 spare_off: SLICE1_WINDOW_BYTES,
@@ -3203,7 +3382,16 @@ mod guest_catalog_test {
             }
         );
         assert!(matches!(
-            decide(0, window, false, CatalogAction::Linux { disk_mib: 10240 }),
+            decide(
+                0,
+                window,
+                false,
+                CatalogAction::Linux {
+                    disk_mib: 10240,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
+            ),
             CatalogDecision::Refuse(CatalogRefuse::LargerThanWindow { .. })
         ));
         assert!(matches!(
@@ -3212,7 +3400,9 @@ mod guest_catalog_test {
                 window,
                 true,
                 CatalogAction::Linux {
-                    disk_mib: 4_000_000
+                    disk_mib: 4_000_000,
+                    ram_mib: 2048,
+                    cpu: 1,
                 }
             ),
             CatalogDecision::Refuse(CatalogRefuse::LargerThanTail { .. })
@@ -3233,7 +3423,11 @@ mod guest_catalog_test {
                 true,
                 occupied,
                 0,
-                CatalogAction::Linux { disk_mib: 20480 }
+                CatalogAction::Linux {
+                    disk_mib: 20480,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
             ),
             CatalogDecision::PlaceTail {
                 spare_off: occupied,
@@ -3248,7 +3442,11 @@ mod guest_catalog_test {
                 true,
                 crate::mgmt::iso_library::library_floor(spare, iso).unwrap(),
                 iso,
-                CatalogAction::Linux { disk_mib: 10240 }
+                CatalogAction::Linux {
+                    disk_mib: 10240,
+                    ram_mib: 2048,
+                    cpu: 1
+                }
             ),
             CatalogDecision::Refuse(CatalogRefuse::LargerThanTail { .. })
         ));
@@ -3392,9 +3590,8 @@ mod guest_catalog_test {
         );
         assert_eq!(st, 200, "{body}");
         assert!(body.contains("\"n\":2"), "{body}");
-        let (st, body) = exchange(
-            "GET /perc/guests HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
-        );
+        let (st, body) =
+            exchange("GET /perc/guests HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n");
         assert_eq!(st, 200, "{body}");
         assert!(body.contains("\"cpu_max\":4"), "{body}");
         assert!(body.contains("\"cpu\":[{\"off\":42,\"n\":2}]"), "{body}");
@@ -3439,7 +3636,9 @@ mod guest_catalog_test {
         let spare = crate::mgmt::megaraid::perc_spare_bytes();
         let first = create_windows(64, 4096, 2, spare);
         match first {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = core::str::from_utf8(&body[..len]).unwrap_or("");
                 assert_eq!(status, 200, "{text}");
             }
@@ -3451,7 +3650,9 @@ mod guest_catalog_test {
         assert!(crate::mgmt::guest_cpu::is_windows(first_off));
         let second = create_windows(64, 4096, 2, spare);
         match second {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = core::str::from_utf8(&body[..len]).unwrap_or("");
                 assert_eq!(status, 409, "{text}");
                 assert!(text.contains("chosen"), "{text}");
@@ -3571,7 +3772,9 @@ mod guest_catalog_test {
         assert_eq!(unauth, GuestCatalogHttp::Unauthorized);
         let idle = guest_catalog_rest(RestMethod::Get, "/perc/guests/agent", true);
         match idle {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
                 assert!(std::str::from_utf8(&body[..len]).unwrap().contains("idle"));
             }
@@ -3582,7 +3785,9 @@ mod guest_catalog_test {
         crate::guest::slot::with_slot(0, || apply_spa_choice(true, CHOICE_BOOT));
         let offline = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent/shutdown", true);
         match offline {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 409, "{t}");
                 assert!(t.contains("offline"), "{t}");
@@ -3594,7 +3799,9 @@ mod guest_catalog_test {
         });
         let shut = guest_catalog_rest(RestMethod::Post, "/perc/guests/power/shutdown", true);
         match shut {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{t}");
                 assert!(t.contains("\"via\":\"agent\""), "{t}");
@@ -3621,7 +3828,9 @@ mod guest_catalog_test {
         });
         let full = guest_catalog_rest(RestMethod::Post, "/perc/guests/agent/shutdown", true);
         match full {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 409, "{t}");
                 assert!(t.contains("tx_full"), "{t}");
@@ -3641,9 +3850,7 @@ mod guest_catalog_test {
         let html = include_str!("../assets/webui.html");
         assert!(html.contains("f-host"));
         assert!(html.contains("/seed"));
-        assert!(
-            crate::mgmt::webui::webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP
-        );
+        assert!(crate::mgmt::webui::webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
         let bad = guest_catalog_rest_with_body(
             RestMethod::Post,
             "/perc/guests/1/linux/10240",
@@ -3651,9 +3858,13 @@ mod guest_catalog_test {
             r#"{"hostname":"bad host","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
         );
         match bad {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 400);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("badseed"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("badseed"));
             }
             other => panic!("{other:?}"),
         }
@@ -3663,9 +3874,13 @@ mod guest_catalog_test {
         let carved = crate::mgmt::disk_store::carve(64).unwrap();
         let nodisk = guest_catalog_rest(RestMethod::Get, "/perc/guests/disk/99/seed", true);
         match nodisk {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("nodisk"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("nodisk"));
             }
             other => panic!("{other:?}"),
         }
@@ -3682,7 +3897,9 @@ mod guest_catalog_test {
         }
         let got = guest_catalog_rest(RestMethod::Get, &path, true);
         match got {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{t}");
                 assert!(t.contains("web01"), "{t}");
@@ -3699,18 +3916,26 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
         );
         match win {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("windows"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("windows"));
             }
             other => panic!("{other:?}"),
         }
         crate::mgmt::guest_cpu::remove(carved.spare_off);
         let del = guest_catalog_rest(RestMethod::Delete, &path, true);
         match del {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 200);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("cleared"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("cleared"));
             }
             other => panic!("{other:?}"),
         }
@@ -3767,9 +3992,13 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"autoinstall"}"#,
         );
         match nodisk {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("nodisk"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("nodisk"));
             }
             other => panic!("{other:?}"),
         }
@@ -3789,7 +4018,9 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"autoinstall"}"#,
         );
         match created {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{t}");
                 assert!(t.ends_with(",\"seed\":true}"), "{t}");
@@ -3912,7 +4143,9 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"autoinstall"}"#,
         );
         match auto {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 409, "{t}");
                 assert!(t.contains("window_autoinstall"), "{t}");
@@ -3941,7 +4174,13 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"cloud"}"#,
         );
         match running {
-            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+            GuestCatalogHttp::Ready {
+                status,
+                body,
+                len,
+                audit_choice,
+                ..
+            } => {
                 let t = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{t}");
                 assert!(t.contains("running"), "{t}");
@@ -3978,9 +4217,13 @@ mod guest_catalog_test {
             true,
         );
         match start {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("template"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("template"));
             }
             other => panic!("{other:?}"),
         }
@@ -3990,9 +4233,13 @@ mod guest_catalog_test {
             true,
         );
         match next {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("template"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("template"));
             }
             other => panic!("{other:?}"),
         }
@@ -4019,9 +4266,13 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
         );
         match seed {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("cloning"));
             }
             other => panic!("{other:?}"),
         }
@@ -4029,9 +4280,7 @@ mod guest_catalog_test {
         assert!(html.contains("/clone"));
         assert!(html.contains("clone-st"));
         assert!(html.contains("/template"));
-        assert!(
-            crate::mgmt::webui::webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP
-        );
+        assert!(crate::mgmt::webui::webui_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
         let _ = crate::mgmt::disk_clone::cancel_clone();
         assert!(!crate::mgmt::disk_store::disk_known(dst));
         crate::mgmt::disk_clone::reset_for_test();
@@ -4053,7 +4302,9 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab"}"#,
         );
         match omitted {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{text}");
             }
@@ -4086,7 +4337,9 @@ mod guest_catalog_test {
             r#"{"hostname":"web01","username":"ubuntu","ssh_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJustATestKeyBlob0123456789ab","mode":"autoinstall"}"#,
         );
         match auto {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
                 assert!(std::str::from_utf8(&body[..len])
                     .unwrap()
@@ -4110,9 +4363,13 @@ mod guest_catalog_test {
         crate::mgmt::disk_store::set_template(disk.spare_off, true).unwrap();
         let templ = guest_catalog_rest(RestMethod::Post, "/perc/guests/2/start", true);
         match templ {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("template"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("template"));
             }
             other => panic!("{other:?}"),
         }
@@ -4120,9 +4377,13 @@ mod guest_catalog_test {
         let (_dst, _) = crate::mgmt::disk_clone::start_clone(disk.spare_off, None).unwrap();
         let cloning = guest_catalog_rest(RestMethod::Post, "/perc/guests/2/start", true);
         match cloning {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 assert_eq!(status, 409);
-                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("cloning"));
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("cloning"));
             }
             other => panic!("{other:?}"),
         }
@@ -4138,9 +4399,7 @@ mod guest_catalog_test {
         {
             assert!(crate::mgmt::disk_clone::step_clone_with(
                 16,
-                |_s, _d, _total, _rel, _buf| {
-                    crate::mgmt::megaraid::CloneChunkOutcome::Copied
-                }
+                |_s, _d, _total, _rel, _buf| { crate::mgmt::megaraid::CloneChunkOutcome::Copied }
             ));
             guard += 1;
             assert!(guard < 10_000, "clone did not finish");
@@ -4164,7 +4423,9 @@ mod guest_catalog_test {
 
         let list = guest_catalog_rest(RestMethod::Get, "/perc/guests", true);
         match list {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{text}");
                 assert!(
@@ -4182,7 +4443,9 @@ mod guest_catalog_test {
             true,
         );
         match start {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = std::str::from_utf8(&body[..len]).unwrap();
                 assert!(
                     !text.contains("nodisk"),
@@ -4302,7 +4565,9 @@ mod guest_catalog_test {
 
         let live = guest_catalog_rest(RestMethod::Get, "/perc/guests", true);
         match live {
-            GuestCatalogHttp::Ready { status, body, len, .. } => {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
                 let text = std::str::from_utf8(&body[..len]).unwrap();
                 assert_eq!(status, 200, "{text}");
                 assert!(len > 0 && len < CATALOG_BODY_CAP, "{len} {text}");
@@ -4316,7 +4581,10 @@ mod guest_catalog_test {
         let on = crate::mgmt::host_overview::overview_json(&mut overview);
         assert!(on > 0, "overview_json truncated");
         let overview_body = core::str::from_utf8(&overview[..on]).unwrap_or("");
-        assert!(overview_body.starts_with("{\"ok\":true,\"guests\":{"), "{overview_body}");
+        assert!(
+            overview_body.starts_with("{\"ok\":true,\"guests\":{"),
+            "{overview_body}"
+        );
         assert!(overview_body.ends_with("}}"), "{overview_body}");
         assert_eq!(
             overview_body.matches("\"name\":\"disk\"").count(),
@@ -4338,5 +4606,359 @@ mod guest_catalog_test {
         crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
         crate::mgmt::disk_store::reset_for_test();
         clear_perc_spa_choice_for_test();
+    }
+
+    #[test]
+    fn b14_linux_create_optional_ram_cpu_and_rollback() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+
+        let bad_ram =
+            guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288/2047/1", true);
+        match bad_ram {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                assert_eq!(status, 400);
+                assert!(std::str::from_utf8(&body[..len]).unwrap().contains("ram"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let bad_cpu =
+            guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288/4096/9", true);
+        match bad_cpu {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                assert_eq!(status, 409);
+                assert!(std::str::from_utf8(&body[..len])
+                    .unwrap()
+                    .contains("host cores"));
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let created =
+            guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288/4096/2", true);
+        match created {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut disks = [(0u64, 0u64); 4];
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let off = disks[0].0;
+        assert!(!crate::mgmt::guest_cpu::is_windows(off));
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(off), 4096);
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 2);
+
+        let listed = guest_catalog_rest(RestMethod::Get, "/perc/guests", true);
+        match listed {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(t.contains("\"image_type\":\"linux_iso\""), "{t}");
+                assert!(t.contains("\"ram_mib\":4096"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let refused =
+            guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288/4096/2", true);
+        match refused {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("chosen"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        assert_eq!(disks[0].0, off);
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(off), 4096);
+        assert_eq!(crate::mgmt::guest_cpu::count(off), 2);
+
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        let plain = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288", true);
+        match plain {
+            GuestCatalogHttp::Ready {
+                status, body, len, ..
+            } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let plain_off = disks[0].0;
+        assert!(!crate::mgmt::guest_cpu::is_windows(plain_off));
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(plain_off), 2048);
+        assert_eq!(crate::mgmt::guest_cpu::count(plain_off), 1);
+
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_plain_linux_tail_rolls_back_when_store_tail_refuses() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+
+        let first = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288", true);
+        match first {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        let mut disks = [(0u64, 0u64); 4];
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        let off = disks[0].0;
+
+        let refused = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/12288", true);
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("chosen"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::disk_store::copy_disks(&mut disks), 1);
+        assert_eq!(disks[0].0, off);
+
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::iso_library::clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_window_linux_profile_applies_and_restores_on_refuse() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+
+        crate::mgmt::guest_cpu::save_profile(0, 1, false, 3072).unwrap();
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::apply_spa_choice(true, CHOICE_BOOT);
+        });
+        crate::guest::slot::set_on(0, true);
+        let refused = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/8192/4096/2",
+            true,
+        );
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(t.contains("running"), "{t}");
+                assert!(audit_choice.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            crate::mgmt::guest_cpu::saved_profile(0),
+            Some((1, false, 3072))
+        );
+
+        crate::guest::slot::set_on(0, false);
+        clear_perc_spa_choice_for_test();
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+        });
+        let accepted = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/8192/4096/2",
+            true,
+        );
+        match accepted {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(audit_choice.is_some(), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(0), 4096);
+        assert_eq!(crate::mgmt::guest_cpu::count(0), 2);
+        assert!(!crate::mgmt::guest_cpu::is_windows(0));
+
+        crate::guest::slot::set_on(0, false);
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::iso_library::clear_library_for_test();
+    }
+
+    fn b14_reset_linux_lab() {
+        crate::mgmt::iso_library::clear_library_for_test();
+        crate::mgmt::disk_store::reset_for_test();
+        crate::mgmt::guest_cpu::restore(&[0u8; 512]);
+        crate::mgmt::cloud_init::reset_for_test();
+        clear_perc_spa_choice_for_test();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(false);
+        for s in 0..4 {
+            crate::guest::slot::set_on(s, false);
+            crate::guest::slot::with_slot(s, || {
+                let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+            });
+        }
+    }
+
+    #[test]
+    fn b14_linux_window_reinstall_rearms_profile_after_windows() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        b14_reset_linux_lab();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        crate::mgmt::guest_cpu::save_profile(0, 2, true, 4096).unwrap();
+        crate::guest::slot::with_slot(0, || {
+            crate::mgmt::guest_cpu::on_accepted_start(0);
+            assert!(crate::mgmt::guest_cpu::armed_windows());
+            assert_eq!(crate::mgmt::guest_cpu::armed_ram_mib(), 4096);
+        });
+
+        let created = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/8192/3072/2",
+            true,
+        );
+        match created {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(audit_choice.is_some(), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        crate::guest::slot::with_slot(0, || {
+            assert_eq!(crate::mgmt::guest_cpu::armed(), 2);
+            assert_eq!(crate::mgmt::guest_cpu::armed_ram_mib(), 3072);
+            assert!(!crate::mgmt::guest_cpu::armed_windows());
+        });
+        b14_reset_linux_lab();
+    }
+
+    #[test]
+    fn b14_default_window_create_clears_stale_profile() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        b14_reset_linux_lab();
+        crate::mgmt::megaraid::set_perc_image_boot_latched_for_test(true);
+        crate::mgmt::disk_store::attach_vd(1, IRON_LD1_BYTES, false, true, false).unwrap();
+        crate::mgmt::guest_cpu::save_profile(0, 2, false, 4096).unwrap();
+
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::apply_spa_choice(true, CHOICE_BOOT);
+        });
+        crate::guest::slot::set_on(0, true);
+        let refused = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/8192", true);
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(t.contains("running"), "{t}");
+                assert!(audit_choice.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            crate::mgmt::guest_cpu::saved_profile(0),
+            Some((2, false, 4096))
+        );
+
+        crate::guest::slot::set_on(0, false);
+        clear_perc_spa_choice_for_test();
+        crate::guest::slot::with_slot(0, || {
+            let _ = crate::mgmt::perc_boot_choice::rearm_guest_after_stop();
+        });
+        let accepted = guest_catalog_rest(RestMethod::Post, "/perc/guests/1/linux/8192", true);
+        match accepted {
+            GuestCatalogHttp::Ready { status, body, len, audit_choice, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 200, "{t}");
+                assert!(audit_choice.is_some(), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(crate::mgmt::guest_cpu::saved_profile(0).is_none());
+        assert_eq!(crate::mgmt::guest_cpu::ram_mib(0), 2048);
+        assert_eq!(crate::mgmt::guest_cpu::count(0), 1);
+        b14_reset_linux_lab();
+    }
+
+    #[test]
+    fn b14_nondefault_linux_create_needs_attached_disk() {
+        let _iso = crate::mgmt::iso_library::iso_test_lock();
+        b14_reset_linux_lab();
+        let refused = guest_catalog_rest(
+            RestMethod::Post,
+            "/perc/guests/1/linux/12288/4096/2",
+            true,
+        );
+        match refused {
+            GuestCatalogHttp::Ready { status, body, len, .. } => {
+                let t = std::str::from_utf8(&body[..len]).unwrap();
+                assert_eq!(status, 409, "{t}");
+                assert!(t.contains("nodisk"), "{t}");
+            }
+            other => panic!("{other:?}"),
+        }
+        b14_reset_linux_lab();
     }
 }

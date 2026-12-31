@@ -651,10 +651,21 @@ impl FirmwareState {
         // staged shim is the file GRUB needs as its prefix.
         let n = match join_grub_load_path(staged, opened, &mut buf) {
             Some(n) if n <= GRUB_PATH_CAP => n,
-            _ => match join_grub_load_path(staged, b"grubx64.efi", &mut buf) {
-                Some(n) => n,
-                None => return,
-            },
+            _ => {
+                let base = match opened.iter().rposition(|&c| c == b'\\' || c == b'/') {
+                    Some(i) => &opened[i + 1..],
+                    None => opened,
+                };
+                let fallback = if base.is_empty() {
+                    b"grubx64.efi".as_slice()
+                } else {
+                    base
+                };
+                match join_grub_load_path(staged, fallback, &mut buf) {
+                    Some(n) => n,
+                    None => return,
+                }
+            }
         };
         self.grub_open_path[..n].copy_from_slice(&buf[..n]);
         for b in &mut self.grub_open_path[n..] {
@@ -1651,7 +1662,7 @@ fn publish_grub_open_path(st: &mut FirmwareState, mem: &dyn GuestMem) -> bool {
     if n == 0 || n > st.grub_open_path.len() {
         return false;
     }
-    let mut buf = [0u8; 96];
+    let mut buf = [0u8; GRUB_PATH_CAP * 2 + 10];
     let Some(bytes) = super::protocol::encode_filepath_device_path(&st.grub_open_path[..n], &mut buf)
     else {
         return false;

@@ -29,6 +29,11 @@ pub const UBUNTU_2604_LIVE_SERVER_NAME: &str = "ubuntu-26.04-live-server-amd64.i
 /// menu file from the ISO through `BlockIo` (`4e9ebcdb`). The stored ISO is
 /// not rewritten. Alpine disk boot does not get this.
 pub const LIBRARY_SERIAL_ARG: &str = "console=ttyS0";
+/// Added after [`LIBRARY_SERIAL_ARG`] on non-casper library menus (Debian,
+/// RHEL-family, SUSE). Linux makes the last `console=` its `/dev/console`.
+/// With `tty0` last, kernel logs reach both serial and VGA, and installers
+/// such as YaST2, Debian GTK, and Anaconda open on the VGA display.
+pub const LIBRARY_VGA_CONSOLE_ARG: &str = "console=tty0";
 /// Skip Subiquity's cloud-config load. `5f24b74e` ran cloud-init through
 /// `boot stage final` with `ci.ds=None`. The tty stayed on
 /// `waiting for cloud-init` because a finished status then calls
@@ -280,12 +285,8 @@ pub fn adopt_stored_ubuntu(spare_bytes: u64, occupied_end: u64) -> bool {
         return false;
     }
     RECEIVED.store(STORED_UBUNTU_BYTES, Ordering::Release);
-    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-    {
-        crate::boot::serial::write_line_nowait(
-            "boot: M8.8 library ISO waiting (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-        );
-    }
+    set_iso_name(UBUNTU_2604_LIVE_SERVER_NAME.as_bytes());
+    log_library_iso("boot: M8.8 library ISO waiting (");
     true
 }
 
@@ -312,12 +313,7 @@ pub fn arm_cd_boot() -> bool {
     }
     let first = !CD_BOOT.swap(true, Ordering::AcqRel);
     if first {
-        #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
-        {
-            crate::boot::serial::write_line_nowait(
-                "boot: M8.8 library CD chosen (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-            );
-        }
+        log_library_iso("boot: M8.8 library CD chosen (");
     }
     true
 }
@@ -580,6 +576,24 @@ fn set_iso_name(name: &[u8]) {
 /// Stored upload name. Empty when the client did not send one.
 pub fn held_name() -> ([u8; 64], usize) {
     iso_name_bytes()
+}
+
+/// Upload name for COM2, or `library.iso` when the client sent none.
+/// Control bytes and non-ASCII are replaced with `?` so the serial line stays printable.
+pub fn iso_name_or_default() -> ([u8; 64], usize) {
+    let (mut name, n) = iso_name_bytes();
+    if n == 0 {
+        let fallback = b"library.iso";
+        name[..fallback.len()].copy_from_slice(fallback);
+        (name, fallback.len())
+    } else {
+        for b in &mut name[..n] {
+            if !(0x20..=0x7e).contains(b) {
+                *b = b'?';
+            }
+        }
+        (name, n)
+    }
 }
 
 fn iso_name_bytes() -> ([u8; 64], usize) {
@@ -1096,13 +1110,35 @@ fn note_c6_ready(total: u64, dig: &[u8; 32]) {
     }
 }
 
-fn note_library_stored() {
+fn log_library_iso(prefix: &str) {
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
-        crate::boot::serial::write_line_nowait(
-            "boot: M8.8 library CD stored (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-        );
+        let (name, name_n) = iso_name_or_default();
+        let mut line = [0u8; 160];
+        let suffix = b"; bytes unchanged)";
+        let prefix_b = prefix.as_bytes();
+        if prefix_b.len() + name_n + suffix.len() > line.len() {
+            return;
+        }
+        let mut n = 0usize;
+        line[n..n + prefix_b.len()].copy_from_slice(prefix_b);
+        n += prefix_b.len();
+        line[n..n + name_n].copy_from_slice(&name[..name_n]);
+        n += name_n;
+        line[n..n + suffix.len()].copy_from_slice(suffix);
+        n += suffix.len();
+        if let Ok(text) = core::str::from_utf8(&line[..n]) {
+            crate::boot::serial::write_line_nowait(text);
+        }
     }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = prefix;
+    }
+}
+
+fn note_library_stored() {
+    log_library_iso("boot: M8.8 library CD stored (");
 }
 
 /// `POST /perc/library/{off}/{total}` with a raw body. `None` when this is
@@ -1378,6 +1414,13 @@ mod iso_library_test {
             UBUNTU_2604_LIVE_SERVER_NAME,
             "ubuntu-26.04-live-server-amd64.iso"
         );
+        let (fallback, fallback_n) = iso_name_or_default();
+        if iso_name_bytes().1 == 0 {
+            assert_eq!(&fallback[..fallback_n], b"library.iso");
+        } else {
+            let (held, held_n) = iso_name_bytes();
+            assert_eq!(&fallback[..fallback_n], &held[..held_n]);
+        }
         note_install_failed();
         assert_eq!(held_bytes(), iso);
         assert!(note_installed_disk_booted());
@@ -1624,6 +1667,23 @@ mod iso_library_test {
             name: [0; 64],
         };
         assert!(!restore_iso_meta(&meta));
+        clear_library_for_test();
+    }
+
+    #[test]
+    fn b14_iso_name_or_default_sanitizes_com2_bytes() {
+        let _iso = super::iso_test_lock();
+        clear_library_for_test();
+        let (empty, empty_n) = iso_name_or_default();
+        assert_eq!(&empty[..empty_n], b"library.iso");
+
+        set_iso_name(b"debian-12.5.0-amd64-netinst.iso");
+        let (ok, ok_n) = iso_name_or_default();
+        assert_eq!(&ok[..ok_n], b"debian-12.5.0-amd64-netinst.iso");
+
+        set_iso_name(b"bad\r\n\0\xffname.iso");
+        let (dirty, dirty_n) = iso_name_or_default();
+        assert_eq!(&dirty[..dirty_n], b"bad????name.iso");
         clear_library_for_test();
     }
 }

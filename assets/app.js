@@ -106,11 +106,21 @@
   var image = document.getElementById("f-image");
   if (image) {
     image.addEventListener("change", function () {
-      if (image.value !== "windows_iso") return;
+      var t = image.value;
       var ram = document.getElementById("f-ram");
+      var cpu = document.getElementById("f-cpu");
       var disk = document.getElementById("f-disk");
-      if (ram && R.num("f-ram", 0) < 4096) ram.value = "4096";
-      if (disk && R.num("f-disk", 0) < 40960) disk.value = "40960";
+      var ramN = R.num("f-ram", 0);
+      var cpuN = R.num("f-cpu", 0);
+      if (ram) {
+        if (t === "windows_iso" && ramN <= 2048) ram.value = "4096";
+        if (t === "linux_iso" && ramN == 4096) ram.value = "2048";
+      }
+      if (cpu) {
+        if (t === "windows_iso" && cpuN <= 1) cpu.value = "2";
+        if (t === "linux_iso" && cpuN == 2) cpu.value = "1";
+      }
+      if (t === "windows_iso" && disk && R.num("f-disk", 0) < 40960) disk.value = "40960";
     });
   }
 

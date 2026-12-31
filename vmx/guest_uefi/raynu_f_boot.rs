@@ -178,12 +178,22 @@ pub(super) fn raynu_f_note_esp_grub_cfg<R: crate::raynu_f::fat::VolumeRead>(
     let ubuntu = file(crate::raynu_f::fat::GRUB_CFG_PATH_UBUNTU);
     let boot = file(crate::raynu_f::fat::GRUB_CFG_PATH_BOOT);
     let alpine = file(crate::raynu_f::fat::GRUB_CFG_PATH_ALPINE);
-    match crate::raynu_f::fat::pick_grub_cfg_for_loader(
-        loader,
-        ubuntu.as_ref(),
-        boot.as_ref(),
-        alpine.as_ref(),
-    ) {
+    let mut sibling = [0u8; 80];
+    let sibling_hit = crate::raynu_f::fat::sibling_grub_cfg_path(loader, &mut sibling).and_then(|n| {
+        file(&sibling[..n]).map(|e| (n, e.size))
+    });
+    let picked = if let Some((n, bytes)) = sibling_hit {
+        Some((&sibling[..n], bytes))
+    } else {
+        crate::raynu_f::fat::pick_grub_cfg_for_loader(
+            loader,
+            ubuntu.as_ref(),
+            boot.as_ref(),
+            alpine.as_ref(),
+        )
+        .map(|(path, bytes)| (path, bytes))
+    };
+    match picked {
         Some((path, bytes)) => {
             serial::write_str("boot: RayNu-F grubcfg=yes path=");
             for &b in path {
@@ -743,9 +753,12 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
     layout: &crate::raynu_f::FirmwareImageLayout,
     ram_hpa: u64,
 ) -> Option<u64> {
-    serial::write_line(
-        "boot: RayNu-F library CD (ubuntu-26.04-live-server-amd64.iso; bytes unchanged)",
-    );
+    serial::write_str("boot: RayNu-F library CD (");
+    let (iso_name, iso_n) = crate::mgmt::iso_library::iso_name_or_default();
+    for &b in &iso_name[..iso_n] {
+        serial::write_byte(b);
+    }
+    serial::write_line("; bytes unchanged)");
     let et = match crate::mgmt::el_torito::parse_el_torito_read(library_iso_sector) {
         Ok(v) => v,
         Err(_) => {
@@ -804,12 +817,10 @@ pub(super) unsafe fn raynu_f_stage_library_bootloader(
             layout.sfs,
         );
         let mut dp = [0u8; crate::raynu_f::protocol::DEVICE_PATH_BYTES];
-        crate::raynu_f::protocol::encode_cd_device_path(
-            1,
-            u64::from(et.load_lba),
-            u64::from(et.sector_count),
-            &mut dp,
-        );
+        // HANDLE_CD BlockIo is the whole CD. A Media/CDROM node is a GRUB
+        // efidisk partition child, so prefix/cmdpath stay empty and GRUB
+        // drops to grub> instead of (cd0)/EFI/BOOT/grub.cfg.
+        crate::raynu_f::protocol::encode_whole_cd_device_path(&mut dp);
         let mem_dp = SlabMem {
             hpa: ram_hpa,
             len: GUEST_UEFI_LOW_RAM_BYTES,

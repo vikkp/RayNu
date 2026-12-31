@@ -978,10 +978,6 @@ pub(super) unsafe fn ensure_above4g_slab() {
         hpa = run;
         ABOVE4G_HPA.store(hpa, Ordering::Release);
         ABOVE4G_ALLOC_BYTES.store(want, Ordering::Release);
-        // ADR-027: never hold GuestLock while zeroing a multi-GiB slab.
-        without_guest_lock(|| {
-            core::ptr::write_bytes(hpa as *mut u8, 0, want as usize);
-        });
     }
     let claimed = ABOVE4G_ALLOC_BYTES.load(Ordering::Acquire);
     if !b23_claim_exclusive(hpa, claimed) {
@@ -989,6 +985,11 @@ pub(super) unsafe fn ensure_above4g_slab() {
         publish(0);
         return;
     }
+    // ADR-027: never hold GuestLock while zeroing a multi-GiB slab.
+    // A reused Stop→Start slab is zeroed here too, after the exclusive claim.
+    without_guest_lock(|| {
+        core::ptr::write_bytes(hpa as *mut u8, 0, want as usize);
+    });
     // One 2 MiB page holds the PD pages for PDPT[4..]. Retained across Stop.
     let mut pool = ABOVE4G_PD_POOL.load(Ordering::Acquire);
     if pool == 0 {
