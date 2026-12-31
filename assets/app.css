@@ -244,4 +244,5 @@ button.tools-on{border-color:var(--nav);color:var(--nav)}
 .ds-label{display:inline-block;margin-left:.6rem;padding:.05rem .5rem;font-size:.75rem;font-weight:600;color:var(--top);background:#e3f1f0;border:1px solid #b0dfdc;border-radius:999px}
 .kpi-sub{display:block;font-size:.75rem;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .vnic-note{font-size:.8rem;color:var(--muted);padding:.5rem .7rem;background:var(--bg);border-left:3px solid var(--accent);border-radius:4px}
+.ds-xfer{font-size:.8rem;color:var(--muted);padding:.45rem .7rem;margin:.4rem 0;background:var(--bg);border-left:3px solid var(--nav);border-radius:4px;user-select:all;overflow-wrap:anywhere}
 

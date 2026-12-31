@@ -154,6 +154,25 @@ pub fn perc_spare_write_sector(lba: u64, sector: &[u8; 512]) -> bool {
     }
 }
 
+/// Multi-sector WRITE(16) of the armed spare. Up to 64 KiB per command.
+/// LBA 0 is refused. No per-sector readback. Host and QEMU return false.
+/// PercLock is taken once for the whole buffer.
+pub fn perc_spare_write_bulk(lba: u64, buf: &[u8]) -> bool {
+    if buf.is_empty() || buf.len() % 512 != 0 || lba == 0 {
+        return false;
+    }
+    let _perc = crate::mgmt::perc_lock::Guard::lock();
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        perc_spare_write_bulk_uefi(lba, buf)
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = (lba, buf);
+        false
+    }
+}
+
 /// One or more 512-byte sectors from the armed spare. Never a WRITE.
 /// Host and QEMU return false. The iron marker prints on the first success.
 pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
@@ -1609,6 +1628,28 @@ pub fn pack_ld_read16_chunk(
     put_u64(&mut f, 0x30, data_phys);
     put_u32(&mut f, 0x38, data_bytes);
     if !frame_is_read(&f) || frame_is_write(&f) || f[0] != MFI_CMD_LD_SCSI_IO {
+        return None;
+    }
+    Some(f)
+}
+
+/// Polled WRITE(16) of 1 to 128 blocks. LBA 0 is refused. Sense is the
+/// 32 bytes after the payload. No doorbell.
+pub fn pack_ld_write16_chunk(
+    target_id: u8,
+    lba: u64,
+    blocks: u32,
+    data_phys: u64,
+) -> Option<[u8; MFI_FRAME_BYTES]> {
+    if lba == 0 || blocks == 0 || blocks > LIBRARY_WRITE_SECTORS {
+        return None;
+    }
+    let f = encode_polled_write16(target_id, lba, blocks, data_phys)?;
+    if !frame_is_write(&f) || frame_is_read(&f) || f[0] != MFI_CMD_LD_SCSI_IO {
+        return None;
+    }
+    let cdb_lba = u64::from_be_bytes(f[0x22..0x2A].try_into().ok()?);
+    if cdb_lba != lba || cdb_lba == 0 {
         return None;
     }
     Some(f)
@@ -4361,6 +4402,26 @@ fn issue_ld_read16_n(
     Some(poll_mfi_status(frame_phys as *mut u8))
 }
 
+/// Polled WRITE(16) of 1 to 128 blocks. Payload is copied into the DMA
+/// page first. LBA 0 is refused by the packer. No readback.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn issue_ld_write16_n(
+    bar: u64,
+    target: u8,
+    lba: u64,
+    blocks: u32,
+    frame_phys: u64,
+    data_phys: u64,
+    payload: &[u8],
+) -> Option<(u8, bool)> {
+    let nbytes = usize::try_from(blocks).ok()?.checked_mul(512)?;
+    if payload.len() != nbytes {
+        return None;
+    }
+    let wr = pack_ld_write16_chunk(target, lba, blocks, data_phys)?;
+    post_ld_write16(bar, frame_phys, data_phys, &wr, payload)
+}
+
 /// Whether the spare already holds the copied image.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 enum ImagePresent {
@@ -5426,6 +5487,56 @@ fn perc_spare_write_one_uefi(lba: u64, sector: &[u8; 512]) -> bool {
         return false;
     }
     write_sector_readback(bar, target, lba, frame, data, sector)
+}
+
+/// Bulk spare WRITE(16). Up to [`perc_guest_max_bytes`] per command.
+/// LBA 0 and any run past the LD are refused. No readback.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_spare_write_bulk_uefi(lba: u64, buf: &[u8]) -> bool {
+    let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+    let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+    let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+    let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+    let ok_range = lba != 0
+        && bytes >= 512
+        && bar != 0
+        && frame != 0
+        && !buf.is_empty()
+        && buf.len() % 512 == 0
+        && lba
+            .checked_mul(512)
+            .and_then(|off| off.checked_add(buf.len() as u64))
+            .is_some_and(|end| end <= bytes);
+    if !ok_range {
+        return false;
+    }
+    let max = perc_guest_max_bytes();
+    let mut off = 0usize;
+    while off < buf.len() {
+        let sec = lba + (off as u64 / 512);
+        if sec == 0 {
+            return false;
+        }
+        let n = perc_io_chunk_var(buf.len() - off, max);
+        if n == 0 {
+            return false;
+        }
+        let data_phys = perc_io_data_phys(n);
+        if data_phys == 0 {
+            return false;
+        }
+        let blocks = (n / 512) as u32;
+        let Some((st, timed_out)) =
+            issue_ld_write16_n(bar, target, sec, blocks, frame, data_phys, &buf[off..off + n])
+        else {
+            return false;
+        };
+        if timed_out || st != MFI_STAT_OK {
+            return false;
+        }
+        off += n;
+    }
+    true
 }
 
 /// Linux earlycon share drops [`crate::boot::serial::write_line`]. Iron

@@ -870,6 +870,11 @@
     });
   }
   watch(disks, labelDisks);
+  if (disks && !$("ds-xfer")) {
+    var note = el("p", "note ds-xfer", "Export or import a stopped disk with the CLI: raynu disk export <off> --out disk.qcow2 --format qcow2 · raynu disk import disk.vmdk", disks.parentNode);
+    note.id = "ds-xfer";
+    disks.parentNode.insertBefore(note, disks);
+  }
 
   var fill = $("iso-fill"), tile = $("t-iso"), isoDot = $("d-iso"), status = $("status");
   var file = $("f-file");
