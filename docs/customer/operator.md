@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13` and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13`, disk export and import `C14`, and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -94,6 +94,8 @@ The top line of **Datastore** shows total, used, and free space, and the largest
 | **Grow** | Enlarges a disk in place. Enter the new total size, up to the `max` on the row. Disks cannot shrink. Extend the partition and filesystem inside the guest afterward. |
 | **Install ISO** | Boots the staged ISO with this disk attached and opens the console. The installer can overwrite what is on the disk. |
 | **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. |
+
+Below the disk table, a CLI hint banner reads **Export or import a stopped disk with the CLI** and shows the `raynu disk export` / `raynu disk import` forms (`C14`). Export and import work on a stopped disk in `raw`, `qcow2`, or `VMDK` format and run from the [Operator CLI](#operator-cli-raynu), not from a page button.
 
 ### Match a disk to its guest
 
@@ -483,6 +485,8 @@ Login saves the host, the trust setting, and the session token in `~/.config/ray
 | `raynu host overview` | Shows guests, build, clock, address, port roles, and update state in one reply. |
 | `raynu guest list` | Lists guests. |
 | `raynu disk list` | Lists datastore disks. |
+| `raynu disk export <off> --out <file> [--format raw\|qcow2\|vmdk]` | Exports a stopped guest disk or template to an image file. `raw` is the default; `qcow2` and `vmdk` are written sparse. The reply reports the raw SHA-256 of the disk contents. |
+| `raynu disk import <file> [--off <disk>] [--format auto\|raw\|qcow2\|vmdk] [--name <display_name>] [--yes]` | Imports a `raw`, `qcow2`, or `VMDK` image onto a guest disk. Without `--off` it carves a new disk sized to the image; `--name` sets the guest display name. `--format auto` detects the image type. |
 | `raynu iso upload <file> [--resume\|--force]` | Uploads an ISO to the [ISO Library](#iso-library) and checks that the SHA-256 on the host matches your file. |
 | `raynu audit export` | Exports the audit chain inventory. `--format json` is the default, `--format csv` gives CSV, and `--out <file>` writes a file. |
 | `raynu logs host\|guest [--follow]` | Shows the host log or a guest serial log. `logs guest <slot>` picks a slot. `--follow` keeps printing new output. |
@@ -499,6 +503,7 @@ These commands ask `[y/N]` before they run:
 
 - `host poweroff` and `host panic`
 - `disk install <off>`, `disk delete <off>`, and `guest boot reinstall`
+- `disk import <file> --off <off>` (overwriting an existing disk asks `[y/N]` and exits `2` in non-interactive mode without `--yes`)
 - `vd attach <id> --force`
 - `iso clear`, `host addr clear`, `host cert clear`, and `host idrac clear`
 
@@ -512,6 +517,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 - PR #541 verified live R640 `host update upload` of an image larger than 4 MiB, then rollback, over TLS, without overwriting `BOOTX64.EFI`.
 - The live R640 session used the macOS build of `raynu 0.1.0`. Linux builds are covered by CI and host tests.
 - `raynu logout` server-side revocation is covered by loopback E2E tests (`raynu_cli/tests/e2e.rs`). The live E10 session revoked tokens with HTTPS `POST /auth/logout`.
+- PR #549 (`C14`) verified a live R640 round-trip with the macOS build of `raynu` from `a4789b28` against `https://10.99.99.201:8443` using `--insecure`: a 64 MiB synthetic sparse `raw` image imported with auto-carve, exported as `raw`, sparse `qcow2`, and sparse `vmdk` with the same raw SHA-256 each time, then re-imported from `qcow2` and `vmdk` with `--yes` and exported again unchanged. The session also confirmed the `409 running`, `409 template`, `404 nodisk`, `401 unauthorized`, and `400 badrange` refusals and the non-TTY `rc=2` without `--yes`. It did not boot an imported OS image or run an external `qemu-img check` on the exported files. Paused/cloning/snapshotting refusals, keep-alive body slicing and retry, QCOW2 backing-file and oversized-L1 rejection, VMDK multi-extent/delta/footer rejection, and hosted descriptor+flat VMDK import are covered by unit and E2E tests (`mgmt/disk_xfer_test.rs`, `raynu_cli/`), not by live iron.
 
 ## Operational Limits
 

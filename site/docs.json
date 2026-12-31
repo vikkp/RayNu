@@ -388,7 +388,15 @@
             },
             {
               "type": "text",
-              "text": " and disk health "
+              "text": ", disk export and import "
+            },
+            {
+              "type": "code",
+              "text": "C14"
+            },
+            {
+              "type": "text",
+              "text": ", and disk health "
             },
             {
               "type": "code",
@@ -1753,6 +1761,92 @@
                 }
               ]
             ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Below the disk table, a CLI hint banner reads "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Export or import a stopped disk with the CLI"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and shows the "
+            },
+            {
+              "type": "code",
+              "text": "raynu disk export"
+            },
+            {
+              "type": "text",
+              "text": " / "
+            },
+            {
+              "type": "code",
+              "text": "raynu disk import"
+            },
+            {
+              "type": "text",
+              "text": " forms ("
+            },
+            {
+              "type": "code",
+              "text": "C14"
+            },
+            {
+              "type": "text",
+              "text": "). Export and import work on a stopped disk in "
+            },
+            {
+              "type": "code",
+              "text": "raw"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "qcow2"
+            },
+            {
+              "type": "text",
+              "text": ", or "
+            },
+            {
+              "type": "code",
+              "text": "VMDK"
+            },
+            {
+              "type": "text",
+              "text": " format and run from the "
+            },
+            {
+              "type": "link",
+              "href": "#operator/operator-cli-raynu",
+              "doc": "operator",
+              "anchor": "operator-cli-raynu",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Operator CLI"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", not from a page button."
+            }
           ]
         },
         {
@@ -7470,6 +7564,106 @@
               [
                 {
                   "type": "code",
+                  "text": "raynu disk export <off> --out <file> [--format raw|qcow2|vmdk]"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Exports a stopped guest disk or template to an image file. "
+                },
+                {
+                  "type": "code",
+                  "text": "raw"
+                },
+                {
+                  "type": "text",
+                  "text": " is the default; "
+                },
+                {
+                  "type": "code",
+                  "text": "qcow2"
+                },
+                {
+                  "type": "text",
+                  "text": " and "
+                },
+                {
+                  "type": "code",
+                  "text": "vmdk"
+                },
+                {
+                  "type": "text",
+                  "text": " are written sparse. The reply reports the raw SHA-256 of the disk contents."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu disk import <file> [--off <disk>] [--format auto|raw|qcow2|vmdk] [--name <display_name>] [--yes]"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Imports a "
+                },
+                {
+                  "type": "code",
+                  "text": "raw"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "qcow2"
+                },
+                {
+                  "type": "text",
+                  "text": ", or "
+                },
+                {
+                  "type": "code",
+                  "text": "VMDK"
+                },
+                {
+                  "type": "text",
+                  "text": " image onto a guest disk. Without "
+                },
+                {
+                  "type": "code",
+                  "text": "--off"
+                },
+                {
+                  "type": "text",
+                  "text": " it carves a new disk sized to the image; "
+                },
+                {
+                  "type": "code",
+                  "text": "--name"
+                },
+                {
+                  "type": "text",
+                  "text": " sets the guest display name. "
+                },
+                {
+                  "type": "code",
+                  "text": "--format auto"
+                },
+                {
+                  "type": "text",
+                  "text": " detects the image type."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
                   "text": "raynu iso upload <file> [--resume|--force]"
                 }
               ],
@@ -7753,6 +7947,42 @@
               "spans": [
                 {
                   "type": "code",
+                  "text": "disk import <file> --off <off>"
+                },
+                {
+                  "type": "text",
+                  "text": " (overwriting an existing disk asks "
+                },
+                {
+                  "type": "code",
+                  "text": "[y/N]"
+                },
+                {
+                  "type": "text",
+                  "text": " and exits "
+                },
+                {
+                  "type": "code",
+                  "text": "2"
+                },
+                {
+                  "type": "text",
+                  "text": " in non-interactive mode without "
+                },
+                {
+                  "type": "code",
+                  "text": "--yes"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "code",
                   "text": "vd attach <id> --force"
                 }
               ]
@@ -7990,6 +8220,190 @@
                 {
                   "type": "text",
                   "text": "."
+                }
+              ]
+            },
+            {
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "PR #549 ("
+                },
+                {
+                  "type": "code",
+                  "text": "C14"
+                },
+                {
+                  "type": "text",
+                  "text": ") verified a live R640 round-trip with the macOS build of "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu"
+                },
+                {
+                  "type": "text",
+                  "text": " from "
+                },
+                {
+                  "type": "code",
+                  "text": "a4789b28"
+                },
+                {
+                  "type": "text",
+                  "text": " against "
+                },
+                {
+                  "type": "code",
+                  "text": "https://10.99.99.201:8443"
+                },
+                {
+                  "type": "text",
+                  "text": " using "
+                },
+                {
+                  "type": "code",
+                  "text": "--insecure"
+                },
+                {
+                  "type": "text",
+                  "text": ": a 64 MiB synthetic sparse "
+                },
+                {
+                  "type": "code",
+                  "text": "raw"
+                },
+                {
+                  "type": "text",
+                  "text": " image imported with auto-carve, exported as "
+                },
+                {
+                  "type": "code",
+                  "text": "raw"
+                },
+                {
+                  "type": "text",
+                  "text": ", sparse "
+                },
+                {
+                  "type": "code",
+                  "text": "qcow2"
+                },
+                {
+                  "type": "text",
+                  "text": ", and sparse "
+                },
+                {
+                  "type": "code",
+                  "text": "vmdk"
+                },
+                {
+                  "type": "text",
+                  "text": " with the same raw SHA-256 each time, then re-imported from "
+                },
+                {
+                  "type": "code",
+                  "text": "qcow2"
+                },
+                {
+                  "type": "text",
+                  "text": " and "
+                },
+                {
+                  "type": "code",
+                  "text": "vmdk"
+                },
+                {
+                  "type": "text",
+                  "text": " with "
+                },
+                {
+                  "type": "code",
+                  "text": "--yes"
+                },
+                {
+                  "type": "text",
+                  "text": " and exported again unchanged. The session also confirmed the "
+                },
+                {
+                  "type": "code",
+                  "text": "409 running"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "409 template"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "404 nodisk"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "401 unauthorized"
+                },
+                {
+                  "type": "text",
+                  "text": ", and "
+                },
+                {
+                  "type": "code",
+                  "text": "400 badrange"
+                },
+                {
+                  "type": "text",
+                  "text": " refusals and the non-TTY "
+                },
+                {
+                  "type": "code",
+                  "text": "rc=2"
+                },
+                {
+                  "type": "text",
+                  "text": " without "
+                },
+                {
+                  "type": "code",
+                  "text": "--yes"
+                },
+                {
+                  "type": "text",
+                  "text": ". It did not boot an imported OS image or run an external "
+                },
+                {
+                  "type": "code",
+                  "text": "qemu-img check"
+                },
+                {
+                  "type": "text",
+                  "text": " on the exported files. Paused/cloning/snapshotting refusals, keep-alive body slicing and retry, QCOW2 backing-file and oversized-L1 rejection, VMDK multi-extent/delta/footer rejection, and hosted descriptor+flat VMDK import are covered by unit and E2E tests ("
+                },
+                {
+                  "type": "code",
+                  "text": "mgmt/disk_xfer_test.rs"
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "code",
+                  "text": "raynu_cli/"
+                },
+                {
+                  "type": "text",
+                  "text": "), not by live iron."
                 }
               ]
             }

@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 89,
+      "lived": 90,
       "in flight": 0,
-      "planned": 45,
+      "planned": 44,
       "total": 134
     }
   },
@@ -499,10 +499,10 @@
         {
           "id": "C14",
           "capability": "Export / import guest disks (raw, qcow2, VMDK)",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "M5.5",
-          "note": "VMDK convert is the migration engine",
+          "note": "Iron PR #549 (`cursor/wave-13-c14-disk-export-import`), regular merge `0f36531a2272cfc14b159e370e8c24f9f381ad09`. Audited source `a4789b28884dc69f65e8511180a88590078eb8c9`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=06540f72c46f` / CI run `53033309283`. Clock `1798752279`. `sbverify` `Signature verification OK`. Unsigned EFI 4,442,624 B SHA-256 `9d6b255cc97fd13a048f08dccb1689b87fbc03e57b6b5ffb780c97d32fabccba`. Signed EFI == Cruzer `/mnt/EFI/BOOT/BOOTX64.EFI` 4,444,192 B SHA-256 `d1b3b01706a913fbbd97c76d310dc5032be6f7374d4e4745a12846dfa55f3095`. `GET /app2.js` HTTP 200 `bytes=38893`, exact match to `a4789b28:assets/app2.js`. 9 guests intact (`#3 raynusrv2` running on Node 0 `c0`/`c1`; PR #542 custom names `Alpine 2 8192` and `RayNuSrv3` restored across reboot). C16 iDRAC9 `Thermal 4 max 25C · fans 16 · PSU 2/2 · 175 W · Storage OK 2 VDs · 5 drives`. Live `raynu` CLI (built from `a4789b28`, macOS, against `https://10.99.99.201:8443` with `--insecure`): 64 MiB (`67,108,864 B`) synthetic sparse `raw` source image `SRC_SHA=5913bef6370de5f5524c1053bfe7249ebf69581b746e4126c360c1b35da8e566`; `disk import` raw (auto-carve + `--name C14-Test`) `off=137440002048`, `bytes=67108864`, `format=\"raw\"`, `sha256=5913bef6370de5f5524c1053bfe7249ebf69581b746e4126c360c1b35da8e566`; `disk export` raw (`67,108,864 B`), sparse `qcow2` (`589,824 B`), and sparse `vmdk` (`327,680 B`) all reported exact raw `sha256=5913bef6370de5f5524c1053bfe7249ebf69581b746e4126c360c1b35da8e566`; non-TTY `disk import --off 137440002048` without `--yes` exited `rc=2` (`needs confirmation; pass --yes in non-interactive mode`); overwrite `disk import` of `qcow2` and `vmdk` (`--off 137440002048 --yes`) and final `disk export --format raw` matched `AFTER_VMDK_SHA=5913bef6370de5f5524c1053bfe7249ebf69581b746e4126c360c1b35da8e566`. Negative firmware guards: running guest `#3` (`19327352832`) `GET /chunk` → `409 running`; template `#5` (`73015492608`) `POST /chunk` → `409 template` and `POST /flush` → `409 template`; unknown `999999` → `404 nodisk`; unauthenticated → `401 unauthorized`; unaligned offset `123` → `400 badrange`. Cleanup `POST /perc/disks/137440002048/delete` HTTP 200 `deleted`; E10 `POST /auth/logout` HTTP 200 `revoked:1`. Live iron round-trip used a 64 MiB synthetic sparse test image with `--insecure` rather than booting an imported OS image or running external `qemu-img check` on the exported files. Paused/cloning/snapshotting 409 guards, pipelined keep-alive Content-Length slicing, QCOW2 backing-file/huge-L1 rejection, VMDK multi-extent/delta/footer rejection, hosted descriptor+flat VMDK import, and keep-alive transient retry were verified by unit/E2E tests in `mgmt/disk_xfer_test.rs` and `raynu_cli/` rather than fault-injected on live iron. `RAYNU-V-AUDIT: DiskFlushed` is a host-log audit line outside the chained audit export. Evidence `docs/evidence/r640/2026-12-31-06540f72-wave-13-c14-disk-export-import-ok.md`. Wave 13 stays current and open (3 lived / 0 in flight / 7 planned: `C13`, `C14`, and `C16` lived). S1 stays 68 of 68. Final is 90 of 134 (0 in flight, 44 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "13"
         },
         {
@@ -559,9 +559,9 @@
           "total": 9
         },
         "Final": {
-          "lived": 11,
+          "lived": 12,
           "in flight": 0,
-          "planned": 8,
+          "planned": 7,
           "total": 19
         }
       }
@@ -940,7 +940,7 @@
           "status": "planned",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "COM2 is the log today",
+          "note": "COM2 is the log today; include encrypted 64 KiB PERC high-metadata host config bundle export/restore for DR (network, port roles, operator/TOTP, TLS cert, iDRAC pin, guest metadata)",
           "wave": "14"
         },
         {
@@ -1777,9 +1777,9 @@
       "iron": "C9",
       "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
-        "lived": 2,
+        "lived": 3,
         "in flight": 0,
-        "planned": 8,
+        "planned": 7,
         "total": 10
       },
       "closed": false
@@ -1938,12 +1938,6 @@
     {
       "id": "C12",
       "capability": "Thin provisioning",
-      "status": "planned",
-      "role": "host-first"
-    },
-    {
-      "id": "C14",
-      "capability": "Export / import guest disks (raw, qcow2, VMDK)",
       "status": "planned",
       "role": "host-first"
     },
