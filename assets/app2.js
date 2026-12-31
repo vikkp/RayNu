@@ -930,13 +930,14 @@
       + "<div id=\"thin-disks\"></div>";
     ds.appendChild(box);
     $("thin-pool-new").onclick = function () { post("/perc/thin/pool", { pool_mib: Number($("thin-pool-mib").value) }); };
-    $("thin-pool-del").onclick = function () { post("/perc/thin/pool/delete"); };
+    $("thin-pool-del").onclick = function () { if (!confirm("Delete thin pool?")) return; post("/perc/thin/pool/delete"); };
     $("thin-disk-new").onclick = function () { post("/perc/thin/disks", { virtual_mib: Number($("thin-virt-mib").value) }); };
   }
   function post(path, body) {
     R.api("POST", path, body ? JSON.stringify(body) : undefined).then(function (res) {
       if (R.setS) R.setS(res.ok ? "Thin store updated" : ("Thin refused (" + res.status + ")"));
       load(true); if (R.loadSpare) R.loadSpare();
+      var rf = $("btn-refresh"); if (rf) rf.click();
     }).catch(function () { if (R.setS) R.setS("Thin request dropped"); });
   }
   var lastThin = null;
@@ -946,11 +947,16 @@
       var m = cell && /@(\d+) MiB/.exec(cell.textContent || "");
       if (!m) return;
       var hit = ((j && j.disks) || []).some(function (d) { return String(Math.round(d.off / 1048576)) === m[1]; });
-      var tag = row.querySelector(".thin-tag");
+      var tag = cell.querySelector(".thin-tag");
       if (hit && !tag) {
         tag = document.createElement("span"); tag.className = "thin-tag"; tag.textContent = "THIN";
-        row.appendChild(tag);
+        cell.appendChild(tag);
       } else if (!hit && tag) tag.remove();
+      var acts = row.children[2];
+      if (acts) {
+        var grow = acts.querySelector("button");
+        if (grow && grow.textContent === "Grow") grow.disabled = !!hit || grow.disabled;
+      }
     });
   }
   function paint(j) {

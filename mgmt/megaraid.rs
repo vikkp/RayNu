@@ -154,6 +154,58 @@ pub fn perc_spare_write_sector(lba: u64, sector: &[u8; 512]) -> bool {
     }
 }
 
+/// Multi-sector WRITE(16) of the armed spare. Chunks are at most
+/// [`perc_guest_max_bytes`] (64 KiB). PercLock covers one chunk. No
+/// per-sector readback. LBA 0 is refused. Host and QEMU return false.
+pub fn perc_spare_write_bulk(lba: u64, buf: &[u8]) -> bool {
+    if buf.is_empty() || buf.len() % 512 != 0 || lba == 0 {
+        return false;
+    }
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+        let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+        let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+        let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+        let end = lba
+            .checked_mul(512)
+            .and_then(|off| off.checked_add(buf.len() as u64));
+        if bytes < 512 || bar == 0 || frame == 0 || end.is_none_or(|e| e > bytes) {
+            return false;
+        }
+        let max = perc_guest_max_bytes();
+        let mut off = 0usize;
+        while off < buf.len() {
+            let n = perc_io_chunk_var(buf.len() - off, max);
+            if n == 0 {
+                return false;
+            }
+            let data_phys = perc_io_data_phys(n);
+            if data_phys == 0 {
+                return false;
+            }
+            let blocks = (n / 512) as u32;
+            let sec = lba + (off as u64 / 512);
+            let _perc = crate::mgmt::perc_lock::Guard::lock();
+            let Some((st, timed_out)) =
+                issue_ld_write16_n(bar, target, sec, blocks, frame, data_phys, &buf[off..off + n])
+            else {
+                return false;
+            };
+            if timed_out || st != MFI_STAT_OK {
+                return false;
+            }
+            off += n;
+        }
+        true
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        let _ = (lba, buf);
+        false
+    }
+}
+
 /// One or more 512-byte sectors from the armed spare. Never a WRITE.
 /// Host and QEMU return false. The iron marker prints on the first success.
 pub fn perc_spare_read(lba: u64, buf: &mut [u8]) -> bool {
@@ -4323,6 +4375,24 @@ fn perc_io_data_phys(nbytes: usize) -> u64 {
     } else {
         PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire)
     }
+}
+
+/// Polled WRITE(16) of 1 to 128 blocks. LBA 0 is refused. No readback.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn issue_ld_write16_n(
+    bar: u64,
+    target: u8,
+    lba: u64,
+    blocks: u32,
+    frame_phys: u64,
+    data_phys: u64,
+    payload: &[u8],
+) -> Option<(u8, bool)> {
+    if lba == 0 || payload.len() != (blocks as usize).saturating_mul(512) {
+        return None;
+    }
+    let wr = encode_polled_write16(target, lba, blocks, data_phys)?;
+    post_ld_write16(bar, frame_phys, data_phys, &wr, payload)
 }
 
 /// Polled READ(16) of 1 to 128 blocks. Sense is the 32 bytes after the

@@ -321,17 +321,14 @@ pub fn fits_attached(off: u64, bytes: u64) -> bool {
     if off < data_start() {
         return false;
     }
-    if disk_ent_of(off).is_some_and(|e| e.flags == DISK_FLAG_THIN) {
-        return disk_ent_of(off).is_some_and(|e| e.disk_bytes == bytes);
-    }
-    if off.saturating_add(bytes) > cap {
-        return false;
-    }
     let Some(ent) = disk_ent_of(off) else {
         return false;
     };
     if ent.flags == DISK_FLAG_THIN {
-        return ent.disk_bytes == bytes;
+        return ent.disk_bytes == bytes && off.saturating_add(THIN_TOKEN_BYTES) <= cap;
+    }
+    if off.saturating_add(bytes) > cap {
+        return false;
     }
     ent.disk_bytes == bytes && ent.flags == DISK_FLAG_GUEST_DISK
 }
@@ -859,6 +856,51 @@ pub fn insert_thin_disk(virtual_bytes: u64) -> Result<DiskEnt, &'static str> {
     Ok(made)
 }
 
+/// Drop a thin-disk table token without touching the thin pool map.
+pub fn drop_thin_disk_token(off: u64) -> Result<(), &'static str> {
+    if !attached() {
+        return Err("unattached");
+    }
+    with_table(|t| {
+        let n = t.count as usize;
+        let Some(i) = t.ents[..n].iter().position(|e| e.spare_off == off) else {
+            return Err("missing");
+        };
+        if t.ents[i].flags != DISK_FLAG_THIN {
+            return Err("not_thin");
+        }
+        let prev = *t;
+        t.ents.copy_within(i + 1..n, i);
+        t.ents[n - 1] = DiskEnt {
+            spare_off: 0,
+            disk_bytes: 0,
+            flags: 0,
+        };
+        t.count -= 1;
+        t.gen = t.gen.wrapping_add(1);
+        if !commit(t) {
+            *t = prev;
+            return Err("commit");
+        }
+        Ok(())
+    })
+}
+
+/// Live `DISK_FLAG_THIN` offsets.
+pub fn thin_disk_offs() -> ([u64; DATASTORE_DISK_MAX], usize) {
+    with_table(|t| {
+        let mut out = [0u64; DATASTORE_DISK_MAX];
+        let mut n = 0usize;
+        for e in t.ents[..t.count as usize].iter() {
+            if e.flags == DISK_FLAG_THIN {
+                out[n] = e.spare_off;
+                n += 1;
+            }
+        }
+        (out, n)
+    })
+}
+
 /// Drop the hidden thin-pool extent. Refuses while any thin disk remains.
 pub fn delete_thin_pool_extent(off: u64) -> Result<(), &'static str> {
     if !attached() {
@@ -1065,7 +1107,10 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     })?;
     crate::audit_log!(crate::audit::AuditEvent::DiskDeleted { spare_off: off });
     if was_thin {
-        let _ = crate::mgmt::thin_store::reclaim_disk(off);
+        if crate::mgmt::thin_store::reclaim_disk(off).is_err() {
+            #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+            crate::boot::serial::write_line_nowait("boot: C12 thin reclaim failed");
+        }
     }
     crate::mgmt::guest_tools::forget(off);
     if crate::mgmt::cloud_init::remove(off).is_some() {

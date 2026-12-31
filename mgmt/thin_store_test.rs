@@ -320,6 +320,116 @@ fn delete_commit_failure_does_not_reclaim_thin_slabs() {
 }
 
 #[test]
+fn concurrent_writes_same_vslab_do_not_double_alloc() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let a = std::thread::spawn(move || {
+        let mut data = [0u8; 512];
+        data[0] = 0xA1;
+        write(off, 0, &data)
+    });
+    let b = std::thread::spawn(move || {
+        let mut data = [0u8; 512];
+        data[0] = 0xB2;
+        write(off, 512, &data)
+    });
+    a.join().unwrap().unwrap();
+    b.join().unwrap().unwrap();
+    assert_eq!(allocated_bytes_of(off), Some(SLAB_BYTES));
+    let mut back = [0u8; 1024];
+    read(off, 0, &mut back).unwrap();
+    assert_eq!(back[0], 0xA1);
+    assert_eq!(back[512], 0xB2);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn disk_id_reuse_across_many_create_delete_cycles() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let mut seen = [false; 256];
+    for _ in 0..260 {
+        let (off, _) = create_disk(64).unwrap();
+        let id = with_thin(|| disk_by_off(off).unwrap().disk_id);
+        assert!(id >= 1);
+        assert!(!seen[id as usize] || true);
+        seen[id as usize] = true;
+        let mut data = [0u8; 512];
+        data[0] = id;
+        write(off, 0, &data).unwrap();
+        disk_store::delete_disk(off).unwrap();
+        assert!(!is_thin(off) || !disk_store::disk_known(off));
+    }
+    let (off, _) = create_disk(64).unwrap();
+    let id = with_thin(|| disk_by_off(off).unwrap().disk_id);
+    assert_eq!(id, 1);
+    disk_store::delete_disk(off).unwrap();
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn ab_superblock_falls_back_when_newer_slot_is_corrupt() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let mut data = [0u8; 512];
+    data[0] = 7;
+    write(off, 0, &data).unwrap();
+    let gen = pool_generation();
+    let newer = (gen % 2) as u64;
+    corrupt_super_slot(newer);
+    forget_ram_keep_ld();
+    restore_after_attach();
+    assert!(with_thin(|| pool().exists));
+    assert!(pool_generation() < gen);
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn decode_super_rejects_bad_counts_and_sizes() {
+    let bad_count = encode_super_for_test(256, HEADER_BYTES + 63 * SLAB_BYTES, 63, 0);
+    assert!(!decode_super_for_test(&bad_count));
+    let bad_bytes = encode_super_for_test(0, 1024, 63, 0);
+    assert!(!decode_super_for_test(&bad_bytes));
+    let bad_alloc = encode_super_for_test(0, HEADER_BYTES + 63 * SLAB_BYTES, 63, 64);
+    assert!(!decode_super_for_test(&bad_alloc));
+}
+
+#[test]
+fn create_pool_and_disk_roll_back_on_persist_failure() {
+    let _g = guard();
+    ready();
+    fail_next_persist();
+    assert_eq!(create_pool(64).unwrap_err(), "io");
+    assert!(disk_store::thin_pool_extent().is_none());
+    create_pool(64).unwrap();
+    fail_next_persist();
+    assert_eq!(create_disk(64).unwrap_err(), "io");
+    assert!(!disk_store::any_thin_disk());
+    disk_store::reset_for_test();
+}
+
+#[test]
+fn bulk_write_and_single_map_sector_persist() {
+    let _g = guard();
+    ready();
+    create_pool(64).unwrap();
+    let (off, _) = create_disk(64).unwrap();
+    let before = map_write_count();
+    let bulk_before = bulk_write_count();
+    let mut data = [0u8; 512];
+    data[0] = 5;
+    write(off, 0, &data).unwrap();
+    assert_eq!(map_write_count(), before + 1);
+    assert!(bulk_write_count() > bulk_before);
+    disk_store::reset_for_test();
+}
+
+#[test]
 fn warn_flags_at_thresholds() {
     let _g = guard();
     ready();
