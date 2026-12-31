@@ -77,6 +77,11 @@
           "text": "Match a disk to its guest"
         },
         {
+          "id": "disk-and-controller-health-c16",
+          "level": 3,
+          "text": "Disk and controller health (C16)"
+        },
+        {
           "id": "protection-guards",
           "level": 3,
           "text": "Protection guards"
@@ -380,6 +385,14 @@
             {
               "type": "code",
               "text": "C13"
+            },
+            {
+              "type": "text",
+              "text": " and disk health "
+            },
+            {
+              "type": "code",
+              "text": "C16"
             },
             {
               "type": "text",
@@ -1277,6 +1290,41 @@
           "spans": [
             {
               "type": "text",
+              "text": "Under that panel, the "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Storage"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " summary badge shows disk and controller health from iDRAC Redfish. Clicking the badge opens "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
               "text": "Below that, Port 3 and Port 4 show their role ("
             },
             {
@@ -1763,6 +1811,130 @@
             {
               "type": "text",
               "text": "Guest numbers follow disk order and can shift when you carve or delete a disk. Use the offset to be sure."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "disk-and-controller-health-c16",
+          "text": "Disk and controller health (C16)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Disk and controller health (C16)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " renders the "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk & Controller Health (iDRAC Redfish)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " panel. It lists controllers, virtual disks, and physical drives. Each drive row shows status, predictive failure, SSD life, rebuild progress, and health."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "When iDRAC is not configured, the panel shows "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Configure iDRAC"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", which opens "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Configure → iDRAC"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Poll iDRAC now"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " asks the host to refresh storage telemetry."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The page reads this data from "
+            },
+            {
+              "type": "code",
+              "text": "GET /host/hardware"
+            },
+            {
+              "type": "text",
+              "text": " ("
+            },
+            {
+              "type": "code",
+              "text": ".redfish.storage"
+            },
+            {
+              "type": "text",
+              "text": "). Background polls send "
+            },
+            {
+              "type": "code",
+              "text": "X-Raynu-Idle: 1"
+            },
+            {
+              "type": "text",
+              "text": ", so they do not extend the E10 idle session."
             }
           ]
         },

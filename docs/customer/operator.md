@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13` and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -63,6 +63,8 @@ Four tiles stay above every page: **Host** (the server answers), **RayNu-V** (th
 
 The **Hardware** panel on Overview shows DIMM population, total RAM, and NUMA nodes. With iDRAC configured it also shows temperature, fans, power supplies, and watts. Open **Lists** for each sensor and **Events** for recorded hardware events.
 
+Under that panel, the **Storage** summary badge shows disk and controller health from iDRAC Redfish. Clicking the badge opens **Datastore**.
+
 Below that, Port 3 and Port 4 show their role (`SPA` or `Guest LAN`), MAC, link speed, duplex, and how often the link changed. By default LOM 3 carries management and LOM 4 carries guests. The **Host & Compute** panel confirms this as `This boot: dual LOM 3 mgmt / LOM 4 guest`.
 
 ## Datastore and Install Media
@@ -103,6 +105,14 @@ Datastore rows name disks by their offset on the virtual disk. The same number f
 | Guests | Row `5`, `linux_iso 12288 MiB@69633` |
 
 Guest numbers follow disk order and can shift when you carve or delete a disk. Use the offset to be sure.
+
+### Disk and controller health (C16)
+
+**Datastore** renders the **Disk & Controller Health (iDRAC Redfish)** panel. It lists controllers, virtual disks, and physical drives. Each drive row shows status, predictive failure, SSD life, rebuild progress, and health.
+
+When iDRAC is not configured, the panel shows **Configure iDRAC**, which opens **Configure → iDRAC**. **Poll iDRAC now** asks the host to refresh storage telemetry.
+
+The page reads this data from `GET /host/hardware` (`.redfish.storage`). Background polls send `X-Raynu-Idle: 1`, so they do not extend the E10 idle session.
 
 ### Protection guards
 
