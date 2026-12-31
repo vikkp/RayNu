@@ -502,6 +502,26 @@ fn firmware_upload_over_tls_reuses_and_recovers() {
 }
 
 #[test]
+fn firmware_upload_over_tls_accepts_four_and_a_half_mib() {
+    let cert = self_signed();
+    let s = Server::tls(&cert);
+    let c = s
+        .cli()
+        .env("RAYNU_PIN_SHA256", &fingerprint(&cert))
+        .versions(Versions::Tls12Only);
+    // Wave 12 signed EFI is 4,285,472 B, above the old 4 MiB slot.
+    let img = pe(4 * 1024 * 1024 + 512 * 1024);
+    let path = s.file("fw-4m5.bin", &img);
+    c.run(&format!("host update upload {path}")).ok();
+    assert_eq!(s.connections(), 1);
+    assert_eq!(fw::fw_update::record().pending, Some(1));
+    assert_eq!(fw::fw_update::record().len[1], img.len() as u32);
+    assert_eq!(fw::fw_update::record().sha[1], sha256(&img));
+    let too_big = s.file("fw-too-big.bin", pe(8 * 1024 * 1024 + 1));
+    c.run(&format!("host update upload {too_big}")).code(1);
+}
+
+#[test]
 fn iso_resume_force_and_mismatch() {
     let s = Server::plain();
     let c = s.cli();
@@ -617,7 +637,7 @@ fn firmware_upload() {
     for (name, data) in [
         ("a.bin", not_mz),
         ("b.bin", not_pe),
-        ("c.bin", pe(4 * 1024 * 1024 + 1)),
+        ("c.bin", pe(8 * 1024 * 1024 + 1)),
         ("d.bin", Vec::new()),
     ] {
         let p = s.file(name, data);

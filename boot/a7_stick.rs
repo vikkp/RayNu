@@ -73,7 +73,11 @@ fn apply_uefi() {
         let Some((slot, len, sha)) = fw_update::stick_plan(&rec) else {
             continue;
         };
-        let Some(base) = fw_update::chunk_lba(map, slot, 0) else {
+        // v1 apply still lives at the legacy 4 MiB slot LBAs. Header LBA is shared.
+        let Some(slot_map) = fw_update::map_for_header(bytes, &header.0) else {
+            continue;
+        };
+        let Some(base) = fw_update::chunk_lba(slot_map, slot, 0) else {
             continue;
         };
         serial::write_str("boot: A7 stick read slot=");

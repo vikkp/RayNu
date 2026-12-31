@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 /// `LIBRARY_HTTP_CHUNK` in `mgmt/iso_library.rs`.
 pub const CHUNK: usize = 64 * 1024;
 /// `SLOT_BYTES` in `mgmt/fw_update.rs`.
-pub const SLOT_BYTES: u64 = 4 * 1024 * 1024;
+pub const SLOT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RETRIES: u32 = 3;
 const OCTET: &str = "application/octet-stream";
 
@@ -330,7 +330,7 @@ pub fn load_firmware(path: &str) -> Result<Vec<u8>> {
     }
     if len > SLOT_BYTES {
         return Err(Error::general(format!(
-            "{path} is {len} bytes; firmware slots hold at most {SLOT_BYTES} bytes (4 MiB)"
+            "{path} is {len} bytes; firmware slots hold at most {SLOT_BYTES} bytes (8 MiB)"
         )));
     }
     let mut img = Vec::with_capacity(len as usize);
@@ -339,7 +339,7 @@ pub fn load_firmware(path: &str) -> Result<Vec<u8>> {
         .map_err(|e| Error::io(format!("cannot read {path}"), e))?;
     if img.len() as u64 > SLOT_BYTES {
         return Err(Error::general(format!(
-            "{path} grew past 4 MiB while reading"
+            "{path} grew past 8 MiB while reading"
         )));
     }
     if !img.starts_with(b"MZ") {
