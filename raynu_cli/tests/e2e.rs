@@ -292,8 +292,8 @@ fn profiles_and_auth_errors() {
         .clone()
         .unwrap();
     c.run(&format!("--host {} login", s.url)).ok();
-    // A second login rotates the firmware session.
-    c.run("--profile lab host clock").code(3);
+    // E10 keeps concurrent sessions, so the first profile token stays valid.
+    c.run("--profile lab host clock").ok();
     c.run("host clock").ok();
 
     let o = c.run("profile list").ok();
@@ -302,7 +302,7 @@ fn profiles_and_auth_errors() {
     assert!(o.out.contains("<redacted>") && !o.out.contains(&token));
     assert!(!c.run("--json profile list").ok().out.contains(&token));
     c.run("profile use lab").ok();
-    c.run("host clock").code(3);
+    c.run("host clock").ok();
     c.run("--profile default host clock").ok();
     c.run("profile delete lab").ok();
     c.run("host clock").ok();
