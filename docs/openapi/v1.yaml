@@ -179,6 +179,18 @@ paths:
   /perc/disks/{off}/clone:
     post:
       summary: Clone a carved guest disk. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed on a Linux clone.
+  /perc/disks/{off}/chunk/{byte_off}/{len}:
+    get:
+      summary: Read one 512-byte-aligned chunk of a stopped guest disk or template. len is 512 to 49152. Header X-Raynu-Zero is 1 when the chunk is all zeros.
+  /perc/disks/{off}/chunk/{byte_off}:
+    post:
+      summary: Write one 512-byte-aligned chunk to a stopped guest disk. Body length is 512 to 49152.
+  /perc/disks/{off}/zero/{byte_off}/{len}:
+    post:
+      summary: Zero a 512-byte-aligned span of a stopped guest disk, up to 4 MiB per call.
+  /perc/disks/{off}/flush:
+    post:
+      summary: Flush the PERC write cache after a disk import.
   /perc/clone/status:
     get:
       summary: Progress of the in-flight or last guest-disk clone

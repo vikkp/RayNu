@@ -6,16 +6,22 @@
 pub mod app;
 pub mod cli;
 pub mod config;
+pub mod disk;
 pub mod error;
 pub mod http;
 pub mod json;
 pub mod logs;
+pub mod qcow2;
+pub mod raw;
 pub mod render;
 pub mod routes;
 pub mod settings;
 pub mod tls;
 pub mod tty;
 pub mod upload;
+pub mod vmdk;
 
 #[cfg(test)]
 mod cli_test;
+#[cfg(test)]
+mod disk_test;

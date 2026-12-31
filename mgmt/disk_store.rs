@@ -1421,7 +1421,9 @@ pub enum StoreHttp {
 /// are owned by the guest catalog.
 pub fn disk_store_rest(method: RestMethod, path: &str, auth: bool) -> StoreHttp {
     if path.starts_with("/perc/disks/")
-        && (path.ends_with("/clone") || path.ends_with("/snapshots"))
+        && (path.ends_with("/clone")
+            || path.ends_with("/snapshots")
+            || crate::mgmt::disk_xfer::is_xfer_path(path))
     {
         return StoreHttp::NotMine;
     }
