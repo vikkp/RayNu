@@ -281,44 +281,50 @@ fn sha256(buf: &[u8]) -> [u8; 32] {
 
 struct State {
     rec: FwRecord,
-    image: [u8; SLOT_BYTES],
     filled: usize,
     dirty: bool,
     /// A chunk upload is in progress. The spare image is not written yet.
     staging: bool,
     /// Next image byte not yet written to the spare.
     acked: usize,
-    /// 1 while a restored v1 pending/apply still lives at 4 MiB LBAs.
-    slot_ver: u8,
+    /// True while a restored v1 pending/apply still lives at 4 MiB LBAs.
+    v1_slots: bool,
 }
 
 impl State {
     const fn empty() -> Self {
         Self {
             rec: FwRecord::empty(),
-            image: [0; SLOT_BYTES],
             filled: 0,
             dirty: false,
             staging: false,
             acked: 0,
-            slot_ver: VERSION,
+            v1_slots: false,
+        }
+    }
+
+    fn slot_ver(&self) -> u8 {
+        if self.v1_slots {
+            VERSION_V1
+        } else {
+            VERSION
         }
     }
 }
 
 fn active_slot_bytes(st: &State) -> usize {
-    slot_bytes_for(st.slot_ver)
+    slot_bytes_for(st.slot_ver())
 }
 
 fn active_map(st: &State, spare_bytes: u64) -> Option<FwMap> {
-    fw_map_for(spare_bytes, st.slot_ver)
+    fw_map_for(spare_bytes, st.slot_ver())
 }
 
 /// After a v1 in-flight update finishes, the next header write is v2.
 fn upgrade_idle_v1(st: &mut State) {
-    if st.slot_ver == VERSION_V1 && st.rec.pending.is_none() && st.rec.apply.is_none() {
+    if st.v1_slots && st.rec.pending.is_none() && st.rec.apply.is_none() {
         clear_slot_digests(&mut st.rec);
-        st.slot_ver = VERSION;
+        st.v1_slots = false;
     }
 }
 
@@ -326,6 +332,17 @@ static mut STATE: State = State::empty();
 
 fn state() -> &'static mut State {
     unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
+}
+
+/// One staged hypervisor image. All zeros so the 8 MiB array stays in `.bss`.
+static mut STAGE_IMAGE: [u8; SLOT_BYTES] = [0; SLOT_BYTES];
+
+fn stage_image() -> &'static mut [u8; SLOT_BYTES] {
+    // SAFETY: A7 staging runs on one management path. Host tests serialize
+    // with the fw_update mutex. STAGE_IMAGE is a dedicated static, distinct
+    // from STATE, and is only reached through this helper.
+    // KANI-TARGET: A7 staging buffer access (outside Proven Core).
+    unsafe { &mut *core::ptr::addr_of_mut!(STAGE_IMAGE) }
 }
 
 /// Accept one chunk of the inactive slot. `off` must continue the image.
@@ -337,44 +354,51 @@ pub fn accept_chunk(off: usize, total: usize, body: &[u8]) -> Result<(), &'stati
     if off + body.len() > total {
         return Err("size");
     }
-    let st = state();
-    if st.slot_ver == VERSION_V1 && st.rec.apply.is_some() && total > V1_SLOT_BYTES {
-        return Err("size");
+    {
+        let st = state();
+        if st.slot_ver() == VERSION_V1 && st.rec.apply.is_some() && total > V1_SLOT_BYTES {
+            return Err("size");
+        }
+        if off == 0 {
+            if st.slot_ver() == VERSION_V1 && st.rec.apply.is_none() {
+                st.rec.pending = None;
+                upgrade_idle_v1(st);
+                st.dirty = true;
+            }
+            st.staging = true;
+            st.filled = 0;
+            st.acked = 0;
+            if st.rec.pending.is_some() {
+                st.rec.pending = None;
+                st.rec.durable = false;
+                st.dirty = true;
+            }
+            st.filled = body.len();
+        } else if !st.staging || off != st.filled {
+            return Err("order");
+        } else {
+            st.filled = off + body.len();
+        }
     }
     if off == 0 {
-        if st.slot_ver == VERSION_V1 && st.rec.apply.is_none() {
-            st.rec.pending = None;
-            upgrade_idle_v1(st);
-            st.dirty = true;
-        }
-        st.staging = true;
-        st.filled = 0;
-        st.acked = 0;
-        if st.rec.pending.is_some() {
-            st.rec.pending = None;
-            st.rec.durable = false;
-            st.dirty = true;
-        }
-        st.image[..body.len()].copy_from_slice(body);
-        st.filled = body.len();
-    } else if !st.staging || off != st.filled {
-        return Err("order");
+        stage_image()[..body.len()].copy_from_slice(body);
     } else {
-        st.image[off..off + body.len()].copy_from_slice(body);
-        st.filled = off + body.len();
+        stage_image()[off..off + body.len()].copy_from_slice(body);
     }
-    if st.filled != total {
+    let filled = state().filled;
+    if filled != total {
         return Ok(());
     }
-    let image = &st.image[..st.filled];
-    if !is_pe(image) {
+    if !is_pe(&stage_image()[..filled]) {
+        let st = state();
         st.staging = false;
         st.filled = 0;
         return Err("pe");
     }
-    let digest = sha256(image);
+    let digest = sha256(&stage_image()[..filled]);
+    let st = state();
     let inactive = 1 - st.rec.active;
-    st.rec.len[inactive as usize] = st.filled as u32;
+    st.rec.len[inactive as usize] = filled as u32;
     st.rec.sha[inactive as usize] = digest;
     st.rec.pending = Some(inactive);
     st.rec.durable = false;
@@ -448,21 +472,20 @@ pub fn read_stick_image(
     if len < 0x44 || len > SLOT_BYTES {
         return false;
     }
-    let st = state();
     let mut off = 0usize;
     while off < len {
         let n = (len - off).min(512);
         let mut sector = [0u8; 512];
         if !read_at(off as u64, &mut sector[..n]) {
-            st.filled = 0;
+            state().filled = 0;
             return false;
         }
-        st.image[off..off + n].copy_from_slice(&sector[..n]);
+        stage_image()[off..off + n].copy_from_slice(&sector[..n]);
         off += n;
     }
-    st.filled = len;
-    if !is_pe(&st.image[..len]) || sha256(&st.image[..len]) != sha {
-        st.filled = 0;
+    state().filled = len;
+    if !is_pe(&stage_image()[..len]) || sha256(&stage_image()[..len]) != sha {
+        state().filled = 0;
         return false;
     }
     true
@@ -470,11 +493,11 @@ pub fn read_stick_image(
 
 /// Bytes accepted by [`read_stick_image`].
 pub fn stick_image() -> Option<&'static [u8]> {
-    let st = state();
-    if st.filled < 0x44 {
+    let filled = state().filled;
+    if filled < 0x44 {
         return None;
     }
-    Some(&st.image[..st.filled])
+    Some(&stage_image()[..filled])
 }
 
 static STICK_WRITTEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -570,7 +593,7 @@ pub fn restore(buf: &[u8]) -> bool {
     let inflight_v1 = version == VERSION_V1 && (rec.pending.is_some() || rec.apply.is_some());
     let st = state();
     st.rec = rec;
-    st.slot_ver = if inflight_v1 { VERSION_V1 } else { VERSION };
+    st.v1_slots = inflight_v1;
     // Idle v1 upgrades in RAM; the next header write stores version 2.
     st.dirty = version == VERSION_V1 && !inflight_v1;
     st.filled = 0;
@@ -590,7 +613,7 @@ pub fn copy_header() -> Option<[u8; 512]> {
         }
     }
     let mut buf = [0u8; 512];
-    if !encode_version(&st.rec, &mut buf, st.slot_ver) {
+    if !encode_version(&st.rec, &mut buf, st.slot_ver()) {
         return None;
     }
     Some(buf)
@@ -607,23 +630,27 @@ fn header_saved() -> bool {
 
 /// Next 512 bytes of the pending image that still need a spare write.
 pub fn next_image_sector(spare_bytes: u64) -> Option<(u64, [u8; 512])> {
-    let st = state();
-    if st.staging {
-        return None;
-    }
-    let slot = st.rec.pending?;
-    let len = st.rec.len[slot as usize] as usize;
-    if st.rec.durable || st.acked >= len || len == 0 {
-        return None;
-    }
-    if st.acked >= active_slot_bytes(st) {
-        return None;
-    }
-    let map = active_map(st, spare_bytes)?;
-    let lba = chunk_lba(map, slot, st.acked as u64)?;
+    let (acked, n, lba) = {
+        let st = state();
+        if st.staging {
+            return None;
+        }
+        let slot = st.rec.pending?;
+        let len = st.rec.len[slot as usize] as usize;
+        if st.rec.durable || st.acked >= len || len == 0 {
+            return None;
+        }
+        if st.acked >= active_slot_bytes(st) {
+            return None;
+        }
+        let map = active_map(st, spare_bytes)?;
+        let acked = st.acked;
+        let lba = chunk_lba(map, slot, acked as u64)?;
+        let n = (len - acked).min(512);
+        (acked, n, lba)
+    };
     let mut sector = [0u8; 512];
-    let n = (len - st.acked).min(512);
-    sector[..n].copy_from_slice(&st.image[st.acked..st.acked + n]);
+    sector[..n].copy_from_slice(&stage_image()[acked..acked + n]);
     Some((lba, sector))
 }
 
@@ -928,7 +955,12 @@ mod tests {
         st.dirty = false;
         st.staging = false;
         st.acked = 0;
-        st.slot_ver = VERSION;
+        st.v1_slots = false;
+    }
+
+    #[test]
+    fn state_does_not_embed_the_staging_buffer() {
+        assert!(core::mem::size_of::<State>() < 4096);
     }
 
     fn hold() -> std::sync::MutexGuard<'static, ()> {
@@ -1230,7 +1262,8 @@ mod tests {
         assert_eq!(record().active, 1);
         assert!(record().swapped);
         assert!(record().revert);
-        assert_eq!(state().slot_ver, VERSION);
+        assert!(!state().v1_slots);
+        assert_eq!(state().slot_ver(), VERSION);
         let upgraded = copy_header().expect("idle v1 upgrades on the next write");
         assert_eq!(upgraded[8], VERSION);
         let back = decode(&upgraded).unwrap();
@@ -1265,7 +1298,8 @@ mod tests {
         assert_eq!(got.sha[1], digest);
         assert!(got.swapped);
         assert!(restore(&buf));
-        assert_eq!(state().slot_ver, VERSION_V1);
+        assert!(state().v1_slots);
+        assert_eq!(state().slot_ver(), VERSION_V1);
         assert_eq!(record().pending, Some(1));
         let v1 = fw_map_v1(LAB_SPARE_BYTES).unwrap();
         let v2 = fw_map(LAB_SPARE_BYTES).unwrap();
@@ -1300,14 +1334,16 @@ mod tests {
         assert_eq!(got.active, 1);
         assert_eq!(got.len[1], image.len() as u32);
         assert!(restore(&buf));
-        assert_eq!(state().slot_ver, VERSION_V1);
+        assert!(state().v1_slots);
+        assert_eq!(state().slot_ver(), VERSION_V1);
         assert_eq!(map_for_header(LAB_SPARE_BYTES, &buf).unwrap(), v1);
         assert!(stick_plan(&record()).is_some());
         note_stick_written();
         assert!(ack_stick_write());
         assert!(record().apply.is_none());
         assert!(record().swapped);
-        assert_eq!(state().slot_ver, VERSION);
+        assert!(!state().v1_slots);
+        assert_eq!(state().slot_ver(), VERSION);
         assert_eq!(record().len, [0, 0]);
         let upgraded = copy_header().unwrap();
         assert_eq!(upgraded[8], VERSION);
