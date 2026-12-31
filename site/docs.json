@@ -92,6 +92,11 @@
           "text": "CPU pinning and NUMA placement (B17)"
         },
         {
+          "id": "resource-quotas-and-finops-metering-b18-g5",
+          "level": 3,
+          "text": "Resource Quotas and FinOps Metering (B18, G5)"
+        },
+        {
           "id": "linux-guests",
           "level": 3,
           "text": "Linux guests"
@@ -336,7 +341,7 @@
             },
             {
               "type": "text",
-              "text": ", and "
+              "text": ", "
             },
             {
               "type": "code",
@@ -344,11 +349,27 @@
             },
             {
               "type": "text",
-              "text": ", and the Wave 14 operator CLI "
+              "text": ", and "
+            },
+            {
+              "type": "code",
+              "text": "B18"
+            },
+            {
+              "type": "text",
+              "text": ", the Wave 14 operator CLI "
             },
             {
               "type": "code",
               "text": "E13"
+            },
+            {
+              "type": "text",
+              "text": ", and Wave 16 FinOps metering "
+            },
+            {
+              "type": "code",
+              "text": "G5"
             },
             {
               "type": "text",
@@ -2369,6 +2390,526 @@
             {
               "type": "code",
               "text": "GuestPinCleared"
+            },
+            {
+              "type": "text",
+              "text": ". That line is not part of the chained audit export."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "resource-quotas-and-finops-metering-b18-g5",
+          "text": "Resource Quotas and FinOps Metering (B18, G5)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Resource Quotas and FinOps Metering (B18, G5)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Overview → Resource Metering (FinOps)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " lists each guest disk with "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Uptime"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "CPU hours"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "RAM"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "GiB-hours"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk I/O"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Net TX / RX"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Throttled"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". The card covers host uptime. A stopped disk still shows its totals."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "On a guest that is not a template and is not cloning, press "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Quotas"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". The drawer fields are:"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Field"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "Range"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "0 or empty"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "CPU cap %"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "cpu_pct"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "10"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "100"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "unlimited"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Disk IOPS"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "disk_iops"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "10"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "100000"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "unlimited"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Disk MiB/s"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "disk_mbps"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "2000"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "unlimited"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Network Mbps"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "net_mbps"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "10000"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "unlimited"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "RAM cap MiB"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": " ("
+                },
+                {
+                  "type": "code",
+                  "text": "ram_cap_mib"
+                },
+                {
+                  "type": "text",
+                  "text": ")"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "16384"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "unlimited"
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Save"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " stores the limits. A running guest takes them at once. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Clear All"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " removes every limit. Up to 16 quota rows are stored on the PERC virtual disk, one per datastore disk. A disk with no saved row is unlimited."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "If the guest's RAM is above "
+            },
+            {
+              "type": "code",
+              "text": "ram_cap_mib"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Start"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " is refused with "
+            },
+            {
+              "type": "code",
+              "text": "409 ram_cap"
+            },
+            {
+              "type": "text",
+              "text": ". Lower the RAM or raise the cap first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "GET /perc/metering"
+            },
+            {
+              "type": "text",
+              "text": " returns the meters. "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/quota/{off}"
+            },
+            {
+              "type": "text",
+              "text": " replaces every limit and applies them at once when the disk is running. "
+            },
+            {
+              "type": "code",
+              "text": "DELETE /perc/quota/{off}"
+            },
+            {
+              "type": "text",
+              "text": " clears them. "
+            },
+            {
+              "type": "code",
+              "text": "{off}"
+            },
+            {
+              "type": "text",
+              "text": " is the disk offset in bytes. A save or clear is written to the host log as "
+            },
+            {
+              "type": "code",
+              "text": "RAYNU-V-AUDIT: GuestQuotaSaved"
+            },
+            {
+              "type": "text",
+              "text": " or "
+            },
+            {
+              "type": "code",
+              "text": "GuestQuotaCleared"
             },
             {
               "type": "text",
@@ -6401,6 +6942,24 @@
                 {
                   "type": "text",
                   "text": "Saved CPU pin policies"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": ", one per datastore disk"
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Saved quota policies"
                 }
               ],
               [

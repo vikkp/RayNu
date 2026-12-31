@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 83,
-      "in flight": 5,
+      "lived": 85,
+      "in flight": 3,
       "planned": 46,
       "total": 134
     }
@@ -307,10 +307,10 @@
         {
           "id": "B18",
           "capability": "Per-guest resource limits and quotas",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "[A]",
-          "note": "Branch cursor/wave-12-b18-quotas-metering (fc262b7b): Nindak Pass-2 GO for R640 UEFI Secure Boot flash; pairs with G5.",
+          "note": "Iron PR #528, regular merge `9dc05b1300e96736a19cb3351e0edf54bbd654af`. Audited source `222c289cd95a059f6f06496d42412a4ee28d9d3a`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=6d833cb6b175` / run `52879596362`. Unsigned EFI SHA-256 `58d23404269e33ba314660481f83b34ab892ac0edddba9c40b78c63db8ef908b`. Signed stick SHA-256 `4b36dbc6e4dd0c3a4afc2f7ef9626d12bd2e6a9d87bd58eab91baabb40c951b4`, `sbverify` OK. `POST /perc/quota/124555100160` `{\"ram_cap_mib\":2048}` wrote `boot: B18 quota wr lba=6190268852 match` (`seed_lba - 2`, not B17 `pin_lba=6190268853`) and `RAYNU-V-AUDIT: GuestQuotaSaved`. Start of Rocky Linux 9.9 (#9, `off=124555100160`, 4096 MiB) returned HTTP `409` (`ram_cap`). `DELETE /perc/quota/124555100160` cleared (`lba=6190268852 match`, `GuestQuotaCleared`). Live on `raynusrv2` (#3, `off=19327352832`, 2 vCPUs, 2048 MiB): uncapped 120,000 × 4 KiB SHA-256 took 2.61 s; `POST /perc/quota/19327352832` `{\"cpu_pct\":25,\"disk_iops\":50,\"net_mbps\":1}` returned `live: true`. The same SHA-256 then took 10.687 s (24.42% throughput); `cpu_throttled_ms=44509`, `cpu_throttle_events=600`. Disk IOPS cap recorded `disk_throttled=15` with zero stall. Network TX of 1,572,864 B recorded `net_throttled=140`. Live `DELETE` returned `live: true` all-zero quota. After 44.5 s / 600 CPU throttle holds, `raynusrv2` stayed `nproc=2` and `current_clocksource=tsc` (`VMCS_TSC_OFFSET` untouched). Audit `tip_hash=0x12d60cf0f011a6ad` `total=54` (`vmcs=1`, `other=53`) `chain_ok=true`. disk_mbps cap, NVMe/e1000e Windows guest throttling, and cross-host-reboot B18 quota rd persistence were verified by host unit tests rather than separately re-booted in this 6d833cb6b175 session (O_SYNC writes inside /tmp hit tmpfs, while live ext4/virtio-blk traffic tripped disk_throttled=15). GuestQuotaSaved / GuestQuotaCleared are host-log audit lines outside the chained audit export. Evidence `docs/evidence/r640/2026-12-30-6d833cb6-wave-12-b18-g5-quotas-metering-ok.md`. Wave 12 stays open (8 lived / 1 in flight / 0 planned: `B10`–`B15`, `B17`, and `B18` lived; `B16` in flight). Wave 16 stays open (1 lived / 0 in flight / 6 planned: `G5` lived). S1 stays 68 of 68. Final is 85 of 134 (3 in flight, 46 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "12"
         },
         {
@@ -367,8 +367,8 @@
           "total": 11
         },
         "Final": {
-          "lived": 20,
-          "in flight": 2,
+          "lived": 21,
+          "in flight": 1,
           "planned": 1,
           "total": 23
         }
@@ -1127,10 +1127,10 @@
         {
           "id": "G5",
           "capability": "FinOps metering: per-guest CPU-hours, GiB-hours, I/O",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "[A]",
-          "note": "Branch cursor/wave-12-b18-quotas-metering (fc262b7b): GET /perc/metering FinOps counters pair with B18; Nindak Pass-2 GO for R640 flash.",
+          "note": "Iron PR #528, regular merge `9dc05b1300e96736a19cb3351e0edf54bbd654af`. Audited source `222c289cd95a059f6f06496d42412a4ee28d9d3a`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=6d833cb6b175` / run `52879596362`. Signed stick SHA-256 `4b36dbc6e4dd0c3a4afc2f7ef9626d12bd2e6a9d87bd58eab91baabb40c951b4`, `sbverify` OK. Baseline uncapped `GET /perc/metering` on `raynusrv2` (#3, `off=19327352832`) at `host_uptime_s=273`: `run_ms=343313`, `uptime_s=174`, `ram_mib=2048`, `gib_ms=348874`, `disk_rd_ops=19528`, `disk_wr_ops=815`, `disk_rd_bytes=233229824`, `disk_wr_bytes=7729152`, zero throttles. Overview Resource Metering (FinOps) matched live. After live caps: `cpu_throttled_ms=44509`, `cpu_throttle_events=600`, `disk_throttled=15`, `net_throttled=140`, `net_tx_pkts=1310`, `net_tx_bytes=1680942`. Audit `tip_hash=0x12d60cf0f011a6ad` `total=54` `chain_ok=true`. disk_mbps cap, NVMe/e1000e Windows guest throttling, and cross-host-reboot B18 quota rd persistence were verified by host unit tests rather than separately re-booted in this 6d833cb6b175 session (O_SYNC writes inside /tmp hit tmpfs, while live ext4/virtio-blk traffic tripped disk_throttled=15). GuestQuotaSaved / GuestQuotaCleared are host-log audit lines outside the chained audit export. Evidence `docs/evidence/r640/2026-12-30-6d833cb6-wave-12-b18-g5-quotas-metering-ok.md`. Wave 16 stays open (1 lived / 0 in flight / 6 planned: `G5` lived). Wave 12 stays open (8 lived / 1 in flight / 0 planned: `B10`–`B15`, `B17`, and `B18` lived; `B16` in flight). S1 stays 68 of 68. Final is 85 of 134 (3 in flight, 46 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "16"
         },
         {
@@ -1160,8 +1160,8 @@
           "total": 4
         },
         "Final": {
-          "lived": 4,
-          "in flight": 1,
+          "lived": 5,
+          "in flight": 0,
           "planned": 2,
           "total": 7
         }
@@ -1750,10 +1750,10 @@
         "B18"
       ],
       "iron": "B13",
-      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). B14 lived 2026-12-30 (PR #521). B17 lived 2026-12-30 (PR #527). Wave 12 stays open: B10–B15 and B17 are lived; B16 and B18 are in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
+      "why": "B10 lived 2026-12-19 (PR #476). B13 lived 2026-12-25 (PR #506). B11 lived 2026-12-28 (PR #517). B12 lived 2026-12-29 (PR #519). B15 lived 2026-12-29 (PR #522). B14 lived 2026-12-30 (PR #521). B17 lived 2026-12-30 (PR #527). B18 lived 2026-12-30 (PR #528). Wave 12 stays open: B10–B15, B17, and B18 are lived; B16 is in flight (Nindak-audited, pending R640 iron closure). Windows was the iron thread; the rest is host-first. B22 moved to wave 10.",
       "counts": {
-        "lived": 7,
-        "in flight": 2,
+        "lived": 8,
+        "in flight": 1,
         "planned": 0,
         "total": 9
       },
@@ -1851,8 +1851,8 @@
       "iron": "F8",
       "why": "Watchdog is the iron row; Tier 2 Redfish stays non-blocking (ADR-005).",
       "counts": {
-        "lived": 0,
-        "in flight": 1,
+        "lived": 1,
+        "in flight": 0,
         "planned": 6,
         "total": 7
       },
@@ -1920,12 +1920,6 @@
     {
       "id": "B16",
       "capability": "Snapshots of guest disk and memory; revert",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
-      "id": "B18",
-      "capability": "Per-guest resource limits and quotas",
       "status": "in flight",
       "role": "host-first"
     }
