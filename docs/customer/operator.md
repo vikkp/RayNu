@@ -2,9 +2,9 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B17`, and `B18`, the Wave 14 operator CLI `E13`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13`, the Wave 14 operator CLI `E13`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
-> The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
+> The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
 To bring up a new host, start with the [Install Guide](install.md) and [Cabling](cabling.md).
 
@@ -162,6 +162,25 @@ On a guest that is not a template and is not cloning, press **Quotas**. The draw
 If the guest's RAM is above `ram_cap_mib`, **Start** is refused with `409 ram_cap`. Lower the RAM or raise the cap first.
 
 `GET /perc/metering` returns the meters. `POST /perc/quota/{off}` replaces every limit and applies them at once when the disk is running. `DELETE /perc/quota/{off}` clears them. `{off}` is the disk offset in bytes. A save or clear is written to the host log as `RAYNU-V-AUDIT: GuestQuotaSaved` or `GuestQuotaCleared`. That line is not part of the chained audit export.
+
+### Snapshots and Revert (B16, C13)
+
+On a guest that is not a template and is not cloning, press **Snapshots**. The drawer is titled **Snapshots · guest** and its number. The host keeps up to 8 snapshots in total, stored in hidden datastore extents, and runs one snapshot job at a time.
+
+Type a name of 1 to 12 letters, digits, dots, dashes, or underscores, then press **Take Snapshot**.
+
+| Guest | What you can take |
+|-------|-------------------|
+| Stopped | A disk-only snapshot. Leave **Include live memory (pauses briefly)** unchecked. |
+| Running or paused | A live snapshot of disk and memory. The guest pauses while its state is saved, then resumes on its own if it was running. A guest that was paused stays paused. |
+
+A stopped guest cannot take a live snapshot, and a running guest cannot take a disk-only one.
+
+Each row shows the name, **Disk only** or **Disk + RAM**, the size, and when it was taken. **Revert** returns the guest to that moment. A running guest can revert only to a snapshot that includes memory. For a stopped guest with a memory snapshot, the button reads **Revert disk** and restores only the disk. A live revert needs the guest to have the same memory, vCPU count, and devices as when the snapshot was taken. **Delete** removes a snapshot. While a job runs, the drawer shows its progress. **Cancel** stops a snapshot, or a revert that has not started writing the disk. Once a revert begins overwriting the disk, it cannot be canceled.
+
+While a job runs on a disk, changes to that disk are refused with `409 snapshotting`: Start, Stop, Pause, Resume, the vCPU count, boot-next, the vNIC, pin and quota saves, and the cloud-init seed. A disk that has snapshots cannot be deleted, grown, or made a template until they are deleted.
+
+`GET /perc/snapshots` lists snapshots and the current job. `GET /perc/snapshot/status` reports the job. `POST /perc/snapshot/cancel` cancels it. `POST /perc/disks/{off}/snapshots` takes a snapshot from a JSON body with `name` and optional `memory`. `POST /perc/snapshots/{id}/revert` reverts, with optional `disk_only`. `DELETE /perc/snapshots/{id}` deletes one. `{off}` is the disk offset in bytes. Each create, revert, and delete is written to the host log as `RAYNU-V-AUDIT: GuestSnapshotCreated`, `GuestSnapshotReverted`, or `GuestSnapshotDeleted`. That line is not part of the chained audit export.
 
 ### Linux guests
 
@@ -478,5 +497,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Saved quota policies | `16`, one per datastore disk |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
+| Snapshots, host-wide | `8` |
+| Concurrent snapshot jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
 | Guest vCPUs | `1`–`4` per guest, and no more than the host cores online. The lab R640 has 16 cores, so the limit there is `4`. |
