@@ -141,7 +141,7 @@ pub const COMMANDS: &[Spec] = &[
         &[opt("user", "name", "Operator user name"), PW],
         "Sign in and save the session token",
     ),
-    spec("logout", "", &[], "Forget the saved session token"),
+    spec("logout", "", &[], "Revoke the session and forget the saved token"),
     spec(
         "whoami",
         "",
