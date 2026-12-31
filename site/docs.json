@@ -87,6 +87,11 @@
           "text": "Guest controls"
         },
         {
+          "id": "linux-guests",
+          "level": 3,
+          "text": "Linux guests"
+        },
+        {
           "id": "ubuntu-2604-lts",
           "level": 3,
           "text": "Ubuntu 26.04 LTS"
@@ -307,6 +312,14 @@
             {
               "type": "code",
               "text": "B13"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "B14"
             },
             {
               "type": "text",
@@ -1666,6 +1679,32 @@
             },
             {
               "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "RAM MiB"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "CPU"
+                }
+              ]
+            },
+            {
+              "type": "text",
               "text": ", and press "
             },
             {
@@ -1680,6 +1719,100 @@
             {
               "type": "text",
               "text": ". RayNu-V carves the disk and boots the staged ISO immediately. Stage the ISO first."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "A Linux guest accepts "
+            },
+            {
+              "type": "code",
+              "text": "2048"
+            },
+            {
+              "type": "text",
+              "text": "–"
+            },
+            {
+              "type": "code",
+              "text": "16384"
+            },
+            {
+              "type": "text",
+              "text": " MiB of RAM in even steps. The form starts at "
+            },
+            {
+              "type": "code",
+              "text": "2048"
+            },
+            {
+              "type": "text",
+              "text": " MiB and "
+            },
+            {
+              "type": "code",
+              "text": "1"
+            },
+            {
+              "type": "text",
+              "text": " CPU. Choosing "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Linux ISO"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " after "
+            },
+            {
+              "type": "code",
+              "text": "windows_iso"
+            },
+            {
+              "type": "text",
+              "text": " puts RAM back to "
+            },
+            {
+              "type": "code",
+              "text": "2048"
+            },
+            {
+              "type": "text",
+              "text": " when it is "
+            },
+            {
+              "type": "code",
+              "text": "4096"
+            },
+            {
+              "type": "text",
+              "text": ", and CPU back to "
+            },
+            {
+              "type": "code",
+              "text": "1"
+            },
+            {
+              "type": "text",
+              "text": " when it is "
+            },
+            {
+              "type": "code",
+              "text": "2"
+            },
+            {
+              "type": "text",
+              "text": ". A RAM or CPU value other than those defaults uses one of the 8 saved CPU/RAM profiles."
             }
           ]
         },
@@ -2000,6 +2133,238 @@
         {
           "type": "heading",
           "level": 3,
+          "id": "linux-guests",
+          "text": "Linux guests",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Linux guests"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Verified on the lab R640 ("
+            },
+            {
+              "type": "code",
+              "text": "B14"
+            },
+            {
+              "type": "text",
+              "text": ", and Ubuntu before it):"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Distribution"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "RAM used on the lab"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "Notes"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Ubuntu 26.04 LTS"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Live-server ISO. Unattended install is below."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "openSUSE Leap 15.6"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Installed, then cold-booted from disk."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Debian GNU/Linux 13 (trixie)"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Installed, then cold-booted from disk."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Rocky Linux 9.9 (Blue Onyx)"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "4096"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "The minimal installer needs "
+                },
+                {
+                  "type": "code",
+                  "text": "4096"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Set "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "RAM MiB"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "CPU"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " on the create form. You can still change vCPUs on the guest row while the guest is stopped."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Create guest"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " boots the installer before you can save a vNIC. When the installer needs the network, "
+            },
+            {
+              "type": "link",
+              "href": "#operator/install-with-the-network-attached",
+              "doc": "operator",
+              "anchor": "install-with-the-network-attached",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "carve the disk first"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", or attach the vNIC after the install and restart the guest."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
           "id": "ubuntu-2604-lts",
           "text": "Ubuntu 26.04 LTS",
           "spans": [
@@ -2014,33 +2379,15 @@
           "spans": [
             {
               "type": "text",
-              "text": "Use the Ubuntu live-server ISO. A Linux guest runs with 2048 MiB of RAM. The "
+              "text": "Use the Ubuntu live-server ISO. The lab install used "
             },
             {
-              "type": "strong",
-              "spans": [
-                {
-                  "type": "text",
-                  "text": "CPU"
-                }
-              ]
+              "type": "code",
+              "text": "2048"
             },
             {
               "type": "text",
-              "text": " and "
-            },
-            {
-              "type": "strong",
-              "spans": [
-                {
-                  "type": "text",
-                  "text": "RAM MiB"
-                }
-              ]
-            },
-            {
-              "type": "text",
-              "text": " fields in the create form do not apply to Linux guests, so set vCPUs on the guest row afterward."
+              "text": " MiB of RAM."
             }
           ]
         },
@@ -5733,7 +6080,23 @@
                 },
                 {
                   "type": "text",
-                  "text": ". Each Windows guest and each guest with a changed vCPU count uses one."
+                  "text": ". Each Windows guest uses one. A Linux guest uses one when RAM is not "
+                },
+                {
+                  "type": "code",
+                  "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB or the CPU count is not "
+                },
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             ],
@@ -5837,11 +6200,19 @@
                 },
                 {
                   "type": "text",
-                  "text": " MiB in even steps for Windows. Linux guests use "
+                  "text": " MiB in even steps. The Linux default is "
                 },
                 {
                   "type": "code",
                   "text": "2048"
+                },
+                {
+                  "type": "text",
+                  "text": " MiB. The Windows form starts at "
+                },
+                {
+                  "type": "code",
+                  "text": "4096"
                 },
                 {
                   "type": "text",
