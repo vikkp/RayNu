@@ -1100,8 +1100,36 @@ mod hw {
             }
             Pick::Switch(next) => {
                 switch_out(cu, idle, now);
+                // Clear `cu`'s VMCS while its slot lock is held. After the
+                // handoff this core no longer owns it, and core 0 may take
+                // `cu` back. `cu` stays on this core's queue, and its next
+                // load sees `NO_CORE` and uses `VMLAUNCH` (ADR-024 I1/I2).
+                let vmcs = super::super::slot_vmcs();
+                if vmcs != 0 {
+                    // SAFETY: VMX root, and this core loaded `cu`'s VMCS.
+                    // KANI-TARGET: AP switch VMCLEAR (outside Proven Core).
+                    let _ = ops::vmclear(vmcs);
+                    crate::vmx::vmcs::live_on_vmclear(slot::unit_slot(cu), slot::unit_vcpu(cu));
+                }
+                let _ = crate::arch::host_smp::take_loaded(core);
+                crate::arch::host_smp::set_home(cu, crate::arch::host_smp::NO_CORE);
                 handoff_slot(cu, next);
+                // `next` was picked before its slot lock was held.
+                let sn = slot::unit_slot(next);
+                let vn = slot::unit_vcpu(next);
+                if crate::arch::host_smp::recall_waiting(core) {
+                    super::super::remote_recall_and_park(true);
+                } else if crate::arch::host_smp::assigned(next) != core
+                    || !slot::is_on(sn)
+                    || !slot::vcpu_up(sn, vn)
+                    || crate::mgmt::guest_pause::frozen(sn)
+                {
+                    // Scan the rest of this core's queue at once.
+                    crate::arch::host_smp::wake_core(core);
+                    super::super::remote_recall_and_park(true);
+                }
                 if !switch_in(next, now) {
+                    crate::arch::host_smp::wake_core(core);
                     super::super::remote_recall_and_park(true);
                 }
                 super::super::enter_guest()
@@ -1132,6 +1160,9 @@ mod hw {
             || crate::mgmt::guest_pause::frozen(s)
         {
             crate::arch::host_smp::release_guest(s);
+            if crate::arch::host_smp::recall_waiting(core) {
+                super::super::remote_recall_and_park(true);
+            }
             return false;
         }
         if !switch_in(unit, cpu::rdtsc()) {
@@ -1212,6 +1243,7 @@ mod hw {
             super::super::pause_core0_idle();
         }
         if !slot::cpu_shared() {
+            crate::arch::host_smp::maybe_note_single_held(cu);
             // Post-EBS idle HLT on core 0 parks instead of spinning
             // VMRESUME → HLT. Firmware and pre-EBS stay on enter_guest.
             if super::core0_should_halt_park(
@@ -1234,7 +1266,15 @@ mod hw {
         beat(slot::current(), now, us_to_tsc(BEAT_US, hz, fb));
         crate::arch::host_smp::maybe_core_line(now, us_to_tsc(BEAT_US, hz, fb));
         let home = |u: usize| crate::arch::host_smp::assigned(u);
-        match pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home) {
+        let mut choice = pick_on_core(0, cu, idle, used, quantum, starve, |u| other(u, now), home);
+        // B17: hand core 0 to a guest that may stay there, so a pinned
+        // unit can leave without breaking I4.
+        if matches!(choice, Pick::Stay) && crate::arch::host_smp::pinned_off_core0(cu) {
+            if let Some(anchor) = crate::arch::host_smp::fetch_anchor(cu) {
+                choice = Pick::Switch(anchor);
+            }
+        }
+        match choice {
             Pick::Stay => {
                 let other_runnable = (0..MAX_UNITS).any(|u| {
                     u != cu
@@ -1464,6 +1504,7 @@ mod hw {
         let before = crate::arch::host_smp::queue_counts();
         recall_slot_cores(cur);
         crate::arch::host_smp::clear_slot_units(cur);
+        crate::mgmt::guest_pin::clear_slot(cur);
         crate::mgmt::guest_pause::note_stopped(cur);
         slot::set_on(cur, false);
         let vmcs_cur = super::super::slot_vmcs();
@@ -1485,7 +1526,8 @@ mod hw {
             cur,
             slot::is_on,
             crate::mgmt::guest_pause::frozen,
-        );
+        )
+        .map(|n| crate::arch::host_smp::home_slot_after_leave(cur, n));
         if next.is_none()
             && slot::first_on_except(cur).is_none()
             && !crate::devices::ide_cdrom::product_iso_window_armed()

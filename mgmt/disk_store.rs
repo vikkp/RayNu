@@ -798,6 +798,7 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     }
     crate::mgmt::guest_cpu::remove(off);
     crate::mgmt::megaraid::flush_guest_cpu();
+    crate::mgmt::guest_pin::forget(off);
     Ok(())
 }
 

@@ -375,3 +375,388 @@
   if (R.getOp && R.getOp()) R.onOp(R.getOp());
   if (R.getAuth && R.getAuth() !== null) R.onAuth(R.getAuth());
 })();
+
+// B17 CPU pinning and NUMA placement.
+(function () {
+  var R = window.__raynu;
+  if (!R || !R.api) return;
+  var list = document.getElementById("spare-list");
+  var hw = document.getElementById("hw-sum");
+  var topo = null, topoKey = "", inflight = null, lastPoll = 0;
+  var drawer = null, edit = null;
+
+  var WHY = {
+    running: "Stop the guest first.",
+    template: "This disk is a template.",
+    cloning: "This disk is being cloned.",
+    nodisk: "This disk is no longer listed.",
+    badnode: "That NUMA node does not exist.",
+    emptynode: "That NUMA node has no usable cores.",
+    nocores: "Select at least one core.",
+    offline: "A selected core is offline.",
+    watchdog: "The watchdog core is reserved.",
+    pinfull: "All 16 pin slots are in use."
+  };
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function btn(cls, text, fn) {
+    var b = el("button", cls, text);
+    b.type = "button";
+    b.addEventListener("click", fn);
+    return b;
+  }
+  function page() {
+    var p = document.querySelector(".pg.on");
+    return p ? p.getAttribute("data-pg") : "";
+  }
+  function offOf(vm) {
+    var m = String(vm.boot || "").match(/\/disk\/(\d+)\//);
+    if (m) return m[1];
+    return vm.id === 1 ? "0" : "";
+  }
+  function locked(vm) { return !!(vm.stop || vm.paused || vm.template || vm.cloning); }
+  function parse(pin) {
+    var p = String(pin || "auto").split(":");
+    if (p[0] === "numa") return { mode: "numa", node: Number(p[1]), cores: [] };
+    if (p[0] === "cores") return { mode: "cores", node: 0, cores: p[1].split(",").map(Number) };
+    return { mode: "auto", node: 0, cores: [] };
+  }
+  function ranges(cs) {
+    var out = [], i = 0;
+    while (i < cs.length) {
+      var j = i;
+      while (j + 1 < cs.length && cs[j + 1] === cs[j] + 1) j++;
+      out.push(j > i + 1 ? cs[i] + "–" + cs[j] : (j > i ? cs[i] + "," + cs[j] : String(cs[i])));
+      i = j + 1;
+    }
+    return out.join(",");
+  }
+  function pinText(pin) {
+    var p = parse(pin);
+    if (p.mode === "numa") return "NUMA " + p.node;
+    if (p.mode === "cores") return "Cores " + ranges(p.cores);
+    return "";
+  }
+  function gib(mib) { return mib ? Math.round(mib / 1024) + " GiB" : "RAM unknown"; }
+  function coresOn(node) {
+    return ((topo && topo.cores) || []).filter(function (c) { return c.numa === node; });
+  }
+  function usable(node) {
+    return coresOn(node).filter(function (c) { return !c.watchdog; }).map(function (c) { return c.core; });
+  }
+  function nodeName(node) {
+    var cs = coresOn(node.id), pk = [];
+    cs.forEach(function (c) { if (pk.indexOf(c.package) < 0) pk.push(c.package); });
+    return "Node " + node.id + (pk.length === 1 ? " · Socket " + pk[0] : "");
+  }
+  function guests() { var b = R.getSpare && R.getSpare(); return (b && b.guests) || []; }
+  function findVm(off) {
+    return guests().filter(function (vm) { return vm.act !== "ISO" && offOf(vm) === off; })[0];
+  }
+  function unitName(u) {
+    var vm = u.off != null ? findVm(String(u.off)) : null;
+    var who = vm ? ((vm.agent && vm.agent.hostname) || "#" + vm.id) : "slot " + u.slot;
+    return who + " v" + u.vcpu + (u.paused ? " (paused)" : "");
+  }
+
+  // ---- Overview grid ----
+  var grid = null, gridBody = null;
+  if (hw && hw.parentNode) {
+    grid = el("div", "pin-grid");
+    grid.hidden = true;
+    grid.appendChild(el("h3", "", "CPU & NUMA Placement"));
+    gridBody = el("div", "pin-nodes");
+    grid.appendChild(gridBody);
+    var ports = document.getElementById("ports");
+    hw.parentNode.insertBefore(grid, ports || null);
+  }
+  function paintGrid() {
+    if (!grid || !topo) return;
+    gridBody.textContent = "";
+    (topo.nodes || []).forEach(function (n) {
+      var box = el("div", "pin-node");
+      box.appendChild(el("div", "pin-node-h", nodeName(n) + " · " + gib(n.ram_mib)));
+      var cells = el("div", "pin-cells");
+      coresOn(n.id).forEach(function (c) {
+        var us = c.units || [];
+        var cls = "pin-cell" + (c.watchdog ? " wd" : us.length ? (us.every(function (u) { return u.paused; }) ? " paused" : " busy") : "");
+        var cell = el("div", cls);
+        cell.appendChild(el("b", "", "c" + c.core));
+        var what = c.watchdog ? "watchdog" : us.length ? us.map(unitName).join(", ") : "idle";
+        cell.appendChild(el("span", "", what));
+        cell.title = "Core " + c.core + " · APIC " + c.apic_id + " · " + what;
+        cells.appendChild(cell);
+      });
+      box.appendChild(cells);
+      gridBody.appendChild(box);
+    });
+    grid.hidden = false;
+  }
+
+  function poll(force) {
+    var pg = page();
+    if (inflight) return inflight;
+    if (R.isUp() || R.getAuth() === false) return Promise.resolve();
+    if (pg !== "overview" && pg !== "guests") return Promise.resolve();
+    if (!force && Date.now() - lastPoll < 3500) return Promise.resolve();
+    lastPoll = Date.now();
+    inflight = R.api("GET", "/perc/topology").then(function (r) {
+      return r.ok ? r.text() : "";
+    }).then(function (t) {
+      if (!t || t === topoKey) return;
+      topo = JSON.parse(t);
+      topoKey = t;
+      paintGrid();
+    }).catch(function () {}).then(function () { inflight = null; });
+    return inflight;
+  }
+
+  // ---- Drawer ----
+  function choice(type, name, value, text, on, fn) {
+    var lab = el("label", "pin-opt");
+    var i = el("input");
+    i.type = type;
+    i.name = name;
+    i.value = value;
+    i.checked = on;
+    i.setAttribute("data-k", name + value);
+    i.addEventListener("change", function () { say(""); fn(i.checked); });
+    lab.appendChild(i);
+    lab.appendChild(el("span", "", text));
+    return lab;
+  }
+  function close() {
+    if (drawer && drawer.parentNode) drawer.parentNode.removeChild(drawer);
+    drawer = null;
+    edit = null;
+  }
+  function say(msg) {
+    var m = drawer && drawer.querySelector(".pin-msg");
+    if (m) m.textContent = msg;
+  }
+  function send(method, body) {
+    if (!edit || R.isUp()) return;
+    var cur = edit;
+    say("Saving…");
+    R.api(method, "/perc/pin/" + cur.off, body ? JSON.stringify(body) : undefined).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.ok && j.ok) {
+          R.setS("Guest " + cur.id + " placement: " + (pinText(j.pin) || "Auto") + " from the next Start");
+          if (edit === cur) close();
+          return R.loadSpare();
+        }
+        var why = WHY[j.reason] || ("Refused (" + r.status + ") " + (j.reason || ""));
+        R.setS("Pin refused: " + why);
+        if (edit === cur) say(why);
+      });
+    }).catch(function () { if (edit === cur) say("The host did not answer."); });
+  }
+  function excludesCore0() {
+    if (edit.mode === "numa") return usable(edit.node).indexOf(0) < 0;
+    return edit.mode === "cores" && edit.cores.length > 0 && edit.cores.indexOf(0) < 0;
+  }
+  function hint() {
+    var h = drawer.querySelector(".pin-hint");
+    h.textContent = excludesCore0()
+      ? "Host core 0 always runs one vCPU. If no other guest can take that place, one vCPU of this guest stays on core 0."
+      : "Applies from the next Start.";
+    var gone = edit.mode === "cores" ? edit.gone || [] : [];
+    if (gone.length) {
+      h.textContent = (gone.length > 1 ? "Saved cores " + ranges(gone) + " are" : "Saved core " + gone[0] + " is") +
+        " unavailable on this boot and will be dropped when you save. " + h.textContent;
+    }
+  }
+  function build() {
+    drawer.textContent = "";
+    var head = el("div", "pin-head");
+    head.appendChild(el("h3", "", "CPU placement · Guest " + edit.id));
+    var x = btn("ghost", "×", close);
+    x.setAttribute("aria-label", "Close");
+    head.appendChild(x);
+    drawer.appendChild(head);
+    if (!topo) { drawer.appendChild(el("p", "note", "Loading topology…")); return; }
+
+    var modes = el("div", "pin-modes");
+    [["auto", "Auto (NUMA-aware)"], ["numa", "Socket / NUMA Node"], ["cores", "Explicit Cores"]].forEach(function (m) {
+      modes.appendChild(choice("radio", "pin-mode", m[0], m[1], edit.mode === m[0], function () {
+        edit.mode = m[0];
+        build();
+        refocus("pin-mode" + m[0]);
+      }));
+    });
+    drawer.appendChild(modes);
+
+    if (edit.mode === "auto") {
+      drawer.appendChild(el("p", "note", "Places vCPUs on the socket that holds this guest's memory when it has free cores."));
+    } else if (edit.mode === "numa") {
+      var nodes = el("div", "pin-nodes");
+      topo.nodes.forEach(function (n) {
+        var cs = usable(n.id);
+        var o = choice("radio", "pin-node", n.id, nodeName(n) + " — " + (cs.length ? "cores " + ranges(cs) : "no usable cores") + " · " + gib(n.ram_mib), edit.node === n.id, function () {
+          edit.node = n.id;
+          hint();
+        });
+        o.className += " pin-card";
+        o.firstChild.disabled = !cs.length;
+        nodes.appendChild(o);
+      });
+      drawer.appendChild(nodes);
+    } else {
+      var groups = el("div", "pin-nodes");
+      topo.nodes.forEach(function (n) {
+        var box = el("div", "pin-node");
+        box.appendChild(el("div", "pin-node-h", nodeName(n)));
+        var cells = el("div", "pin-cells");
+        coresOn(n.id).forEach(function (c) {
+          var o = choice("checkbox", "pin-core", c.core, "c" + c.core + (c.watchdog ? " watchdog" : ""), !c.watchdog && edit.cores.indexOf(c.core) >= 0, function (on) {
+            edit.cores = edit.cores.filter(function (k) { return k !== c.core; });
+            if (on) edit.cores.push(c.core);
+            edit.cores.sort(function (a, b) { return a - b; });
+            hint();
+          });
+          o.className += " pin-pick";
+          if (c.watchdog) {
+            o.firstChild.disabled = true;
+            o.className += " wd";
+            o.title = "Reserved for the host watchdog";
+          }
+          cells.appendChild(o);
+        });
+        box.appendChild(cells);
+        groups.appendChild(box);
+      });
+      drawer.appendChild(groups);
+    }
+    drawer.appendChild(el("p", "note pin-hint"));
+    hint();
+    var bar = el("div", "toolbar pin-bar");
+    bar.appendChild(btn("pri", "Save", function () {
+      if (edit.mode === "cores" && !edit.cores.length) { say(WHY.nocores); return; }
+      send("POST", edit.mode === "numa" ? { mode: "numa", node: edit.node }
+        : edit.mode === "cores" ? { mode: "cores", cores: edit.cores } : { mode: "auto" });
+    }));
+    bar.appendChild(btn("ghost", "Reset to Auto", function () { send("DELETE"); }));
+    var msg = el("span", "pin-msg");
+    msg.setAttribute("role", "status");
+    bar.appendChild(msg);
+    drawer.appendChild(bar);
+  }
+  function refocus(k) {
+    if (!drawer || !k) return;
+    var all = drawer.querySelectorAll("[data-k]");
+    for (var i = 0; i < all.length; i++) if (all[i].getAttribute("data-k") === k) all[i].focus();
+  }
+  function open(vm) {
+    var off = offOf(vm);
+    var same = edit && edit.off === off;
+    close();
+    if (same) return;
+    edit = parse(vm.pin);
+    edit.off = off;
+    edit.id = vm.id;
+    drawer = el("div", "pin-drawer");
+    drawer.setAttribute("role", "group");
+    drawer.setAttribute("aria-label", "CPU placement for guest " + vm.id);
+    var cur = edit, ready = false;
+    function fill() {
+      if (edit !== cur || ready) return;
+      if (topo) {
+        ready = true;
+        if (cur.mode !== "numa") {
+          var first = topo.nodes.filter(function (n) { return usable(n.id).length; })[0];
+          if (first) cur.node = first.id;
+        }
+        if (cur.mode === "cores") {
+          // A saved core with no checkbox here could not be cleared.
+          var ok = (topo.cores || []).filter(function (c) { return !c.watchdog; }).map(function (c) { return c.core; });
+          cur.gone = cur.cores.filter(function (c) { return ok.indexOf(c) < 0; });
+          cur.cores = cur.cores.filter(function (c) { return ok.indexOf(c) >= 0; });
+        }
+      }
+      build();
+    }
+    fill();
+    attach();
+    poll(true).then(function () {
+      if (edit !== cur || ready) return;
+      if (topo) fill();
+      else drawer.lastChild.textContent = "Topology is unavailable.";
+    });
+  }
+  function attach() {
+    if (!drawer || !list) return;
+    var vm = findVm(edit.off);
+    if (!vm || locked(vm)) { close(); return; }
+    var row = list.querySelector('[data-pin="' + edit.off + '"]');
+    if (row && row.nextSibling !== drawer) list.insertBefore(drawer, row.nextSibling);
+  }
+
+  // The guest list is rebuilt on every poll. Remember the focused control
+  // so the drawer can take focus back after it is reattached.
+  var focusKey = "";
+  document.addEventListener("focusin", function (e) {
+    focusKey = (drawer && drawer.contains(e.target) && e.target.getAttribute("data-k")) || "";
+  });
+  document.addEventListener("pointerdown", function (e) {
+    if (!drawer || !drawer.contains(e.target)) focusKey = "";
+  });
+
+  function decorate(b) {
+    if (!list) return;
+    var g = (b && b.guests) || [];
+    var rows = list.querySelectorAll(":scope > .row");
+    if (rows.length !== g.length) return;
+    g.forEach(function (vm, i) {
+      var row = rows[i];
+      if (vm.act === "ISO" || vm.pin == null || offOf(vm) === "" || row.hasAttribute("data-pin")) return;
+      row.setAttribute("data-pin", offOf(vm));
+      var st = row.querySelector(".st"), acts = row.querySelector(".acts");
+      var text = pinText(vm.pin);
+      var live = vm.placement && !vm.paused ? (vm.placement.cores || []) : [];
+      if (st && (text || live.length)) {
+        var parts = [];
+        if (text) parts.push(text);
+        if (live.length) {
+          var uniq = live.filter(function (c, k) { return live.indexOf(c) === k; });
+          parts.push("on " + uniq.map(function (c) { return "c" + c; }).join(","));
+        }
+        var badge = el("span", "pin-badge" + (text ? " set" : ""), parts.join(" · "));
+        var rn = vm.placement && vm.placement.ram_numa;
+        badge.title = "Placement: " + (text || "Auto") + (rn != null ? " · RAM on node " + rn : "");
+        st.parentNode.appendChild(badge);
+      }
+      if (acts) {
+        var b2 = btn("ghost", "Pin / NUMA", function () { open(vm); });
+        b2.disabled = locked(vm);
+        acts.appendChild(b2);
+      }
+    });
+    var k = focusKey;
+    attach();
+    if (k && document.activeElement === document.body) refocus(k);
+  }
+
+  var prev = R.onSpare;
+  R.onSpare = function (b) {
+    if (prev) prev(b);
+    decorate(b);
+    // Hostnames come from the guest list, so repaint even when the
+    // topology text is unchanged.
+    if (topo && page() === "overview") paintGrid();
+    poll(false);
+  };
+  document.querySelectorAll("[data-go],[data-jump]").forEach(function (n) {
+    n.addEventListener("click", function () {
+      setTimeout(function () {
+        if (topo && page() === "overview") paintGrid();
+        poll(true);
+      }, 0);
+    });
+  });
+  if (R.getSpare && R.getSpare()) { decorate(R.getSpare()); poll(true); }
+})();

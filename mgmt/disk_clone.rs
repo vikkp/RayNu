@@ -202,7 +202,8 @@ fn flush_clone() -> bool {
 
 /// Carve a writable copy of `src_off` and start the incremental copy.
 /// Returns `(dst_off, total_bytes)`. Does not copy vNIC, autostart, NVRAM,
-/// or the template flag.
+/// the template flag, or a B17 CPU pin. The clone starts on auto placement
+/// so two clones never share the source's pinned cores.
 pub fn start_clone(
     src_off: u64,
     seed: Option<crate::mgmt::cloud_init::SeedSpec>,
@@ -252,6 +253,7 @@ pub fn start_clone(
     }
     let made = crate::mgmt::disk_store::carve_cloning(total_bytes / MIB)?;
     let dst_off = made.spare_off;
+    crate::mgmt::guest_pin::forget(dst_off);
     if need_profile {
         if crate::mgmt::guest_cpu::save_profile(dst_off, vcpus, is_win, ram).is_err() {
             rollback_dst(dst_off, false, false);

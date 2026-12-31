@@ -157,7 +157,7 @@ paths:
       summary: Cancel the in-flight guest-disk clone and roll the destination back
   /perc/guests:
     get:
-      summary: Spare boot policy and link rows. The body includes host_cores, the cores online.
+      summary: Spare boot policy and link rows. The body includes host_cores, the cores online. Each disk row has pin, and a running row has placement.
   /perc/guests/1/linux/{mib}:
     post:
       summary: Create a Linux guest. Optional JSON body hostname, username, ssh_key, and mode attaches a NoCloud seed before the disk is carved.
@@ -243,6 +243,14 @@ paths:
   /perc/cpu/:
     post:
       summary: Save a guest vCPU count for the next Start. Refused when it is above host_cores, unless one core is online.
+  /perc/topology:
+    get:
+      summary: NUMA nodes, host cores, the watchdog core, and the vCPUs placed on each core
+  /perc/pin/{off}:
+    post:
+      summary: Save the CPU placement of a stopped disk for the next Start. JSON body mode auto, numa with node, or cores with a core list. The watchdog core is refused.
+    delete:
+      summary: Reset the CPU placement of a stopped disk to auto
   /iso/install:
     post:
       summary: Start an install

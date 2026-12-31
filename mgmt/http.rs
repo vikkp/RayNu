@@ -647,6 +647,7 @@ pub fn handle_http_request(
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
+    // ADR-021 B17: `/perc/topology` and `/perc/pin/{off}` are served here too.
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,

@@ -326,6 +326,12 @@ pub fn guest_catalog_rest_with_body(
     authed: bool,
     body: &str,
 ) -> GuestCatalogHttp {
+    if path == crate::mgmt::guest_pin::TOPOLOGY_PATH {
+        return topology_rest(method, authed);
+    }
+    if let Some(rest) = path.strip_prefix(crate::mgmt::guest_pin::PIN_PREFIX) {
+        return pin_rest(method, parse_u64_token(rest), authed, body);
+    }
     if let Some(clone) = parse_clone_route(path) {
         return clone_rest(method, clone, authed, body);
     }
@@ -573,6 +579,76 @@ fn cpu_rest(method: RestMethod, route: Result<(u64, u8), ()>, authed: bool) -> G
     w.s("}");
     let len = if w.fit { w.n } else { 0 };
     ready(200, &body[..len], None)
+}
+
+fn topology_rest(method: RestMethod, authed: bool) -> GuestCatalogHttp {
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Get) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let mut body = [0u8; 6144];
+    match crate::mgmt::guest_pin::topology_json(&mut body) {
+        0 => pin_refused(409, "size"),
+        n => ready(200, &body[..n], None),
+    }
+}
+
+fn pin_refused(status: u16, reason: &str) -> GuestCatalogHttp {
+    let mut buf = [0u8; 64];
+    let mut w = JsonBuf::new(&mut buf);
+    w.s("{\"ok\":false,\"reason\":\"");
+    w.s(reason);
+    w.s("\"}");
+    let n = if w.fit { w.n } else { 0 };
+    ready(status, &buf[..n], None)
+}
+
+/// `POST` and `DELETE /perc/pin/{off}` (B17). The policy applies at the
+/// next Start, so a running or paused disk is refused.
+fn pin_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) -> GuestCatalogHttp {
+    use crate::mgmt::{disk_clone, disk_store, guest_pin};
+    let _ = guest_pin::PIN_PATH;
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Post | RestMethod::Delete) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let Some(off) = off else {
+        return pin_refused(400, "badoff");
+    };
+    let known = if off != 0 && disk_store::attached() {
+        disk_store::disk_size(off).is_some()
+    } else {
+        disk_known(off)
+    };
+    if !known {
+        return pin_refused(409, "nodisk");
+    }
+    if disk_running(off) || disk_store::busy(off) {
+        return pin_refused(409, "running");
+    }
+    if disk_store::is_template(off) {
+        return pin_refused(409, "template");
+    }
+    if disk_clone::is_busy(off) || disk_store::is_cloning_extent(off) {
+        return pin_refused(409, "cloning");
+    }
+    let mode = if matches!(method, RestMethod::Delete) {
+        guest_pin::PinMode::Auto
+    } else {
+        match guest_pin::parse_body(body).and_then(|m| guest_pin::validate(m).map(|()| m)) {
+            Ok(m) => m,
+            Err(why) => return pin_refused(400, why),
+        }
+    };
+    let mut buf = [0u8; 128];
+    match guest_pin::apply(off, mode, &mut buf) {
+        Ok(n) => ready(200, &buf[..n], None),
+        Err(why) => pin_refused(409, why),
+    }
 }
 
 fn parse_nic_route(path: &str) -> Option<NicRoute> {
@@ -2351,6 +2427,7 @@ fn write_list_json(
             write_agent_compact(&mut w, running_slot_for_window(views));
         }
         write_seed_compact(&mut w, 0);
+        crate::mgmt::guest_pin::write_row(&mut w, 0, running_slot_for_window(views));
         w.s(",\"boot\":\"/perc/guests/1/start\"}");
     }
     let mut next_id = if installed { 2u64 } else { 1 };
@@ -2411,6 +2488,11 @@ fn write_list_json(
             write_agent_compact(&mut w, running_slot_for_tail(views, disk.spare_off));
         }
         write_seed_compact(&mut w, disk.spare_off);
+        crate::mgmt::guest_pin::write_row(
+            &mut w,
+            disk.spare_off,
+            running_slot_for_tail(views, disk.spare_off),
+        );
         w.s(",\"boot\":\"/perc/guests/disk/");
         w.u(disk.spare_off);
         w.s("/start\"}");
@@ -2803,6 +2885,13 @@ struct JsonBuf<'a> {
     b: &'a mut [u8],
     n: usize,
     fit: bool,
+}
+
+impl core::fmt::Write for JsonBuf<'_> {
+    fn write_str(&mut self, t: &str) -> core::fmt::Result {
+        self.s(t);
+        Ok(())
+    }
 }
 
 impl<'a> JsonBuf<'a> {
@@ -4538,6 +4627,28 @@ mod guest_catalog_test {
             });
         }
 
+        // B17 worst case: every saved row pins all 15 placeable cores, and
+        // each running guest has four vCPUs on two-digit cores.
+        use crate::arch::host_smp;
+        use crate::guest::slot;
+        use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
+        let prev_topo = crate::idrac::hw_topo::with_topo(|t| *t);
+        crate::idrac::hw_topo::install_for_test(fx::two_node_srat());
+        host_smp::set_two_node_topo_for_test(16, true);
+        guest_pin::reset_for_test();
+        guest_pin::put(0, PinMode::Cores(0x7fff)).unwrap();
+        for d in &disks[..guest_pin::MAX_ROWS - 1] {
+            guest_pin::put(d.spare_off, PinMode::Cores(0x7fff)).unwrap();
+        }
+        for s in 0..4 {
+            let off = if s == 0 { 0 } else { disks[s - 1].spare_off };
+            guest_pin::on_accepted_start(s, off, fx::NODE1_HPA);
+            for v in 0..4 {
+                slot::set_vcpu_up(s, v, true);
+                host_smp::assign_unit(slot::unit(s, v), 10 + v);
+            }
+        }
+
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
             &mut buf,
@@ -4555,6 +4666,13 @@ mod guest_catalog_test {
         assert!(full.contains("\"act\":\"ISO\""), "{full}");
         assert!(full.contains("\"agent\":{\"online\":true"), "{full}");
         assert!(full.contains(host), "{full}");
+        let all = "\"pin\":\"cores:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14\"";
+        assert_eq!(full.matches(all).count(), 16, "{full}");
+        assert_eq!(full.matches("\"pin\":\"auto\"").count(), 1, "{full}");
+        let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
+        assert_eq!(full.matches(live_cores).count(), 4, "{full}");
+        println!("b17 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
+        assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         assert!(
             full.contains(&format!(
                 "\"boot\":\"/perc/guests/disk/{}/start\"",
@@ -4598,8 +4716,12 @@ mod guest_catalog_test {
         );
 
         for s in 0..4 {
+            host_smp::clear_slot_units(s);
             crate::guest::slot::set_on(s, false);
         }
+        guest_pin::reset_for_test();
+        host_smp::reset_topo_for_test();
+        crate::idrac::hw_topo::install_for_test(prev_topo);
         crate::mgmt::guest_agent::reset_for_test();
         crate::mgmt::cloud_init::reset_for_test();
         crate::mgmt::iso_library::clear_library_for_test();
