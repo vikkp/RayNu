@@ -1570,3 +1570,9 @@
     if (t) setTimeout(function () { loadList(false); }, 0);
   });
 })();
+
+if (!document.querySelector('script[src="/app2.js"]')) {
+  var app2 = document.createElement("script");
+  app2.src = "/app2.js";
+  document.head.appendChild(app2);
+}
