@@ -112,6 +112,11 @@ pub fn is_busy(off: u64) -> bool {
     with_clone(|j| j.state == CloneState::Cloning && (off == j.src_off || off == j.dst_off))
 }
 
+/// True while any clone is copying.
+pub fn is_any_busy() -> bool {
+    with_clone(|j| j.state == CloneState::Cloning)
+}
+
 pub fn reset_for_test() {
     let token = with_clone(|j| {
         let token = match j.io {
@@ -213,6 +218,9 @@ pub fn start_clone(
     }
     if with_clone(|j| j.state == CloneState::Cloning) {
         return Err("busy");
+    }
+    if crate::mgmt::guest_snap::is_any_busy() {
+        return Err("snap_busy");
     }
     if src_off == 0 {
         return Err("protected");

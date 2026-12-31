@@ -2067,6 +2067,105 @@ unsafe fn set_msr_bit(bitmap: *mut u8, msr: u32, read: bool) {
     core::ptr::write_volatile(p, cur | (1 << bit));
 }
 
+crate::devices::snap_codec::snap_hooks!(b"LAPC");
+
+/// B16: every vCPU's local APIC of the current slot. TPR shadow and APICv
+/// belong to the live VMCS, so a record taken under other controls is refused.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    let s = slot::current();
+    for v in 0..slot::MAX_VCPUS {
+        slot::with_vcpu(s, v, || snap_vcpu(io, s, v));
+    }
+}
+
+fn snap_vcpu(io: &mut crate::devices::snap_codec::SnapIo<'_>, s: usize, v: usize) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    {
+        io.same(TPR_SHADOW_ON.at(s, v).load(Ordering::Acquire));
+        io.same(APICV_ON.at(s, v).load(Ordering::Acquire));
+        for i in 0..64u32 {
+            let off = i * 0x10;
+            let w = io.val(vapic_load(s, v, off));
+            if io.loading() {
+                vapic_store(s, v, off, w);
+            }
+        }
+        snap_a!(
+            io,
+            APIC_LVT_TIMER.at(s, v),
+            APIC_ESR.at(s, v),
+            APIC_LVT_CMCI.at(s, v),
+            APIC_LVT_THERMAL.at(s, v),
+            APIC_LVT_PERF.at(s, v),
+            APIC_LVT_LINT0.at(s, v),
+            APIC_LVT_LINT1.at(s, v),
+            APIC_LVT_ERROR.at(s, v),
+            APIC_INIT_COUNT.at(s, v),
+            APIC_IRR.at(s, v),
+            TIMER_DEADLINE_TSC.at(s, v),
+            TIMER_RUNNING.at(s, v),
+            NMI_PENDING.at(s, v),
+            AP_INIT.at(s, v),
+            AP_SIPI.at(s, v),
+        );
+        // SAFETY: the slot is paused and GuestLock[slot] is held (host
+        // tests are serialized). Each cell is this vCPU's own bank entry.
+        // KANI-TARGET: LAPIC snapshot walk (outside Proven Core).
+        unsafe {
+            snap_f!(
+                io,
+                *APIC_ID.p(),
+                *APIC_TPR.p(),
+                *APIC_SVR.p(),
+                *APIC_DIVIDE.p(),
+                *APIC_ISR.p(),
+                *HOST_TIMER_FOR_GUEST.p(),
+                *TIMER_RELA_TSC.p(),
+                *TIMER_START_TSC.p(),
+                *TIMER_OWED.p(),
+                *APIC_ICR_HIGH.p(),
+                *APIC_LDR.p(),
+                *APIC_DFR.p(),
+                *SELF_IPI_MASK.p(),
+            );
+            io.opt(&mut *PENDING_VECTOR.p(), 0);
+        }
+        if io.loading() {
+            APICV_EOI_GEN.at(s, v).store(u64::MAX, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn lapic_snapshot_round_trips() {
+        slot::with_vcpu(2, 1, || {
+            reset();
+            latch_irr(0x41);
+            set_tpr(0x20);
+            TIMER_DEADLINE_TSC.store(123_456, Ordering::Release);
+            // SAFETY: serialized host test.
+            unsafe { *PENDING_VECTOR.p() = Some(0xEF) };
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset,
+            );
+            assert!(has_irr_vec(0x41));
+            let mut rec = vec![0u8; 8192];
+            let n = snapshot_save(&mut rec).unwrap();
+            set_tpr_shadow(2, 1, true);
+            assert!(!snapshot_restore(&rec[..n]), "controls must match");
+            set_tpr_shadow(2, 1, false);
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "lapic_virt_test.rs"]
 mod lapic_virt_test;

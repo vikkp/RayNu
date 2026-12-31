@@ -1380,6 +1380,62 @@ pub fn drain_staged_for_test(translate: &impl Fn(u64) -> Option<u64>) {
     drain_staged(translate);
 }
 
+crate::devices::snap_codec::snap_hooks!(b"VNET");
+crate::devices::snap_codec::snap_struct!(Queue { enable, desc, avail, used, last_avail, used_idx });
+
+/// B16: transport, rings, MSI-X, and deferred interrupts. Staged RX frames
+/// are dropped on restore. The attached NIC and its MAC must match.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    let s = slot::current();
+    io.same(armed_start().map_or(0, |n| pack_mac(&n.mac)));
+    with_net(|n| {
+        snap_f!(io, n.pci_addr, n.bar, n.sizing, n.cmd, n.feat_sel, n.drv_sel, n.drv_feat, n.status,
+            n.isr, n.cfg_gen, n.qsel, n.q, n.notify, n.logged);
+        n.msix.snap_walk(io);
+    });
+    snap_a!(io, TX_IRQ_ARM, RX_IRQ_ARM, CFG_IRQ_ARM, TX_SRC_MAC);
+    let carrier = crate::mgmt::host_link::guest_carrier();
+    let seen = io.val(carrier);
+    if io.loading() {
+        clear_staged(s);
+        CARRIER_DIRTY[s].store(seen != carrier, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn virtio_net_snapshot_round_trips() {
+        slot::with_slot(2, || {
+            reset_keep_config();
+            with_net(|n| {
+                n.status = 0x0F;
+                n.q[1].enable = 1;
+                n.q[1].desc = 0x8000;
+                n.q[1].used_idx = 42;
+                n.msix.set_control(1 << 15);
+            });
+            RX_IRQ_ARM.store(1, Ordering::Release);
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                || {
+                    reset_keep_config();
+                    stage_push(2, &[0u8; 60]);
+                },
+            );
+            assert!(!staging_has_frames(2));
+            assert_eq!(with_net(|n| n.q[1].used_idx), 42);
+            with_net(|n| n.msix = crate::devices::guest_msix::Msix::empty());
+            reset_keep_config();
+        });
+    }
+}
+
 #[cfg(test)]
 mod guest_virtio_net_test {
     use super::*;

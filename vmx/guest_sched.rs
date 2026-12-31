@@ -441,6 +441,233 @@ pub fn home_vcpu(up_mask: u8, assigned: &[u8]) -> Option<usize> {
     None
 }
 
+/// Saved vCPU context. Compiled on the host too, so the B16 snapshot codec
+/// below walks the same storage the scheduler switches.
+mod ctx {
+    use super::XSAVE_AREA_BYTES;
+    use crate::guest::slot::{PerGuest, PerVcpu, PerVcpuCell};
+    use crate::{per_guest, per_vcpu, per_vcpu_cell};
+    use core::sync::atomic::{AtomicBool, AtomicU64};
+
+    pub(super) const APIC_BASE_RESET: u64 = 0xFEE0_0000 | (1 << 11);
+    pub(super) const DR6_RESET: u64 = 0xFFFF_0FF0;
+    pub(super) const MXCSR_RESET: u32 = 0x1F80;
+
+    #[repr(C, align(64))]
+    pub(super) struct XsaveArea(pub(super) [u8; XSAVE_AREA_BYTES]);
+
+    /// CPU state of a guest that is off the CPU and that its VMCS does not
+    /// hold.
+    pub(super) struct VcpuCtx {
+        pub(super) gpr: [u64; 15],
+        pub(super) xmm: [u8; 256],
+        pub(super) cr2: u64,
+        pub(super) dr: [u64; 4],
+        pub(super) dr6: u64,
+        pub(super) msr: [u64; 5],
+        pub(super) tsc_aux: u64,
+        pub(super) spec_ctrl: u64,
+        pub(super) apic_base: u64,
+        pub(super) xcr0: u64,
+    }
+
+    pub(super) static CTX: PerVcpuCell<VcpuCtx> = per_vcpu_cell!(VcpuCtx {
+        gpr: [0; 15],
+        xmm: [0; 256],
+        cr2: 0,
+        dr: [0; 4],
+        dr6: DR6_RESET,
+        msr: [0; 5],
+        tsc_aux: 0,
+        spec_ctrl: 0,
+        apic_base: APIC_BASE_RESET,
+        xcr0: 1,
+    });
+    pub(super) static XSAVE: PerVcpuCell<XsaveArea> = per_vcpu_cell!(XsaveArea([0; XSAVE_AREA_BYTES]));
+
+    /// The vCPU was idle when it left the CPU.
+    pub(super) static HALTED: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
+    /// TSC when the vCPU left the CPU.
+    pub(super) static OFF_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+    /// TSC when this guest last left the CPU for another guest.
+    pub(super) static SLOT_OFF_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+    /// TSC ticks the guest has spent off the CPU while another guest ran.
+    pub(super) static AWAY_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
+    /// TSC ticks the vCPU has held the CPU while it shared it.
+    pub(super) static RUN_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
+}
+
+/// `(XCR0 mask, XSAVE bytes)` this CPU switches. The host build has no
+/// guest XSAVE, so it uses a fixed x87+SSE+AVX layout.
+fn snap_xsave_shape() -> (u64, usize) {
+    #[cfg(target_os = "uefi")]
+    {
+        // SAFETY: CPUID leaf 0xD is architectural on a CPU that has XSAVE.
+        // KANI-TARGET: snapshot CPUID.0xD read (outside Proven Core).
+        let r = unsafe { crate::arch::cpu::cpuid(0xD, 0) };
+        let mask = ((u64::from(r.edx) << 32) | u64::from(r.eax)) | 1;
+        (mask, (r.ecx as usize).clamp(576, XSAVE_AREA_BYTES))
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        (0x7, 832)
+    }
+}
+
+/// Guests run 4-level paging (CPUID hides LA57), so `WRMSR` takes 48 bits.
+const SNAP_VA_BITS: u32 = 48;
+
+/// True when `v` is canonical for a `bits`-wide linear address.
+pub fn snap_canonical(v: u64, bits: u32) -> bool {
+    let shift = 64 - bits.clamp(1, 63);
+    (((v << shift) as i64) >> shift) as u64 == v
+}
+
+/// `XSETBV` accepts `xcr0` (Intel SDM Vol. 1 §13.3): x87 set, AVX needs
+/// SSE, MPX bits pair, AVX-512 bits group and need AVX, AMX bits pair.
+pub fn snap_xcr0_ok(xcr0: u64, mask: u64) -> bool {
+    let group = |g: u64| xcr0 & g == 0 || xcr0 & g == g;
+    xcr0 & 1 == 1
+        && xcr0 & !mask == 0
+        && (xcr0 & 0x4 == 0 || xcr0 & 0x2 != 0)
+        && group(0x18)
+        && group(0xE0)
+        && (xcr0 & 0xE0 == 0 || xcr0 & 0x6 == 0x6)
+        && group(0x6_0000)
+}
+
+/// `XRSTOR` accepts this standard-form image (Intel SDM Vol. 1 §13.4.2,
+/// §13.8.1): no reserved MXCSR bit, XSTATE_BV inside XCR0, and the rest of
+/// the 64-byte XSAVE header (bytes 520..576) zero.
+pub fn snap_xsave_ok(img: &[u8], mask: u64) -> bool {
+    if img.len() < 576 {
+        return false;
+    }
+    let mxcsr = u32::from_le_bytes([img[24], img[25], img[26], img[27]]);
+    let mut bv = [0u8; 8];
+    bv.copy_from_slice(&img[512..520]);
+    mxcsr & 0xFFFF_0000 == 0
+        && u64::from_le_bytes(bv) & !mask == 0
+        && img[520..576].iter().all(|&b| b == 0)
+}
+
+crate::devices::snap_codec::snap_hooks!(b"SCHD");
+
+/// B16: `CTX`, `XSAVE`, `HALTED`, `RUN_TSC`, `OFF_TSC`, and `AWAY_TSC` of
+/// the current slot. `switch_in` loads these into host registers, so every
+/// value that could fault in VMX root is checked first.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    use crate::guest::slot;
+    let s = slot::current();
+    let (mask, len) = snap_xsave_shape();
+    let va = SNAP_VA_BITS;
+    io.same(mask);
+    io.same(len);
+    snap_a!(io, ctx::SLOT_OFF_TSC.of(s), ctx::AWAY_TSC.of(s));
+    for v in 0..slot::MAX_VCPUS {
+        snap_a!(io, ctx::HALTED.at(s, v), ctx::RUN_TSC.at(s, v), ctx::OFF_TSC.at(s, v));
+        // SAFETY: the slot is paused with every vCPU switched out and
+        // GuestLock[slot] held. Host tests are serialized.
+        // KANI-TARGET: scheduler snapshot walk (outside Proven Core).
+        let (c, area) = unsafe { (&mut *ctx::CTX.p_at(s, v), &mut (*ctx::XSAVE.p_at(s, v)).0) };
+        snap_f!(io, c.gpr, c.cr2, c.dr, c.dr6, c.tsc_aux, c.spec_ctrl, c.apic_base);
+        io.bytes(&mut c.xmm);
+        // STAR, LSTAR, CSTAR, SFMASK, KERNEL_GS_BASE (SDM Vol. 4 ch. 2).
+        io.f(&mut c.msr[0]);
+        io.fv(&mut c.msr[1], |m| snap_canonical(m, va));
+        io.fv(&mut c.msr[2], |m| snap_canonical(m, va));
+        io.fv(&mut c.msr[3], |m| m >> 32 == 0);
+        io.fv(&mut c.msr[4], |m| snap_canonical(m, va));
+        io.fv(&mut c.xcr0, |x| snap_xcr0_ok(x, mask));
+        if let Some(img) = io.peek_bytes(len) {
+            io.require(snap_xsave_ok(img, mask));
+        }
+        io.bytes(&mut area[..len]);
+    }
+}
+
+#[cfg(test)]
+pub fn snap_poke_for_test(s: usize, v: usize, val: u64) {
+    // SAFETY: serialized host test.
+    unsafe {
+        let c = &mut *ctx::CTX.p_at(s, v);
+        c.gpr[3] = val;
+        c.xmm[17] = val as u8;
+        (*ctx::XSAVE.p_at(s, v)).0[600] = val as u8;
+    }
+}
+
+#[cfg(test)]
+pub fn snap_peek_for_test(s: usize, v: usize) -> u64 {
+    // SAFETY: serialized host test.
+    unsafe { (*ctx::CTX.p_at(s, v)).gpr[3] }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+    use crate::guest::slot;
+    use core::sync::atomic::Ordering;
+
+    #[test]
+    fn sched_snapshot_round_trips() {
+        slot::with_slot(2, || {
+            snap_poke_for_test(2, 1, 0x1234);
+            ctx::HALTED.at(2, 1).store(true, Ordering::Release);
+            ctx::RUN_TSC.at(2, 1).store(10, Ordering::Release);
+            ctx::OFF_TSC.at(2, 1).store(20, Ordering::Release);
+            ctx::AWAY_TSC.of(2).store(30, Ordering::Release);
+            let n = crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                || {
+                    snap_poke_for_test(2, 1, 0);
+                    ctx::HALTED.at(2, 1).store(false, Ordering::Release);
+                    ctx::AWAY_TSC.of(2).store(0, Ordering::Release);
+                },
+            );
+            assert_eq!(snap_peek_for_test(2, 1), 0x1234);
+            assert_eq!(ctx::AWAY_TSC.of(2).load(Ordering::Acquire), 30);
+            let mut rec = vec![0u8; n];
+            // SAFETY: serialized host test.
+            unsafe { (*ctx::CTX.p_at(2, 0)).msr[1] = 0x0001_0000_0000_0000 };
+            snapshot_save(&mut rec).unwrap();
+            // SAFETY: serialized host test.
+            unsafe { (*ctx::CTX.p_at(2, 0)).msr[1] = 0 };
+            assert!(!snapshot_restore(&rec), "non-canonical LSTAR would #GP the host");
+        });
+    }
+
+    #[test]
+    fn sched_snapshot_guards_xsave() {
+        assert!(snap_xcr0_ok(0x7, 0xE7));
+        assert!(snap_xcr0_ok(0xE7, 0xE7));
+        assert!(!snap_xcr0_ok(0x5, 0xE7));
+        assert!(!snap_xcr0_ok(0x27, 0xE7));
+        assert!(!snap_xcr0_ok(0x207, 0xE7));
+        let mut img = [0u8; 832];
+        assert!(snap_xsave_ok(&img, 7));
+        img[26] = 1;
+        assert!(!snap_xsave_ok(&img, 7));
+        img[26] = 0;
+        img[512] = 0x20;
+        assert!(!snap_xsave_ok(&img, 7));
+        img[512] = 0;
+        img[527] = 0x80;
+        assert!(!snap_xsave_ok(&img, 7));
+        img[527] = 0;
+        for i in [536, 575] {
+            img[i] = 1;
+            assert!(!snap_xsave_ok(&img, 7), "reserved header byte {i}");
+            img[i] = 0;
+        }
+        img[576] = 1;
+        assert!(snap_xsave_ok(&img, 7), "extended state starts after the header");
+    }
+}
+
 #[cfg(target_os = "uefi")]
 pub(super) use hw::*;
 
@@ -455,7 +682,7 @@ mod hw {
     use crate::mgmt::guest_quota;
     use crate::sched::msr_firewall;
     use crate::vmx::ops;
-    use crate::{per_guest, per_vcpu, per_vcpu_cell};
+    use crate::{per_guest, per_vcpu};
     use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
     const MSR_STAR: u32 = 0xC000_0081;
@@ -475,50 +702,8 @@ mod hw {
         MSR_SFMASK,
         MSR_KERNEL_GS_BASE,
     ];
-    const APIC_BASE_RESET: u64 = 0xFEE0_0000 | (1 << 11);
-    const DR6_RESET: u64 = 0xFFFF_0FF0;
-    const MXCSR_RESET: u32 = 0x1F80;
+    use super::ctx::*;
 
-    #[repr(C, align(64))]
-    struct XsaveArea([u8; XSAVE_AREA_BYTES]);
-
-    /// CPU state of a guest that is off the CPU and that its VMCS does not
-    /// hold.
-    struct VcpuCtx {
-        gpr: [u64; 15],
-        xmm: [u8; 256],
-        cr2: u64,
-        dr: [u64; 4],
-        dr6: u64,
-        msr: [u64; 5],
-        tsc_aux: u64,
-        spec_ctrl: u64,
-        apic_base: u64,
-        xcr0: u64,
-    }
-
-    static CTX: PerVcpuCell<VcpuCtx> = per_vcpu_cell!(VcpuCtx {
-        gpr: [0; 15],
-        xmm: [0; 256],
-        cr2: 0,
-        dr: [0; 4],
-        dr6: DR6_RESET,
-        msr: [0; 5],
-        tsc_aux: 0,
-        spec_ctrl: 0,
-        apic_base: APIC_BASE_RESET,
-        xcr0: 1,
-    });
-    static XSAVE: PerVcpuCell<XsaveArea> = per_vcpu_cell!(XsaveArea([0; XSAVE_AREA_BYTES]));
-
-    /// The vCPU was idle when it left the CPU.
-    static HALTED: PerVcpu<AtomicBool> = per_vcpu!(AtomicBool::new(false));
-    /// TSC when the vCPU left the CPU.
-    static OFF_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
-    /// TSC when this guest last left the CPU for another guest.
-    static SLOT_OFF_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
-    /// TSC ticks the guest has spent off the CPU while another guest ran.
-    static AWAY_TSC: PerGuest<AtomicU64> = per_guest!(AtomicU64::new(0));
     /// Times the guest was booted again since the operator's Start.
     static RESTARTS: PerGuest<AtomicU32> = per_guest!(AtomicU32::new(0));
     /// The pending start is the scheduler's own restart, not the operator.
@@ -560,8 +745,6 @@ mod hw {
     /// The scheduler is booting this slot and it has not entered yet. A
     /// leave in that window is a launch that failed.
     static LAUNCHING: PerGuest<AtomicBool> = per_guest!(AtomicBool::new(false));
-    /// TSC ticks the vCPU has held the CPU while it shared it.
-    static RUN_TSC: PerVcpu<AtomicU64> = per_vcpu!(AtomicU64::new(0));
     /// Unit + 1 that a B18 CPU cap holds in this core's park. 0 when none.
     /// Each core writes its own word.
     static QUOTA_HOLD: [AtomicUsize; crate::arch::host_smp::MAX_CORES] =

@@ -1102,3 +1102,40 @@ fn b18_quota_defers_nvme_io_and_redrains_without_a_doorbell() {
     clear_test_disk();
     reset();
 }
+
+#[test]
+fn b16_restore_rearms_a_deferred_command_for_redrain() {
+    use crate::mgmt::guest_quota::{self as q, GuestQuota};
+    setup();
+    q::arm_for_test(0, GuestQuota { disk_iops: 10, ..GuestQuota::unlimited(7) });
+    let mut disk = vec![0u8; 64 * 1024];
+    let mut g = Guest::new(0x1_0000_0000, 0x40000);
+    let base = g.base;
+    bring_up(&mut g, &mut disk);
+    create_io(&mut g);
+    let (buf, cq) = (base + 0x9000, base + 0x5000);
+    submit_io(&mut g, 0, 0x02, 10, 1, buf, 0, 0, 1);
+    assert_eq!(cq_tail(1), 1);
+    submit_io(&mut g, 1, 0x02, 11, 1, buf, 0, 0, 1);
+    assert_eq!(cq_tail(1), 1, "held back, no completion");
+    assert!(q::needs_tick(0));
+    let throttled = q::live(0).get("disk_throttled");
+
+    let mut rec = vec![0u8; 16 * 1024];
+    let n = snapshot_save(&mut rec).expect("capture");
+    assert!(snapshot_restore(&rec[..n]));
+    assert!(q::needs_tick(0), "the restored queue still holds the deferred command");
+    assert_eq!(q::live(0).get("disk_throttled"), throttled, "re-arming is not a new throttle");
+
+    redrain_deferred(&g.translate());
+    assert_eq!(cq_tail(1), 1, "still held until the quota refills");
+    q::advance_ms_for_test(100);
+    assert!(q::disk_wake(0));
+    redrain_deferred(&g.translate());
+    assert_eq!(cq_tail(1), 2, "served without a new doorbell");
+    let (sct, sc, _, cid, _) = cqe_status(&g, cq, 1);
+    assert_eq!((sct, sc, cid), (0, 0, 11));
+    q::reset_for_test();
+    clear_test_disk();
+    reset();
+}

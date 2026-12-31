@@ -585,6 +585,8 @@ pub fn maybe_tick_bcm5720_standing_spa() {
     // ran because this tick never reached the spare write.
     crate::mgmt::megaraid::flush_autostart();
     crate::mgmt::disk_clone::tick_clone();
+    crate::mgmt::guest_snap::tick_snap();
+    crate::mgmt::megaraid::flush_guest_snap();
 }
 
 fn d10_write_u64(prefix: &str, v: u64) {

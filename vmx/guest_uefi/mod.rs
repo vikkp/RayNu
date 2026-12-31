@@ -157,6 +157,7 @@ mod inject;
 mod ept_map;
 mod uart_msr;
 mod slot_machine;
+mod snap;
 
 #[allow(unused_imports)]
 pub use policy_resume::*;
@@ -212,6 +213,7 @@ pub use ept_map::*;
 pub use uart_msr::*;
 #[allow(unused_imports)]
 pub use slot_machine::*;
+pub use snap::*;
 pub use smp::{
     stop_log_begin, stop_log_byte, stop_log_end, stop_log_push_dec, stop_log_push_line,
     stop_log_push_str, stop_log_staging,

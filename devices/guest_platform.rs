@@ -1828,7 +1828,8 @@ pub fn pm_timer_from_tsc(now: u64, base: u64, tsc_hz: u64) -> u32 {
 }
 
 /// Shift Linux PM/HPET/PIT bases by the pause duration. Caller holds
-/// `GuestLock[slot]`. A zero `PIT_NEXT_IRQ_TSC` stays unarmed.
+/// `GuestLock[slot]`. A zero `PIT_NEXT_IRQ_TSC` stays unarmed. An armed
+/// `HPET_BASE_TSC` never lands on its unarmed value 0.
 pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
     if delta == 0
         || slot >= crate::guest::slot::MAX_GUESTS
@@ -1841,9 +1842,9 @@ pub fn shift_clocks_for_pause(slot: usize, delta: u64) {
         .of(slot)
         .store(pm.wrapping_add(delta), Ordering::Release);
     let hpet = HPET_BASE_TSC.of(slot).load(Ordering::Acquire);
-    HPET_BASE_TSC
-        .of(slot)
-        .store(hpet.wrapping_add(delta), Ordering::Release);
+    let next = hpet.wrapping_add(delta);
+    let next = if hpet != 0 && next == 0 { 1 } else { next };
+    HPET_BASE_TSC.of(slot).store(next, Ordering::Release);
     let pit = PIT_START_TSC.of(slot).load(Ordering::Acquire);
     PIT_START_TSC
         .of(slot)
@@ -2706,13 +2707,10 @@ fn hpet_arm_base_if_needed(now: u64) {
 fn hpet_live_raw(now: u64) -> u64 {
     hpet_arm_base_if_needed(now);
     let base = HPET_BASE_TSC.load(Ordering::Acquire);
-    // `arm_linux_clock(0)` is a valid host-test base. A zero base with a
-    // later `now` still counts from 0. `now < base` (pause / skew) must
-    // not wrap. `now == base` is the arm sample and stays 0.
-    if now < base || (base != 0 && now == base) {
-        return 0;
-    }
-    if base == 0 && now == 0 {
+    // Signed half-space distance. A live revert after a host reboot can
+    // shift `base` below zero, and that still counts forward. `now == base`
+    // (the arm sample) and a small negative skew read 0.
+    if (now.wrapping_sub(base) as i64) <= 0 {
         return 0;
     }
     hpet_from_tsc(now, base, hpet_tsc_hz())
@@ -3186,6 +3184,104 @@ pub fn reset_request_from_io(port: u16, is_in: bool, size: u64, value: u64) -> O
         return Some(ResetSrc::Kbc);
     }
     None
+}
+
+crate::devices::snap_codec::snap_hooks!(b"PLAT");
+
+/// B16: CMOS, PIT, 8042, ACPI PM, PIIX, HPET, and the ADR-025 clock bases.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::{snap_a, snap_f};
+    with_plat(|p| {
+        io.fv(&mut p.cmos_idx, |i| i < 0x80);
+        io.fv(&mut p.kbc_n, |n| n as usize <= KBC_QCAP);
+        snap_f!(io, p.pci_addr, p.fw_sel, p.fw_off, p.fw_len, p.pit, p.pit_reload, p.pit_hi,
+            p.pit_rd_hi, p.pit_access, p.pit_latch, p.pit_latch_n, p.port61, p.pit2_reload,
+            p.pit2_access, p.pit2_hi, p.pit2_rd_hi, p.pit2_latch, p.pit2_latch_n, p.pit2_gate_tsc,
+            p.pit2_armed, p.cmos_last_sec, p.cmos_last_pie_tsc, p.cmos_reg_c, p.port92, p.pm_timer,
+            p.pmba, p.pm_cmd, p.pm_iose, p.pm1_sts, p.pm1_en, p.pm1_cnt, p.kbc_q_aux, p.kbc_expect,
+            p.kbc_sys, p.kbc_ccb, p.mouse_expect_arg, p.mouse_reporting, p.mouse_f4_log, p.hpet_cfg,
+            p.hpet_offset, p.hpet_stopped_val, p.hpet_last_main, p.hpet_timer_conf,
+            p.hpet_timer_comp, p.hpet_int_sts, p.hpet_timer_period, p.hpet_timer_armed);
+        io.bytes(&mut p.cmos);
+        io.bytes(&mut p.fw_buf);
+        io.bytes(&mut p.pic_imr);
+        io.bytes(&mut p.isa_cfg);
+        io.bytes(&mut p.kbc_q);
+    });
+    snap_a!(
+        io,
+        CMOS_MEM,
+        FWCFG_RAM,
+        FWCFG_BOOT,
+        FWCFG_E820,
+        FWCFG_DIR,
+        FWCFG_WAIT,
+        FWCFG_ACPI,
+        PM1_SCI,
+        HOST_ENUM,
+        ACPI_PM,
+        LAST_CMOS,
+        PM_BASE_TSC,
+        HPET_BASE_TSC,
+        LINUX_CLOCK_LIVE,
+        PIT_START_TSC,
+        PIT_NEXT_IRQ_TSC,
+        &PIT2.on,
+        &PIT2.start,
+    );
+    crate::mgmt::guest_power::snap_walk(io);
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn platform_snapshot_round_trips() {
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            arm_linux_clock(5_000_000);
+            with_plat(|p| {
+                p.cmos[0x40] = 0xAB;
+                p.isa_cfg[0x60] = 11;
+                p.hpet_timer_comp[1] = 77;
+                p.hpet_timer_armed[1] = true;
+                p.kbc_n = 2;
+                p.kbc_q[0] = 0x1C;
+            });
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset,
+            );
+            assert_eq!(hpet_base_tsc(), 5_000_000);
+            reset();
+        });
+    }
+
+    #[test]
+    fn hpet_live_raw_compares_across_tsc_wrap() {
+        use crate::boot::raynu_f_flag::{force_tsc_hz_for_test, tsc_hz};
+        let old_hz = tsc_hz();
+        force_tsc_hz_for_test(2_000_000_000);
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            assert_eq!(hpet_live_raw(0), 0);
+            HPET_BASE_TSC.store(0, Ordering::Release);
+            assert_eq!(hpet_live_raw(2_000), 0, "the arm sample");
+            let base = u64::MAX - 999;
+            HPET_BASE_TSC.store(base, Ordering::Release);
+            assert_eq!(hpet_live_raw(base), 0);
+            assert_eq!(hpet_live_raw(base - 500), 0, "small negative skew");
+            assert_eq!(hpet_live_raw(1_000), 100, "2,000 ticks across the wrap");
+            HPET_BASE_TSC.store(10_000, Ordering::Release);
+            assert_eq!(hpet_live_raw(9_000), 0);
+            assert_eq!(hpet_live_raw(12_000), 100);
+            reset();
+        });
+        force_tsc_hz_for_test(old_hz);
+    }
 }
 
 #[cfg(test)]

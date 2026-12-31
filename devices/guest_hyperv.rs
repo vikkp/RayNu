@@ -584,7 +584,8 @@ pub fn time_ref_count_at(now: u64, base: u64, hz: u64) -> u64 {
     } else {
         base
     };
-    if base == 0 || now < base {
+    // Signed distance: `base` may wrap below zero after a cross-reboot revert.
+    if base == 0 || (now.wrapping_sub(base) as i64) < 0 {
         return LAST_TIME_REF.load(Ordering::Acquire);
     }
     let delta = now.wrapping_sub(base) as u128;
@@ -598,7 +599,7 @@ pub fn time_ref_count_at(now: u64, base: u64, hz: u64) -> u64 {
 /// Read-only time-ref. Does not arm HPET and does not store `LAST_TIME_REF`.
 /// Clamps to the last published count so a deadline never lags `time_ref_count_at`.
 fn time_ref_count_ro(s: usize, now: u64, base: u64, hz: u64) -> u64 {
-    let ticks = if hz == 0 || base == 0 || now < base {
+    let ticks = if hz == 0 || base == 0 || (now.wrapping_sub(base) as i64) < 0 {
         0
     } else {
         let delta = now.wrapping_sub(base) as u128;
@@ -1184,6 +1185,56 @@ pub fn stimer_pending_expire(i: usize) -> u64 {
 #[cfg(all(test, not(target_os = "uefi")))]
 pub fn force_simp_occupied_for_test(on: bool) {
     FORCE_SIMP_OCCUPIED.store(on, Ordering::Release);
+}
+
+crate::devices::snap_codec::snap_hooks!(b"HYPV");
+
+/// B16: partition MSRs and every vCPU's SynIC and synthetic timers. The
+/// pages these MSRs name live in guest RAM and travel with it.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    use crate::devices::snap_codec::snap_a;
+    io.same(enabled());
+    snap_a!(io, GUEST_OS_ID, HYPERCALL_MSR, LAST_TIME_REF, REF_TSC_MSR, POST_EBS);
+    let s = slot::current();
+    for v in 0..slot::MAX_VCPUS {
+        snap_a!(
+            io,
+            SCONTROL.at(s, v),
+            SIEFP.at(s, v),
+            SIMP.at(s, v),
+            SINT.at(s, v),
+            STIMER_CONFIG.at(s, v),
+            STIMER_COUNT.at(s, v),
+            STIMER_NEXT.at(s, v),
+            STIMER_PENDING_EXPIRE.at(s, v),
+        );
+    }
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn hyperv_snapshot_round_trips() {
+        slot::with_vcpu(2, 1, || {
+            reset();
+            enable();
+            note_post_ebs();
+            GUEST_OS_ID.store(0x8100, Ordering::Release);
+            HYPERCALL_MSR.store(0x7001, Ordering::Release);
+            STIMER_NEXT[2].store(99, Ordering::Release);
+            SINT[3].store(0x40, Ordering::Release);
+            crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset_runtime,
+            );
+            assert_eq!(stimer_next_expire(2), 99);
+            reset();
+        });
+    }
 }
 
 #[cfg(test)]

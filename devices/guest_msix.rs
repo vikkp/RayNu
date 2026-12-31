@@ -354,6 +354,23 @@ pub fn last_vector() -> u8 {
     LAST_VEC.load(Ordering::Acquire)
 }
 
+impl Msix {
+    /// B16 snapshot walk of one function's MSI-X state.
+    pub(crate) fn snap_walk(&mut self, io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+        crate::devices::snap_codec::snap_f!(
+            io,
+            self.enable,
+            self.fmask,
+            self.config_vec,
+            self.queue_vec,
+            self.pending,
+        );
+        for e in self.entry.iter_mut() {
+            crate::devices::snap_codec::snap_f!(io, e.addr, e.data, e.masked);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

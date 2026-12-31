@@ -757,6 +757,54 @@ fn uart_write(u: &mut Uart, off: u8, val: u8) -> Option<u8> {
     }
 }
 
+crate::devices::snap_codec::snap_hooks!(b"UART");
+
+fn snap_uart(io: &mut crate::devices::snap_codec::SnapIo<'_>, u: &mut Uart) {
+    crate::devices::snap_codec::snap_f!(io, u.lcr, u.ier, u.mcr, u.scr, u.dll, u.dlm, u.fcr);
+    crate::devices::snap_codec::snap_f!(io, u.thre_irq, u.break_pending);
+    io.bytes(&mut u.rx);
+    io.fv(&mut u.rx_head, |h| (h as usize) < RX_CAP);
+    io.fv(&mut u.rx_len, |n| n as usize <= RX_CAP);
+}
+
+/// B16: COM1 and COM2 registers and RX FIFOs of the current slot.
+fn snap_walk(io: &mut crate::devices::snap_codec::SnapIo<'_>) {
+    with_uart(|u| {
+        snap_uart(io, &mut u.com1);
+        snap_uart(io, &mut u.com2);
+    });
+}
+
+#[cfg(test)]
+mod snap_test {
+    use super::*;
+
+    #[test]
+    fn uart_snapshot_round_trips() {
+        crate::guest::slot::with_slot(2, || {
+            reset();
+            with_uart(|u| {
+                u.com1.lcr = 3;
+                u.com1.ier = 5;
+                rx_push(&mut u.com1, b'k');
+                u.com2.scr = 0x77;
+            });
+            let n = crate::devices::snap_codec::testkit::round_trip(
+                snapshot_save,
+                snapshot_check,
+                snapshot_restore,
+                reset,
+            );
+            assert_eq!(with_uart(|u| rx_pop(&mut u.com1)), b'k');
+            let mut rec = vec![0u8; n];
+            snapshot_save(&mut rec).unwrap();
+            rec[n - 1] = 200; // COM2 rx_len past the FIFO
+            assert!(!snapshot_restore(&rec));
+            reset();
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "guest_uart_test.rs"]
 mod guest_uart_test;
