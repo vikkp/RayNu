@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, and `B17`, and the Wave 14 operator CLI `E13`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-30. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B17`, and `B18`, the Wave 14 operator CLI `E13`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, and Wave 14 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -142,6 +142,26 @@ On a stopped guest, press **Pin / NUMA**. The drawer offers three modes:
 Host core 0 always runs one vCPU. If a pin leaves core 0 outside the guest's cores and no other guest can run there, one vCPU of the pinned guest stays on core 0. When an unpinned guest is running, that guest can take core 0 and the pinned vCPU moves to its own cores.
 
 `GET /perc/topology` returns the nodes, cores, watchdog core, and the vCPUs on each core. `POST /perc/pin/{off}` saves a policy and `DELETE /perc/pin/{off}` resets it to Auto. `{off}` is the disk offset in bytes. A save or clear is written to the host log as `RAYNU-V-AUDIT: GuestPinSaved` or `GuestPinCleared`. That line is not part of the chained audit export.
+
+### Resource Quotas and FinOps Metering (B18, G5)
+
+**Overview → Resource Metering (FinOps)** lists each guest disk with **Uptime**, **CPU hours**, **RAM**, **GiB-hours**, **Disk I/O**, **Net TX / RX**, and **Throttled**. The card covers host uptime. A stopped disk still shows its totals.
+
+On a guest that is not a template and is not cloning, press **Quotas**. The drawer fields are:
+
+| Field | Range | 0 or empty |
+|-------|-------|------------|
+| **CPU cap %** (`cpu_pct`) | `10`–`100` | unlimited |
+| **Disk IOPS** (`disk_iops`) | `10`–`100000` | unlimited |
+| **Disk MiB/s** (`disk_mbps`) | `1`–`2000` | unlimited |
+| **Network Mbps** (`net_mbps`) | `1`–`10000` | unlimited |
+| **RAM cap MiB** (`ram_cap_mib`) | `2048`–`16384` | unlimited |
+
+**Save** stores the limits. A running guest takes them at once. **Clear All** removes every limit. Up to 16 quota rows are stored on the PERC virtual disk, one per datastore disk. A disk with no saved row is unlimited.
+
+If the guest's RAM is above `ram_cap_mib`, **Start** is refused with `409 ram_cap`. Lower the RAM or raise the cap first.
+
+`GET /perc/metering` returns the meters. `POST /perc/quota/{off}` replaces every limit and applies them at once when the disk is running. `DELETE /perc/quota/{off}` clears them. `{off}` is the disk offset in bytes. A save or clear is written to the host log as `RAYNU-V-AUDIT: GuestQuotaSaved` or `GuestQuotaCleared`. That line is not part of the chained audit export.
 
 ### Linux guests
 
@@ -455,6 +475,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Saved vNICs | `8`, one per guest |
 | Saved cloud-init seeds | `16` |
 | Saved CPU pin policies | `16`, one per datastore disk |
+| Saved quota policies | `16`, one per datastore disk |
 | Staged ISOs in the library | `1` |
 | Concurrent clone jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
