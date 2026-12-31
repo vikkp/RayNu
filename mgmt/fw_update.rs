@@ -3,9 +3,10 @@
 //! Pillar: [Z]
 //! Proven Core: **outside** (ADR-002)
 //!
-//! The header sector and the two images sit 4 GiB below the NIC catalog,
-//! under the Ubuntu library and above the guest tail. Guests are not
-//! rewritten. UBUNTU0 is refused. LBA 0 is refused.
+//! The header sector and the two 8 MiB images sit 4 GiB below the NIC catalog,
+//! under the Ubuntu library and above the guest tail. A version 1 header
+//! still names the older 4 MiB slots. Guests are not rewritten. UBUNTU0 is
+//! refused. LBA 0 is refused.
 //!
 //! The SPA stages the inactive image in chunks. Rollback drops a pending
 //! slot. Confirm keeps it and arms a stick copy. The next boot, while UEFI
@@ -20,12 +21,17 @@ use crate::mgmt::api::RestMethod;
 use crate::mgmt::megaraid::SPARE_HIGH_RESERVE;
 
 pub const MAGIC: &[u8; 8] = b"RAYNUFW7";
-const VERSION: u8 = 1;
+/// On-disk header for 8 MiB slots. Version 1 used 4 MiB slots.
+const VERSION: u8 = 2;
+const VERSION_V1: u8 = 1;
 const PENDING_NONE: u8 = 0xff;
 const CHECK_OFF: usize = 508;
-/// One staged image. The release EFI is about 2.5 MiB.
-pub const SLOT_BYTES: usize = 4 * 1024 * 1024;
+/// One staged image. The Wave 12 signed EFI is 4,285,472 B.
+pub const SLOT_BYTES: usize = 8 * 1024 * 1024;
 const SLOT_SECTORS: u64 = (SLOT_BYTES as u64) / 512;
+/// Version 1 slot size. Header LBA is unchanged; slots sat closer to it.
+pub const V1_SLOT_BYTES: usize = 4 * 1024 * 1024;
+const V1_SLOT_SECTORS: u64 = (V1_SLOT_BYTES as u64) / 512;
 /// Distance from the catalog down to the header, past the stored ISO.
 const BELOW_CATALOG: u64 = 4 * 1024 * 1024 * 1024;
 
@@ -67,9 +73,37 @@ impl FwRecord {
     }
 }
 
+fn slot_sectors_for(version: u8) -> Option<u64> {
+    match version {
+        VERSION => Some(SLOT_SECTORS),
+        VERSION_V1 => Some(V1_SLOT_SECTORS),
+        _ => None,
+    }
+}
+
+fn slot_bytes_for(version: u8) -> usize {
+    if version == VERSION_V1 {
+        V1_SLOT_BYTES
+    } else {
+        SLOT_BYTES
+    }
+}
+
 /// Header LBA and the two image bases. `None` when the VD is not the spare
 /// or the images would touch LBA 0.
+///
+/// Version 2 slots are 8 MiB. The header stays 4 GiB below the NIC catalog.
 pub fn fw_map(spare_bytes: u64) -> Option<FwMap> {
+    fw_map_for(spare_bytes, VERSION)
+}
+
+/// Version 1 map: two 4 MiB slots immediately below the same header LBA.
+pub fn fw_map_v1(spare_bytes: u64) -> Option<FwMap> {
+    fw_map_for(spare_bytes, VERSION_V1)
+}
+
+fn fw_map_for(spare_bytes: u64, version: u8) -> Option<FwMap> {
+    let slot_sectors = slot_sectors_for(version)?;
     if !crate::mgmt::megaraid::vd_size_usable(spare_bytes) {
         return None;
     }
@@ -82,8 +116,8 @@ pub fn fw_map(spare_bytes: u64) -> Option<FwMap> {
         return None;
     }
     let header_lba = header_off / 512;
-    let slot1 = header_lba.checked_sub(SLOT_SECTORS)?;
-    let slot0 = slot1.checked_sub(SLOT_SECTORS)?;
+    let slot1 = header_lba.checked_sub(slot_sectors)?;
+    let slot0 = slot1.checked_sub(slot_sectors)?;
     if slot0 == 0 {
         return None;
     }
@@ -93,15 +127,42 @@ pub fn fw_map(spare_bytes: u64) -> Option<FwMap> {
     })
 }
 
+/// Map whose slot LBAs match this header. Idle v1 headers use the v2 map
+/// because no slot read is required. An armed v1 apply or pending slot
+/// keeps the legacy 4 MiB LBAs.
+pub fn map_for_header(spare_bytes: u64, header: &[u8]) -> Option<FwMap> {
+    if header.len() >= 9 && header[8] == VERSION_V1 {
+        let rec = decode(header)?;
+        if rec.apply.is_some() || rec.pending.is_some() {
+            return fw_map_v1(spare_bytes);
+        }
+    }
+    fw_map(spare_bytes)
+}
+
 /// LBA of one 512-byte piece of a slot. `None` when it would leave the slot.
 pub fn chunk_lba(map: FwMap, slot: u8, off: u64) -> Option<u64> {
-    if slot > 1 || off % 512 != 0 || off >= SLOT_BYTES as u64 {
+    if slot > 1 || off % 512 != 0 {
         return None;
     }
-    map.slot_lba[slot as usize].checked_add(off / 512)
+    let start = map.slot_lba[slot as usize];
+    let end = if slot == 0 {
+        map.slot_lba[1]
+    } else {
+        map.header_lba
+    };
+    let sectors = end.checked_sub(start)?;
+    if off / 512 >= sectors {
+        return None;
+    }
+    start.checked_add(off / 512)
 }
 
 pub fn encode(rec: &FwRecord, buf: &mut [u8; 512]) -> bool {
+    encode_version(rec, buf, VERSION)
+}
+
+fn encode_version(rec: &FwRecord, buf: &mut [u8; 512], version: u8) -> bool {
     if rec.active > 1 {
         return false;
     }
@@ -110,9 +171,12 @@ pub fn encode(rec: &FwRecord, buf: &mut [u8; 512]) -> bool {
             return false;
         }
     }
+    if version != VERSION && version != VERSION_V1 {
+        return false;
+    }
     buf.fill(0);
     buf[..8].copy_from_slice(MAGIC);
-    buf[8] = VERSION;
+    buf[8] = version;
     buf[9] = rec.active;
     buf[10] = rec.pending.unwrap_or(PENDING_NONE);
     buf[11] = u8::from(rec.durable);
@@ -129,8 +193,18 @@ pub fn encode(rec: &FwRecord, buf: &mut [u8; 512]) -> bool {
     true
 }
 
+fn clear_slot_digests(rec: &mut FwRecord) {
+    rec.len = [0, 0];
+    rec.sha = [[0; 32], [0; 32]];
+    rec.durable = false;
+}
+
 pub fn decode(buf: &[u8]) -> Option<FwRecord> {
-    if buf.len() < 512 || &buf[..8] != MAGIC || buf[8] != VERSION {
+    if buf.len() < 512 || &buf[..8] != MAGIC {
+        return None;
+    }
+    let version = buf[8];
+    if version != VERSION && version != VERSION_V1 {
         return None;
     }
     let sum = u32::from_le_bytes(buf[CHECK_OFF..CHECK_OFF + 4].try_into().ok()?);
@@ -155,15 +229,16 @@ pub fn decode(buf: &[u8]) -> Option<FwRecord> {
     let revert = buf[14] != 0;
     let mut len = [0u32; 2];
     let mut sha = [[0u8; 32]; 2];
+    let cap = slot_bytes_for(version);
     for i in 0..2 {
         let at = 16 + i * 36;
         len[i] = u32::from_le_bytes(buf[at..at + 4].try_into().ok()?);
-        if len[i] as usize > SLOT_BYTES {
+        if len[i] as usize > cap {
             return None;
         }
         sha[i].copy_from_slice(&buf[at + 4..at + 36]);
     }
-    Some(FwRecord {
+    let mut rec = FwRecord {
         active,
         pending,
         apply,
@@ -172,7 +247,13 @@ pub fn decode(buf: &[u8]) -> Option<FwRecord> {
         len,
         sha,
         durable: buf[11] != 0,
-    })
+    };
+    // Idle v1: keep rollback flags, drop slot digests that sit at 4 MiB LBAs.
+    // The next header write is version 2. Stick files are not touched here.
+    if version == VERSION_V1 && rec.pending.is_none() && rec.apply.is_none() {
+        clear_slot_digests(&mut rec);
+    }
+    Some(rec)
 }
 
 fn checksum(buf: &[u8]) -> u32 {
@@ -207,6 +288,8 @@ struct State {
     staging: bool,
     /// Next image byte not yet written to the spare.
     acked: usize,
+    /// 1 while a restored v1 pending/apply still lives at 4 MiB LBAs.
+    slot_ver: u8,
 }
 
 impl State {
@@ -218,7 +301,24 @@ impl State {
             dirty: false,
             staging: false,
             acked: 0,
+            slot_ver: VERSION,
         }
+    }
+}
+
+fn active_slot_bytes(st: &State) -> usize {
+    slot_bytes_for(st.slot_ver)
+}
+
+fn active_map(st: &State, spare_bytes: u64) -> Option<FwMap> {
+    fw_map_for(spare_bytes, st.slot_ver)
+}
+
+/// After a v1 in-flight update finishes, the next header write is v2.
+fn upgrade_idle_v1(st: &mut State) {
+    if st.slot_ver == VERSION_V1 && st.rec.pending.is_none() && st.rec.apply.is_none() {
+        clear_slot_digests(&mut st.rec);
+        st.slot_ver = VERSION;
     }
 }
 
@@ -238,7 +338,15 @@ pub fn accept_chunk(off: usize, total: usize, body: &[u8]) -> Result<(), &'stati
         return Err("size");
     }
     let st = state();
+    if st.slot_ver == VERSION_V1 && st.rec.apply.is_some() && total > V1_SLOT_BYTES {
+        return Err("size");
+    }
     if off == 0 {
+        if st.slot_ver == VERSION_V1 && st.rec.apply.is_none() {
+            st.rec.pending = None;
+            upgrade_idle_v1(st);
+            st.dirty = true;
+        }
         st.staging = true;
         st.filled = 0;
         st.acked = 0;
@@ -289,6 +397,7 @@ pub fn rollback() -> bool {
         st.staging = false;
         st.dirty = true;
         st.filled = 0;
+        upgrade_idle_v1(st);
         return true;
     }
     if st.rec.swapped && !st.rec.revert {
@@ -390,6 +499,7 @@ pub fn ack_stick_write() -> bool {
     }
     st.rec.apply = None;
     st.rec.swapped = true;
+    upgrade_idle_v1(st);
     st.dirty = true;
     true
 }
@@ -450,12 +560,19 @@ pub fn status_body(buf: &mut [u8]) -> usize {
 }
 
 pub fn restore(buf: &[u8]) -> bool {
+    if buf.len() < 9 {
+        return false;
+    }
+    let version = buf[8];
     let Some(rec) = decode(buf) else {
         return false;
     };
+    let inflight_v1 = version == VERSION_V1 && (rec.pending.is_some() || rec.apply.is_some());
     let st = state();
     st.rec = rec;
-    st.dirty = false;
+    st.slot_ver = if inflight_v1 { VERSION_V1 } else { VERSION };
+    // Idle v1 upgrades in RAM; the next header write stores version 2.
+    st.dirty = version == VERSION_V1 && !inflight_v1;
     st.filled = 0;
     st.staging = false;
     st.acked = rec.len[rec.pending.unwrap_or(0) as usize] as usize;
@@ -473,7 +590,7 @@ pub fn copy_header() -> Option<[u8; 512]> {
         }
     }
     let mut buf = [0u8; 512];
-    if !encode(&st.rec, &mut buf) {
+    if !encode_version(&st.rec, &mut buf, st.slot_ver) {
         return None;
     }
     Some(buf)
@@ -499,7 +616,10 @@ pub fn next_image_sector(spare_bytes: u64) -> Option<(u64, [u8; 512])> {
     if st.rec.durable || st.acked >= len || len == 0 {
         return None;
     }
-    let map = fw_map(spare_bytes)?;
+    if st.acked >= active_slot_bytes(st) {
+        return None;
+    }
+    let map = active_map(st, spare_bytes)?;
     let lba = chunk_lba(map, slot, st.acked as u64)?;
     let mut sector = [0u8; 512];
     let n = (len - st.acked).min(512);
@@ -808,6 +928,7 @@ mod tests {
         st.dirty = false;
         st.staging = false;
         st.acked = 0;
+        st.slot_ver = VERSION;
     }
 
     fn hold() -> std::sync::MutexGuard<'static, ()> {
@@ -843,6 +964,76 @@ mod tests {
         assert!(fw_map(crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES).is_none());
         assert!(chunk_lba(map, 0, 0) == Some(map.slot_lba[0]));
         assert!(chunk_lba(map, 0, SLOT_BYTES as u64).is_none());
+        fw_map_does_not_overlap_guest_iso_or_high_meta();
+    }
+
+    fn fw_map_does_not_overlap_guest_iso_or_high_meta() {
+        use crate::mgmt::cloud_init::{seed_lba, SEED_TOTAL_SECTORS};
+        use crate::mgmt::megaraid::{
+            datastore_ceiling, idrac_cfg_lba, iso_meta_lba, spare_last_lba, DATASTORE_MIN_BYTES,
+            HIGH_META_RESERVE, IRON_LD1_BYTES,
+        };
+        let iso = 2_918_598_656u64;
+        for bytes in [
+            DATASTORE_MIN_BYTES,
+            DATASTORE_MIN_BYTES + 512,
+            LAB_SPARE_BYTES,
+            IRON_LD1_BYTES,
+        ] {
+            let map = fw_map(bytes).unwrap();
+            let v1 = fw_map_v1(bytes).unwrap();
+            assert_eq!(map.header_lba, v1.header_lba);
+            assert!(map.slot_lba[0] < v1.slot_lba[0]);
+            assert_eq!(map.slot_lba[1], v1.slot_lba[0]);
+            assert_eq!(v1.slot_lba[1] + V1_SLOT_SECTORS, v1.header_lba);
+            assert_eq!(map.slot_lba[1] + SLOT_SECTORS, map.header_lba);
+            let slot_start = map.slot_lba[0] * 512;
+            let slot_end = (map.header_lba + 1) * 512;
+            let iso_off = library_floor(bytes, iso).unwrap();
+            assert!(
+                slot_end <= iso_off,
+                "slots touch the ISO library on {bytes}"
+            );
+            assert!(iso_off + iso <= bytes - HIGH_META_RESERVE);
+            let ceil = datastore_ceiling(bytes).unwrap();
+            assert!(ceil <= slot_start);
+            assert_eq!(ceil % (1024 * 1024), 0);
+            if bytes > tail_end_bytes() {
+                assert!(slot_start > tail_end_bytes());
+            }
+            let last = spare_last_lba(bytes).unwrap();
+            let seed = seed_lba(bytes).unwrap();
+            let high = [
+                seed,
+                seed + SEED_TOTAL_SECTORS as u64 - 1,
+                crate::mgmt::guest_pin::pin_lba(bytes).unwrap(),
+                crate::mgmt::guest_quota::quota_lba(bytes).unwrap(),
+                crate::mgmt::guest_snap::snap_lba(bytes).unwrap(),
+                crate::mgmt::port_roles::port_roles_lba(bytes).unwrap(),
+                idrac_cfg_lba(bytes).unwrap(),
+                iso_meta_lba(bytes).unwrap(),
+                crate::mgmt::megaraid::disk_table_lba(bytes).unwrap(),
+                crate::mgmt::guest_cpu::cpu_lba(bytes).unwrap(),
+                crate::mgmt::host_cert::cert_lba(bytes).unwrap(),
+                crate::mgmt::operator::operator_lba(bytes).unwrap(),
+                crate::mgmt::host_addr::addr_lba(bytes).unwrap(),
+                crate::mgmt::guest_autostart::autostart_lba(bytes).unwrap(),
+                crate::mgmt::megaraid::audit_image_lba(bytes).unwrap(),
+                crate::mgmt::guest_nic::catalog_lba(bytes).unwrap(),
+                last,
+            ];
+            for lba in high {
+                assert!(map.header_lba < lba, "header overlaps {lba} on {bytes}");
+                assert!(map.slot_lba[1] < lba);
+                assert!(map.slot_lba[0] < lba);
+            }
+            assert!(slot_end <= bytes - HIGH_META_RESERVE);
+        }
+    }
+
+    fn tail_end_bytes() -> u64 {
+        let tail = crate::mgmt::megaraid::PERC_IMAGE_BYTES + 10 * 1024 * 1024 * 1024;
+        tail + 10 * 1024 * 1024 * 1024
     }
 
     #[test]
@@ -988,5 +1179,138 @@ mod tests {
         assert_eq!(wide.buf[wide.n - 1], b'}');
         let wide_text = core::str::from_utf8(&wide.buf[..wide.n]).unwrap();
         assert!(wide_text.contains("\"saved\":false"));
+    }
+
+    #[test]
+    fn stage_over_four_mib_and_refuse_over_eight_mib() {
+        let _guard = hold();
+        let st = state();
+        reset(st);
+        let image = pe(4 * 1024 * 1024 + 512 * 1024);
+        assert!(image.len() > V1_SLOT_BYTES);
+        assert!(image.len() < SLOT_BYTES);
+        accept_chunk(0, image.len(), &image).unwrap();
+        let rec = record();
+        assert_eq!(rec.pending, Some(1));
+        assert_eq!(rec.len[1], image.len() as u32);
+        assert_eq!(rec.sha[1], sha256(&image));
+        reset(st);
+        let tiny = pe(256);
+        assert_eq!(accept_chunk(0, SLOT_BYTES + 1, &tiny).unwrap_err(), "size");
+        assert!(record().pending.is_none());
+        assert_eq!(SLOT_BYTES, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn idle_v1_header_keeps_rollback_flags_and_clears_slot_digests() {
+        let _guard = hold();
+        let st = state();
+        reset(st);
+        let mut rec = FwRecord::empty();
+        rec.active = 1;
+        rec.swapped = true;
+        rec.revert = true;
+        rec.len = [128, 256];
+        rec.sha[0][0] = 7;
+        rec.sha[1][1] = 9;
+        rec.durable = true;
+        let mut buf = [0u8; 512];
+        assert!(encode_version(&rec, &mut buf, VERSION_V1));
+        assert_eq!(buf[8], VERSION_V1);
+        let got = decode(&buf).unwrap();
+        assert_eq!(got.active, 1);
+        assert!(got.pending.is_none());
+        assert!(got.apply.is_none());
+        assert!(got.swapped);
+        assert!(got.revert);
+        assert_eq!(got.len, [0, 0]);
+        assert_eq!(got.sha, [[0; 32], [0; 32]]);
+        assert!(!got.durable);
+        assert!(restore(&buf));
+        assert_eq!(record().active, 1);
+        assert!(record().swapped);
+        assert!(record().revert);
+        assert_eq!(state().slot_ver, VERSION);
+        let upgraded = copy_header().expect("idle v1 upgrades on the next write");
+        assert_eq!(upgraded[8], VERSION);
+        let back = decode(&upgraded).unwrap();
+        assert_eq!(back.active, 1);
+        assert!(back.swapped);
+        assert!(back.revert);
+        assert_eq!(back.len, [0, 0]);
+        let map = map_for_header(LAB_SPARE_BYTES, &buf).unwrap();
+        assert_eq!(map, fw_map(LAB_SPARE_BYTES).unwrap());
+    }
+
+    #[test]
+    fn v1_pending_and_apply_keep_legacy_four_mib_slot_lbas() {
+        let _guard = hold();
+        let st = state();
+        reset(st);
+        let image = pe(128);
+        let digest = sha256(&image);
+
+        let mut pending = FwRecord::empty();
+        pending.active = 0;
+        pending.pending = Some(1);
+        pending.swapped = true;
+        pending.len[1] = image.len() as u32;
+        pending.sha[1] = digest;
+        pending.durable = true;
+        let mut buf = [0u8; 512];
+        assert!(encode_version(&pending, &mut buf, VERSION_V1));
+        let got = decode(&buf).unwrap();
+        assert_eq!(got.pending, Some(1));
+        assert_eq!(got.len[1], image.len() as u32);
+        assert_eq!(got.sha[1], digest);
+        assert!(got.swapped);
+        assert!(restore(&buf));
+        assert_eq!(state().slot_ver, VERSION_V1);
+        assert_eq!(record().pending, Some(1));
+        let v1 = fw_map_v1(LAB_SPARE_BYTES).unwrap();
+        let v2 = fw_map(LAB_SPARE_BYTES).unwrap();
+        assert_eq!(map_for_header(LAB_SPARE_BYTES, &buf).unwrap(), v1);
+        assert_ne!(v1.slot_lba, v2.slot_lba);
+        assert!(confirm());
+        assert_eq!(record().apply, Some(1));
+        let armed = copy_header().expect("confirm dirties the header");
+        assert_eq!(armed[8], VERSION_V1, "in-flight v1 keeps version 1");
+        let (slot, len, sha) = stick_plan(&record()).unwrap();
+        assert_eq!(slot, 1);
+        assert_eq!(len, image.len() as u32);
+        assert_eq!(sha, digest);
+        assert_eq!(
+            chunk_lba(v1, 1, 0),
+            Some(v1.slot_lba[1]),
+            "legacy apply reads the 4 MiB slot"
+        );
+        assert_ne!(v1.slot_lba[1], v2.slot_lba[1]);
+
+        reset(st);
+        let mut apply = FwRecord::empty();
+        apply.active = 1;
+        apply.apply = Some(1);
+        apply.swapped = false;
+        apply.len[1] = image.len() as u32;
+        apply.sha[1] = digest;
+        apply.durable = true;
+        assert!(encode_version(&apply, &mut buf, VERSION_V1));
+        let got = decode(&buf).unwrap();
+        assert_eq!(got.apply, Some(1));
+        assert_eq!(got.active, 1);
+        assert_eq!(got.len[1], image.len() as u32);
+        assert!(restore(&buf));
+        assert_eq!(state().slot_ver, VERSION_V1);
+        assert_eq!(map_for_header(LAB_SPARE_BYTES, &buf).unwrap(), v1);
+        assert!(stick_plan(&record()).is_some());
+        note_stick_written();
+        assert!(ack_stick_write());
+        assert!(record().apply.is_none());
+        assert!(record().swapped);
+        assert_eq!(state().slot_ver, VERSION);
+        assert_eq!(record().len, [0, 0]);
+        let upgraded = copy_header().unwrap();
+        assert_eq!(upgraded[8], VERSION);
+        assert!(decode(&upgraded).unwrap().swapped);
     }
 }

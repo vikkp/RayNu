@@ -253,7 +253,7 @@ pub const COMMANDS: &[Spec] = &[
         "host update upload",
         "efi-path",
         &[],
-        "Stage a firmware image (PE, at most 4 MiB)",
+        "Stage a firmware image (PE, at most 8 MiB)",
     ),
     spec("host update confirm", "", &[], "Confirm the staged image"),
     spec(
