@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13`, the Wave 14 operator CLI `E13`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 datastore snapshots `C13` and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -16,7 +16,19 @@ Open `https://<management-address>:8443/`. The page is HTTPS only.
 
 When the host has a saved operator account and your browser is not signed in, the host answers `401` and a sign-in bar opens by itself under the status tiles. The **Operator** field is already filled in. Type the password and press Enter, or press **Sign in**.
 
-A wrong password leaves `Sign-in refused` in the top bar until you try again. You can also sign in from **Configure → Access & TLS**. The session lasts for the browser tab.
+A wrong password leaves `Sign-in refused` in the top bar until you try again. You can also sign in from **Configure → Access & TLS**.
+
+### Operator security (`E10`)
+
+The host keeps up to **8** concurrent operator sessions. A second sign-in from another browser or from `raynu` does not end the first session.
+
+Idle timeout defaults to **30** minutes and absolute lifetime to **480** minutes. You can change those under **Configure → Access & TLS**: idle **5–1440** minutes, absolute **15–10080** minutes, and the absolute value must be at least the idle value. After 15 seconds without a pointer or key event, background polls send `X-Raynu-Idle: 1` so they do not extend the idle timer.
+
+**Sign out** ends the current session (`POST /auth/logout`). **Sign out all** ends every session (`POST /auth/logout/all`).
+
+Five failed sign-in attempts lock `POST /auth/login` for **300** seconds. The page shows the lock and the retry time. Existing sessions keep working during the lock.
+
+Optional RFC 6238 TOTP uses a 6-digit code every 30 seconds. Enroll from the Operator card, confirm with a current code, and disable with the password and a current code. TOTP needs a synced host clock. After TOTP is on, password-only sign-in asks for the code. Interactive TOTP sign-in is currently browser and REST API only; `raynu login` sends the username and password only, with no TOTP prompt or flag.
 
 ### Sign in with a token
 
@@ -50,6 +62,8 @@ Four tiles stay above every page: **Host** (the server answers), **RayNu-V** (th
 ### Hardware and ports
 
 The **Hardware** panel on Overview shows DIMM population, total RAM, and NUMA nodes. With iDRAC configured it also shows temperature, fans, power supplies, and watts. Open **Lists** for each sensor and **Events** for recorded hardware events.
+
+Under that panel, the **Storage** summary badge shows disk and controller health from iDRAC Redfish. Clicking the badge opens **Datastore**.
 
 Below that, Port 3 and Port 4 show their role (`SPA` or `Guest LAN`), MAC, link speed, duplex, and how often the link changed. By default LOM 3 carries management and LOM 4 carries guests. The **Host & Compute** panel confirms this as `This boot: dual LOM 3 mgmt / LOM 4 guest`.
 
@@ -91,6 +105,14 @@ Datastore rows name disks by their offset on the virtual disk. The same number f
 | Guests | Row `5`, `linux_iso 12288 MiB@69633` |
 
 Guest numbers follow disk order and can shift when you carve or delete a disk. Use the offset to be sure.
+
+### Disk and controller health (C16)
+
+**Datastore** renders the **Disk & Controller Health (iDRAC Redfish)** panel. It lists controllers, virtual disks, and physical drives. Each drive row shows status, predictive failure, SSD life, rebuild progress, and health.
+
+When iDRAC is not configured, the panel shows **Configure iDRAC**, which opens **Configure → iDRAC**. **Poll iDRAC now** asks the host to refresh storage telemetry.
+
+The page reads this data from `GET /host/hardware` (`.redfish.storage`). Background polls send `X-Raynu-Idle: 1`, so they do not extend the E10 idle session.
 
 ### Protection guards
 
@@ -442,11 +464,11 @@ Put `target/release/raynu` on your `PATH`. `raynu --help` lists every command, a
 raynu login --host https://10.99.99.201:8443 --pin-sha256 <fingerprint>
 ```
 
-Include `:8443` in the URL. `raynu` reads the operator name from the host, or takes it from `--user`, and asks for the password at a hidden prompt. In a script, pipe the password in with `--password-stdin`.
+Include `:8443` in the URL. `raynu` reads the operator name from the host, or takes it from `--user`, and asks for the password at a hidden prompt. In a script, pipe the password in with `--password-stdin`. Interactive TOTP sign-in is currently browser and REST API only; `raynu login` sends the username and password only, with no TOTP prompt or flag.
 
 Login saves the host, the trust setting, and the session token in `~/.config/raynu/config.toml`, readable only by you (mode `0600`). Later commands reuse them. With `--json`, login prints the token as `"token":"<redacted>"`.
 
-> The host keeps one operator session at a time. Signing in with `raynu` replaces the session token of an open browser tab, so that tab asks you to sign in again. Signing in from the browser likewise ends the `raynu` session, and you run `raynu login` again.
+> The host keeps up to 8 concurrent operator sessions (`E10`). Signing in with `raynu` opens another session beside an open browser tab. `raynu logout` revokes that CLI session on the host with `POST /auth/logout` and then removes the saved token from your config file.
 
 ### Core commands
 
@@ -459,7 +481,7 @@ Login saves the host, the trust setting, and the session token in `~/.config/ray
 | `raynu audit export` | Exports the audit chain inventory. `--format json` is the default, `--format csv` gives CSV, and `--out <file>` writes a file. |
 | `raynu logs host\|guest [--follow]` | Shows the host log or a guest serial log. `logs guest <slot>` picks a slot. `--follow` keeps printing new output. |
 | `raynu api <method> <path>` | Sends a raw `GET`, `POST`, or `DELETE` request, such as `raynu api GET /host/clock`. |
-| `raynu logout` | Removes the saved session token from your config file. |
+| `raynu logout` | Revokes the session on the host with `POST /auth/logout`, then removes the saved session token from your config file. |
 
 Add `--json` to any command for machine-readable output.
 
@@ -483,6 +505,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 - The lab verified `host update upload` (firmware upload over one connection, with retry after a dropped connection) and `--cacert` verification in loopback TLS tests against the hypervisor's request handlers. The live R640 session did not overwrite firmware.
 - PR #541 verified live R640 `host update upload` of an image larger than 4 MiB, then rollback, over TLS, without overwriting `BOOTX64.EFI`.
 - The live R640 session used the macOS build of `raynu 0.1.0`. Linux builds are covered by CI and host tests.
+- `raynu logout` server-side revocation is covered by loopback E2E tests (`raynu_cli/tests/e2e.rs`). The live E10 session revoked tokens with HTTPS `POST /auth/logout`.
 
 ## Operational Limits
 

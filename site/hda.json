@@ -5,8 +5,8 @@
   "docs_url": "https://github.com/vikkp/RayNu/blob/main/docs/hda.md",
   "everest_eta_month": "2026-09",
   "hda_version": 1,
-  "last_commit": "3a1b254f913a5fdfdb80e73725af43ac08a971d9",
-  "last_commit_short": "3a1b254f",
+  "last_commit": "5c0a25a4db949baf3ef0417725f9aaebf56083f7",
+  "last_commit_short": "5c0a25a4",
   "last_updated": "2026-12-31",
   "months_to_everest": 0.0,
   "months_to_everest_prev": 0.0,
@@ -30,5 +30,5 @@
   },
   "updated_by": "cursor",
   "velocity_commits_30d": 620,
-  "velocity_gates_30d": 69
+  "velocity_gates_30d": 71
 }

@@ -25,9 +25,9 @@
       "total": 68
     },
     "Final": {
-      "lived": 87,
-      "in flight": 1,
-      "planned": 46,
+      "lived": 89,
+      "in flight": 0,
+      "planned": 45,
       "total": 134
     }
   },
@@ -517,10 +517,10 @@
         {
           "id": "C16",
           "capability": "Disk health on the page: VD state, rebuild, predictive failure",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-005 Tier 2",
-          "note": "Branch cursor/wave-13-c16-disk-health (d490d1eb): Nindak Pass-1 GO for R640 UEFI Secure Boot flash (iDRAC9 Redfish OEM storage health).",
+          "note": "Iron PR #530, regular merge `5c0a25a4db949baf3ef0417725f9aaebf56083f7`. Audited source `92cf822aa5e598f6062bb3ab795dd1cfa948c223`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=92cf822aa5e5` / run `53001558394`. Clock `1798737323`. Static `10.99.99.201/24`. Dual LOM 3 SPA / LOM 4 Guest LAN UP 100 FULL. `raynusrv2` running on Node 0 `c0`/`c1`. All 9 guests intact. Unsigned EFI 4,383,232 B SHA-256 `f8fa09113fe46d46977625940daa4c18ecc5e5156ac2c7b23a15fe18a418f8f0`. Signed stick 4,384,800 B SHA-256 `81e52f6174b45cecb91676a2f420e5fadaac7e200d82591267c76d62b6bc9ecf`, `sbverify` OK. `GET /app2.js` HTTP 200 `bytes=24388`, exact match to `92cf822a:assets/app2.js`. Pinned iDRAC9 TLS `10.99.99.24:443` user `root`, persisted on disk, cert `7582c77ddfa87309`. Datastore panel Disk & Controller Health (iDRAC Redfish) and Overview badge OK 2 VDs · 5 drives. Controllers PERC H840 Adapter `50.5.0-1750` and PERC H740P Mini `51.16.0-4076`. VDs `UBUNTOO` 429.5 GB and `RAYNU-SPARE` 3.17 TB. Five Physical Disks `0:1:0`..`0:1:4` `ST1200MM0099` HDD SAS 1.20 TB Online, Predictive Failure OK, Health OK. `POST /host/hardware/poll` HTTP 200 `{\"ok\":true}`. Passive `GET /host/hardware` `X-Raynu-Idle: 1`: `HW_BYTES=4536`, `redfish_ok=true`, `watts=165`, `storage.ok=true`, `err=\"\"`, 2 controllers (`RAID.Slot.1-1` PERC H840 Adapter `50.5.0-1750` Enabled ok; `RAID.Integrated.1-1` PERC H740P Mini `51.16.0-4076` Enabled ok), 2 volumes (`Disk.Virtual.0:RAID.Integrated.1-1` `UBUNTOO` 429496467456 B Online ok; `Disk.Virtual.1:RAID.Integrated.1-1` `RAYNU-SPARE` 3169417691136 B Online ok), 5 drives (`Disk.Bay.0`..`4:Enclosure.Internal.0-1:RAID.Integrated.1-1` Physical Disk `0:1:0`..`4` `ST1200MM0099` HDD SAS 1199638052864 B Online `failure_predicted=false` `slot=0`..`4`), Tier 1 events intact (DIMM 4/24 64 GiB, thermal 21 C, PSU 2/2). Clean E10 `POST /auth/logout` HTTP 200 `{\"ok\":true,\"revoked\":1}`. Live R640 array is healthy with SAS HDDs only (failure_predicted=false, life_left_pct=null, rebuild_pct=null) and iDRAC9 returned empty raid_type (\"\") on both VDs; degraded VD state, active rebuild progress (rebuild_pct/op_name), predictive failure (failure_predicted=true), SSD wear (life_left_pct), and storage fault-event dedup transitions were verified by host unit tests (idrac/idrac_test.rs, idrac/hw_events.rs, idrac/redfish_live.rs) rather than fault-injected on live hardware. Evidence `docs/evidence/r640/2026-12-31-92cf822a-wave-13-c16-disk-health-ok.md`. Wave 13 stays current and open (2 lived / 0 in flight / 8 planned: `C13` and `C16` lived). `F6` stays planned. S1 stays 68 of 68. Final is 89 of 134 (0 in flight, 45 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "13"
         },
         {
@@ -559,8 +559,8 @@
           "total": 9
         },
         "Final": {
-          "lived": 10,
-          "in flight": 1,
+          "lived": 11,
+          "in flight": 0,
           "planned": 8,
           "total": 19
         }
@@ -883,10 +883,10 @@
         {
           "id": "E10",
           "capability": "Session expiry, lockout after failed logins, optional TOTP",
-          "status": "planned",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "Iron PR #535, regular merge `462b6dd6e5a61406819fdee71b20c517b63b79aa`. Audited source `94795ed56d63ade6e42127f038c7956a66ae023f`. Live R640 `D0324Y2`, UEFI Secure Boot, `build_sha=9a4d68de42b4` / run `52991207905`. Clock `1798734509`. Dual LOM 3 SPA / LOM 4 Guest LAN UP 100 FULL. `raynusrv2` running on Node 0 `c0`/`c1`. All 9 guests intact. Unsigned EFI 4,307,968 B SHA-256 `5c825d3f7492682a8e7f25d7fa90da4c7b1a71d717685d0d1dc9dcc6de38ff6e`. Signed stick 4,309,536 B SHA-256 `369198c299853638acb4a9a055f7d9ea316dac0c4a58c6e07d95ee4a69f2bcc6`, `sbverify` OK. `GET /app2.js` HTTP 200 `bytes=9630`, exact match to `94795ed5:assets/app2.js`. Initial `GET /auth/operator` `{\"ok\":true,\"set\":true,\"name\":\"vikkp\",\"totp\":false,\"sessions\":1,\"idle_mins\":30,\"max_mins\":480,\"locked\":false,\"retry_after\":0}`. Concurrent `T1` and `T2` (`sessions=3` with the browser) both returned HTTP 200 on `GET /host/clock`; `POST /auth/logout` on `T2` returned HTTP 200 `{\"ok\":true,\"revoked\":1}`, `T2` then HTTP 401, `T1` still HTTP 200. `GET /host/overview` and `GET /perc/metering` with `X-Raynu-Idle: 1` both HTTP 200. `POST /auth/session-policy` `{\"idle_mins\":45,\"max_mins\":240}` HTTP 200; invalid `{\"idle_mins\":2,\"max_mins\":10}` HTTP 400 `{\"ok\":false,\"reason\":\"bad_policy\"}`; operator showed `idle_mins=45` `max_mins=240`; restored to `30`/`480` HTTP 200. TOTP enroll `period=30` `digits=6` `secret_len=32` `uri_prefix=otpauth://totp/RayNu-V`; confirm HTTP 200 `{\"ok\":true,\"totp\":true}`; password-only login HTTP 401 `totp_required`; valid TOTP login succeeded (`sessions=3`, `totp=true`) and logged out (`revoked=1`); replay of the same code HTTP 401 `bad_totp`; disable with password and next step HTTP 200 `{\"ok\":true,\"totp\":false}`. Four failed logins HTTP 401; fifth HTTP 429 `{\"ok\":false,\"reason\":\"locked\",\"retry_after\":300}`; operator `locked=true` `retry_after=300`; valid password while locked HTTP 429; existing `T1` logged out HTTP 200 `revoked=1`. Real wall-clock idle/absolute session expiration (5-30+ minutes) and POST /auth/logout/all were verified by mgmt/operator_test.rs host unit tests rather than exercised live in this session. Cross-host-reboot persistence of the v2 operator sector (policy + TOTP secret at operator_lba) was verified by host unit tests rather than a second R640 reboot; live policy and TOTP enroll/disable persisted on LD1 and were restored to idle_mins=30, max_mins=480, totp=false. raynu_cli logout server-side revocation (raynu_cli/src/app.rs) was verified via loopback E2E tests (raynu_cli/tests/e2e.rs) rather than rebuilt/invoked on Mac during this session; live session revocation was exercised directly via HTTPS POST /auth/logout. Evidence `docs/evidence/r640/2026-12-31-9a4d68de-wave-14-e10-session-lockout-totp-ok.md`. Wave 14 stays open (2 lived / 0 in flight / 10 planned: `E10` and `E13` lived). Wave 13 stays current. S1 stays 68 of 68. Final is 88 of 134 (1 in flight, 45 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "14"
         },
         {
@@ -961,9 +961,9 @@
           "total": 9
         },
         "Final": {
-          "lived": 10,
+          "lived": 11,
           "in flight": 0,
-          "planned": 7,
+          "planned": 6,
           "total": 17
         }
       }
@@ -1777,8 +1777,8 @@
       "iron": "C9",
       "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
-        "lived": 1,
-        "in flight": 1,
+        "lived": 2,
+        "in flight": 0,
         "planned": 8,
         "total": 10
       },
@@ -1804,9 +1804,9 @@
       "iron": "A6",
       "why": "TPM measured boot is the only iron row.",
       "counts": {
-        "lived": 1,
+        "lived": 2,
         "in flight": 0,
-        "planned": 11,
+        "planned": 10,
         "total": 12
       },
       "closed": false
@@ -1954,12 +1954,6 @@
       "role": "host-first"
     },
     {
-      "id": "C16",
-      "capability": "Disk health on the page: VD state, rebuild, predictive failure",
-      "status": "in flight",
-      "role": "host-first"
-    },
-    {
       "id": "C18",
       "capability": "External 3-tier SAN storage: native host-side iSCSI initiator (RFC 7143) with CHAP and MPIO",
       "status": "planned",
@@ -1986,11 +1980,6 @@
     {
       "id": "E9",
       "capability": "API tokens for automation; token audit",
-      "wave": "14"
-    },
-    {
-      "id": "E10",
-      "capability": "Session expiry, lockout after failed logins, optional TOTP",
       "wave": "14"
     },
     {

@@ -70,11 +70,16 @@ static mut COEXIST_UDP_TX_BUF: [u8; 128] = [0; 128];
 static mut COEXIST_UDP_HANDLE: Option<SocketHandle> = None;
 static mut F3_RX: [u8; 16 * 1024] = [0; 16 * 1024];
 static mut F3_TX: [u8; 4 * 1024] = [0; 4 * 1024];
-static mut F3_HTTP: [u8; 64 * 1024] = [0; 64 * 1024];
-static mut F3_BODY: [u8; 64 * 1024] = [0; 64 * 1024];
+/// One Redfish reply. iDRAC9 storage, volume, and drive documents run
+/// 4 to 24 KiB each.
+const F3_REPLY_CAP: usize = 64 * 1024;
+const _: () = assert!(F3_REPLY_CAP >= 2 * 24 * 1024);
+static mut F3_HTTP: [u8; F3_REPLY_CAP] = [0; F3_REPLY_CAP];
+static mut F3_BODY: [u8; F3_REPLY_CAP] = [0; F3_REPLY_CAP];
 static mut F3_HANDLE: Option<SocketHandle> = None;
 static mut F3_TLS: MaybeUninit<crate::mgmt::tls12_client::Tls12Client> = MaybeUninit::uninit();
 static mut F3_TLS_LIVE: bool = false;
+/// 0 idle, 1 Thermal, 2 Power, 3..=6 the C16 storage walk.
 static mut F3_PHASE: u8 = 0;
 static mut F3_SENT: bool = false;
 static mut F3_HTTP_LEN: usize = 0;
@@ -84,6 +89,14 @@ static mut F3_SEQ: u16 = 0;
 static mut F3_THERMAL: crate::idrac::redfish_live::ThermalSnap =
     crate::idrac::redfish_live::ThermalSnap::empty();
 static mut F3_PRINTED: u64 = 0;
+/// C16 walk state. BSP-only, like the F3 statics it extends.
+static mut C16_WALK: crate::idrac::redfish_live::StorageWalk =
+    crate::idrac::redfish_live::StorageWalk::empty();
+static mut C16_START_MS: u64 = 0;
+static mut C16_TARGET: ([u8; 4], u16) = ([0; 4], 0);
+static mut C16_PRINTED: [u8; 96] = [0; 96];
+/// Whole-walk ceiling, so a slow BMC cannot hold off the next Tier 1 poll.
+const C16_WALK_MAX_MS: u64 = 120_000;
 
 /// Flags for the one standing TCP session.
 #[derive(Clone, Copy)]
@@ -682,11 +695,17 @@ fn d10_ntp_tick(sockets: &mut SocketSet) {
     }
 }
 
-/// One Redfish Tier 1 poll: Thermal, then Power. Idle when iDRAC is not set.
+/// One Redfish poll: Thermal, then Power, then the C16 storage walk on the
+/// same socket. Tier 1 is published before storage starts. Idle when iDRAC
+/// is not set.
 fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
-    use crate::idrac::redfish_live::{self, http_complete_eof, parse_power_json, parse_thermal_json};
+    use crate::idrac::redfish_live::{
+        self, http_complete_eof, parse_power_json, parse_thermal_json, valid_redfish_path,
+        WalkStep,
+    };
     let cfg = redfish_live::config();
     if !cfg.configured {
+        c16_cancel(sockets);
         return;
     }
     // SAFETY: BSP-only coexist session. The F3 socket was added at arm.
@@ -707,6 +726,16 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                 f3_fail(sockets, handle, now_ms, b"connect");
             }
             return;
+        }
+        if F3_PHASE >= 3 {
+            if C16_TARGET != (cfg.host, cfg.port) {
+                c16_cancel(sockets);
+                return;
+            }
+            if now_ms.saturating_sub(C16_START_MS) > C16_WALK_MAX_MS {
+                f3_fail(sockets, handle, now_ms, b"budget");
+                return;
+            }
         }
         if now.wrapping_sub(F3_START) > hz.saturating_mul(10) {
             f3_fail(sockets, handle, now_ms, b"timeout");
@@ -729,8 +758,15 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                 let mut req = [0u8; 512];
                 let path: &[u8] = if F3_PHASE == 1 {
                     b"/redfish/v1/Chassis/System.Embedded.1/Thermal"
-                } else {
+                } else if F3_PHASE == 2 {
                     b"/redfish/v1/Chassis/System.Embedded.1/Power"
+                } else {
+                    let path = c16_walk().path();
+                    if !valid_redfish_path(path) {
+                        f3_fail(sockets, handle, now_ms, b"path");
+                        return;
+                    }
+                    path.as_bytes()
                 };
                 let n = f3_request(&cfg, path, &mut req);
                 if n > 0 && tls.send_app(&req[..n]) {
@@ -746,6 +782,9 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                 if F3_HTTP_LEN + n <= F3_HTTP.len() {
                     F3_HTTP[F3_HTTP_LEN..F3_HTTP_LEN + n].copy_from_slice(&chunk[..n]);
                     F3_HTTP_LEN += n;
+                } else if F3_PHASE >= 3 {
+                    f3_fail(sockets, handle, now_ms, b"size");
+                    return;
                 }
             }
         }
@@ -775,6 +814,19 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
             if let Some((status, n)) =
                 http_complete_eof(&F3_HTTP[..F3_HTTP_LEN], peer_closed, &mut F3_BODY)
             {
+                if F3_PHASE >= 3 {
+                    f3_abort(sockets, handle);
+                    let body = &(&*core::ptr::addr_of!(F3_BODY))[..n];
+                    match c16_walk().on_response(status, body) {
+                        WalkStep::Next => c16_next(iface, sockets, handle, now_ms),
+                        WalkStep::Done => {
+                            crate::idrac::hw_events::publish_storage(c16_walk().snap());
+                            c16_end(now_ms);
+                        }
+                        WalkStep::Failed => c16_failed(now_ms),
+                    }
+                    return;
+                }
                 if status != 200 {
                     f3_fail(sockets, handle, now_ms, b"http");
                     return;
@@ -809,6 +861,10 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                             f3_publish(&thermal, &power, cert);
                             F3_LAST_MS = now_ms;
                             F3_PHASE = 0;
+                            C16_START_MS = now_ms;
+                            C16_TARGET = (cfg.host, cfg.port);
+                            c16_walk().start();
+                            c16_next(iface, sockets, handle, now_ms);
                             return;
                         }
                         Err(_) => {
@@ -862,6 +918,14 @@ fn f3_begin(
 
 fn f3_fail(sockets: &mut SocketSet, handle: SocketHandle, now_ms: u64, reason: &[u8]) {
     f3_abort(sockets, handle);
+    // ADR-005: a Tier 2 failure never reaches the Tier 1 error path.
+    // SAFETY: BSP-only phase word.
+    if unsafe { F3_PHASE } >= 3 {
+        // SAFETY: BSP-only walk state.
+        unsafe { c16_walk() }.fail(core::str::from_utf8(reason).unwrap_or("err"), None);
+        c16_failed(now_ms);
+        return;
+    }
     crate::idrac::redfish_live::set_error(reason);
     // SAFETY: BSP-only phase word. The next automatic poll waits 60 s.
     unsafe {
@@ -871,6 +935,69 @@ fn f3_fail(sockets: &mut SocketSet, handle: SocketHandle, now_ms: u64, reason: &
     crate::boot::serial::write_str_nowait("boot: F3 redfish err=");
     crate::boot::serial::write_str_nowait(core::str::from_utf8(reason).unwrap_or("err"));
     crate::boot::serial::write_line_nowait("");
+}
+
+/// # Safety
+/// BSP-only, and the caller holds no other reference to `C16_WALK`.
+/// KANI-TARGET: host tests drive `StorageWalk` without the socket.
+unsafe fn c16_walk() -> &'static mut crate::idrac::redfish_live::StorageWalk {
+    &mut *core::ptr::addr_of_mut!(C16_WALK)
+}
+
+/// Open the next storage request. `f3_begin` restarts the 10 s timeout.
+fn c16_next(iface: &mut Interface, sockets: &mut SocketSet, handle: SocketHandle, now_ms: u64) {
+    let began = f3_begin(iface, sockets, handle, crate::arch::cpu::rdtsc(), false);
+    // SAFETY: BSP-only phase word and walk state.
+    // KANI-TARGET: C16 phase handoff (outside Proven Core).
+    unsafe {
+        // Set even when the connect failed, so `f3_fail` stays on Tier 2.
+        F3_PHASE = c16_walk().phase().code();
+    }
+    if !began {
+        f3_fail(sockets, handle, now_ms, b"connect");
+    }
+}
+
+fn c16_failed(now_ms: u64) {
+    // SAFETY: BSP-only walk state.
+    let snap = unsafe { c16_walk() }.snap();
+    crate::idrac::redfish_live::set_storage_error(snap.err_bytes());
+    c16_end(now_ms);
+}
+
+/// Back to idle. COM2 gets the summary when it differs from the last one.
+fn c16_end(now_ms: u64) {
+    let mut line = [0u8; 96];
+    // SAFETY: BSP-only phase word and walk state.
+    // KANI-TARGET: C16 completion (outside Proven Core).
+    unsafe {
+        F3_LAST_MS = now_ms;
+        F3_PHASE = 0;
+        let n = crate::idrac::redfish_live::format_c16_line(c16_walk().snap(), &mut line);
+        let last = &mut *core::ptr::addr_of_mut!(C16_PRINTED);
+        if *last != line {
+            *last = line;
+            crate::boot::serial::write_line_nowait(
+                core::str::from_utf8(&line[..n]).unwrap_or("boot: C16 storage"),
+            );
+        }
+    }
+}
+
+/// Drop a walk whose iDRAC target was cleared or replaced.
+fn c16_cancel(sockets: &mut SocketSet) {
+    // SAFETY: BSP-only phase word and walk state.
+    // KANI-TARGET: C16 cancel (outside Proven Core).
+    unsafe {
+        if F3_PHASE < 3 {
+            return;
+        }
+        if let Some(handle) = F3_HANDLE {
+            f3_abort(sockets, handle);
+        }
+        c16_walk().stop();
+        F3_PHASE = 0;
+    }
 }
 
 fn f3_abort(sockets: &mut SocketSet, handle: SocketHandle) {
@@ -960,7 +1087,6 @@ fn f3_publish(
     power: &crate::idrac::redfish_live::PowerSnap,
     cert: Option<[u8; 32]>,
 ) {
-    use crate::idrac::redfish_live::RedfishSnapshot;
     use crate::idrac::HealthState;
     let rank = |h: HealthState| match h {
         HealthState::Critical => 2,
@@ -999,16 +1125,8 @@ fn f3_publish(
             psu_worst = v;
         }
     }
-    let mut snap = RedfishSnapshot::empty();
-    snap.ok = true;
-    snap.thermal = *thermal;
-    snap.power = *power;
-    snap.last_poll_unix = crate::mgmt::host_clock::wall_unix_now().unwrap_or(0);
-    if let Some(c) = cert {
-        snap.cert = c;
-        snap.have_cert = true;
-    }
-    crate::idrac::redfish_live::publish_snapshot(snap);
+    let unix = crate::mgmt::host_clock::wall_unix_now().unwrap_or(0);
+    crate::idrac::redfish_live::publish_tier1(thermal, power, unix, cert);
     crate::idrac::hw_events::note_redfish_snapshot(
         max_c.max(0) as u16,
         thermal_worst,
