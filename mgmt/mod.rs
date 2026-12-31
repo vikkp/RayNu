@@ -342,6 +342,7 @@ pub mod guest_dhcp;
 pub mod guest_egress;
 pub mod guest_fw;
 pub mod guest_image;
+pub mod guest_name;
 pub mod guest_nic;
 pub mod guest_nic_start;
 pub mod guest_pause;

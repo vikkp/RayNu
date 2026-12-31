@@ -44,6 +44,8 @@ const GUEST_DISK_AGENT_REBOOT_PATH: &str = "/perc/guests/disk/{off}/agent/reboot
 const GUEST_DISK_AGENT_TIME_PATH: &str = "/perc/guests/disk/{off}/agent/time-sync";
 /// OpenAPI contract path (B12). Firmware matches `/perc/guests/disk/{off}/seed`.
 const GUEST_DISK_SEED_PATH: &str = "/perc/guests/disk/{off}/seed";
+/// OpenAPI contract path. Firmware matches `/perc/guests/name`.
+const GUEST_NAME_PATH: &str = "/perc/guests/name";
 /// OpenAPI contract paths (ADR-029 §3.1). Firmware matches by prefix.
 const GUEST_DISK_TOOLS_MOUNT_PATH: &str = "/perc/guests/disk/{off}/tools/mount";
 const GUEST_DISK_TOOLS_UNMOUNT_PATH: &str = "/perc/guests/disk/{off}/tools/unmount";
@@ -348,6 +350,9 @@ pub fn guest_catalog_rest_with_body(
     }
     if let Some(rest) = path.strip_prefix(crate::mgmt::guest_quota::QUOTA_PREFIX) {
         return quota_rest(method, parse_u64_token(rest), authed, body);
+    }
+    if path == GUEST_NAME_PATH {
+        return name_rest(method, authed, body);
     }
     if let Some(clone) = parse_clone_route(path) {
         return clone_rest(method, clone, authed, body);
@@ -730,6 +735,45 @@ fn quota_rest(method: RestMethod, off: Option<u64>, authed: bool, body: &str) ->
     match guest_quota::apply(quota, &mut buf) {
         Ok(n) => ready(200, &buf[..n], None),
         Err(why) => quota_refused(409, why),
+    }
+}
+
+fn name_refused(status: u16, reason: &str) -> GuestCatalogHttp {
+    let mut buf = [0u8; 64];
+    let mut w = JsonBuf::new(&mut buf);
+    w.s("{\"ok\":false,\"reason\":\"");
+    w.s(reason);
+    w.s("\"}");
+    let n = if w.fit { w.n } else { 0 };
+    ready(status, &buf[..n], None)
+}
+
+/// `POST /perc/guests/name`. Empty `name` clears the saved display name.
+fn name_rest(method: RestMethod, authed: bool, body: &str) -> GuestCatalogHttp {
+    use crate::mgmt::{disk_store, guest_name};
+    let _ = guest_name::NAME_PATH;
+    if !authed {
+        return GuestCatalogHttp::Unauthorized;
+    }
+    if !matches!(method, RestMethod::Post) {
+        return GuestCatalogHttp::BadMethod;
+    }
+    let (off, name) = match guest_name::parse_body(body) {
+        Ok(v) => v,
+        Err(why) => return name_refused(400, why),
+    };
+    let known = if off != 0 && disk_store::attached() {
+        disk_store::disk_size(off).is_some()
+    } else {
+        disk_known(off)
+    };
+    if !known {
+        return name_refused(404, "nodisk");
+    }
+    let mut buf = [0u8; 96];
+    match guest_name::apply(off, name, &mut buf) {
+        Ok(n) => ready(200, &buf[..n], None),
+        Err(why) => name_refused(if why == "namefull" { 409 } else { 400 }, why),
     }
 }
 
@@ -2749,6 +2793,7 @@ fn write_list_json(
         write_seed_compact(&mut w, 0);
         crate::mgmt::guest_pin::write_row(&mut w, 0, running_slot_for_window(views));
         crate::mgmt::guest_quota::write_row(&mut w, 0);
+        crate::mgmt::guest_name::write_row(&mut w, 0);
         w.s(",\"boot\":\"/perc/guests/1/start\"}");
     }
     let mut next_id = if installed { 2u64 } else { 1 };
@@ -2824,6 +2869,7 @@ fn write_list_json(
             running_slot_for_tail(views, disk.spare_off),
         );
         crate::mgmt::guest_quota::write_row(&mut w, disk.spare_off);
+        crate::mgmt::guest_name::write_row(&mut w, disk.spare_off);
         w.s(",\"boot\":\"/perc/guests/disk/");
         w.u(disk.spare_off);
         w.s("/start\"}");
@@ -5502,9 +5548,10 @@ mod guest_catalog_test {
                 );
             });
         }
-        // Combined B16 + B17 + B18 worst case: every saved row pins all 15
-        // placeable cores, each running guest reports placement, every
-        // tail carries a full quota object, and eight rows carry snaps.
+        // Combined B16 + B17 + B18 + Tools worst case: every saved row pins
+        // all 15 placeable cores, each running guest reports placement, every
+        // tail carries a full quota object, eight rows carry snaps, every
+        // tail has Tools armed, and 16 tails carry a max-length display name.
         use crate::arch::host_smp;
         use crate::guest::slot;
         use crate::mgmt::guest_pin::{self, guest_pin_test as fx, PinMode};
@@ -5535,6 +5582,12 @@ mod guest_catalog_test {
             snap.name[0] = b's';
             crate::mgmt::guest_snap::insert_for_test(snap);
         }
+        crate::mgmt::guest_name::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
+        for d in &disks[..crate::mgmt::guest_name::MAX_ROWS] {
+            crate::mgmt::guest_name::put(d.spare_off, b"xxxxxxxxxxxxxxxxxxxxxx").unwrap();
+            assert!(crate::mgmt::guest_tools::arm(d.spare_off));
+        }
         let mut buf = [0u8; CATALOG_BODY_CAP];
         let n = write_list_json(
             &mut buf,
@@ -5554,13 +5607,16 @@ mod guest_catalog_test {
         let live_cores = "\"placement\":{\"ram_numa\":1,\"cores\":[10,11,12,13]}";
         assert_eq!(full.matches(live_cores).count(), 4, "{full}");
         assert_eq!(full.matches(",\"snaps\":1").count(), 8, "{full}");
-        println!("b16+b17+b18 worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
+        assert_eq!(full.matches("\"display_name\":\"xxxxxxxxxxxxxxxxxxxxxx\"").count(), 16, "{full}");
+        assert_eq!(full.matches(",\"tools\":true").count(), 16, "{full}");
+        assert_eq!(full.matches(",\"slot\":").count(), 4, "{full}");
+        println!("b16+b17+b18+tools worst-case catalog bytes: {n} of {CATALOG_BODY_CAP}");
         assert!(n + 2048 < CATALOG_BODY_CAP, "catalog headroom {n}");
         let mut overview = [0u8; crate::mgmt::host_overview::OVERVIEW_BODY_CAP];
         let on = crate::mgmt::host_overview::overview_json(&mut overview);
         assert!(on > 0, "overview_json truncated");
         println!(
-            "b16+b17+b18 worst-case overview bytes: {on} of {}",
+            "b16+b17+b18+tools worst-case overview bytes: {on} of {}",
             crate::mgmt::host_overview::OVERVIEW_BODY_CAP
         );
         assert!(
@@ -5574,6 +5630,8 @@ mod guest_catalog_test {
         }
         crate::mgmt::guest_snap::reset_for_test();
         guest_pin::reset_for_test();
+        crate::mgmt::guest_name::reset_for_test();
+        crate::mgmt::guest_tools::reset_for_test();
         host_smp::reset_topo_for_test();
         crate::idrac::hw_topo::install_for_test(prev_topo);
         guest_quota::reset_for_test();
