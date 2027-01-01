@@ -70,7 +70,7 @@
   }
   var t0 = 0;
   function load(force) {
-    if (R.getAuth && R.getAuth() === false) return;
+    if (!R.getAuth || R.getAuth() !== true) return;
     if (R.isUp && R.isUp()) return;
     if (!force && !vis()) return;
     var n = Date.now();
@@ -104,5 +104,5 @@
   };
   document.getElementById("e14-yml").value = yml();
   setInterval(function () { load(0); }, 2000);
-  if (!R.getAuth || R.getAuth() !== false) load(1);
+  if (R.getAuth && R.getAuth() === true) load(1);
 })();

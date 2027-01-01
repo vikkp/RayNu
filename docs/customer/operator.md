@@ -463,26 +463,6 @@ Open **Console & Activity → Host Log & Audit**. **Refresh host log** shows the
 
 The host verifies the hash chain before every export. A download with `"chain_ok":true` passed. If verification fails, the host refuses the export and the top bar shows `Audit refused (409)`.
 
-## Metrics and Prometheus (E14)
-
-The host serves Prometheus 0.0.4 text at `GET https://<management-address>:8443/metrics`. The request needs `Authorization: Bearer <token>`. A scraper that should not extend the operator idle timer also sends `X-Raynu-Idle: 1`. Unauthenticated requests return `401`. Methods other than `GET` return `400`.
-
-```yaml
-scrape_configs:
-  - job_name: raynu
-    scheme: https
-    metrics_path: /metrics
-    bearer_token: <session-or-bringup-token>
-    static_configs:
-      - targets: ['<management-address>:8443']
-```
-
-`raynu host metrics` prints the same exposition. **Console & Activity** shows a compact per-guest table from `GET /perc/metering` and a **Fetch /metrics** preview.
-
-Host series: `raynu_host_uptime_seconds`, `raynu_host_cores_online`, `raynu_host_ram_bytes_total`, `raynu_host_ram_bytes_guests_allocated`, `raynu_host_guests_defined`, `raynu_host_guests_running`, `raynu_host_audit_events_total`, `raynu_host_audit_chain_ok`. When an iDRAC snapshot is present: `raynu_host_power_watts`, `raynu_host_thermal_celsius`, `raynu_storage_vd_bytes`, `raynu_storage_vd_ok`, `raynu_storage_drive_ok`, `raynu_storage_drive_predictive_failure`.
-
-Per-guest series, labeled `guest` and `off`: `raynu_guest_up`, `raynu_guest_vcpus`, `raynu_guest_ram_bytes`, `raynu_guest_uptime_seconds`, `raynu_guest_cpu_run_seconds_total`, `raynu_guest_cpu_throttled_seconds_total`, `raynu_guest_cpu_throttle_events_total`, `raynu_guest_disk_read_bytes_total`, `raynu_guest_disk_write_bytes_total`, `raynu_guest_disk_read_ops_total`, `raynu_guest_disk_write_ops_total`, `raynu_guest_disk_throttled_total`, `raynu_guest_net_tx_bytes_total`, `raynu_guest_net_rx_bytes_total`, `raynu_guest_net_tx_packets_total`, `raynu_guest_net_rx_packets_total`, `raynu_guest_net_throttled_total`.
-
 ## Firmware Update, Power, Address, and Certificate
 
 ### Update
@@ -564,7 +544,6 @@ Login saves the host, the trust setting, and the session token in `~/.config/ray
 | Command | What it does |
 |---------|--------------|
 | `raynu host overview` | Shows guests, build, clock, address, port roles, and update state in one reply. |
-| `raynu host metrics` | Prints Prometheus host and guest metrics from `GET /metrics`. |
 | `raynu guest list` | Lists guests. |
 | `raynu disk list` | Lists datastore disks. |
 | `raynu disk export <off> --out <file> [--format raw\|qcow2\|vmdk]` | Exports a stopped guest disk or template to an image file. `raw` is the default; `qcow2` and `vmdk` are written sparse. The reply reports the raw SHA-256 of the disk contents. |
