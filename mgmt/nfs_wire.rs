@@ -488,12 +488,15 @@ pub fn encode_nfs_write(
     Some(enc.len())
 }
 
-fn encode_sattr_mode0(enc: &mut XdrEnc<'_>) -> Option<()> {
+fn encode_sattr(enc: &mut XdrEnc<'_>, truncate: bool) -> Option<()> {
     enc.boolean(true)?;
-    enc.u32(0)?;
+    enc.u32(0o644)?;
     enc.boolean(false)?;
     enc.boolean(false)?;
-    enc.boolean(false)?;
+    enc.boolean(truncate)?;
+    if truncate {
+        enc.u64(0)?;
+    }
     enc.u32(0)?; // DONT_CHANGE atime
     enc.u32(0)?; // DONT_CHANGE mtime
     Some(())
@@ -507,11 +510,35 @@ pub fn encode_nfs_create(
     uid: u32,
     gid: u32,
 ) -> Option<usize> {
+    encode_nfs_create_ex(out, xid, dir, name, uid, gid, false)
+}
+
+/// CREATE UNCHECKED with mode 0o644 and size 0 so an existing file is truncated.
+pub fn encode_nfs_create_trunc(
+    out: &mut [u8],
+    xid: u32,
+    dir: &[u8],
+    name: &[u8],
+    uid: u32,
+    gid: u32,
+) -> Option<usize> {
+    encode_nfs_create_ex(out, xid, dir, name, uid, gid, true)
+}
+
+fn encode_nfs_create_ex(
+    out: &mut [u8],
+    xid: u32,
+    dir: &[u8],
+    name: &[u8],
+    uid: u32,
+    gid: u32,
+    truncate: bool,
+) -> Option<usize> {
     let mut enc = encode_nfs(out, xid, NFSPROC3_CREATE, uid, gid)?;
     encode_fh(&mut enc, dir)?;
     enc.string(name)?;
     enc.u32(UNCHECKED)?;
-    encode_sattr_mode0(&mut enc)?;
+    encode_sattr(&mut enc, truncate)?;
     Some(enc.len())
 }
 
@@ -789,16 +816,22 @@ pub fn decode_readdirplus(
     let mut n = 0usize;
     while d.boolean()? {
         let fileid = d.u64()?;
-        let name = d.string(NAME_MAX)?;
+        let name = d.string(255)?;
         let cookie = d.u64()?;
-        let mut size = 0u64;
+        // RFC 1813 §3.3.17 entryplus3: name_attributes then name_handle.
+        let size = match skip_post_op_attr(&mut d)? {
+            Some((sz, _)) => sz,
+            None => 0,
+        };
         if d.boolean()? {
             let _ = decode_fh(&mut d)?;
         }
-        if let Some((sz, _)) = skip_post_op_attr(&mut d)? {
-            size = sz;
-        }
-        if name != b"." && name != b".." && n < LIST_MAX && !name.is_empty() {
+        if name != b"."
+            && name != b".."
+            && n < LIST_MAX
+            && !name.is_empty()
+            && name.len() <= NAME_MAX
+        {
             let mut e = DirEnt::empty();
             e.name[..name.len()].copy_from_slice(name);
             e.name_len = name.len() as u8;
@@ -830,9 +863,14 @@ pub fn decode_readdir(
     let mut n = 0usize;
     while d.boolean()? {
         let fileid = d.u64()?;
-        let name = d.string(NAME_MAX)?;
+        let name = d.string(255)?;
         let cookie = d.u64()?;
-        if name != b"." && name != b".." && n < LIST_MAX && !name.is_empty() {
+        if name != b"."
+            && name != b".."
+            && n < LIST_MAX
+            && !name.is_empty()
+            && name.len() <= NAME_MAX
+        {
             let mut e = DirEnt::empty();
             e.name[..name.len()].copy_from_slice(name);
             e.name_len = name.len() as u8;

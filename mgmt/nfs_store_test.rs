@@ -92,7 +92,11 @@ struct Nas {
     send_cap: usize,
     next_id: u64,
     fail_write: Option<u32>,
+    short_write: Option<u32>,
     mounts: u32,
+    cur_port: u16,
+    connects: Vec<u16>,
+    rpc_ports: Vec<(u32, u32, u16)>,
 }
 
 impl Nas {
@@ -109,7 +113,11 @@ impl Nas {
             send_cap: 4096,
             next_id: 10,
             fail_write: None,
+            short_write: None,
             mounts: 0,
+            cur_port: 0,
+            connects: Vec::new(),
+            rpc_ports: Vec::new(),
         }
     }
 
@@ -131,6 +139,7 @@ impl Nas {
         let Some(call) = nfs_wire::decode_call(rec) else {
             return;
         };
+        self.rpc_ports.push((call.prog, call.proc, self.cur_port));
         let mut results = [0u8; 12 * 1024];
         let n = self.encode_results(&call, &mut results).unwrap_or(0);
         let mut reply = [0u8; 12 * 1024];
@@ -150,7 +159,7 @@ impl Nas {
                 let _prot = d.u32()?;
                 let _port = d.u32()?;
                 let port = if prog == nfs_wire::MOUNT_PROG {
-                    635
+                    20048
                 } else {
                     2049
                 };
@@ -184,9 +193,9 @@ impl Nas {
                     enc.u64(f.id)?;
                     enc.string(&f.name)?;
                     enc.u64(f.id)?;
+                    nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
                     enc.boolean(true)?;
                     enc.opaque(&Self::fh_of(&f.name))?;
-                    nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
                 }
                 enc.boolean(false)?;
                 enc.boolean(true)?;
@@ -217,6 +226,21 @@ impl Nas {
                 let mut d = XdrDec::new(call.args);
                 let _dir = d.opaque(64)?;
                 let name = d.string(64)?.to_vec();
+                let _mode = d.u32()?;
+                let set_mode = d.boolean()?;
+                if set_mode {
+                    let _ = d.u32()?;
+                }
+                let _ = d.boolean()?;
+                let _ = d.boolean()?;
+                let set_size = d.boolean()?;
+                let mut trunc = false;
+                if set_size {
+                    let sz = d.u64()?;
+                    trunc = sz == 0;
+                }
+                let _ = d.u32()?;
+                let _ = d.u32()?;
                 if self.file_mut(&name).is_none() {
                     let id = self.next_id;
                     self.next_id += 1;
@@ -225,6 +249,10 @@ impl Nas {
                         data: Vec::new(),
                         id,
                     });
+                } else if trunc {
+                    if let Some(f) = self.file_mut(&name) {
+                        f.data.clear();
+                    }
                 }
                 let f = self.files.iter().find(|f| f.name == name).unwrap();
                 enc.u32(0)?;
@@ -257,14 +285,22 @@ impl Nas {
                     let _stable = d.u32()?;
                     let data = d.opaque(8192)?;
                     let name = Self::name_of(fh)?;
+                    let short = self.short_write;
                     let f = self.file_mut(&name)?;
-                    if f.data.len() < off + count {
-                        f.data.resize(off + count, 0);
+                    let wrote = if let Some(short) = short {
+                        (short as usize).min(count)
+                    } else {
+                        count
+                    };
+                    if wrote > 0 {
+                        if f.data.len() < off + wrote {
+                            f.data.resize(off + wrote, 0);
+                        }
+                        f.data[off..off + wrote].copy_from_slice(&data[..wrote]);
                     }
-                    f.data[off..off + count].copy_from_slice(&data[..count]);
                     enc.u32(0)?;
                     nfs_wire::encode_wcc_ok(&mut enc, f.data.len() as u64, f.id)?;
-                    enc.u32(count as u32)?;
+                    enc.u32(wrote as u32)?;
                     enc.u32(nfs_wire::FILE_SYNC)?;
                     enc.opaque_fixed(&[0; 8])?;
                 }
@@ -318,10 +354,12 @@ impl Nas {
 }
 
 impl NfsIo for Nas {
-    fn connect(&mut self, _ip: [u8; 4], _port: u16) -> Result<(), &'static str> {
+    fn connect(&mut self, _ip: [u8; 4], port: u16) -> Result<(), &'static str> {
         if self.reset {
             return Err("connect");
         }
+        self.cur_port = port;
+        self.connects.push(port);
         self.up = true;
         self.closed = false;
         self.tx.clear();
@@ -828,4 +866,110 @@ fn lock_order_drops_nfs_lock_before_perc() {
     let lock = body.find("Guard::lock()").unwrap();
     let ack = body.find("ack_dirty(").unwrap();
     assert!(staged < lock && lock < ack);
+}
+
+#[test]
+fn readdirplus_uses_rfc1813_attr_then_handle_order() {
+    let mut body = [0u8; 512];
+    let mut enc = XdrEnc::new(&mut body);
+    enc.u32(0).unwrap();
+    nfs_wire::encode_post_op_attr(&mut enc, 0, 1, true).unwrap();
+    enc.opaque_fixed(&[0; 8]).unwrap();
+    enc.boolean(true).unwrap();
+    enc.u64(42).unwrap();
+    enc.string(b"keep.bin").unwrap();
+    enc.u64(7).unwrap();
+    nfs_wire::encode_post_op_attr(&mut enc, 99, 42, false).unwrap();
+    enc.boolean(true).unwrap();
+    enc.opaque(b"fh-keep").unwrap();
+    enc.boolean(true).unwrap();
+    enc.u64(43).unwrap();
+    enc.string(&[b'x'; 80]).unwrap();
+    enc.u64(8).unwrap();
+    nfs_wire::encode_post_op_attr(&mut enc, 1, 43, false).unwrap();
+    enc.boolean(false).unwrap();
+    enc.boolean(false).unwrap();
+    enc.boolean(true).unwrap();
+    let n = enc.len();
+    let mut files = [nfs_wire::DirEnt::empty(); nfs_wire::LIST_MAX];
+    let mut verf = [0u8; 8];
+    let (stat, count, eof) = nfs_wire::decode_readdirplus(&body[..n], &mut files, &mut verf).unwrap();
+    assert_eq!(stat, 0);
+    assert_eq!(count, 1);
+    assert!(eof);
+    assert_eq!(files[0].name_bytes(), b"keep.bin");
+    assert_eq!(files[0].size, 99);
+    assert_eq!(files[0].fileid, 42);
+}
+
+#[test]
+fn mount_connects_pmap_then_mountd_then_nfs_ports() {
+    let _rig = Rig::new();
+    let mut nas = Nas::new(Vec::new());
+    arm_cfg();
+    start_mount().unwrap();
+    drive_until_idle(&mut nas);
+    assert!(is_mounted(), "{}", status_text());
+    assert!(nas.connects.contains(&111), "{:?}", nas.connects);
+    assert!(nas.connects.contains(&20048), "{:?}", nas.connects);
+    assert!(nas.connects.contains(&2049), "{:?}", nas.connects);
+    for (prog, proc, port) in &nas.rpc_ports {
+        match (*prog, *proc) {
+            (nfs_wire::PMAP_PROG, nfs_wire::PMAPPROC_GETPORT) => assert_eq!(*port, 111),
+            (nfs_wire::MOUNT_PROG, nfs_wire::MOUNTPROC3_MNT) => assert_eq!(*port, 20048),
+            (nfs_wire::NFS_PROG, _) => assert_eq!(*port, 2049),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn short_write_and_zero_count_and_truncate_overwrite() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    let mut disk = vec![0u8; d.disk_bytes as usize];
+    for (i, b) in disk.iter_mut().enumerate() {
+        *b = (i % 199) as u8;
+    }
+    let mut nas = Nas::new(disk.clone());
+    mount_nas(&mut nas);
+    nas.files.push(File {
+        name: b"disk.raw".to_vec(),
+        data: vec![0x5a; disk.len() + 4096],
+        id: 99,
+    });
+    nas.short_write = Some(4096);
+    start_export(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("\"last_ok\":true"), "{}", status_text());
+    let exported = nas
+        .files
+        .iter()
+        .find(|f| f.name == b"disk.raw")
+        .unwrap()
+        .data
+        .clone();
+    assert_eq!(exported.len(), disk.len());
+    assert_eq!(exported, disk);
+
+    nas.short_write = Some(0);
+    start_export(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("write"), "{}", status_text());
+    assert!(!status_text().contains("\"last_ok\":true") || status_text().contains("\"last_err\":\"write\""));
+}
+
+#[test]
+fn empty_rw_write_is_rejected() {
+    let _rig = Rig::new();
+    let mut nas = Nas::new(Vec::new());
+    mount_nas(&mut nas);
+    assert_eq!(start_rw_write(b"hello.txt", b"").unwrap_err(), "badlen");
+    let bad = rest(
+        RestMethod::Post,
+        RW_PATH,
+        true,
+        "{\"name\":\"hello.txt\",\"op\":\"write\",\"data\":\"\"}",
+    );
+    assert_eq!(bad.0, 400, "{}", bad.1);
 }

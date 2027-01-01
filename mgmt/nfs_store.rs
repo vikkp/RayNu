@@ -13,7 +13,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
-use crate::mgmt::iso_library::Sha256Stream;
 use crate::mgmt::nfs_wire::{self, DirEnt, FHSIZE3, LIST_MAX, NAME_MAX, RECORD_CAP};
 
 pub const MAGIC: &[u8; 8] = b"RAYNUNFS";
@@ -238,7 +237,7 @@ struct Job {
     rw_len: usize,
     cookie: u64,
     cookieverf: [u8; 8],
-    hasher: Sha256Stream,
+    hasher: Option<Sha256>,
 }
 
 impl Job {
@@ -267,7 +266,7 @@ impl Job {
             rw_len: 0,
             cookie: 0,
             cookieverf: [0; 8],
-            hasher: Sha256Stream::new(),
+            hasher: None,
         }
     }
 
@@ -388,7 +387,7 @@ static SHARED: Cell<Shared> = Cell(UnsafeCell::new(Shared {
         rw_len: 0,
         cookie: 0,
         cookieverf: [0; 8],
-        hasher: Sha256Stream::new(),
+        hasher: None,
     },
     last: Last::empty(),
     gen: 0,
@@ -399,6 +398,8 @@ static RPC_RX: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
 static RPC_ASM: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
 static SLICE_BUF: Cell<[u8; SLICE]> = Cell(UnsafeCell::new([0; SLICE]));
 static RW_BUF: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
+static DECODE_BUF: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
+static LIST_SCRATCH: Cell<[DirEnt; LIST_MAX]> = Cell(UnsafeCell::new([DirEnt::empty(); LIST_MAX]));
 
 fn with_nfs<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     while NFS_LOCK
@@ -433,6 +434,14 @@ fn slice_buf() -> &'static mut [u8; SLICE] {
 fn rw_buf() -> &'static mut [u8; RW_MAX] {
     // SAFETY: same exclusive stepper / test ownership as `rpc_tx`.
     unsafe { &mut *RW_BUF.0.get() }
+}
+fn decode_buf() -> &'static mut [u8; RW_MAX] {
+    // SAFETY: REST decode runs on the same core-0 / serialized-test path.
+    unsafe { &mut *DECODE_BUF.0.get() }
+}
+fn list_scratch() -> &'static mut [DirEnt; LIST_MAX] {
+    // SAFETY: READDIR decode runs on the same core-0 / serialized-test path.
+    unsafe { &mut *LIST_SCRATCH.0.get() }
 }
 
 fn mark_dirty(sh: &mut Shared) {
@@ -759,7 +768,7 @@ pub fn start_rw_write(name: &[u8], data: &[u8]) -> Result<(), &'static str> {
     if !name_ok(name) {
         return Err("badname");
     }
-    if data.len() > RW_MAX {
+    if data.is_empty() || data.len() > RW_MAX {
         return Err("badlen");
     }
     begin_op(Op::RwWrite)?;
@@ -795,7 +804,7 @@ pub fn start_export(name: &[u8], disk_off: u64) -> Result<(), &'static str> {
     with_nfs(|sh| {
         sh.job.disk_off = disk_off;
         sh.job.disk_bytes = bytes;
-        sh.job.hasher = Sha256Stream::new();
+        sh.job.hasher = Some(Sha256::new());
         sh.job.rpc = Rpc::Lookup;
         sh.job.port = sh.mnt.nfs_port;
     });
@@ -822,7 +831,7 @@ pub fn start_import(name: &[u8], disk_off: u64) -> Result<(), &'static str> {
     with_nfs(|sh| {
         sh.job.disk_off = disk_off;
         sh.job.disk_bytes = bytes;
-        sh.job.hasher = Sha256Stream::new();
+        sh.job.hasher = Some(Sha256::new());
         sh.job.rpc = Rpc::Lookup;
         sh.job.port = sh.mnt.nfs_port;
     });
@@ -875,7 +884,12 @@ fn fail(io: &mut impl NfsIo, err: &str) {
 
 fn succeed(io: &mut impl NfsIo) {
     let (sha, bytes) = with_nfs(|sh| {
-        let sha: [u8; 32] = sh.job.hasher.finalize();
+        let sha: [u8; 32] = sh
+            .job
+            .hasher
+            .take()
+            .map(|h| h.finalize().into())
+            .unwrap_or([0; 32]);
         (sha, sh.job.done_bytes)
     });
     finish(io, true, "", sha, bytes);
@@ -985,7 +999,25 @@ fn encode_current() -> Result<(), &'static str> {
         }
         Rpc::Getattr => nfs_wire::encode_nfs_getattr(payload, xid, &fh.0[..fh.1], uid, gid),
         Rpc::Create => {
-            nfs_wire::encode_nfs_create(payload, xid, &root.0[..root.1], &name.0[..name.1], uid, gid)
+            if matches!(op, Op::Export) {
+                nfs_wire::encode_nfs_create_trunc(
+                    payload,
+                    xid,
+                    &root.0[..root.1],
+                    &name.0[..name.1],
+                    uid,
+                    gid,
+                )
+            } else {
+                nfs_wire::encode_nfs_create(
+                    payload,
+                    xid,
+                    &root.0[..root.1],
+                    &name.0[..name.1],
+                    uid,
+                    gid,
+                )
+            }
         }
         Rpc::Remove => {
             nfs_wire::encode_nfs_remove(payload, xid, &root.0[..root.1], &name.0[..name.1], uid, gid)
@@ -1086,12 +1118,13 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
             None => fail(io, "fsstat"),
         },
         Rpc::Readdir => {
-            let mut files = [DirEnt::empty(); LIST_MAX];
+            let files = list_scratch();
+            *files = [DirEnt::empty(); LIST_MAX];
             let mut verf = [0u8; 8];
-            match nfs_wire::decode_readdirplus(body, &mut files, &mut verf) {
+            match nfs_wire::decode_readdirplus(body, files, &mut verf) {
                 Some((0, n, _eof)) => {
                     with_nfs(|sh| {
-                        sh.mnt.files = files;
+                        sh.mnt.files = *files;
                         sh.mnt.file_n = n;
                         sh.mnt.on = true;
                     });
@@ -1119,8 +1152,9 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                         Op::RwRead => arm_rpc(Rpc::Read, port),
                         Op::RwWrite => arm_rpc(Rpc::Write, port),
                         Op::Export => {
-                            // LOOKUP hit: overwrite with WRITE from offset 0.
-                            prepare_export_slice(io);
+                            // LOOKUP hit: CREATE UNCHECKED size 0 truncates, then WRITE.
+                            let port = with_nfs(|sh| sh.mnt.nfs_port);
+                            arm_rpc(Rpc::Create, port);
                         }
                         Op::Import => arm_rpc(Rpc::Getattr, port),
                         _ => fail(io, "lookup"),
@@ -1209,16 +1243,23 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                         sh.last.rw_name_len = sh.job.name_len;
                         sh.last.rw_len = data_len;
                         sh.job.done_bytes = count as u64;
-                        sh.job.hasher = Sha256Stream::new();
+                        sh.job.hasher = None;
                     });
                     finish(io, true, "", sha, count as u64);
                 } else {
-                    let (done, total, slice) = with_nfs(|sh| {
+                    let slice = with_nfs(|sh| sh.job.slice_len);
+                    if count == 0 || (count as usize) > slice {
+                        fail(io, "write");
+                        return;
+                    }
+                    with_nfs(|sh| {
+                        if let Some(h) = sh.job.hasher.as_mut() {
+                            h.update(&slice_buf()[..count as usize]);
+                        }
                         sh.job.done_bytes = sh.job.done_bytes.saturating_add(u64::from(count));
                         sh.job.file_off = sh.job.file_off.saturating_add(u64::from(count));
-                        (sh.job.done_bytes, sh.job.disk_bytes, sh.job.slice_len)
                     });
-                    let _ = slice;
+                    let (done, total) = with_nfs(|sh| (sh.job.done_bytes, sh.job.disk_bytes));
                     if done >= total {
                         let port = with_nfs(|sh| sh.mnt.nfs_port);
                         arm_rpc(Rpc::Commit, port);
@@ -1259,7 +1300,9 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                         return;
                     }
                     with_nfs(|sh| {
-                        sh.job.hasher.update(data);
+                        if let Some(h) = sh.job.hasher.as_mut() {
+                            h.update(data);
+                        }
                         sh.job.done_bytes = sh.job.done_bytes.saturating_add(data.len() as u64);
                         sh.job.file_off = sh.job.file_off.saturating_add(data.len() as u64);
                     });
@@ -1309,7 +1352,6 @@ fn prepare_export_slice(io: &mut impl NfsIo) {
         return;
     }
     with_nfs(|sh| {
-        sh.job.hasher.update(&buf[..want]);
         sh.job.slice_len = want;
     });
     let port = with_nfs(|sh| sh.mnt.nfs_port);
@@ -1380,26 +1422,19 @@ pub fn tick_nfs(io: &mut impl NfsIo) {
         Step::Idle => {}
         Step::Connect => {
             if !armed {
-                if io.is_up() {
-                    with_nfs(|sh| {
-                        if sh.job.running() {
-                            sh.job.connect_armed = true;
-                            sh.job.last_progress_ms = now;
-                        }
-                    });
-                } else if let Err(why) = io.connect(ip, port) {
+                if let Err(why) = io.connect(ip, port) {
                     fail(io, why);
                     return;
-                } else {
-                    with_nfs(|sh| {
-                        if sh.job.running() {
-                            sh.job.connect_armed = true;
-                            sh.job.last_progress_ms = now;
-                        }
-                    });
                 }
+                with_nfs(|sh| {
+                    if sh.job.running() {
+                        sh.job.connect_armed = true;
+                        sh.job.last_progress_ms = now;
+                    }
+                });
             }
-            if io.is_up() {
+            let armed_now = with_nfs(|sh| sh.job.connect_armed);
+            if armed_now && io.is_up() {
                 let _ = next_xid();
                 if encode_current().is_err() {
                     fail(io, "encode");
@@ -1562,8 +1597,24 @@ fn op_name(op: Op) -> &'static str {
     }
 }
 
+fn json_escape(w: &mut JsonBuf<'_>, bytes: &[u8]) {
+    for &c in bytes {
+        match c {
+            b'"' => w.s("\\\""),
+            b'\\' => w.s("\\\\"),
+            0x20..=0x7e => {
+                let one = [c];
+                if let Ok(s) = core::str::from_utf8(&one) {
+                    w.s(s);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn status_json(out: &mut [u8]) -> usize {
-    let (cfg, mnt_on, tbytes, fbytes, abytes, files, file_n, running, op, done, total, last, rw) =
+    let (cfg, mnt_on, tbytes, fbytes, abytes, file_n, running, op, done, total, last, rw) =
         with_nfs(|sh| {
             (
                 sh.cfg.clone(),
@@ -1571,7 +1622,6 @@ pub fn status_json(out: &mut [u8]) -> usize {
                 sh.mnt.tbytes,
                 sh.mnt.fbytes,
                 sh.mnt.abytes,
-                sh.mnt.files,
                 sh.mnt.file_n,
                 sh.job.running(),
                 sh.job.op,
@@ -1644,22 +1694,19 @@ pub fn status_json(out: &mut [u8]) -> usize {
         if i > 0 {
             w.s(",");
         }
+        let ent = with_nfs(|sh| sh.mnt.files[i]);
         w.s("{\"name\":\"");
-        if let Ok(n) = core::str::from_utf8(files[i].name_bytes()) {
-            w.s(n);
-        }
+        json_escape(&mut w, ent.name_bytes());
         w.s("\",\"fileid\":");
-        w.u(files[i].fileid);
+        w.u(ent.fileid);
         w.s(",\"size\":");
-        w.u(files[i].size);
+        w.u(ent.size);
         w.s("}");
     }
     w.s("]");
     if last.4 {
         w.s(",\"rw\":{\"name\":\"");
-        if let Ok(n) = core::str::from_utf8(&last.6[..usize::from(last.7)]) {
-            w.s(n);
-        }
+        json_escape(&mut w, &last.6[..usize::from(last.7)]);
         w.s("\",\"write\":");
         w.s(if last.5 { "true" } else { "false" });
         w.s(",\"bytes\":");
@@ -2080,8 +2127,11 @@ pub fn nfs_rest(
                 let Some(data_s) = keys[2].1.and_then(|v| as_str(v).ok()) else {
                     return refused(400, "baddata");
                 };
-                let mut raw = [0u8; RW_MAX];
-                let Some(n) = base64_decode(data_s.as_bytes(), &mut raw) else {
+                if is_running() {
+                    return refused(409, "busy");
+                }
+                let raw = decode_buf();
+                let Some(n) = base64_decode(data_s.as_bytes(), raw) else {
                     return refused(400, "baddata");
                 };
                 match start_rw_write(name.as_bytes(), &raw[..n]) {
