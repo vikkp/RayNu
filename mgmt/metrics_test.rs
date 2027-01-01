@@ -314,6 +314,55 @@ fn storage_labels_are_escaped() {
 }
 
 #[test]
+fn thermal_omitted_when_no_sensors_and_keeps_negative_celsius() {
+    let _rig = Rig::new();
+    let mut snap = RedfishSnapshot::empty();
+    snap.ok = true;
+    snap.power.total_watts = 12;
+    snap.thermal.temp_n = 0;
+    redfish_live::publish_snapshot(snap);
+    let empty = exposition();
+    validate_prometheus(&empty);
+    assert!(empty.contains("raynu_host_power_watts 12"), "{empty}");
+    assert!(
+        !empty.contains("raynu_host_thermal_celsius"),
+        "{empty}"
+    );
+
+    snap.thermal.temp_n = 2;
+    snap.thermal.temps[0].reading_celsius = -7;
+    snap.thermal.temps[1].reading_celsius = -3;
+    redfish_live::publish_snapshot(snap);
+    let cold = exposition();
+    validate_prometheus(&cold);
+    assert!(cold.contains("raynu_host_thermal_celsius -3"), "{cold}");
+}
+
+#[test]
+fn long_escaped_storage_label_still_renders() {
+    let _rig = Rig::new();
+    let mut snap = RedfishSnapshot::empty();
+    snap.ok = true;
+    snap.storage.ok = true;
+    snap.storage.vol_n = 1;
+    snap.storage.volumes[0] = VolumeRow::empty();
+    // 40-byte RowName of quotes doubles past the old 128-byte escape scratch
+    // only if every byte escaped; 20 quotes already exceed a naive 32-byte cap
+    // and must still appear in the scrape.
+    snap.storage.volumes[0]
+        .name
+        .set("\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"");
+    snap.storage.volumes[0].capacity_bytes = 8;
+    snap.storage.volumes[0].health = HealthState::Ok;
+    redfish_live::publish_snapshot(snap);
+    let text = exposition();
+    validate_prometheus(&text);
+    let line = sample_line(&text, "raynu_storage_vd_bytes{vd=");
+    assert!(line.ends_with(" 8"), "{line}");
+    assert_eq!(line.matches("\\\"").count(), 20, "{line}");
+}
+
+#[test]
 fn http_auth_idle_and_methods() {
     let _rig = Rig::new();
     let unauth = http("GET /metrics HTTP/1.1\r\n\r\n");

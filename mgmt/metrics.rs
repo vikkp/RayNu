@@ -10,6 +10,7 @@
 
 use crate::idrac::HealthState;
 use crate::mgmt::guest_quota::{self, DiskMeter, Meter};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// OpenAPI contract path (E12). Firmware matches this exact path.
 pub const METRICS_PATH: &str = "/metrics";
@@ -22,38 +23,68 @@ pub const METRICS_BODY_CAP: usize = crate::mgmt::http::HTTP_RESPONSE_CAP - 384;
 
 const _: () = assert!(METRICS_BODY_CAP == 65_152);
 
+/// Scrape scratch. All-zero `.bss`; never a stack array of this size.
+struct SnapCell(core::cell::UnsafeCell<[DiskMeter; guest_quota::METER_DISKS]>);
+// SAFETY: `SNAP_LOCK` covers the cell. The management plane scrapes one
+// reply at a time; host tests serialize on the same lock.
+unsafe impl Sync for SnapCell {}
+
+static SNAP: SnapCell = SnapCell(core::cell::UnsafeCell::new(
+    [DiskMeter::EMPTY; guest_quota::METER_DISKS],
+));
+static SNAP_LOCK: AtomicBool = AtomicBool::new(false);
+
+fn with_snap<R>(f: impl FnOnce(&mut [DiskMeter; guest_quota::METER_DISKS]) -> R) -> R {
+    while SNAP_LOCK.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    // SAFETY: lock held.
+    let out = unsafe { f(&mut *SNAP.0.get()) };
+    SNAP_LOCK.store(false, Ordering::Release);
+    out
+}
+
 /// Render the exposition into `out`. 0 when `out` is short, so a truncated
 /// scrape is never sent.
 pub fn render_metrics(out: &mut [u8]) -> usize {
-    let mut w = Out::new(out);
-    write_host(&mut w);
-    write_redfish(&mut w);
-    write_guests(&mut w);
-    w.done()
+    with_snap(|meters| {
+        let mut offs = [0u64; guest_quota::METER_DISKS];
+        let listed = crate::mgmt::guest_catalog::meter_disk_offs(&mut offs);
+        let n = guest_quota::snapshot_disks(&offs[..listed], meters);
+        let mut w = Out::new(out);
+        write_host(&mut w, &meters[..n]);
+        write_redfish(&mut w);
+        write_guests(&mut w, &meters[..n]);
+        w.done()
+    })
+}
+
+fn escaped_bytes(c: u8) -> Option<&'static [u8]> {
+    match c {
+        b'\\' => Some(b"\\\\"),
+        b'"' => Some(b"\\\""),
+        b'\n' => Some(b"\\n"),
+        _ => None,
+    }
 }
 
 /// Escape a Prometheus label value: `\` → `\\`, `"` → `\"`, newline → `\n`.
 pub fn escape_label(src: &[u8], dst: &mut [u8]) -> usize {
     let mut n = 0usize;
     for &c in src {
-        let extra: &[u8] = match c {
-            b'\\' => b"\\\\",
-            b'"' => b"\\\"",
-            b'\n' => b"\\n",
-            _ => {
-                if n >= dst.len() {
-                    return 0;
-                }
-                dst[n] = if (0x20..=0x7e).contains(&c) { c } else { b'_' };
-                n += 1;
-                continue;
+        if let Some(extra) = escaped_bytes(c) {
+            if n + extra.len() > dst.len() {
+                return 0;
             }
-        };
-        if n + extra.len() > dst.len() {
-            return 0;
+            dst[n..n + extra.len()].copy_from_slice(extra);
+            n += extra.len();
+        } else {
+            if n >= dst.len() {
+                return 0;
+            }
+            dst[n] = if (0x20..=0x7e).contains(&c) { c } else { b'_' };
+            n += 1;
         }
-        dst[n..n + extra.len()].copy_from_slice(extra);
-        n += extra.len();
     }
     n
 }
@@ -161,13 +192,15 @@ impl<'a> Out<'a> {
     }
 
     fn put_escaped(&mut self, src: &[u8]) {
-        let mut tmp = [0u8; 128];
-        let n = escape_label(src, &mut tmp);
-        if n == 0 && !src.is_empty() {
-            self.ok = false;
-            return;
+        for &c in src {
+            match escaped_bytes(c) {
+                Some(bytes) => self.put(bytes),
+                None => {
+                    let b = if (0x20..=0x7e).contains(&c) { c } else { b'_' };
+                    self.put(&[b]);
+                }
+            }
         }
-        self.put(&tmp[..n]);
     }
 
     fn gauge_u64(&mut self, name: &str, help: &str, v: u64) {
@@ -193,18 +226,16 @@ impl<'a> Out<'a> {
     }
 }
 
-fn write_host(w: &mut Out<'_>) {
+fn write_host(w: &mut Out<'_>, meters: &[DiskMeter]) {
     let snap = crate::audit::report::boot_snapshot();
     let ram_mib = crate::idrac::hw_topo::with_topo(|t| t.total_ram_mib);
-    let mut offs = [0u64; guest_quota::METER_DISKS];
-    let n = crate::mgmt::guest_catalog::meter_disk_offs(&mut offs);
+    let n = meters.len();
     let mut running = 0u64;
     let mut ram_guests = 0u64;
-    for &off in &offs[..n] {
-        let m = guest_quota::disk_meter(off);
+    for m in meters {
         if m.running {
             running += 1;
-            ram_guests = ram_guests.saturating_add(guest_ram_bytes(&m));
+            ram_guests = ram_guests.saturating_add(guest_ram_bytes(m));
         }
     }
     w.gauge_u64(
@@ -257,21 +288,23 @@ fn write_redfish(w: &mut Out<'_>) {
                 "Chassis power draw in watts.",
                 u64::from(s.power.total_watts),
             );
-            let mut max_c = 0i16;
             let tn = (s.thermal.temp_n as usize).min(s.thermal.temps.len());
-            for t in &s.thermal.temps[..tn] {
-                if t.reading_celsius > max_c {
-                    max_c = t.reading_celsius;
+            if tn > 0 {
+                let mut max_c = s.thermal.temps[0].reading_celsius;
+                for t in &s.thermal.temps[1..tn] {
+                    if t.reading_celsius > max_c {
+                        max_c = t.reading_celsius;
+                    }
                 }
+                w.family(
+                    "raynu_host_thermal_celsius",
+                    "Highest chassis temperature in Celsius.",
+                    "gauge",
+                );
+                w.sample("raynu_host_thermal_celsius");
+                w.put_i64(i64::from(max_c));
+                w.put(b"\n");
             }
-            w.family(
-                "raynu_host_thermal_celsius",
-                "Highest chassis temperature in Celsius.",
-                "gauge",
-            );
-            w.sample("raynu_host_thermal_celsius");
-            w.put_i64(i64::from(max_c));
-            w.put(b"\n");
         }
         if s.storage.ok {
             w.family(
@@ -413,9 +446,7 @@ fn off_label(off: u64, buf: &mut [u8; 20]) -> usize {
     n
 }
 
-fn write_guests(w: &mut Out<'_>) {
-    let mut offs = [0u64; guest_quota::METER_DISKS];
-    let n = crate::mgmt::guest_catalog::meter_disk_offs(&mut offs);
+fn write_guests(w: &mut Out<'_>, meters: &[DiskMeter]) {
     let families: [(&str, &str, &str); 17] = [
         ("raynu_guest_up", "1 when the guest is running.", "gauge"),
         ("raynu_guest_vcpus", "Saved vCPU count of the guest.", "gauge"),
@@ -493,14 +524,14 @@ fn write_guests(w: &mut Out<'_>) {
     ];
     for (name, help, typ) in families {
         w.family(name, help, typ);
-        for (i, &off) in offs[..n].iter().enumerate() {
-            let m = guest_quota::disk_meter(off);
+        for (i, m) in meters.iter().enumerate() {
+            let off = m.spare_off;
             let mut gbuf = [0u8; 32];
             let gn = guest_label(off, i, &mut gbuf);
             let mut obuf = [0u8; 20];
             let on = off_label(off, &mut obuf);
             w.labeled2(name, "guest", &gbuf[..gn], "off", &obuf[..on]);
-            write_guest_value(w, name, off, &m);
+            write_guest_value(w, name, off, m);
             w.put(b"\n");
         }
     }

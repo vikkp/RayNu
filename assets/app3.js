@@ -8,7 +8,7 @@
   var panel = document.createElement("div");
   panel.className = "panel";
   panel.id = "e14-metrics";
-  panel.innerHTML = "<h3>Metrics &amp; Prometheus</h3><p class=note id=e14-st>Metrics: not loaded</p><div style=\"overflow:auto\"><table id=e14-tbl style=\"width:100%;border-collapse:collapse;font-size:12px\"><thead><tr><th>Guest</th><th>State</th><th>vCPUs</th><th>RAM</th><th>Disk R/W</th><th>Net TX/RX</th><th>CPU run/throttled</th></tr></thead><tbody></tbody></table></div><div class=toolbar><button class=pri id=e14-fetch type=button>Fetch /metrics</button></div><pre id=e14-prom style=\"max-height:12rem;overflow:auto;white-space:pre-wrap;font-size:11px\"></pre><label class=note>prometheus.yml<textarea id=e14-yml readonly rows=8 style=\"width:100%;font-family:var(--mono);font-size:11px\"></textarea></label>";
+  panel.innerHTML = "<h3>Metrics &amp; Prometheus</h3><p class=note id=e14-st>Metrics: not loaded</p><div style=\"overflow:auto\"><table id=e14-tbl style=\"width:100%;border-collapse:collapse;font-size:12px\"><thead><tr><th>Guest</th><th>State</th><th>vCPUs</th><th>RAM</th><th>Disk R/W</th><th>Net TX/RX</th><th>CPU run/throttled</th></tr></thead><tbody></tbody></table></div><div class=toolbar><button class=pri id=e14-fetch type=button>Fetch /metrics</button></div><pre id=e14-prom style=\"max-height:12rem;overflow:auto;white-space:pre-wrap;font-size:11px\"></pre><label class=note>prometheus.yml<textarea id=e14-yml readonly rows=9 style=\"width:100%;font-family:var(--mono);font-size:11px\"></textarea></label>";
   host.appendChild(panel);
 
   function vis() {
@@ -18,7 +18,7 @@
   function tok() { return R.auth ? R.auth() : ""; }
   function yml() {
     var hostName = location.host || "raynu-v.lab:8443";
-    return "scrape_configs:\n  - job_name: raynu\n    scheme: https\n    metrics_path: /metrics\n    bearer_token: " + (tok() || "<token>") + "\n    static_configs:\n      - targets: ['" + hostName + "']\n";
+    return "# Prefer bearer_token_file with the operator session token.\nscrape_configs:\n  - job_name: raynu\n    scheme: https\n    metrics_path: /metrics\n    bearer_token: \"<operator-session-token>\"\n    static_configs:\n      - targets: ['" + hostName + "']\n";
   }
   function bytes(n) {
     n = Number(n) || 0;
@@ -28,12 +28,15 @@
   }
   function offOf(vm) {
     var m = String(vm.boot || "").match(/\/disk\/(\d+)\//);
-    return m ? m[1] : "0";
+    if (m) return m[1];
+    if (vm.act === "ISO") return "";
+    return vm.id === 1 ? "0" : "";
   }
   function paint(j, cat) {
     var names = {}, ram = {}, cpu = {};
     ((cat && cat.guests) || []).forEach(function (vm) {
       var off = offOf(vm);
+      if (!off) return;
       names[off] = vm.display_name || vm.name || ("disk-" + off);
       ram[off] = vm.ram_mib || 0;
     });
@@ -59,9 +62,16 @@
     document.getElementById("e14-st").textContent = "Guests " + ((j.guests || []).length) + " · uptime " + (j.host_uptime_s || 0) + " s";
     document.getElementById("e14-yml").value = yml();
   }
+  function clearPanel() {
+    panel.querySelector("#e14-tbl tbody").innerHTML = "";
+    document.getElementById("e14-prom").textContent = "";
+    document.getElementById("e14-st").textContent = "Metrics: sign in";
+    document.getElementById("e14-yml").value = yml();
+  }
   var t0 = 0;
   function load(force) {
     if (R.getAuth && R.getAuth() === false) return;
+    if (R.isUp && R.isUp()) return;
     if (!force && !vis()) return;
     var n = Date.now();
     if (!force && n - t0 < 4000) return;
@@ -81,6 +91,12 @@
         if (R.setS) R.setS(x.ok ? "Metrics fetched" : ("Metrics refused (" + x.status + ")"));
       })
       .catch(function () { if (R.setS) R.setS("Metrics dropped"); });
+  };
+  var prevAuth = R.onAuth;
+  R.onAuth = function (ok) {
+    if (prevAuth) prevAuth(ok);
+    if (ok === false) clearPanel();
+    else if (ok === true) load(1);
   };
   document.getElementById("e14-yml").value = yml();
   setInterval(function () { load(0); }, 2000);
