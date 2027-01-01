@@ -544,6 +544,17 @@ pub fn handle_http_request(
             out,
         );
     }
+    if parsed.path == "/app3.js" {
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return format_http_response(
+            200,
+            "application/javascript; charset=utf-8",
+            crate::mgmt::webui::app3_js_raw_bytes(),
+            out,
+        );
+    }
     if parsed.path == "/app.css" {
         if !matches!(parsed.method, RestMethod::Get) {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);

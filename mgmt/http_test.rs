@@ -729,6 +729,35 @@ fn rejects_non_get_app2_js() {
 }
 
 #[test]
+fn serves_app3_js_asset() {
+    use crate::mgmt::webui::{app3_js_len, app3_js_raw_bytes};
+    let s = exchange("GET /app3.js HTTP/1.1\r\nHost: x\r\n\r\n");
+    let (head, body) = s.split_once("\r\n\r\n").expect("header block");
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(
+        head.lines()
+            .any(|l| l == "Content-Type: application/javascript; charset=utf-8"),
+        "{head}"
+    );
+    assert!(
+        head.lines().any(|l| l == "Cache-Control: no-store"),
+        "{head}"
+    );
+    let len = format!("Content-Length: {}", app3_js_len());
+    assert!(head.lines().any(|l| l == len), "{head}");
+    assert_eq!(body.as_bytes(), app3_js_raw_bytes());
+}
+
+#[test]
+fn rejects_non_get_app3_js() {
+    let post = exchange("POST /app3.js HTTP/1.1\r\n\r\n");
+    assert!(post.starts_with("HTTP/1.1 400 "), "{post}");
+    assert_eq!(post, exchange("POST /app.js HTTP/1.1\r\n\r\n"));
+    let delete = exchange("DELETE /app3.js HTTP/1.1\r\n\r\n");
+    assert!(delete.starts_with("HTTP/1.1 400 "), "{delete}");
+}
+
+#[test]
 fn http_mgmt_package() {
     assert_eq!(M7_HTTP_OK_MARKER, "RAYNU-V-M7-HTTP-OK");
     assert!(HTTP_GAP_NOTE.contains("CLOSED M7.1"));

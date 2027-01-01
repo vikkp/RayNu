@@ -156,7 +156,7 @@ pub fn openapi_v1_matches_routes() -> bool {
     if !yaml.contains("openapi: 3.0.3") || !yaml.contains("version: \"1\"") {
         return false;
     }
-    let mut yaml_paths = [""; 160];
+    let mut yaml_paths = [""; 256];
     let mut n = 0usize;
     for line in yaml.lines() {
         let Some(rest) = line.strip_prefix("  ") else {

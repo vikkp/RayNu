@@ -261,6 +261,40 @@ fn app2_js_fits_cap_and_is_loaded_by_app_js() {
     );
 }
 
+#[test]
+fn app3_js_fits_cap_and_is_loaded_by_app2_js() {
+    assert!(app3_js_len() > 0);
+    assert_eq!(app3_js_len(), app3_js_raw_bytes().len());
+    assert!(app3_js_len() + 512 <= crate::mgmt::http::HTTP_RESPONSE_CAP);
+    let js = include_str!("../assets/app3.js");
+    assert_eq!(app3_js_raw_bytes(), js.as_bytes());
+    assert!(
+        bracket_fault(js).is_none(),
+        "app3.js brackets: {:?}",
+        bracket_fault(js)
+    );
+    assert!(js.contains("window.__raynu"));
+    assert!(js.contains("window.__raynu_app3"));
+    let html = include_str!("../assets/webui.html");
+    assert!(
+        !html.contains("/app3.js"),
+        "webui.html must not reference /app3.js"
+    );
+    let app = include_str!("../assets/app.js");
+    assert!(
+        !app.contains("/app3.js"),
+        "app.js must not reference /app3.js"
+    );
+    let loader = include_str!("../assets/app2.js");
+    assert!(loader.contains("if (!document.querySelector('script[src=\"/app3.js\"]'))"));
+    assert!(loader.contains(".src = \"/app3.js\";"));
+    let tail = loader.trim_end();
+    assert!(
+        tail.ends_with("document.head.appendChild(app3);\n}"),
+        "app3.js loads after every app2.js module"
+    );
+}
+
 fn css_braces_balanced(css: &str) -> bool {
     let b = css.as_bytes();
     let mut i = 0;
