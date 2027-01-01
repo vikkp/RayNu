@@ -814,6 +814,9 @@ fn guest_disk(off: u64) -> Result<u64, &'static str> {
     if crate::mgmt::backup::is_busy(off) {
         return Err("backing_up");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err("nfs_busy");
+    }
     if bytes == 0 || bytes % MIB != 0 || bytes / MIB > u64::from(u32::MAX) {
         return Err("align");
     }

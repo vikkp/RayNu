@@ -110,6 +110,7 @@ fn pin_lba_sits_below_the_seeds_and_overlaps_nothing() {
             (crate::mgmt::guest_snap::snap_lba(bytes).unwrap(), 1),
             (crate::mgmt::guest_name::name_lba(bytes).unwrap(), 1),
             (crate::mgmt::backup::backup_lba(bytes).unwrap(), 1),
+            (crate::mgmt::nfs_store::nfs_lba(bytes).unwrap(), 1),
             (last, 1),
         ];
         for (start, len) in spans {
