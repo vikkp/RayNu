@@ -553,6 +553,9 @@ pub fn disk_guard(off: u64) -> Option<&'static str> {
     if crate::mgmt::guest_snap::is_busy(off) {
         return Some("snapshotting");
     }
+    if crate::mgmt::iscsi_store::is_busy_disk(off) {
+        return Some("iscsi_busy");
+    }
     None
 }
 

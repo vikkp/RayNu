@@ -255,4 +255,6 @@ button.tools-on{border-color:var(--nav);color:var(--nav)}
 .bk-badge{font-size:.82rem;color:var(--muted)}
 .bk-badge.ok{color:#146c39;font-weight:600}
 .bk-badge.bad{color:#a32222;font-weight:600}
+.is-card{margin-top:.8rem}
+.is-badge{font-size:.82rem;color:var(--muted)}
 

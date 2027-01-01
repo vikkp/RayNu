@@ -772,6 +772,24 @@ pub fn handle_http_request(
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
+    match crate::mgmt::iscsi_store::iscsi_rest(
+        parsed.method,
+        parsed.path,
+        authorize(),
+        http_body(raw),
+    ) {
+        crate::mgmt::iscsi_store::IscsiHttp::NotMine => {}
+        crate::mgmt::iscsi_store::IscsiHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::iscsi_store::IscsiHttp::BadMethod => {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        crate::mgmt::iscsi_store::IscsiHttp::Ready { status, len } => {
+            let body = crate::mgmt::iscsi_store::json_bytes();
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
     match crate::mgmt::guest_catalog::guest_catalog_rest_with_body(
         parsed.method,
         parsed.path,
