@@ -202,6 +202,11 @@
           "text": "Host Log & Audit"
         },
         {
+          "id": "metrics-and-prometheus-e14",
+          "level": 2,
+          "text": "Metrics and Prometheus (E14)"
+        },
+        {
           "id": "firmware-update-power-address-and-certificate",
           "level": 2,
           "text": "Firmware Update, Power, Address, and Certificate"
@@ -8217,6 +8222,409 @@
         {
           "type": "heading",
           "level": 2,
+          "id": "metrics-and-prometheus-e14",
+          "text": "Metrics and Prometheus (E14)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Metrics and Prometheus (E14)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The host serves Prometheus 0.0.4 text at "
+            },
+            {
+              "type": "code",
+              "text": "GET https://<management-address>:8443/metrics"
+            },
+            {
+              "type": "text",
+              "text": ". The request needs "
+            },
+            {
+              "type": "code",
+              "text": "Authorization: Bearer <token>"
+            },
+            {
+              "type": "text",
+              "text": ". A scraper that should not extend the operator idle timer also sends "
+            },
+            {
+              "type": "code",
+              "text": "X-Raynu-Idle: 1"
+            },
+            {
+              "type": "text",
+              "text": ". Unauthenticated requests return "
+            },
+            {
+              "type": "code",
+              "text": "401"
+            },
+            {
+              "type": "text",
+              "text": ". Methods other than "
+            },
+            {
+              "type": "code",
+              "text": "GET"
+            },
+            {
+              "type": "text",
+              "text": " return "
+            },
+            {
+              "type": "code",
+              "text": "400"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "code",
+          "lang": "yaml",
+          "text": "scrape_configs:\n  - job_name: raynu\n    scheme: https\n    metrics_path: /metrics\n    bearer_token: <session-or-bringup-token>\n    static_configs:\n      - targets: ['<management-address>:8443']"
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "code",
+              "text": "raynu host metrics"
+            },
+            {
+              "type": "text",
+              "text": " prints the same exposition. "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Console & Activity"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " shows a compact per-guest table from "
+            },
+            {
+              "type": "code",
+              "text": "GET /perc/metering"
+            },
+            {
+              "type": "text",
+              "text": " and a "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Fetch /metrics"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " preview."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Host series: "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_uptime_seconds"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_cores_online"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_ram_bytes_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_ram_bytes_guests_allocated"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_guests_defined"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_guests_running"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_audit_events_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_audit_chain_ok"
+            },
+            {
+              "type": "text",
+              "text": ". When an iDRAC snapshot is present: "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_power_watts"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_host_thermal_celsius"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_storage_vd_bytes"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_storage_vd_ok"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_storage_drive_ok"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_storage_drive_predictive_failure"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Per-guest series, labeled "
+            },
+            {
+              "type": "code",
+              "text": "guest"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "off"
+            },
+            {
+              "type": "text",
+              "text": ": "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_up"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_vcpus"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_ram_bytes"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_uptime_seconds"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_cpu_run_seconds_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_cpu_throttled_seconds_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_cpu_throttle_events_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_disk_read_bytes_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_disk_write_bytes_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_disk_read_ops_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_disk_write_ops_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_disk_throttled_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_net_tx_bytes_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_net_rx_bytes_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_net_tx_packets_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_net_rx_packets_total"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "raynu_guest_net_throttled_total"
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
           "id": "firmware-update-power-address-and-certificate",
           "text": "Firmware Update, Power, Address, and Certificate",
           "spans": [
@@ -9338,6 +9746,28 @@
                 {
                   "type": "text",
                   "text": "Shows guests, build, clock, address, port roles, and update state in one reply."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "code",
+                  "text": "raynu host metrics"
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Prints Prometheus host and guest metrics from "
+                },
+                {
+                  "type": "code",
+                  "text": "GET /metrics"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             ],
