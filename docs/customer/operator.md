@@ -138,6 +138,26 @@ Buttons: **Save NFS**, **Mount**, **Refresh**, **Unmount**, **Create file** (inp
 
 The host uses RFC 1813/5531 stateless NFSv3 + MOUNT v3 over LOM 3 TCP using privileged local source ports `700`–`955` (compatible with default enterprise `secure` NAS exports), streams `8 KiB` `READ`/`WRITE(FILE_SYNC)` slices with incremental SHA-256 and `COMMIT` for `POST /perc/nfs/export-disk` and `POST /perc/nfs/import-disk`, supports `POST /perc/nfs/files/rw` up to `4096` bytes, persists settings in the CRC32-protected `RAYNUNFS` sector (`seed_lba - 6`), and refuses concurrent delete, grow, install, template, clone, snapshot, guest start, backup, or C14 transfer on a disk while an NFS transfer is active (`409 nfs_busy`).
 
+### iSCSI SAN (MPIO) (C18)
+
+**Datastore** renders an **iSCSI SAN (MPIO)** card below **NFSv3 Datastore** and above **Disk & Controller Health**.
+
+| Field | What it does |
+|-------|----------------|
+| **Target IQN** | Target IQN, up to `96` bytes. |
+| **Path 0 IP** | IPv4 address of the first portal. |
+| **Path 0 Port** | Portal port, default `3260`. |
+| **Path 1 IP** | Optional second portal for dual-path MPIO. |
+| **Path 1 Port** | Second portal port, default `3260`; `0` for single-path. |
+| **LUN** | `0`–`16383`. |
+| **Policy** | `failover` or `round_robin`. |
+| **CHAP User** | Up to `48` bytes. |
+| **CHAP Secret** | Password input up to `48` bytes. Masked as `saved` once stored and never returned by `GET /perc/iscsi`. User and secret must either both be set or both be empty. |
+
+Buttons: **Save iSCSI**, **Discover**, **Login**, **Probe**, and **Logout**.
+
+The host is a native RFC 7143 initiator over LOM 3 TCP using ephemeral local ports `61440`–`65533`, default initiator IQN `iqn.2026-09.io.raynu:r640`, RFC 1994/1321 MD5 CHAP (refusing silent downgrade to `AuthMethod=None`), `SendTargets=All` discovery (up to `16` target portals), dual-path MPIO with automatic failover retry on path loss and NOP-Out / reconnect recovery via **Probe**, `8 KiB` SCSI `READ`/`WRITE` (`R2T` + `Data-Out`, `SYNCHRONIZE CACHE(10)` on export) slices for `POST /perc/iscsi/export-disk` and `POST /perc/iscsi/import-disk`, `POST /perc/iscsi/rw` up to `4096` bytes, persisted in the CRC32-protected `RAYNUISC` sector (`seed_lba - 7`). Saving config or running discovery while logged in returns `409 logged_in`; concurrent delete, grow, install, template, clone, snapshot, guest start, backup, C14 transfer, or C19 NFS transfer on a disk held by iSCSI returns `409 iscsi_busy`.
+
 ### Match a disk to its guest
 
 Datastore rows name disks by their offset on the virtual disk. The same number follows `@` on the guest row.
@@ -580,6 +600,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Thin disks | Up to `16`, `64`–`65536` MiB virtual size each. Together they may overcommit the pool's capacity. |
 | Scheduled backup (C15) | `1` target per host; interval `0` (manual-only) or `15`–`10080` minutes; path and token up to `96` bytes each; plaintext HTTP PUT over LOM 3; tail thick disks only; `1` concurrent backup job. |
 | NFSv3 datastore (C19) | `1` configured export per host; export path up to `96` bytes; filenames up to `64` bytes; up to `32` directory entries listed per refresh; `8 KiB` NFSv3 RPC read/write slice (`4 KiB` direct REST `files/rw` cap); `1` concurrent NFS operation (`30 s` stall timeout); privileged local TCP source ports `700`–`955`. |
+| iSCSI SAN (MPIO) (C18) | `1` configured target per host (IQN up to `96` bytes, initiator IQN up to `64` bytes, CHAP user/secret up to `48` bytes each); up to `2` MPIO portals (`failover` or `round_robin`); `LUN 0`–`16383`; up to `16` discovered portals; `8 KiB` SCSI transfer slice (`4 KiB` direct REST `/perc/iscsi/rw` cap); `15 s` stall timeout; local TCP ports `61440`–`65533`. |
 | Snapshots, host-wide | `8` |
 | Concurrent snapshot jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |

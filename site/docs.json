@@ -87,6 +87,11 @@
           "text": "NFSv3 datastore (C19)"
         },
         {
+          "id": "iscsi-san-mpio-c18",
+          "level": 3,
+          "text": "iSCSI SAN (MPIO) (C18)"
+        },
+        {
           "id": "match-a-disk-to-its-guest",
           "level": 3,
           "text": "Match a disk to its guest"
@@ -3043,6 +3048,613 @@
             {
               "type": "text",
               "text": ")."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "iscsi-san-mpio-c18",
+          "text": "iSCSI SAN (MPIO) (C18)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "iSCSI SAN (MPIO) (C18)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " renders an "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "iSCSI SAN (MPIO)"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " card below "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "NFSv3 Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and above "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk & Controller Health"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Field"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What it does"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Target IQN"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Target IQN, up to "
+                },
+                {
+                  "type": "code",
+                  "text": "96"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Path 0 IP"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "IPv4 address of the first portal."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Path 0 Port"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Portal port, default "
+                },
+                {
+                  "type": "code",
+                  "text": "3260"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Path 1 IP"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Optional second portal for dual-path MPIO."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Path 1 Port"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Second portal port, default "
+                },
+                {
+                  "type": "code",
+                  "text": "3260"
+                },
+                {
+                  "type": "text",
+                  "text": "; "
+                },
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": " for single-path."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "LUN"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "16383"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Policy"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "failover"
+                },
+                {
+                  "type": "text",
+                  "text": " or "
+                },
+                {
+                  "type": "code",
+                  "text": "round_robin"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "CHAP User"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Up to "
+                },
+                {
+                  "type": "code",
+                  "text": "48"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "CHAP Secret"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Password input up to "
+                },
+                {
+                  "type": "code",
+                  "text": "48"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes. Masked as "
+                },
+                {
+                  "type": "code",
+                  "text": "saved"
+                },
+                {
+                  "type": "text",
+                  "text": " once stored and never returned by "
+                },
+                {
+                  "type": "code",
+                  "text": "GET /perc/iscsi"
+                },
+                {
+                  "type": "text",
+                  "text": ". User and secret must either both be set or both be empty."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Buttons: "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Save iSCSI"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Discover"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Login"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Probe"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Logout"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The host is a native RFC 7143 initiator over LOM 3 TCP using ephemeral local ports "
+            },
+            {
+              "type": "code",
+              "text": "61440"
+            },
+            {
+              "type": "text",
+              "text": "–"
+            },
+            {
+              "type": "code",
+              "text": "65533"
+            },
+            {
+              "type": "text",
+              "text": ", default initiator IQN "
+            },
+            {
+              "type": "code",
+              "text": "iqn.2026-09.io.raynu:r640"
+            },
+            {
+              "type": "text",
+              "text": ", RFC 1994/1321 MD5 CHAP (refusing silent downgrade to "
+            },
+            {
+              "type": "code",
+              "text": "AuthMethod=None"
+            },
+            {
+              "type": "text",
+              "text": "), "
+            },
+            {
+              "type": "code",
+              "text": "SendTargets=All"
+            },
+            {
+              "type": "text",
+              "text": " discovery (up to "
+            },
+            {
+              "type": "code",
+              "text": "16"
+            },
+            {
+              "type": "text",
+              "text": " target portals), dual-path MPIO with automatic failover retry on path loss and NOP-Out / reconnect recovery via "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Probe"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "8 KiB"
+            },
+            {
+              "type": "text",
+              "text": " SCSI "
+            },
+            {
+              "type": "code",
+              "text": "READ"
+            },
+            {
+              "type": "text",
+              "text": "/"
+            },
+            {
+              "type": "code",
+              "text": "WRITE"
+            },
+            {
+              "type": "text",
+              "text": " ("
+            },
+            {
+              "type": "code",
+              "text": "R2T"
+            },
+            {
+              "type": "text",
+              "text": " + "
+            },
+            {
+              "type": "code",
+              "text": "Data-Out"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "SYNCHRONIZE CACHE(10)"
+            },
+            {
+              "type": "text",
+              "text": " on export) slices for "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/iscsi/export-disk"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/iscsi/import-disk"
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/iscsi/rw"
+            },
+            {
+              "type": "text",
+              "text": " up to "
+            },
+            {
+              "type": "code",
+              "text": "4096"
+            },
+            {
+              "type": "text",
+              "text": " bytes, persisted in the CRC32-protected "
+            },
+            {
+              "type": "code",
+              "text": "RAYNUISC"
+            },
+            {
+              "type": "text",
+              "text": " sector ("
+            },
+            {
+              "type": "code",
+              "text": "seed_lba - 7"
+            },
+            {
+              "type": "text",
+              "text": "). Saving config or running discovery while logged in returns "
+            },
+            {
+              "type": "code",
+              "text": "409 logged_in"
+            },
+            {
+              "type": "text",
+              "text": "; concurrent delete, grow, install, template, clone, snapshot, guest start, backup, C14 transfer, or C19 NFS transfer on a disk held by iSCSI returns "
+            },
+            {
+              "type": "code",
+              "text": "409 iscsi_busy"
+            },
+            {
+              "type": "text",
+              "text": "."
             }
           ]
         },
@@ -10136,6 +10748,144 @@
                 {
                   "type": "code",
                   "text": "955"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "iSCSI SAN (MPIO) (C18)"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " configured target per host (IQN up to "
+                },
+                {
+                  "type": "code",
+                  "text": "96"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes, initiator IQN up to "
+                },
+                {
+                  "type": "code",
+                  "text": "64"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes, CHAP user/secret up to "
+                },
+                {
+                  "type": "code",
+                  "text": "48"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes each); up to "
+                },
+                {
+                  "type": "code",
+                  "text": "2"
+                },
+                {
+                  "type": "text",
+                  "text": " MPIO portals ("
+                },
+                {
+                  "type": "code",
+                  "text": "failover"
+                },
+                {
+                  "type": "text",
+                  "text": " or "
+                },
+                {
+                  "type": "code",
+                  "text": "round_robin"
+                },
+                {
+                  "type": "text",
+                  "text": "); "
+                },
+                {
+                  "type": "code",
+                  "text": "LUN 0"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "16383"
+                },
+                {
+                  "type": "text",
+                  "text": "; up to "
+                },
+                {
+                  "type": "code",
+                  "text": "16"
+                },
+                {
+                  "type": "text",
+                  "text": " discovered portals; "
+                },
+                {
+                  "type": "code",
+                  "text": "8 KiB"
+                },
+                {
+                  "type": "text",
+                  "text": " SCSI transfer slice ("
+                },
+                {
+                  "type": "code",
+                  "text": "4 KiB"
+                },
+                {
+                  "type": "text",
+                  "text": " direct REST "
+                },
+                {
+                  "type": "code",
+                  "text": "/perc/iscsi/rw"
+                },
+                {
+                  "type": "text",
+                  "text": " cap); "
+                },
+                {
+                  "type": "code",
+                  "text": "15 s"
+                },
+                {
+                  "type": "text",
+                  "text": " stall timeout; local TCP ports "
+                },
+                {
+                  "type": "code",
+                  "text": "61440"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "65533"
                 },
                 {
                   "type": "text",

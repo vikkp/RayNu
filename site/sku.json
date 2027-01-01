@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 93,
-      "in flight": 1,
+      "lived": 94,
+      "in flight": 0,
       "planned": 40,
       "total": 134
     }
@@ -535,10 +535,10 @@
         {
           "id": "C18",
           "capability": "External 3-tier SAN storage: native host-side iSCSI initiator (RFC 7143) with CHAP and MPIO",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "PR #554 (`cursor/wave-13-c18-iscsi-initiator`, HEAD `53d52d87`) — Nindak Pass-3 GO FOR R640 UEFI SECURE BOOT FLASH; syncing onto main after PR #553 for bare-metal verification.",
+          "note": "Iron PR #554 (`cursor/wave-13-c18-iscsi-initiator`), regular merge `97f855ed490ebb64751cbb93eae99a8e8d96a718` (parent 1: `0972e20995f52524a25c624aed66e065b175384d` PR #556, parent 2: audited source `38d9cf1b1f427d1a19750cd62af2fa2de4fba0b0`). Audited source `38d9cf1b1f427d1a19750cd62af2fa2de4fba0b0` (Nindak Pass-3 GO + Sync Re-Audit GO + Post-Iron FINAL GO FOR MERGE). Live R640 `D0324Y2`, UEFI Secure Boot (RayNu-F 2.0), `build_sha=d6b754c07049` / CI run `53146121506` (PR merge-ref build for HEAD `38d9cf1b`). Clock `1798812560`. Update: `active 1 / pending none / durable no / saved`. `sbverify` `Signature verification OK`. Unsigned EFI 4,674,560 B SHA-256 `bafc91c54828dc3a07d3c41b1bb4a1ebee9f01bbc15fe40d83af02bda256bf5a`. Signed EFI == Cruzer `/mnt/EFI/BOOT/BOOTX64.EFI` 4,676,128 B SHA-256 `e9ca4f2c37b162f46eef66fcccc79bca3eae0e8c336777457122fb9c9ed11ea6` (within ADR-003 15 MB cap and A7 v2 8 MiB OTA slot). `GET /app2.js` HTTP 200 `bytes=56068` (exact match to `38d9cf1b:assets/app2.js`). All 9 standing thick guests intact (`#3 raynusrv2` running on Node 0 `c0`/`c1`; PR #542 custom names `Alpine 2 8192` and `RayNuSrv3` restored across reboot). C16 iDRAC9 `Thermal 4 max 22C · fans 16 · PSU 2/2 · 165 W · Storage OK 2 VDs · 5 drives`. Dual LOM 3/4 UP. C19 `RAYNUNFS` config restored across reboot (`10.6.0.6:/exports/raynu`, ports `2049`/`20048`). Live REST (`https://10.99.99.201:8443` → local RFC 7143 dual-portal target on `10.6.0.6:3260` and `10.6.0.6:3261`): unauthenticated `GET /perc/iscsi` → HTTP `401 unauthorized`; passive `GET /perc/iscsi` (`X-Raynu-Idle: 1`) → clean defaults (`logged_in: false`, `busy: false`, `has_chap: false`, path0/path1 `disconnected`); half-CHAP → `400 badchap`; `lun=20000` → `400 badlun`; trailing JSON → `400 badjson`. Dual-portal `SendTargets=All` returned both portals under `iqn.2026-09.io.raynu:lab-lun0` (`10.6.0.6:3260` and `10.6.0.6:3261`), `last_ok: true`. Wrong secret → target `chap_fail` on path 0, host `logged_in: false`, `last_err: \"auth\"`, `path0.state: \"failed\"`. Valid secret → target `chap_ok` + `login_full` on both paths (path 0 multi-PDU OperRecv T=0 → OperConfirm T=1 → STAGE_FULL), host `logged_in: true`, `vendor: \"RAYNU\"`, `product: \"C18-MPIO-SAN\"`, `capacity: 67108864`, `block_size: 512`, `has_chap: true` (secret redacted), both paths `ready`. Logged-in discover and config → `409 logged_in`. 4 KiB WRITE(10)+R2T+Data-Out and READ(10) on path 0 matched SHA-256 `10912fc03b3b23cb3e1dbd95ace73ee04389751bd651e06ed5b9ee0c0cb303c4`. Path 0 drop failed over to Path 1 (`path_used: 1`, `failover_count: 1`) with identical SHA-256; Probe restored path 0 `ready`. Import guards: running `#3` `409 running`; template `#5` `409 template`; `disk_off=0` `404 nodisk`; `lun_lba=1000` `400 badlba`. Mid-import C14 chunk, template, and backup `409 iscsi_busy`. Bit-exact 64 MiB import completed 67,108,864 B on Path 1 (`path1.cmds_ok: 8195`, `cmds_err: 0`), host `last_sha256` `b613b0e880a4021240f7f8fd038270d11908d6f28aac66d3a95ccd45aba81940` == server `lun_sha256`. Datastore iSCSI SAN (MPIO) card rendered between NFSv3 Datastore and Disk & Controller Health. Dual-path Logout left both paths `disconnected`. Teardown delete `200`; E10 logout `200 revoked:1`. Live R640 iron verified dual-portal RFC 7143 iSCSI over LOM 3 against a local Python RFC 7143 dual-portal target on 10.6.0.6:3260/3261 (SendTargets discovery, CHAP failure and success, multi-PDU operational login, INQUIRY, READ CAPACITY(10), 4 KiB WRITE+R2T+Data-Out & READ, live Path-0 drop MPIO failover to Path 1 with transparent retry and Probe reconnect recovery, bit-exact 64 MiB import-disk with mid-transfer 409 iscsi_busy guards, visual rendering of the Datastore iSCSI card, and dual-path Logout). Commercial 3-tier SAN array interop (PowerStore/ME4/ME5/Pure/NetApp), MPIO round_robin policy, export-disk with SYNCHRONIZE CACHE(10), READ CAPACITY(16) (>2 TiB LUNs), cross-reboot RAYNUISC (seed_lba - 7) restore, interactive clicks of Datastore card buttons, live mutual C18 x C19 409 contention, and silently blackholed STALL_MS timeout failover/probe/logout paths were verified by host unit tests (mgmt/iscsi_store_test.rs and mgmt/nfs_store_test.rs) rather than fault-injected on live iron. Evidence `docs/evidence/r640/2027-01-01-d6b754c0-wave-13-c18-iscsi-initiator-ok.md`. Wave 13 stays current and open (7 lived / 0 in flight / 3 planned: `C12`, `C13`, `C14`, `C15`, `C16`, `C18`, and `C19` lived; `C9`, `C10`, and `C11` planned). S1 stays 68 of 68. Final is 94 of 134 (0 in flight, 40 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "13"
         },
         {
@@ -559,8 +559,8 @@
           "total": 9
         },
         "Final": {
-          "lived": 15,
-          "in flight": 1,
+          "lived": 16,
+          "in flight": 0,
           "planned": 3,
           "total": 19
         }
@@ -1777,8 +1777,8 @@
       "iron": "C9",
       "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
-        "lived": 6,
-        "in flight": 1,
+        "lived": 7,
+        "in flight": 0,
         "planned": 3,
         "total": 10
       },
@@ -1933,12 +1933,6 @@
       "id": "C11",
       "capability": "Second controller (H840 / second PERC)",
       "status": "planned",
-      "role": "host-first"
-    },
-    {
-      "id": "C18",
-      "capability": "External 3-tier SAN storage: native host-side iSCSI initiator (RFC 7143) with CHAP and MPIO",
-      "status": "in flight",
       "role": "host-first"
     }
   ],
