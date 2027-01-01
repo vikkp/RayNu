@@ -82,6 +82,11 @@
           "text": "Scheduled backup (C15)"
         },
         {
+          "id": "nfsv3-datastore-c19",
+          "level": 3,
+          "text": "NFSv3 datastore (C19)"
+        },
+        {
           "id": "match-a-disk-to-its-guest",
           "level": 3,
           "text": "Match a disk to its guest"
@@ -318,7 +323,7 @@
           "spans": [
             {
               "type": "text",
-              "text": "Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features "
+              "text": "Last updated 2027-01-01. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features "
             },
             {
               "type": "code",
@@ -422,11 +427,19 @@
             },
             {
               "type": "text",
-              "text": ", and disk health "
+              "text": ", disk health "
             },
             {
               "type": "code",
               "text": "C16"
+            },
+            {
+              "type": "text",
+              "text": ", and NFSv3 datastore "
+            },
+            {
+              "type": "code",
+              "text": "C19"
             },
             {
               "type": "text",
@@ -2598,6 +2611,438 @@
             {
               "type": "text",
               "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "nfsv3-datastore-c19",
+          "text": "NFSv3 datastore (C19)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "NFSv3 datastore (C19)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " renders an "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "NFSv3 Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " card below "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Scheduled Backup"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and above "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk & Controller Health"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Field"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What it does"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Host IP"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "IPv4 address of the NFS server."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Export path"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Export path, default "
+                },
+                {
+                  "type": "code",
+                  "text": "/export"
+                },
+                {
+                  "type": "text",
+                  "text": ", must start with "
+                },
+                {
+                  "type": "code",
+                  "text": "/"
+                },
+                {
+                  "type": "text",
+                  "text": ", up to "
+                },
+                {
+                  "type": "code",
+                  "text": "96"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "NFS Port"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": " resolves via Portmapper v2 TCP port "
+                },
+                {
+                  "type": "code",
+                  "text": "111"
+                },
+                {
+                  "type": "text",
+                  "text": " or defaults to "
+                },
+                {
+                  "type": "code",
+                  "text": "2049"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Mount Port"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": " resolves via Portmapper v2."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Buttons: "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Save NFS"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Mount"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Refresh"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Unmount"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Create file"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " (input placeholder "
+            },
+            {
+              "type": "code",
+              "text": "filename"
+            },
+            {
+              "type": "text",
+              "text": "), and per-file "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Delete"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The host uses RFC 1813/5531 stateless NFSv3 + MOUNT v3 over LOM 3 TCP using privileged local source ports "
+            },
+            {
+              "type": "code",
+              "text": "700"
+            },
+            {
+              "type": "text",
+              "text": "–"
+            },
+            {
+              "type": "code",
+              "text": "955"
+            },
+            {
+              "type": "text",
+              "text": " (compatible with default enterprise "
+            },
+            {
+              "type": "code",
+              "text": "secure"
+            },
+            {
+              "type": "text",
+              "text": " NAS exports), streams "
+            },
+            {
+              "type": "code",
+              "text": "8 KiB"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "code",
+              "text": "READ"
+            },
+            {
+              "type": "text",
+              "text": "/"
+            },
+            {
+              "type": "code",
+              "text": "WRITE(FILE_SYNC)"
+            },
+            {
+              "type": "text",
+              "text": " slices with incremental SHA-256 and "
+            },
+            {
+              "type": "code",
+              "text": "COMMIT"
+            },
+            {
+              "type": "text",
+              "text": " for "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/nfs/export-disk"
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/nfs/import-disk"
+            },
+            {
+              "type": "text",
+              "text": ", supports "
+            },
+            {
+              "type": "code",
+              "text": "POST /perc/nfs/files/rw"
+            },
+            {
+              "type": "text",
+              "text": " up to "
+            },
+            {
+              "type": "code",
+              "text": "4096"
+            },
+            {
+              "type": "text",
+              "text": " bytes, persists settings in the CRC32-protected "
+            },
+            {
+              "type": "code",
+              "text": "RAYNUNFS"
+            },
+            {
+              "type": "text",
+              "text": " sector ("
+            },
+            {
+              "type": "code",
+              "text": "seed_lba - 6"
+            },
+            {
+              "type": "text",
+              "text": "), and refuses concurrent delete, grow, install, template, clone, snapshot, guest start, backup, or C14 transfer on a disk while an NFS transfer is active ("
+            },
+            {
+              "type": "code",
+              "text": "409 nfs_busy"
+            },
+            {
+              "type": "text",
+              "text": ")."
             }
           ]
         },
@@ -9597,6 +10042,104 @@
                 {
                   "type": "text",
                   "text": " concurrent backup job."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "NFSv3 datastore (C19)"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " configured export per host; export path up to "
+                },
+                {
+                  "type": "code",
+                  "text": "96"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes; filenames up to "
+                },
+                {
+                  "type": "code",
+                  "text": "64"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes; up to "
+                },
+                {
+                  "type": "code",
+                  "text": "32"
+                },
+                {
+                  "type": "text",
+                  "text": " directory entries listed per refresh; "
+                },
+                {
+                  "type": "code",
+                  "text": "8 KiB"
+                },
+                {
+                  "type": "text",
+                  "text": " NFSv3 RPC read/write slice ("
+                },
+                {
+                  "type": "code",
+                  "text": "4 KiB"
+                },
+                {
+                  "type": "text",
+                  "text": " direct REST "
+                },
+                {
+                  "type": "code",
+                  "text": "files/rw"
+                },
+                {
+                  "type": "text",
+                  "text": " cap); "
+                },
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " concurrent NFS operation ("
+                },
+                {
+                  "type": "code",
+                  "text": "30 s"
+                },
+                {
+                  "type": "text",
+                  "text": " stall timeout); privileged local TCP source ports "
+                },
+                {
+                  "type": "code",
+                  "text": "700"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "955"
+                },
+                {
+                  "type": "text",
+                  "text": "."
                 }
               ]
             ],
