@@ -92,11 +92,15 @@
       })
       .catch(function () { if (R.setS) R.setS("Metrics dropped"); });
   };
+  var lastAuth = R.getAuth ? R.getAuth() : null;
   var prevAuth = R.onAuth;
   R.onAuth = function (ok) {
     if (prevAuth) prevAuth(ok);
-    if (ok === false) clearPanel();
-    else if (ok === true) load(1);
+    var becameTrue = ok === true && lastAuth !== true;
+    var becameFalse = ok === false && lastAuth !== false;
+    lastAuth = ok;
+    if (becameFalse) clearPanel();
+    else if (becameTrue) load(1);
   };
   document.getElementById("e14-yml").value = yml();
   setInterval(function () { load(0); }, 2000);
