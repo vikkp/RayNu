@@ -77,6 +77,11 @@
           "text": "Thin provisioning (C12)"
         },
         {
+          "id": "scheduled-backup-c15",
+          "level": 3,
+          "text": "Scheduled backup (C15)"
+        },
+        {
           "id": "match-a-disk-to-its-guest",
           "level": 3,
           "text": "Match a disk to its guest"
@@ -406,6 +411,14 @@
             {
               "type": "code",
               "text": "C14"
+            },
+            {
+              "type": "text",
+              "text": ", scheduled backup "
+            },
+            {
+              "type": "code",
+              "text": "C15"
             },
             {
               "type": "text",
@@ -1770,7 +1783,7 @@
               [
                 {
                   "type": "text",
-                  "text": "Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state."
+                  "text": "Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. Deleting a disk also clears any saved scheduled backup target pointing to it."
                 }
               ]
             ]
@@ -2187,6 +2200,404 @@
             {
               "type": "text",
               "text": ", and the C14 CLI chunk export/import of a thin disk. Thick disks are not affected: creating, filling, or deleting a pool leaves existing disks and their guests untouched."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "id": "scheduled-backup-c15",
+          "text": "Scheduled backup (C15)",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Scheduled backup (C15)"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Datastore"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " renders a "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Scheduled Backup"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " card between "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Thin Provisioning"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Disk & Controller Health"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "align": [
+            "left",
+            "left"
+          ],
+          "headers": [
+            [
+              {
+                "type": "text",
+                "text": "Field"
+              }
+            ],
+            [
+              {
+                "type": "text",
+                "text": "What it does"
+              }
+            ]
+          ],
+          "rows": [
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Target IP"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "IPv4 address of the HTTP receiver."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Port"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Receiver port. The form starts at "
+                },
+                {
+                  "type": "code",
+                  "text": "9000"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Path"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Request path, default "
+                },
+                {
+                  "type": "code",
+                  "text": "/backup/disk.raw"
+                },
+                {
+                  "type": "text",
+                  "text": ", up to 96 bytes."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Token"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Optional bearer token, up to 96 bytes. Once stored it is masked as a "
+                },
+                {
+                  "type": "code",
+                  "text": "saved"
+                },
+                {
+                  "type": "text",
+                  "text": " placeholder and never returned in cleartext by "
+                },
+                {
+                  "type": "code",
+                  "text": "GET /perc/backup"
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Disk"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Tail thick datastore disks only. Slot 0 / "
+                },
+                {
+                  "type": "code",
+                  "text": "off=0"
+                },
+                {
+                  "type": "text",
+                  "text": " and thin disks are refused."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Interval"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": " for manual-only, or "
+                },
+                {
+                  "type": "code",
+                  "text": "15"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "10080"
+                },
+                {
+                  "type": "text",
+                  "text": " minutes."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "strong",
+                  "spans": [
+                    {
+                      "type": "text",
+                      "text": "Enabled"
+                    }
+                  ]
+                }
+              ],
+              [
+                {
+                  "type": "text",
+                  "text": "Checkbox that arms the saved schedule."
+                }
+              ]
+            ]
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "Buttons: "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Save backup"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Run backup now"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "strong",
+              "spans": [
+                {
+                  "type": "text",
+                  "text": "Cancel backup"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "spans": [
+            {
+              "type": "text",
+              "text": "The host streams the raw disk in 16 KiB slices over plaintext HTTP PUT on LOM 3 with "
+            },
+            {
+              "type": "code",
+              "text": "X-Raynu-Disk-Off"
+            },
+            {
+              "type": "text",
+              "text": " and an optional "
+            },
+            {
+              "type": "code",
+              "text": "Authorization: Bearer"
+            },
+            {
+              "type": "text",
+              "text": " header. It computes an incremental SHA-256, shown in the card status line and in "
+            },
+            {
+              "type": "code",
+              "text": "GET /perc/backup"
+            },
+            {
+              "type": "text",
+              "text": " "
+            },
+            {
+              "type": "code",
+              "text": "last_sha256"
+            },
+            {
+              "type": "text",
+              "text": ". Configuration persists in the CRC32-protected "
+            },
+            {
+              "type": "code",
+              "text": "RAYNUBKP"
+            },
+            {
+              "type": "text",
+              "text": " sector ("
+            },
+            {
+              "type": "code",
+              "text": "seed_lba - 5"
+            },
+            {
+              "type": "text",
+              "text": "). Running, cloning, snapshotting, thin, and missing disks are refused. While a backup is streaming, concurrent delete, grow, install, clone, snapshot, guest start, or C14 disk transfer on that disk is refused with "
+            },
+            {
+              "type": "code",
+              "text": "409 backing_up"
+            },
+            {
+              "type": "text",
+              "text": "."
             }
           ]
         },
@@ -9128,6 +9539,64 @@
                 {
                   "type": "text",
                   "text": " MiB virtual size each. Together they may overcommit the pool's capacity."
+                }
+              ]
+            ],
+            [
+              [
+                {
+                  "type": "text",
+                  "text": "Scheduled backup (C15)"
+                }
+              ],
+              [
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " target per host; interval "
+                },
+                {
+                  "type": "code",
+                  "text": "0"
+                },
+                {
+                  "type": "text",
+                  "text": " (manual-only) or "
+                },
+                {
+                  "type": "code",
+                  "text": "15"
+                },
+                {
+                  "type": "text",
+                  "text": "–"
+                },
+                {
+                  "type": "code",
+                  "text": "10080"
+                },
+                {
+                  "type": "text",
+                  "text": " minutes; path and token up to "
+                },
+                {
+                  "type": "code",
+                  "text": "96"
+                },
+                {
+                  "type": "text",
+                  "text": " bytes each; plaintext HTTP PUT over LOM 3; tail thick disks only; "
+                },
+                {
+                  "type": "code",
+                  "text": "1"
+                },
+                {
+                  "type": "text",
+                  "text": " concurrent backup job."
                 }
               ]
             ],

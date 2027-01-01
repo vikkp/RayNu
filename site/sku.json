@@ -25,8 +25,8 @@
       "total": 68
     },
     "Final": {
-      "lived": 91,
-      "in flight": 1,
+      "lived": 92,
+      "in flight": 0,
       "planned": 42,
       "total": 134
     }
@@ -508,10 +508,10 @@
         {
           "id": "C15",
           "capability": "Scheduled backup hook: export to a network target",
-          "status": "in flight",
+          "status": "lived",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "PR #548 (cursor/wave-13-c15-scheduled-backup, HEAD c22c6d18) — Nindak GO FOR R640 UEFI SECURE BOOT FLASH; syncing onto main after PR #547 for bare-metal verification.",
+          "note": "Iron PR #548 (`cursor/wave-13-c15-scheduled-backup`), regular merge `071d1e9ff68f37b7014004c952a0b936b8380737` (parent 1: `81158e9985f4fba41d3a95d389418c093b757b70` PR #551, parent 2: audited source `aea0002b03fb9504c7949177fc16d0c445ce5a16`). Audited source `aea0002b03fb9504c7949177fc16d0c445ce5a16` (Nindak Pass-4 GO + Sync Re-Audit GO + Post-Iron FINAL GO FOR MERGE). Live R640 `D0324Y2`, UEFI Secure Boot (RayNu-F 2.0), `build_sha=aea0002b03fb` / CI run `53054622345`. Clock `1798760806`. Update: `active 1 / pending none / durable no / saved`. `sbverify` `Signature verification OK`. Unsigned EFI 4,564,992 B SHA-256 `5834ac70fa1f85af198781b78060a264a0ee6699b72744db2c63bb475cdfadf8`. Signed EFI == Cruzer `/mnt/EFI/BOOT/BOOTX64.EFI` 4,566,560 B SHA-256 `dff0c1f9478bcb36a82086fac30164f0b64828e8617e1450490f213915ed47b0` (within ADR-003 15 MB cap and A7 v2 8 MiB OTA slot). `GET /app2.js` HTTP 200 `bytes=48217` (exact match to `aea0002b:assets/app2.js`). All 9 standing thick guests intact (`#3 raynusrv2` running on Node 0 `c0`/`c1`; PR #542 custom names `Alpine 2 8192` and `RayNuSrv3` restored across reboot). C16 iDRAC9 `Thermal 4 max 25C · fans 16 · PSU 2/2 · 175 W · Storage OK 2 VDs · 5 drives`. Dual LOM 3/4 UP 100 FULL. Live REST (`https://10.99.99.201:8443`): unauthenticated `GET /perc/backup` → HTTP `401 unauthorized`; passive `GET /perc/backup` (`X-Raynu-Idle: 1`) → HTTP `200` clean defaults (`enabled: false`, `disk_off: 0`, `interval_mins: 60`, `host: \"0.0.0.0\"`, `port: 0`, `path: \"\"`, `has_token: false`, `running: false`); `POST /perc/backup/config` `disk_off=0` → `404 nodisk`; `interval_mins=5` → `400 badinterval`; `path=\"/bad path\"` → `400 badpath`; valid config saved → `200` with `has_token: true` (secret redacted, zero cleartext token returned); `POST /perc/backup/run` `disk_off=0` → `404 nodisk`; running guest `#3` (`19327352832`) → `409 running`. Mid-backup 409 guards while streaming `off=137440002048`: C14 `GET /perc/disks/137440002048/chunk/0/512` → `409 backing_up`; `POST /perc/backup/config` → `409 busy`; `POST /perc/backup/run` → `409 busy`. Bit-exact live 64 MiB HTTP PUT backup over LOM 3 to `10.6.0.6:9000/backup/c15-test.raw`: carved temp 64 MiB disk (`off=137440002048`, `bytes=67108864`), wrote 4096 B head pattern + flush (`200`), `POST /perc/backup/run` → `200 {\"ok\":true,\"started\":true}`; host `GET /perc/backup` after completion `last_ok: true`, `last_bytes: 67108864`, `last_unix: 1798761037`, `last_err: \"\"`, `last_sha256: 079c9e9cd191ada77f00b696e04c2a0b6bf8a333b0a9afacfae113ca3a71c4e4`; receiver log `status 200`, path `\"/backup/c15-test.raw\"`, `auth_ok: true`, `disk_off \"137440002048\"`, `rx_bytes 67108864`, `rx_sha256: 079c9e9cd191ada77f00b696e04c2a0b6bf8a333b0a9afacfae113ca3a71c4e4` (exact match `last_sha256 == rx_sha256`). Live early-401 rejection: config pointed at `10.6.0.6:9001/backup/reject.raw` returning HTTP 401 → host aborted early after `16,184 B` (`running: false`, `last_ok: false`, `last_err: \"http 401\"`, `last_bytes: 16184`). Live Datastore UI: Scheduled Backup card rendered cleanly between Thin Provisioning and Disk & Controller Health (iDRAC Redfish), showing redacted `\"saved\"` token placeholder, PR #542 custom name `\"Alpine 2 8192\"` in the Disk dropdown, Save backup / Run backup now / Cancel backup buttons, and live red error badge (`Error http 401 1798761258 0000000000000000`). Teardown: `POST /perc/disks/137440002048/delete` → `200 deleted`; `GET /perc/backup` confirmed `forget_disk` cleared `enabled: false` and `disk_off: 0`; E10 `POST /auth/logout` → `200 revoked:1`. Live R640 iron verified manual on-demand `POST /perc/backup/run` of a carved 64 MiB disk (`off=137440002048`) over plaintext HTTP PUT with bearer auth, mid-stream C14/config/run 409 guards, early 401 rejection, `forget_disk` on delete, and visual rendering of the Datastore Scheduled Backup card (not interactive clicking of card buttons). Periodic interval-timer auto-firing (`tick_schedule`), cross-reboot `RAYNUBKP` (`seed_lba - 5`) restore, live mid-stream `POST /perc/backup/cancel`, 409 thin / grow / install / clone / snap / start mid-backup guards, and `save_config` accepting a thin disk at config time while `start_run` / `tick_schedule` fail closed with 409 thin were verified by host unit tests (`mgmt/backup_test.rs`) and code inspection rather than exercised live on iron. Evidence `docs/evidence/r640/2026-12-31-aea0002b-wave-13-c15-scheduled-backup-ok.md`. Wave 13 stays current and open (5 lived / 0 in flight / 5 planned: `C12`, `C13`, `C14`, `C15`, and `C16` lived; `C9`, `C10`, `C11`, `C18`, and `C19` planned). S1 stays 68 of 68. Final is 92 of 134 (0 in flight, 42 planned). GitHub Latest stays `v0.1.9-wave9-closed`.",
           "wave": "13"
         },
         {
@@ -559,8 +559,8 @@
           "total": 9
         },
         "Final": {
-          "lived": 13,
-          "in flight": 1,
+          "lived": 14,
+          "in flight": 0,
           "planned": 5,
           "total": 19
         }
@@ -1777,8 +1777,8 @@
       "iron": "C9",
       "why": "NVMe first; it is TCG-proven already. C18 is native iSCSI with MPIO. C19 is stateless NFSv3.",
       "counts": {
-        "lived": 4,
-        "in flight": 1,
+        "lived": 5,
+        "in flight": 0,
         "planned": 5,
         "total": 10
       },
@@ -1933,12 +1933,6 @@
       "id": "C11",
       "capability": "Second controller (H840 / second PERC)",
       "status": "planned",
-      "role": "host-first"
-    },
-    {
-      "id": "C15",
-      "capability": "Scheduled backup hook: export to a network target",
-      "status": "in flight",
       "role": "host-first"
     },
     {

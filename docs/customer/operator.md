@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 thin provisioning `C12`, datastore snapshots `C13`, disk export and import `C14`, and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2026-12-31. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 thin provisioning `C12`, datastore snapshots `C13`, disk export and import `C14`, scheduled backup `C15`, and disk health `C16`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -93,7 +93,7 @@ The top line of **Datastore** shows total, used, and free space, and the largest
 | **Carve disk** | Creates an empty disk of the size in **MiB** (64 MiB minimum). The disk then appears on **Guests**. |
 | **Grow** | Enlarges a disk in place. Enter the new total size, up to the `max` on the row. Disks cannot shrink. Extend the partition and filesystem inside the guest afterward. |
 | **Install ISO** | Boots the staged ISO with this disk attached and opens the console. The installer can overwrite what is on the disk. |
-| **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. |
+| **Delete** | Removes the disk after you confirm, along with its saved CPU/RAM profile, seed, pin, quota, custom display name, and armed Tools ISO state. Deleting a disk also clears any saved scheduled backup target pointing to it. |
 
 Above the disk list, a CLI hint banner reads **Export or import a stopped disk with the CLI** and shows the `raynu disk export` / `raynu disk import` forms (`C14`). Export and import work on a stopped disk in `raw`, `qcow2`, or `VMDK` format and run from the [Operator CLI](#operator-cli-raynu), not from a page button.
 
@@ -104,6 +104,24 @@ Above the disk list, a CLI hint banner reads **Export or import a stopped disk w
 A thin disk presents its full virtual size to the guest but takes space from the pool only as the guest writes, in 1 MiB slabs. Thin disks may together promise more than the pool holds (virtual overcommit). The card line shows `Pool <MiB> · allocated <MiB> / virtual <MiB> · overcommit <pct>%`, each thin disk shows `THIN @<off> MiB · <allocated> / <virtual> MiB`, and the line adds **80% WARN** or **95% FULL** as the pool fills. Watch that line: a full pool refuses further guest writes.
 
 The page uses `GET /perc/thin` (passive, `X-Raynu-Idle: 1`), `POST /perc/thin/pool`, `POST /perc/thin/pool/delete`, and `POST /perc/thin/disks`. Refusals: `409 busy` on pool delete while thin disks exist, and `409 thin` on **Grow**, **Template**, **Clone**, **Snapshots**, and the C14 CLI chunk export/import of a thin disk. Thick disks are not affected: creating, filling, or deleting a pool leaves existing disks and their guests untouched.
+
+### Scheduled backup (C15)
+
+**Datastore** renders a **Scheduled Backup** card between **Thin Provisioning** and **Disk & Controller Health**.
+
+| Field | What it does |
+|-------|----------------|
+| **Target IP** | IPv4 address of the HTTP receiver. |
+| **Port** | Receiver port. The form starts at `9000`. |
+| **Path** | Request path, default `/backup/disk.raw`, up to 96 bytes. |
+| **Token** | Optional bearer token, up to 96 bytes. Once stored it is masked as a `saved` placeholder and never returned in cleartext by `GET /perc/backup`. |
+| **Disk** | Tail thick datastore disks only. Slot 0 / `off=0` and thin disks are refused. |
+| **Interval** | `0` for manual-only, or `15`–`10080` minutes. |
+| **Enabled** | Checkbox that arms the saved schedule. |
+
+Buttons: **Save backup**, **Run backup now**, and **Cancel backup**.
+
+The host streams the raw disk in 16 KiB slices over plaintext HTTP PUT on LOM 3 with `X-Raynu-Disk-Off` and an optional `Authorization: Bearer` header. It computes an incremental SHA-256, shown in the card status line and in `GET /perc/backup` `last_sha256`. Configuration persists in the CRC32-protected `RAYNUBKP` sector (`seed_lba - 5`). Running, cloning, snapshotting, thin, and missing disks are refused. While a backup is streaming, concurrent delete, grow, install, clone, snapshot, guest start, or C14 disk transfer on that disk is refused with `409 backing_up`.
 
 ### Match a disk to its guest
 
@@ -545,6 +563,7 @@ Raw `raynu api` requests and other commands, such as `guest stop` and `host upda
 | Concurrent clone jobs | `1` |
 | Thin pool | `1` per attached VD, `64`–`65536` MiB, allocated in `1 MiB` slabs after a `1 MiB` A/B metadata header |
 | Thin disks | Up to `16`, `64`–`65536` MiB virtual size each. Together they may overcommit the pool's capacity. |
+| Scheduled backup (C15) | `1` target per host; interval `0` (manual-only) or `15`–`10080` minutes; path and token up to `96` bytes each; plaintext HTTP PUT over LOM 3; tail thick disks only; `1` concurrent backup job. |
 | Snapshots, host-wide | `8` |
 | Concurrent snapshot jobs | `1` |
 | Guest RAM | `2048`–`16384` MiB in even steps. The Linux default is `2048` MiB. The Windows form starts at `4096` MiB. |
