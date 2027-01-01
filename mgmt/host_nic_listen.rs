@@ -1185,12 +1185,17 @@ fn tick_nfs(iface: &mut Interface, sockets: &mut SocketSet) {
         return;
     };
     if !crate::mgmt::nfs_store::is_running() {
-        let sock = sockets.get_mut::<tcp::Socket>(handle);
-        if sock.is_active() && !sock.may_send() {
-            sock.abort();
+        // succeed() calls close() and must keep the FIN. Abort only when
+        // fail() asked for it.
+        if crate::mgmt::nfs_store::take_sock_abort() {
+            let sock = sockets.get_mut::<tcp::Socket>(handle);
+            if sock.is_active() {
+                sock.abort();
+            }
         }
         return;
     }
+    let _ = crate::mgmt::nfs_store::take_sock_abort();
     let mut io = NfsIo {
         iface,
         sockets,

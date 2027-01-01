@@ -574,23 +574,6 @@ pub fn encode_nfs_readdirplus(
     Some(enc.len())
 }
 
-pub fn encode_nfs_readdir(
-    out: &mut [u8],
-    xid: u32,
-    dir: &[u8],
-    cookie: u64,
-    cookieverf: &[u8; NFS3_COOKIEVERFSIZE],
-    uid: u32,
-    gid: u32,
-) -> Option<usize> {
-    let mut enc = encode_nfs(out, xid, NFSPROC3_READDIR, uid, gid)?;
-    encode_fh(&mut enc, dir)?;
-    enc.u64(cookie)?;
-    enc.opaque_fixed(cookieverf)?;
-    enc.u32(4096)?;
-    Some(enc.len())
-}
-
 pub fn encode_nfs_fsstat(out: &mut [u8], xid: u32, root: &[u8], uid: u32, gid: u32) -> Option<usize> {
     let mut enc = encode_nfs(out, xid, NFSPROC3_FSSTAT, uid, gid)?;
     encode_fh(&mut enc, root)?;
@@ -837,44 +820,6 @@ pub fn decode_readdirplus(
             e.name_len = name.len() as u8;
             e.fileid = fileid;
             e.size = size;
-            e.cookie = cookie;
-            out[n] = e;
-            n += 1;
-        }
-    }
-    let eof = d.boolean()?;
-    Some((stat, n, eof))
-}
-
-/// Parse READDIR (no sizes). Caller fills size with LOOKUP+GETATTR.
-pub fn decode_readdir(
-    body: &[u8],
-    out: &mut [DirEnt; LIST_MAX],
-    cookieverf: &mut [u8; NFS3_COOKIEVERFSIZE],
-) -> Option<(u32, usize, bool)> {
-    let mut d = XdrDec::new(body);
-    let stat = d.u32()?;
-    let _ = skip_post_op_attr(&mut d)?;
-    if stat != NFS3_OK {
-        return Some((stat, 0, true));
-    }
-    let verf = d.opaque_fixed(NFS3_COOKIEVERFSIZE)?;
-    cookieverf.copy_from_slice(verf);
-    let mut n = 0usize;
-    while d.boolean()? {
-        let fileid = d.u64()?;
-        let name = d.string(255)?;
-        let cookie = d.u64()?;
-        if name != b"."
-            && name != b".."
-            && n < LIST_MAX
-            && !name.is_empty()
-            && name.len() <= NAME_MAX
-        {
-            let mut e = DirEnt::empty();
-            e.name[..name.len()].copy_from_slice(name);
-            e.name_len = name.len() as u8;
-            e.fileid = fileid;
             e.cookie = cookie;
             out[n] = e;
             n += 1;

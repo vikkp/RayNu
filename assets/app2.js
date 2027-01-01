@@ -1038,7 +1038,6 @@ setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
 c.innerHTML="<h3>NFSv3 Datastore</h3><div class=fgrid><label>Host IP<input id=nfs-host></label><label>Export path<input id=nfs-exp value=/export></label><label>NFS Port<input id=nfs-np type=number value=0></label><label>Mount Port<input id=nfs-mp type=number value=0></label></div><div class=toolbar><button class=pri id=nfs-save type=button>Save NFS</button><button class=ghost id=nfs-mnt type=button>Mount</button><button class=ghost id=nfs-ref type=button>Refresh</button><button class=ghost id=nfs-um type=button>Unmount</button></div><p class=note id=nfs-st></p><div class=nfs-files id=nfs-files></div><div class=toolbar><input id=nfs-new placeholder=filename><button class=ghost id=nfs-cr type=button>Create file</button></div>";
 var bk=document.querySelector(".bk-card");if(bk)bk.after(c);else ds.after(c);
 var $=function(id){return document.getElementById(id)},A=R.getAuth?R.getAuth():null,t0=0,busy=0,filled=0;
-function signed(){return !R.getAuth||R.getAuth()!==false}
 function vis(){return ds.offsetParent!==null}
 function paint(j){busy=!!j.busy;var free=((j.abytes||0)/1048576).toFixed(0),tot=((j.tbytes||0)/1048576).toFixed(0);var sha=String(j.last_sha256||"").slice(0,16);
 $("nfs-st").textContent=(j.mounted?"mounted":"unmounted")+" · "+free+" / "+tot+" MiB"+(j.busy?" · "+(j.op||"op")+" "+(j.bytes_done||0)+"/"+(j.bytes_total||0):"")+(j.last_err?" · "+j.last_err:"")+(sha&&j.last_ok?" · "+sha:"");

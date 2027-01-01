@@ -560,6 +560,9 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err("nfs_busy");
+    }
     snap_guard(off)?;
     if on && (autostarted(off) || shown_autostart(off)) {
         return Err("autostart");
@@ -1627,6 +1630,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         return match set_template(off, on) {
             Ok(()) => json_template(off, on, body),
             Err("missing") => json_reason(404, "missing", body),
+            Err("nfs_busy") => json_reason(409, "nfs_busy", body),
             Err(reason) => json_reason(409, reason, body),
         };
     }

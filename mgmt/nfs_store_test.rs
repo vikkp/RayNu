@@ -93,6 +93,11 @@ struct Nas {
     next_id: u64,
     fail_write: Option<u32>,
     short_write: Option<u32>,
+    create_omit_fh: bool,
+    read_oversize: usize,
+    read_empty_eof: bool,
+    read_empty_after_full: bool,
+    reads: usize,
     mounts: u32,
     cur_port: u16,
     connects: Vec<u16>,
@@ -114,6 +119,11 @@ impl Nas {
             next_id: 10,
             fail_write: None,
             short_write: None,
+            create_omit_fh: false,
+            read_oversize: 0,
+            read_empty_eof: false,
+            read_empty_after_full: false,
+            reads: 0,
             mounts: 0,
             cur_port: 0,
             connects: Vec::new(),
@@ -256,8 +266,12 @@ impl Nas {
                 }
                 let f = self.files.iter().find(|f| f.name == name).unwrap();
                 enc.u32(0)?;
-                enc.boolean(true)?;
-                enc.opaque(&Self::fh_of(&name))?;
+                if self.create_omit_fh {
+                    enc.boolean(false)?;
+                } else {
+                    enc.boolean(true)?;
+                    enc.opaque(&Self::fh_of(&name))?;
+                }
                 nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
                 nfs_wire::encode_wcc_ok(&mut enc, 0, 1)?;
             }
@@ -311,18 +325,35 @@ impl Nas {
                 let off = d.u64()? as usize;
                 let count = d.u32()? as usize;
                 let name = Self::name_of(fh)?;
+                self.reads += 1;
                 let f = self.files.iter().find(|f| f.name == name)?;
-                let end = (off + count).min(f.data.len());
-                let slice = if off < f.data.len() {
-                    &f.data[off..end]
+                if self.read_empty_eof || (self.read_empty_after_full && self.reads > 1) {
+                    enc.u32(0)?;
+                    nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
+                    enc.u32(0)?;
+                    enc.boolean(true)?;
+                    enc.opaque(&[])?;
                 } else {
-                    &[]
-                };
-                enc.u32(0)?;
-                nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
-                enc.u32(slice.len() as u32)?;
-                enc.boolean(end >= f.data.len())?;
-                enc.opaque(slice)?;
+                    let end = (off + count).min(f.data.len());
+                    let mut slice = if off < f.data.len() {
+                        f.data[off..end].to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    if self.read_oversize > 0 {
+                        slice.resize(slice.len() + self.read_oversize, 0x5a);
+                    }
+                    let eof = if self.read_empty_after_full {
+                        false
+                    } else {
+                        end >= f.data.len()
+                    };
+                    enc.u32(0)?;
+                    nfs_wire::encode_post_op_attr(&mut enc, f.data.len() as u64, f.id, false)?;
+                    enc.u32(slice.len() as u32)?;
+                    enc.boolean(eof)?;
+                    enc.opaque(&slice)?;
+                }
             }
             (nfs_wire::NFS_PROG, nfs_wire::NFSPROC3_COMMIT) => {
                 enc.u32(0)?;
@@ -972,4 +1003,112 @@ fn empty_rw_write_is_rejected() {
         "{\"name\":\"hello.txt\",\"op\":\"write\",\"data\":\"\"}",
     );
     assert_eq!(bad.0, 400, "{}", bad.1);
+}
+
+#[test]
+fn import_rejects_oversize_read_and_handles_empty_eof() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    let mut nas = Nas::new(vec![0u8; d.disk_bytes as usize]);
+    mount_nas(&mut nas);
+    nas.files.push(File {
+        name: b"disk.raw".to_vec(),
+        data: vec![7u8; 1024],
+        id: 21,
+    });
+    nas.read_oversize = 512;
+    start_import(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("oversize"), "{}", status_text());
+    assert!(nas.disk.iter().all(|&b| b == 0));
+
+    nas.read_oversize = 0;
+    nas.disk.fill(0);
+    nas.read_empty_eof = true;
+    start_import(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("short"), "{}", status_text());
+
+    nas.read_empty_eof = false;
+    nas.disk.fill(0);
+    start_import(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("\"last_ok\":true"), "{}", status_text());
+    assert_eq!(&nas.disk[..1024], &[7u8; 1024]);
+}
+
+#[test]
+fn export_create_without_fh_falls_back_to_one_lookup() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    let disk = vec![3u8; d.disk_bytes as usize];
+    let mut nas = Nas::new(disk.clone());
+    mount_nas(&mut nas);
+    nas.create_omit_fh = true;
+    start_export(b"disk.raw", d.spare_off).unwrap();
+    drive_until_idle(&mut nas);
+    assert!(status_text().contains("\"last_ok\":true"), "{}", status_text());
+    let lookups = nas
+        .rpc_ports
+        .iter()
+        .filter(|(prog, proc, _)| *prog == nfs_wire::NFS_PROG && *proc == nfs_wire::NFSPROC3_LOOKUP)
+        .count();
+    assert_eq!(lookups, 1, "{:?}", nas.rpc_ports);
+    let exported = nas
+        .files
+        .iter()
+        .find(|f| f.name == b"disk.raw")
+        .unwrap()
+        .data
+        .clone();
+    assert_eq!(exported, disk);
+}
+
+#[test]
+fn config_change_clears_stale_mount() {
+    let _rig = Rig::new();
+    let mut nas = Nas::new(Vec::new());
+    mount_nas(&mut nas);
+    assert!(is_mounted());
+    save_config(true, [10, 99, 99, 11], 0, 0, 0, 0, b"/export").unwrap();
+    assert!(!is_mounted());
+}
+
+#[test]
+fn template_refuses_nfs_busy_disk() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    let mut nas = Nas::new(vec![1u8; d.disk_bytes as usize]);
+    mount_nas(&mut nas);
+    start_export(b"disk.raw", d.spare_off).unwrap();
+    assert_eq!(disk_store::set_template(d.spare_off, true).unwrap_err(), "nfs_busy");
+    let reply = http(&format!(
+        "POST /perc/disks/{}/template HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n",
+        d.spare_off
+    ));
+    assert!(reply.starts_with("HTTP/1.1 409") && reply.contains("nfs_busy"), "{reply}");
+    drive_until_idle(&mut nas);
+}
+
+#[test]
+fn config_rejects_wrong_json_types_and_bad_base64() {
+    let _rig = Rig::new();
+    let bad_en = rest(
+        RestMethod::Post,
+        CONFIG_PATH,
+        true,
+        "{\"enabled\":\"yes\",\"host\":\"10.99.99.10\",\"export\":\"/export\"}",
+    );
+    assert_eq!(bad_en.0, 400, "{}", bad_en.1);
+    let bad_uid = rest(
+        RestMethod::Post,
+        CONFIG_PATH,
+        true,
+        "{\"host\":\"10.99.99.10\",\"export\":\"/export\",\"uid\":4294967296}",
+    );
+    assert_eq!(bad_uid.0, 400, "{}", bad_uid.1);
+    let mut out = [0u8; 8];
+    assert!(base64_decode(b"Zg=A", &mut out).is_none());
+    assert!(base64_decode(b"Zg==Zg==", &mut out).is_none());
+    assert_eq!(base64_decode(b"Zg==", &mut out), Some(1));
 }

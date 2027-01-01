@@ -360,6 +360,8 @@ struct Cell<T>(UnsafeCell<T>);
 unsafe impl<T> Sync for Cell<T> {}
 
 static NFS_LOCK: AtomicBool = AtomicBool::new(false);
+/// Set by `fail()` so the LOM stepper can abort the socket after the job is idle.
+static SOCK_ABORT: AtomicBool = AtomicBool::new(false);
 static SHARED: Cell<Shared> = Cell(UnsafeCell::new(Shared {
     cfg: Config::empty(),
     mnt: Mounted::empty(),
@@ -396,6 +398,7 @@ static SHARED: Cell<Shared> = Cell(UnsafeCell::new(Shared {
 static RPC_TX: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
 static RPC_RX: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
 static RPC_ASM: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
+static RPC_ENC: Cell<[u8; RECORD_CAP]> = Cell(UnsafeCell::new([0; RECORD_CAP]));
 static SLICE_BUF: Cell<[u8; SLICE]> = Cell(UnsafeCell::new([0; SLICE]));
 static RW_BUF: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
 static DECODE_BUF: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
@@ -426,6 +429,11 @@ fn rpc_rx() -> &'static mut [u8; RECORD_CAP] {
 fn rpc_asm() -> &'static mut [u8; RECORD_CAP] {
     // SAFETY: same exclusive stepper / test ownership as `rpc_tx`.
     unsafe { &mut *RPC_ASM.0.get() }
+}
+fn rpc_enc() -> &'static mut [u8; RECORD_CAP] {
+    // SAFETY: TX encoding uses this buffer exclusively so RX reassembly in
+    // RPC_ASM can keep a live `&[u8]` into the reply body.
+    unsafe { &mut *RPC_ENC.0.get() }
 }
 fn slice_buf() -> &'static mut [u8; SLICE] {
     // SAFETY: same exclusive stepper / test ownership as `rpc_tx`.
@@ -532,6 +540,12 @@ pub fn is_busy(off: u64) -> bool {
 #[cfg(test)]
 pub fn reset_for_test() {
     restore(&[0u8; 512]);
+    SOCK_ABORT.store(false, Ordering::Release);
+}
+
+/// True when `fail()` asked the LOM stepper to abort the NFS socket.
+pub fn take_sock_abort() -> bool {
+    SOCK_ABORT.swap(false, Ordering::AcqRel)
 }
 
 fn hex32(dig: &[u8; 32], out: &mut [u8; 64]) {
@@ -614,6 +628,10 @@ pub fn save_config(
         if sh.job.running() {
             return Err("busy");
         }
+        let target_changed = sh.cfg.host != host
+            || sh.cfg.nfs_port != nfs_port
+            || sh.cfg.mount_port != mount_port
+            || sh.cfg.export_bytes() != export;
         sh.cfg.enabled = enabled;
         sh.cfg.host = host;
         sh.cfg.nfs_port = nfs_port;
@@ -623,6 +641,9 @@ pub fn save_config(
         sh.cfg.export.fill(0);
         sh.cfg.export[..export.len()].copy_from_slice(export);
         sh.cfg.export_len = export.len() as u8;
+        if sh.mnt.on && target_changed {
+            sh.mnt = Mounted::empty();
+        }
         mark_dirty(sh);
         Ok(())
     })?;
@@ -805,7 +826,7 @@ pub fn start_export(name: &[u8], disk_off: u64) -> Result<(), &'static str> {
         sh.job.disk_off = disk_off;
         sh.job.disk_bytes = bytes;
         sh.job.hasher = Some(Sha256::new());
-        sh.job.rpc = Rpc::Lookup;
+        sh.job.rpc = Rpc::Create;
         sh.job.port = sh.mnt.nfs_port;
     });
     audit("NfsExportStarted", "");
@@ -871,6 +892,7 @@ fn finish(io: &mut impl NfsIo, ok: bool, err: &str, sha: [u8; 32], bytes: u64) {
 
 fn fail(io: &mut impl NfsIo, err: &str) {
     io.abort();
+    SOCK_ABORT.store(true, Ordering::Release);
     let (op, bytes) = with_nfs(|sh| (sh.job.op, sh.job.done_bytes));
     if op == Op::Unmount {
         with_nfs(|sh| {
@@ -902,7 +924,7 @@ fn next_xid() -> u32 {
     })
 }
 
-fn arm_rpc(rpc: Rpc, port: u16) {
+fn arm_rpc(io: &mut impl NfsIo, rpc: Rpc, port: u16) {
     with_nfs(|sh| {
         let same = sh.job.port == port;
         sh.job.rpc = rpc;
@@ -916,16 +938,13 @@ fn arm_rpc(rpc: Rpc, port: u16) {
     if with_nfs(|sh| sh.job.step) == Step::Send {
         let _ = next_xid();
         if encode_current().is_err() {
-            with_nfs(|sh| {
-                sh.job.step = Step::Idle;
-                sh.job.op = Op::Idle;
-            });
+            fail(io, "encode");
         }
     }
 }
 
 fn encode_current() -> Result<(), &'static str> {
-    let (rpc, xid, uid, gid, export, root, fh, name, cookie, verf, off, slice_len, rw_len, op) =
+    let (rpc, xid, uid, gid, export, root, fh, name, cookie, verf, off, slice_len, rw_len, op, disk_bytes) =
         with_nfs(|sh| {
             (
                 sh.job.rpc,
@@ -962,9 +981,10 @@ fn encode_current() -> Result<(), &'static str> {
                 sh.job.slice_len,
                 sh.job.rw_len,
                 sh.job.op,
+                sh.job.disk_bytes,
             )
         });
-    let payload = rpc_asm();
+    let payload = rpc_enc();
     let n = match rpc {
         Rpc::PmapMount => nfs_wire::encode_pmap_getport(
             payload,
@@ -1034,7 +1054,11 @@ fn encode_current() -> Result<(), &'static str> {
             let want = if matches!(op, Op::RwRead) {
                 RW_MAX as u32
             } else {
-                SLICE as u32
+                let remain = disk_bytes.saturating_sub(off).min(SLICE as u64);
+                if remain == 0 {
+                    return Err("short");
+                }
+                remain as u32
             };
             nfs_wire::encode_nfs_read(payload, xid, &fh.0[..fh.1], off, want, uid, gid)
         }
@@ -1063,9 +1087,9 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                 with_nfs(|sh| sh.mnt.mount_port = port);
                 let op = with_nfs(|sh| sh.job.op);
                 if op == Op::Unmount {
-                    arm_rpc(Rpc::MountUmnt, port);
+                    arm_rpc(io, Rpc::MountUmnt, port);
                 } else {
-                    arm_rpc(Rpc::MountMnt, port);
+                    arm_rpc(io, Rpc::MountMnt, port);
                 }
             }
             None => fail(io, "portmap"),
@@ -1073,7 +1097,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
         Rpc::PmapNfs => {
             let port = nfs_wire::decode_pmap_getport(body).unwrap_or(nfs_wire::NFS_PORT_DEFAULT);
             with_nfs(|sh| sh.mnt.nfs_port = port);
-            arm_rpc(Rpc::Fsstat, port);
+            arm_rpc(io, Rpc::Fsstat, port);
         }
         Rpc::MountMnt => {
             let mut fh = [0u8; FHSIZE3];
@@ -1086,10 +1110,10 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     let (cfg_nfs, uid_unused) = with_nfs(|sh| (sh.cfg.nfs_port, sh.cfg.uid));
                     let _ = uid_unused;
                     if cfg_nfs == 0 {
-                        arm_rpc(Rpc::PmapNfs, nfs_wire::PMAP_PORT);
+                        arm_rpc(io, Rpc::PmapNfs, nfs_wire::PMAP_PORT);
                     } else {
                         with_nfs(|sh| sh.mnt.nfs_port = cfg_nfs);
-                        arm_rpc(Rpc::Fsstat, cfg_nfs);
+                        arm_rpc(io, Rpc::Fsstat, cfg_nfs);
                     }
                 }
                 Some((st, _)) => fail(io, nfs_wire::nfs_err_str(st)),
@@ -1112,7 +1136,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     sh.job.cookieverf = [0; 8];
                 });
                 let port = with_nfs(|sh| sh.mnt.nfs_port);
-                arm_rpc(Rpc::Readdir, port);
+                arm_rpc(io, Rpc::Readdir, port);
             }
             Some((st, _, _, _)) => fail(io, nfs_wire::nfs_err_str(st)),
             None => fail(io, "fsstat"),
@@ -1149,25 +1173,17 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     let op = with_nfs(|sh| sh.job.op);
                     let port = with_nfs(|sh| sh.mnt.nfs_port);
                     match op {
-                        Op::RwRead => arm_rpc(Rpc::Read, port),
-                        Op::RwWrite => arm_rpc(Rpc::Write, port),
+                        Op::RwRead => arm_rpc(io, Rpc::Read, port),
+                        Op::RwWrite => arm_rpc(io, Rpc::Write, port),
                         Op::Export => {
-                            // LOOKUP hit: CREATE UNCHECKED size 0 truncates, then WRITE.
-                            let port = with_nfs(|sh| sh.mnt.nfs_port);
-                            arm_rpc(Rpc::Create, port);
+                            prepare_export_slice(io);
                         }
-                        Op::Import => arm_rpc(Rpc::Getattr, port),
+                        Op::Import => arm_rpc(io, Rpc::Getattr, port),
                         _ => fail(io, "lookup"),
                     }
                 }
                 Some((nfs_wire::NFS3ERR_NOENT, _, _)) => {
-                    let op = with_nfs(|sh| sh.job.op);
-                    if op == Op::Export {
-                        let port = with_nfs(|sh| sh.mnt.nfs_port);
-                        arm_rpc(Rpc::Create, port);
-                    } else {
-                        fail(io, "noent");
-                    }
+                    fail(io, "noent");
                 }
                 Some((st, _, _)) => fail(io, nfs_wire::nfs_err_str(st)),
                 None => fail(io, "lookup"),
@@ -1186,7 +1202,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     sh.job.disk_bytes = size; // import length is the file size
                 });
                 let port = with_nfs(|sh| sh.mnt.nfs_port);
-                arm_rpc(Rpc::Read, port);
+                arm_rpc(io, Rpc::Read, port);
             }
             Some((st, _, _)) => fail(io, nfs_wire::nfs_err_str(st)),
             None => fail(io, "getattr"),
@@ -1199,7 +1215,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     if op == Op::Export {
                         if n == 0 {
                             let port = with_nfs(|sh| sh.mnt.nfs_port);
-                            arm_rpc(Rpc::Lookup, port);
+                            arm_rpc(io, Rpc::Lookup, port);
                             return;
                         }
                         with_nfs(|sh| {
@@ -1213,7 +1229,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                             sh.job.cookie = 0;
                             sh.job.op = Op::Refresh;
                         });
-                        arm_rpc(Rpc::Fsstat, port);
+                        arm_rpc(io, Rpc::Fsstat, port);
                     }
                 }
                 Some((st, _)) => fail(io, nfs_wire::nfs_err_str(st)),
@@ -1224,7 +1240,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
             Some(0) => {
                 let port = with_nfs(|sh| sh.mnt.nfs_port);
                 with_nfs(|sh| sh.job.op = Op::Refresh);
-                arm_rpc(Rpc::Fsstat, port);
+                arm_rpc(io, Rpc::Fsstat, port);
             }
             Some(st) => fail(io, nfs_wire::nfs_err_str(st)),
             None => fail(io, "remove"),
@@ -1262,7 +1278,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     let (done, total) = with_nfs(|sh| (sh.job.done_bytes, sh.job.disk_bytes));
                     if done >= total {
                         let port = with_nfs(|sh| sh.mnt.nfs_port);
-                        arm_rpc(Rpc::Commit, port);
+                        arm_rpc(io, Rpc::Commit, port);
                     } else {
                         prepare_export_slice(io);
                     }
@@ -1289,11 +1305,33 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                     });
                     finish(io, true, "", sha, n as u64);
                 } else {
+                    let (disk_off, at, done, total) = with_nfs(|sh| {
+                        (
+                            sh.job.disk_off,
+                            sh.job.file_off,
+                            sh.job.done_bytes,
+                            sh.job.disk_bytes,
+                        )
+                    });
+                    if data.is_empty() {
+                        if eof && done == total {
+                            succeed(io);
+                        } else {
+                            fail(io, "short");
+                        }
+                        return;
+                    }
                     if data.len() % 512 != 0 {
                         fail(io, "align");
                         return;
                     }
-                    let (disk_off, at) = with_nfs(|sh| (sh.job.disk_off, sh.job.file_off));
+                    if at
+                        .checked_add(data.len() as u64)
+                        .is_none_or(|end| end > total)
+                    {
+                        fail(io, "oversize");
+                        return;
+                    }
                     // NFS_LOCK is not held. PercLock lives inside write_disk.
                     if !io.write_disk(disk_off, at, data) {
                         fail(io, "write");
@@ -1315,7 +1353,7 @@ fn after_reply(io: &mut impl NfsIo, body: &[u8]) {
                         }
                     } else {
                         let port = with_nfs(|sh| sh.mnt.nfs_port);
-                        arm_rpc(Rpc::Read, port);
+                        arm_rpc(io, Rpc::Read, port);
                     }
                 }
             }
@@ -1335,7 +1373,7 @@ fn prepare_export_slice(io: &mut impl NfsIo) {
     let (disk_off, at, total) = with_nfs(|sh| (sh.job.disk_off, sh.job.file_off, sh.job.disk_bytes));
     if at >= total {
         let port = with_nfs(|sh| sh.mnt.nfs_port);
-        arm_rpc(Rpc::Commit, port);
+        arm_rpc(io, Rpc::Commit, port);
         return;
     }
     let remain = total.saturating_sub(at);
@@ -1355,7 +1393,7 @@ fn prepare_export_slice(io: &mut impl NfsIo) {
         sh.job.slice_len = want;
     });
     let port = with_nfs(|sh| sh.mnt.nfs_port);
-    arm_rpc(Rpc::Write, port);
+    arm_rpc(io, Rpc::Write, port);
 }
 
 /// Firmware PERC read used by the LOM stepper.
@@ -1851,6 +1889,15 @@ pub fn base64_decode(input: &[u8], out: &mut [u8]) -> Option<usize> {
         let b = val(input[i + 1])?;
         let pad2 = input[i + 2] == b'=';
         let pad3 = input[i + 3] == b'=';
+        if pad2 && !pad3 {
+            return None;
+        }
+        if (pad2 || pad3) && i + 4 != input.len() {
+            return None;
+        }
+        if input[i] == b'=' || input[i + 1] == b'=' {
+            return None;
+        }
         let c = if pad2 { 0 } else { val(input[i + 2])? };
         let d = if pad3 { 0 } else { val(input[i + 3])? };
         if o >= out.len() {
@@ -2041,26 +2088,47 @@ pub fn nfs_rest(
             if parse_object(body, &mut keys).is_err() {
                 return refused(400, "badjson");
             }
-            let enabled = keys[0].1.and_then(|v| as_bool(v).ok()).unwrap_or(true);
+            let enabled = match keys[0].1 {
+                None => true,
+                Some(v) => match as_bool(v) {
+                    Ok(b) => b,
+                    Err(_) => return refused(400, "badjson"),
+                },
+            };
             let Some(host_s) = keys[1].1.and_then(|v| as_str(v).ok()) else {
                 return refused(400, "badip");
             };
             let Some(ip) = parse_ipv4(host_s) else {
                 return refused(400, "badip");
             };
-            let nfs_port = keys[2]
-                .1
-                .and_then(|v| as_u64(v).ok())
-                .unwrap_or(0);
-            let mount_port = keys[3]
-                .1
-                .and_then(|v| as_u64(v).ok())
-                .unwrap_or(0);
-            if nfs_port > 65535 || mount_port > 65535 {
-                return refused(400, "badport");
-            }
-            let uid = keys[4].1.and_then(|v| as_u64(v).ok()).unwrap_or(0) as u32;
-            let gid = keys[5].1.and_then(|v| as_u64(v).ok()).unwrap_or(0) as u32;
+            let nfs_port = match keys[2].1 {
+                None => 0,
+                Some(v) => match as_u64(v) {
+                    Ok(n) if n <= 65535 => n,
+                    _ => return refused(400, "badport"),
+                },
+            };
+            let mount_port = match keys[3].1 {
+                None => 0,
+                Some(v) => match as_u64(v) {
+                    Ok(n) if n <= 65535 => n,
+                    _ => return refused(400, "badport"),
+                },
+            };
+            let uid = match keys[4].1 {
+                None => 0,
+                Some(v) => match as_u64(v) {
+                    Ok(n) if n <= u64::from(u32::MAX) => n as u32,
+                    _ => return refused(400, "baduid"),
+                },
+            };
+            let gid = match keys[5].1 {
+                None => 0,
+                Some(v) => match as_u64(v) {
+                    Ok(n) if n <= u64::from(u32::MAX) => n as u32,
+                    _ => return refused(400, "badgid"),
+                },
+            };
             let Some(export) = keys[6].1.and_then(|v| as_str(v).ok()) else {
                 return refused(400, "badexport");
             };
