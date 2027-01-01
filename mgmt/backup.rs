@@ -562,6 +562,9 @@ pub fn disk_guard(off: u64) -> Option<&'static str> {
     if crate::mgmt::guest_snap::is_busy(off) {
         return Some("snapshotting");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Some("nfs_busy");
+    }
     if crate::mgmt::iscsi_store::is_busy_disk(off) {
         return Some("iscsi_busy");
     }
@@ -1470,7 +1473,7 @@ fn refused(status: u16, why: &str) -> BackupHttp {
 fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
-        "busy" | "running" | "cloning" | "snapshotting" | "thin" | "iscsi_busy" => 409,
+        "busy" | "running" | "cloning" | "snapshotting" | "thin" | "nfs_busy" | "iscsi_busy" => 409,
         _ => 400,
     }
 }

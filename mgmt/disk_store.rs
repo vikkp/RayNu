@@ -571,6 +571,9 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err("nfs_busy");
+    }
     if crate::mgmt::iscsi_store::is_busy_disk(off) {
         return Err("iscsi_busy");
     }
@@ -1042,6 +1045,9 @@ pub fn grow(off: u64, mib: u64) -> Result<u64, &'static str> {
     if crate::mgmt::backup::is_busy(off) {
         return Err("backing_up");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err("nfs_busy");
+    }
     if crate::mgmt::iscsi_store::is_busy_disk(off) {
         return Err("iscsi_busy");
     }
@@ -1109,6 +1115,9 @@ pub fn delete_disk(off: u64) -> Result<(), &'static str> {
     }
     if crate::mgmt::backup::is_busy(off) {
         return Err("backing_up");
+    }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err("nfs_busy");
     }
     if crate::mgmt::iscsi_store::is_busy_disk(off) {
         return Err("iscsi_busy");
@@ -1572,6 +1581,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("template") => json_reason(409, "template", body),
             Err("cloning") => json_reason(409, "cloning", body),
             Err("backing_up") => json_reason(409, "backing_up", body),
+            Err("nfs_busy") => json_reason(409, "nfs_busy", body),
             Err("iscsi_busy") => json_reason(409, "iscsi_busy", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),
             Err("snapshotting") => json_reason(409, "snapshotting", body),
@@ -1586,6 +1596,9 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         }
         if crate::mgmt::backup::is_busy(off) {
             return json_reason(409, "backing_up", body);
+        }
+        if crate::mgmt::nfs_store::is_busy_disk(off) {
+            return json_reason(409, "nfs_busy", body);
         }
         if crate::mgmt::iscsi_store::is_busy_disk(off) {
             return json_reason(409, "iscsi_busy", body);
@@ -1649,6 +1662,8 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
         return match set_template(off, on) {
             Ok(()) => json_template(off, on, body),
             Err("missing") => json_reason(404, "missing", body),
+            Err("nfs_busy") => json_reason(409, "nfs_busy", body),
+            Err("iscsi_busy") => json_reason(409, "iscsi_busy", body),
             Err(reason) => json_reason(409, reason, body),
         };
     }
@@ -1665,6 +1680,7 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
             Err("thin") => json_reason(409, "thin", body),
             Err("cloning") => json_reason(409, "cloning", body),
             Err("backing_up") => json_reason(409, "backing_up", body),
+            Err("nfs_busy") => json_reason(409, "nfs_busy", body),
             Err("iscsi_busy") => json_reason(409, "iscsi_busy", body),
             Err("has_snapshots") => json_reason(409, "has_snapshots", body),
             Err("snapshotting") => json_reason(409, "snapshotting", body),

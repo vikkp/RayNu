@@ -33,6 +33,7 @@ fn quiesce() {
     crate::mgmt::thin_store::reset_for_test();
     disk_store::reset_for_test();
     crate::mgmt::backup::reset_for_test();
+    crate::mgmt::nfs_store::reset_for_test();
     for s in 0..crate::guest::slot::MAX_GUESTS {
         crate::guest::slot::set_on(s, false);
     }
@@ -148,6 +149,7 @@ fn iscsi_lba_sits_seven_below_the_seeds_and_leaves_c19_clear() {
         let seed = cloud_init::seed_lba(bytes).unwrap();
         assert_eq!(lba, seed - 7);
         assert_eq!(backup::backup_lba(bytes), Some(seed - 5));
+        assert_eq!(nfs_store::nfs_lba(bytes), Some(seed - 6));
         assert!(lba < backup::backup_lba(bytes).unwrap());
         assert_ne!(lba, seed - 6);
         assert!(lba > 0);
@@ -159,6 +161,7 @@ fn iscsi_lba_sits_seven_below_the_seeds_and_leaves_c19_clear() {
         let spans = [
             ("name", guest_name::name_lba(bytes).unwrap(), 1),
             ("backup", backup::backup_lba(bytes).unwrap(), 1),
+            ("nfs", nfs_store::nfs_lba(bytes).unwrap(), 1),
             ("seed", seed, cloud_init::SEED_TOTAL_SECTORS as u64),
             ("pin", guest_pin::pin_lba(bytes).unwrap(), 1),
             ("quota", guest_quota::quota_lba(bytes).unwrap(), 1),
@@ -1628,6 +1631,50 @@ fn backup_and_template_refuse_iscsi_busy() {
             assert!(text.contains("iscsi_busy"), "{text}");
         }
         _ => panic!("template"),
+    }
+    drive(&mut io, 200_000);
+}
+
+#[test]
+fn nfs_export_import_refuse_iscsi_busy_disk() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    save_cfg(false);
+    let mut io = Fabric::new(d.disk_bytes as usize);
+    io.disk_off = d.spare_off;
+    io.disk = vec![0u8; d.disk_bytes as usize];
+    login_ok(&mut io);
+    start_export(d.spare_off, 0).unwrap();
+    assert!(is_busy_disk(d.spare_off));
+    crate::mgmt::nfs_store::set_mounted_for_test();
+    let body = format!("{{\"name\":\"disk.raw\",\"disk_off\":{}}}", d.spare_off);
+    let export = crate::mgmt::nfs_store::nfs_rest(
+        RestMethod::Post,
+        crate::mgmt::nfs_store::EXPORT_PATH,
+        true,
+        &body,
+    );
+    match export {
+        crate::mgmt::nfs_store::NfsHttp::Ready { status, body, len, .. } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&body[..len]).unwrap();
+            assert!(text.contains("iscsi_busy"), "{text}");
+        }
+        _ => panic!("nfs export"),
+    }
+    let import = crate::mgmt::nfs_store::nfs_rest(
+        RestMethod::Post,
+        crate::mgmt::nfs_store::IMPORT_PATH,
+        true,
+        &body,
+    );
+    match import {
+        crate::mgmt::nfs_store::NfsHttp::Ready { status, body, len, .. } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&body[..len]).unwrap();
+            assert!(text.contains("iscsi_busy"), "{text}");
+        }
+        _ => panic!("nfs import"),
     }
     drive(&mut io, 200_000);
 }

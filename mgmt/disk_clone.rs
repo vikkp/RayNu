@@ -241,6 +241,9 @@ pub fn start_clone(
     if crate::mgmt::backup::is_busy(src_off) {
         return Err("backing_up");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(src_off) {
+        return Err("nfs_busy");
+    }
     if crate::mgmt::iscsi_store::is_busy_disk(src_off) {
         return Err("iscsi_busy");
     }

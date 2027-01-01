@@ -80,6 +80,16 @@ pub const API_V1_PATHS: &[&str] = &[
     "/perc/backup/config",
     "/perc/backup/run",
     "/perc/backup/cancel",
+    "/perc/nfs",
+    "/perc/nfs/config",
+    "/perc/nfs/mount",
+    "/perc/nfs/unmount",
+    "/perc/nfs/refresh",
+    "/perc/nfs/files/create",
+    "/perc/nfs/files/delete",
+    "/perc/nfs/files/rw",
+    "/perc/nfs/export-disk",
+    "/perc/nfs/import-disk",
     "/perc/iscsi",
     "/perc/iscsi/config",
     "/perc/iscsi/discover",
@@ -146,7 +156,7 @@ pub fn openapi_v1_matches_routes() -> bool {
     if !yaml.contains("openapi: 3.0.3") || !yaml.contains("version: \"1\"") {
         return false;
     }
-    let mut yaml_paths = [""; 128];
+    let mut yaml_paths = [""; 160];
     let mut n = 0usize;
     for line in yaml.lines() {
         let Some(rest) = line.strip_prefix("  ") else {
@@ -184,6 +194,7 @@ pub fn openapi_v1_matches_routes() -> bool {
         include_str!("guest_catalog.rs"),
         include_str!("guest_name.rs"),
         include_str!("backup.rs"),
+        include_str!("nfs_store.rs"),
         include_str!("iscsi_store.rs"),
         include_str!("guest_pin.rs"),
         include_str!("guest_quota.rs"),

@@ -121,6 +121,9 @@ fn export_guard(off: u64) -> Result<u64, (u16, &'static str)> {
     if crate::mgmt::backup::is_busy(off) {
         return Err((409, "backing_up"));
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Err((409, "nfs_busy"));
+    }
     if crate::mgmt::iscsi_store::is_busy_disk(off) {
         return Err((409, "iscsi_busy"));
     }

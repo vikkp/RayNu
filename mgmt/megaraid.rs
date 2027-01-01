@@ -3583,6 +3583,35 @@ fn perc_load_iscsi(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys:
     serial::write_line(if ok { " ok" } else { " empty" });
 }
 
+/// Read the C19 NFS config sector. A miss leaves the NAS unconfigured.
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn perc_load_nfs(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
+    use crate::boot::serial;
+    let Some(lba) = crate::mgmt::nfs_store::nfs_lba(bytes) else {
+        serial::write_line("boot: C19 nfs skip lba");
+        return;
+    };
+    let Some((st, timed_out)) = issue_ld_read16(bar, target, lba, frame_phys, data_phys) else {
+        serial::write_line("boot: C19 nfs rd skip frame");
+        return;
+    };
+    if timed_out || st != MFI_STAT_OK {
+        serial::write_line("boot: C19 nfs rd skip status");
+        return;
+    }
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    let mut sector = [0u8; 512];
+    // SAFETY: the READ(16) completed into the payload page.
+    // KANI-TARGET: host tests cover the sector, not this load.
+    unsafe {
+        core::ptr::copy_nonoverlapping(data_phys as *const u8, sector.as_mut_ptr(), 512);
+    }
+    let ok = crate::mgmt::nfs_store::restore(&sector);
+    serial::write_str("boot: C19 nfs rd lba=");
+    write_dec64(lba);
+    serial::write_line(if ok { " ok" } else { " empty" });
+}
+
 /// Read the iDRAC settings sector. A miss leaves Redfish unconfigured.
 #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
 fn perc_load_idrac(bar: u64, target: u8, bytes: u64, frame_phys: u64, data_phys: u64) {
@@ -4090,6 +4119,78 @@ fn flush_iscsi_uefi() {
     };
     if matched {
         crate::mgmt::iscsi_store::ack_dirty(gen);
+        serial::write_line_nowait(" match");
+    }
+}
+
+/// Write a staged C19 NFS sector. NFS_LOCK is dropped before PercLock.
+pub fn flush_nfs() {
+    #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+    {
+        flush_nfs_uefi();
+    }
+    #[cfg(not(all(target_os = "uefi", feature = "uefi-bin")))]
+    {
+        if let Some((gen, _)) = crate::mgmt::nfs_store::copy_dirty() {
+            crate::mgmt::nfs_store::ack_dirty(gen);
+        }
+    }
+}
+
+#[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
+fn flush_nfs_uefi() {
+    use crate::boot::serial;
+    let Some((gen, sector)) = crate::mgmt::nfs_store::copy_dirty() else {
+        return;
+    };
+    let matched = {
+        let _perc = crate::mgmt::perc_lock::Guard::lock();
+        let bar = PERC_SPARE_BAR.load(core::sync::atomic::Ordering::Acquire);
+        let target = PERC_SPARE_TARGET.load(core::sync::atomic::Ordering::Acquire);
+        let frame = PERC_SPARE_FRAME.load(core::sync::atomic::Ordering::Acquire);
+        let data = PERC_SPARE_DATA.load(core::sync::atomic::Ordering::Acquire);
+        let bytes = PERC_SPARE_BYTES.load(core::sync::atomic::Ordering::Acquire);
+        let Some(lba) = crate::mgmt::nfs_store::nfs_lba(bytes) else {
+            return;
+        };
+        if bar == 0 || frame == 0 || data == 0 {
+            return;
+        }
+        serial::write_str_nowait("boot: C19 nfs wr lba=");
+        write_dec64_nowait(lba);
+        let Some((st, timed_out)) = issue_ld_write16_sector(bar, target, lba, frame, data, &sector)
+        else {
+            serial::write_line_nowait(" skip frame");
+            return;
+        };
+        if timed_out || st != MFI_STAT_OK {
+            serial::write_line_nowait(" status (staged, not acked)");
+            return;
+        }
+        let Some((rst, rto)) = issue_ld_read16(bar, target, lba, frame, data) else {
+            serial::write_line_nowait(" rd skip");
+            return;
+        };
+        if rto || rst != MFI_STAT_OK {
+            serial::write_line_nowait(" rd status (staged, not acked)");
+            return;
+        }
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let mut back = [0u8; 512];
+        // SAFETY: the READ(16) completed into the payload page.
+        // KANI-TARGET: host tests cover the sector bytes, not this load.
+        unsafe {
+            core::ptr::copy_nonoverlapping(data as *const u8, back.as_mut_ptr(), 512);
+        }
+        if back == sector {
+            true
+        } else {
+            serial::write_line_nowait(" mismatch (staged, not acked)");
+            false
+        }
+    };
+    if matched {
+        crate::mgmt::nfs_store::ack_dirty(gen);
         serial::write_line_nowait(" match");
     }
 }
@@ -5386,6 +5487,7 @@ fn perc_bind_disk_store(bar: u64, target: u8, bytes: u64, frame: u64, data: u64)
     perc_load_guest_snap(bar, target, bytes, frame, data, table_read);
     perc_load_iscsi(bar, target, bytes, frame, data);
     crate::mgmt::thin_store::restore_after_attach();
+    perc_load_nfs(bar, target, bytes, frame, data);
 }
 
 /// Read the B16 snapshot catalog once the disk table is bound. Without a
@@ -5991,6 +6093,7 @@ mod flush_perc_lock_test {
             ("fn flush_guest_quota_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_name_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_backup_uefi()", "copy_dirty()", "ack_dirty("),
+            ("fn flush_nfs_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_iscsi_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_seeds_uefi()", "copy_dirty()", "ack_dirty("),
             ("fn flush_guest_snap_uefi()", "copy_dirty()", "ack_dirty("),

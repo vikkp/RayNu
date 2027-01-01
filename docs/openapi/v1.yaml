@@ -209,6 +209,36 @@ paths:
   /perc/backup/cancel:
     post:
       summary: Cancel an in-flight backup. canceled is true when a run was active.
+  /perc/nfs:
+    get:
+      summary: NFSv3 datastore config, mount state, capacity, file list, and last op summary.
+  /perc/nfs/config:
+    post:
+      summary: Save the NFS host, export path, and optional ports. Port 0 means portmap. 400 on a bad IP or export.
+  /perc/nfs/mount:
+    post:
+      summary: Mount the saved NFSv3 export. 409 busy while another NFS op is running.
+  /perc/nfs/unmount:
+    post:
+      summary: Best-effort unmount of the NFSv3 export and clear the cached listing.
+  /perc/nfs/refresh:
+    post:
+      summary: Refresh FSSTAT capacity and the directory listing. 400 when unmounted.
+  /perc/nfs/files/create:
+    post:
+      summary: Create a file on the mounted export. 400 on an unsafe name.
+  /perc/nfs/files/delete:
+    post:
+      summary: Remove a file from the mounted export. 400 on an unsafe name.
+  /perc/nfs/files/rw:
+    post:
+      summary: LOOKUP then READ or WRITE up to 4096 bytes. GET /perc/nfs returns bytes, sha256, and base64 data after a read.
+  /perc/nfs/export-disk:
+    post:
+      summary: Stream a stopped thick LD1 tail disk to a file on the NFSv3 export. 409 when running, thin, template, cloning, snapshotting, backing_up, or nfs_busy.
+  /perc/nfs/import-disk:
+    post:
+      summary: Stream an NFSv3 file into a stopped thick LD1 tail disk with bulk PERC writes. 409 when running, thin, template, cloning, snapshotting, backing_up, or nfs_busy.
   /perc/iscsi:
     get:
       summary: iSCSI portal, MPIO path health, LUN identity, and last transfer SHA-256. The CHAP secret is not returned; has_chap reports whether one is saved.

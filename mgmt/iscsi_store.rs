@@ -738,6 +738,9 @@ pub fn disk_guard(off: u64) -> Option<&'static str> {
     if crate::mgmt::backup::is_busy(off) {
         return Some("backing_up");
     }
+    if crate::mgmt::nfs_store::is_busy_disk(off) {
+        return Some("nfs_busy");
+    }
     None
 }
 
@@ -2919,7 +2922,7 @@ fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
         "busy" | "running" | "cloning" | "snapshotting" | "thin" | "backing_up" | "iscsi_busy"
-        | "template" | "logged_in" => 409,
+        | "nfs_busy" | "template" | "logged_in" => 409,
         _ => 400,
     }
 }

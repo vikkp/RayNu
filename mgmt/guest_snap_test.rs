@@ -218,6 +218,7 @@ fn snap_lba_is_three_below_the_seeds_and_overlaps_nothing() {
             ("guest_quota", seed - 2, 1),
             ("guest_name", seed - 4, 1),
             ("backup", seed - 5, 1),
+            ("nfs", seed - 6, 1),
             ("iscsi", seed - 7, 1),
             ("seeds", seed, cloud_init::SEED_TOTAL_SECTORS as u64),
             ("ports", port_roles::port_roles_lba(bytes).unwrap(), 1),
