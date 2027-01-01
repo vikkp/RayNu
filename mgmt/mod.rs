@@ -464,6 +464,7 @@ pub mod net_probe_uefi;
 pub mod nvme;
 pub mod openapi;
 pub mod operator;
+pub mod rbac;
 pub mod pci_census;
 pub mod perc_boot_choice;
 pub mod port_demux;

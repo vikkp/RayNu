@@ -751,11 +751,14 @@ pub fn update_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = core::str::from_utf8(&raw[..header_end]).ok()?;
     let body = &raw[header_end + 4..];
+    let line = head.lines().next()?;
+    let path = line.split_whitespace().nth(1)?;
+    if let Some(n) = crate::mgmt::http::raw_authz(head, RestMethod::Post, path, out) {
+        return Some(n);
+    }
     if !chunk_authorized(head) {
         return Some(status_line(401, b"{\"ok\":false,\"reason\":\"auth\"}", out));
     }
-    let line = head.lines().next()?;
-    let path = line.split_whitespace().nth(1)?;
     let rest = path.strip_prefix("/host/update/chunk/")?;
     let (off_s, total_s) = rest.split_once('/')?;
     let off: usize = parse_usize(off_s)?;

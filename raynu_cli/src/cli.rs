@@ -132,6 +132,8 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("image", "Legacy image table"),
     ("logs", "Host and guest serial logs"),
     ("audit", "Audit log export"),
+    ("auth", "Signed-in role and local RBAC users"),
+    ("auth users", "Local RBAC accounts"),
 ];
 
 pub const COMMANDS: &[Spec] = &[
@@ -141,12 +143,38 @@ pub const COMMANDS: &[Spec] = &[
         &[opt("user", "name", "Operator user name"), PW],
         "Sign in and save the session token",
     ),
-    spec("logout", "", &[], "Revoke the session and forget the saved token"),
+    spec(
+        "logout",
+        "",
+        &[],
+        "Revoke the session and forget the saved token",
+    ),
     spec(
         "whoami",
         "",
         &[],
         "Show the operator account and active profile",
+    ),
+    spec("auth me", "", &[], "Show the signed-in user and role"),
+    spec("auth users list", "", &[], "List local RBAC accounts"),
+    spec(
+        "auth users add",
+        "name",
+        &[
+            opt(
+                "role",
+                "admin|operator|auditor",
+                "Role for the local account",
+            ),
+            PW,
+        ],
+        "Create or update a local RBAC account",
+    ),
+    spec(
+        "auth users delete",
+        "name",
+        &[],
+        "Delete a non-primary local RBAC account",
     ),
     spec("profile list", "", &[], "List profiles"),
     spec(
@@ -313,7 +341,11 @@ pub const COMMANDS: &[Spec] = &[
         "disk import",
         "file",
         &[
-            opt("off", "disk", "Existing disk offset (default: carve a new disk)"),
+            opt(
+                "off",
+                "disk",
+                "Existing disk offset (default: carve a new disk)",
+            ),
             opt(
                 "format",
                 "auto|raw|qcow2|vmdk",

@@ -197,6 +197,10 @@ const HANDLED: &[&str] = &[
     "login --user admin --password-stdin",
     "logout",
     "whoami",
+    "auth me",
+    "auth users list",
+    "auth users add alice --role auditor --password-stdin",
+    "auth users delete alice",
     "profile list",
     "profile show",
     "profile show lab",
@@ -374,6 +378,8 @@ fn no_password_flag() {
         "login --password hunter22",
         "login --password=hunter22",
         "host idrac set --password hunter22",
+        "auth users add alice --role auditor --password hunter22",
+        "auth users add alice --role auditor --password=hunter22",
     ] {
         let m = usage_err(&argv(line));
         assert!(

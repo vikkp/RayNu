@@ -104,8 +104,7 @@ fn paused(off: u64) -> bool {
             continue;
         }
         let hit = crate::guest::slot::with_slot(slot, || {
-            crate::mgmt::perc_boot_choice::armed_tail()
-                .is_some_and(|(o, _)| o == off)
+            crate::mgmt::perc_boot_choice::armed_tail().is_some_and(|(o, _)| o == off)
         });
         if hit && crate::mgmt::guest_pause::frozen(slot) {
             return true;
@@ -158,7 +157,9 @@ fn range_ok(byte_off: u64, len: u64, disk_bytes: u64, min: u64, max: u64) -> boo
         && aligned(len)
         && len >= min
         && len <= max
-        && byte_off.checked_add(len).is_some_and(|end| end <= disk_bytes)
+        && byte_off
+            .checked_add(len)
+            .is_some_and(|end| end <= disk_bytes)
 }
 
 fn xfer_buf() -> &'static mut [u8; CHUNK_MAX] {
@@ -298,8 +299,7 @@ mod host_spare {
                 if let Some(i) = find(sector_lba) {
                     // SAFETY: the lock is held.
                     unsafe {
-                        buf[off..off + 512]
-                            .copy_from_slice(&(*core::ptr::addr_of!(DATA))[i]);
+                        buf[off..off + 512].copy_from_slice(&(*core::ptr::addr_of!(DATA))[i]);
                     }
                 } else {
                     buf[off..off + 512].fill(0);
@@ -411,7 +411,11 @@ fn octet_reply(body: &[u8], zero: bool, out: &mut [u8]) -> Option<usize> {
         hdr[*n..*n + s.len()].copy_from_slice(s);
         *n += s.len();
     };
-    push(&mut hdr, &mut n, b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ");
+    push(
+        &mut hdr,
+        &mut n,
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: ",
+    );
     n += write_u64(&mut hdr[n..], body.len() as u64);
     push(
         &mut hdr,
@@ -432,7 +436,13 @@ fn octet_reply(body: &[u8], zero: bool, out: &mut [u8]) -> Option<usize> {
 
 fn read_chunk(off: u64, byte_off: u64, len: usize) -> Result<bool, (u16, &'static str)> {
     let disk_bytes = export_guard(off)?;
-    if !range_ok(byte_off, len as u64, disk_bytes, CHUNK_MIN as u64, CHUNK_MAX as u64) {
+    if !range_ok(
+        byte_off,
+        len as u64,
+        disk_bytes,
+        CHUNK_MIN as u64,
+        CHUNK_MAX as u64,
+    ) {
         return Err((400, "badrange"));
     }
     let Some(lba) = spare_lba(off, byte_off) else {
@@ -543,12 +553,7 @@ fn authorized_head(head: &str) -> bool {
     crate::mgmt::api::auth_allows(token)
 }
 
-fn dispatch(
-    method: RestMethod,
-    kind: Kind,
-    body: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
+fn dispatch(method: RestMethod, kind: Kind, body: &[u8], out: &mut [u8]) -> Option<usize> {
     match (method, kind) {
         (RestMethod::Get, Kind::GetChunk { off, byte_off, len }) => {
             match read_chunk(off, byte_off, len as usize) {
@@ -556,29 +561,30 @@ fn dispatch(
                 Err((st, why)) => json_reason(st, why, out),
             }
         }
-        (RestMethod::Post, Kind::PutChunk { off, byte_off }) => match write_chunk(off, byte_off, body)
-        {
-            Ok(()) => {
-                let mut msg = [0u8; 96];
-                let mut n = 0usize;
-                let p1 = b"{\"ok\":true,\"off\":";
-                msg[..p1.len()].copy_from_slice(p1);
-                n += p1.len();
-                n += write_u64(&mut msg[n..], off);
-                let p2 = b",\"byte_off\":";
-                msg[n..n + p2.len()].copy_from_slice(p2);
-                n += p2.len();
-                n += write_u64(&mut msg[n..], byte_off);
-                let p3 = b",\"len\":";
-                msg[n..n + p3.len()].copy_from_slice(p3);
-                n += p3.len();
-                n += write_u64(&mut msg[n..], body.len() as u64);
-                msg[n] = b'}';
-                n += 1;
-                json_ok(&msg[..n], out)
+        (RestMethod::Post, Kind::PutChunk { off, byte_off }) => {
+            match write_chunk(off, byte_off, body) {
+                Ok(()) => {
+                    let mut msg = [0u8; 96];
+                    let mut n = 0usize;
+                    let p1 = b"{\"ok\":true,\"off\":";
+                    msg[..p1.len()].copy_from_slice(p1);
+                    n += p1.len();
+                    n += write_u64(&mut msg[n..], off);
+                    let p2 = b",\"byte_off\":";
+                    msg[n..n + p2.len()].copy_from_slice(p2);
+                    n += p2.len();
+                    n += write_u64(&mut msg[n..], byte_off);
+                    let p3 = b",\"len\":";
+                    msg[n..n + p3.len()].copy_from_slice(p3);
+                    n += p3.len();
+                    n += write_u64(&mut msg[n..], body.len() as u64);
+                    msg[n] = b'}';
+                    n += 1;
+                    json_ok(&msg[..n], out)
+                }
+                Err((st, why)) => json_reason(st, why, out),
             }
-            Err((st, why)) => json_reason(st, why, out),
-        },
+        }
         (RestMethod::Post, Kind::Zero { off, byte_off, len }) => {
             match zero_span(off, byte_off, len) {
                 Ok(()) => {
@@ -609,6 +615,12 @@ pub fn disk_xfer_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let line = head.lines().next()?;
     let path = line.split_whitespace().nth(1)?;
     let kind = parse_kind_path(path)?;
+    let Some(method) = method_of(head) else {
+        return json_reason(400, "method", out);
+    };
+    if let Some(n) = crate::mgmt::http::raw_authz(head, method, path, out) {
+        return Some(n);
+    }
     if !authorized_head(head) {
         return crate::mgmt::http::format_http_response(
             401,
@@ -617,9 +629,6 @@ pub fn disk_xfer_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
             out,
         );
     }
-    let Some(method) = method_of(head) else {
-        return json_reason(400, "method", out);
-    };
     let body_start = header_end + 4;
     let avail = raw.len().saturating_sub(body_start);
     let needs_body = matches!(kind, Kind::PutChunk { .. });
@@ -634,7 +643,12 @@ pub fn disk_xfer_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     if avail < content_len {
         return json_reason(400, "badlen", out);
     }
-    dispatch(method, kind, &raw[body_start..body_start + content_len], out)
+    dispatch(
+        method,
+        kind,
+        &raw[body_start..body_start + content_len],
+        out,
+    )
 }
 
 /// UTF-8 HTTP path used by host tests that already parsed the request.

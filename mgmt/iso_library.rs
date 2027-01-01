@@ -18,9 +18,7 @@ use crate::guest::slot::PerGuest;
 use crate::per_guest;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::mgmt::megaraid::{
-    pack_ld_write16_tail, TailPlacement, PERC_IMAGE_BYTES,
-};
+use crate::mgmt::megaraid::{pack_ld_write16_tail, TailPlacement, PERC_IMAGE_BYTES};
 
 /// The file Guests will upload. Size is whatever the operator sends.
 pub const UBUNTU_2604_LIVE_SERVER_NAME: &str = "ubuntu-26.04-live-server-amd64.iso";
@@ -181,7 +179,11 @@ pub fn place_guest_after_occupied(
 }
 
 /// Record one library file. Replaces a previous file only when none is held.
-pub fn begin_library(spare_bytes: u64, occupied_end: u64, iso_bytes: u64) -> Option<LibraryPlacement> {
+pub fn begin_library(
+    spare_bytes: u64,
+    occupied_end: u64,
+    iso_bytes: u64,
+) -> Option<LibraryPlacement> {
     if held().is_some() {
         return None;
     }
@@ -641,7 +643,9 @@ pub struct IsoMeta {
 }
 
 fn meta_sum(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
+    bytes
+        .iter()
+        .fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
 }
 
 pub fn encode_iso_meta(meta: &IsoMeta, buf: &mut [u8; 512]) -> bool {
@@ -1151,10 +1155,28 @@ pub fn library_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = core::str::from_utf8(&raw[..header_end]).ok()?;
     let body = &raw[header_end + 4..];
-    if !library_authorized(head) {
-        return Some(library_status(401, b"{\"ok\":false,\"reason\":\"auth\"}", out));
+    let path = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/perc/library/");
+    if let Some(n) =
+        crate::mgmt::http::raw_authz(head, crate::mgmt::api::RestMethod::Post, path, out)
+    {
+        return Some(n);
     }
-    if head.lines().next().is_some_and(|line| line.starts_with("POST /perc/library/clear ")) {
+    if !library_authorized(head) {
+        return Some(library_status(
+            401,
+            b"{\"ok\":false,\"reason\":\"auth\"}",
+            out,
+        ));
+    }
+    if head
+        .lines()
+        .next()
+        .is_some_and(|line| line.starts_with("POST /perc/library/clear "))
+    {
         return Some(if library_clear_busy() {
             library_status(409, b"{\"ok\":false,\"reason\":\"busy\"}", out)
         } else if clear_library_operator() {
@@ -1165,7 +1187,13 @@ pub fn library_http_response(raw: &[u8], out: &mut [u8]) -> Option<usize> {
     }
     let (off, total) = match library_path_off(head) {
         Some(v) => v,
-        None => return Some(library_status(400, b"{\"ok\":false,\"reason\":\"path\"}", out)),
+        None => {
+            return Some(library_status(
+                400,
+                b"{\"ok\":false,\"reason\":\"path\"}",
+                out,
+            ))
+        }
     };
     let (fname, fname_n) = sanitize_filename(head);
     match accept_upload(off, total, body, &fname[..fname_n as usize]) {
@@ -1365,7 +1393,9 @@ mod iso_library_test {
         assert!(lib.spare_off >= occupied);
         assert!(place_guest_after_occupied(spare, window, true, occupied, iso, ten).is_some());
         let huge = lib.spare_off - occupied;
-        assert!(place_guest_after_occupied(spare, window, true, occupied, iso, huge + 512).is_none());
+        assert!(
+            place_guest_after_occupied(spare, window, true, occupied, iso, huge + 512).is_none()
+        );
         assert!(place_iso_library(spare, lib.spare_off + 512, iso).is_none());
         assert!(place_iso_library(
             crate::mgmt::megaraid::DATASTORE_TOO_SMALL_BYTES,
@@ -1391,10 +1421,7 @@ mod iso_library_test {
         let place = begin_library(spare, occupied, iso).unwrap();
         assert!(begin_library(spare, occupied, iso).is_none());
         assert_eq!(held_bytes(), iso);
-        assert_eq!(
-            library_chunk_lba(0),
-            Some(place.spare_off / 512)
-        );
+        assert_eq!(library_chunk_lba(0), Some(place.spare_off / 512));
         assert!(library_chunk_lba(1).is_none());
         assert!(library_chunk_lba(iso).is_none());
         assert!(pack_library_chunk(spare, 1, 0, 0x1006000).is_some());
@@ -1461,7 +1488,11 @@ mod iso_library_test {
         assert_eq!(received_bytes(), 512);
         let _ = take_exchange_quiet();
         assert!(!library_progress_due(0, 4096, 2_918_598_656));
-        assert!(library_progress_due(64 * 1024 * 1024 - 4096, 64 * 1024 * 1024, 2_918_598_656));
+        assert!(library_progress_due(
+            64 * 1024 * 1024 - 4096,
+            64 * 1024 * 1024,
+            2_918_598_656
+        ));
         let html = include_str!("../assets/webui.html");
         assert!(html.contains("if(listBusy||up)return"));
         assert!(html.contains("if(up)return"));

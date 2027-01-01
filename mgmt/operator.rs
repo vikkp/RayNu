@@ -1,4 +1,4 @@
-//! ADR-021 E6 and E10. One operator account, saved on the spare.
+//! ADR-021 E6, E7 and E10. One operator account, saved on the spare.
 //!
 //! Pillar: [A]
 //! Proven Core: **outside** (ADR-002)
@@ -220,7 +220,7 @@ fn name_ok(name: &[u8]) -> bool {
         && name[0] != b'-'
 }
 
-fn password_ok(password: &str) -> bool {
+pub fn password_ok(password: &str) -> bool {
     let n = password.len();
     (PASS_MIN..=PASS_MAX).contains(&n)
         && password
@@ -234,12 +234,84 @@ fn checksum(bytes: &[u8]) -> u32 {
         .fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
 }
 
+/// ADR-021 E7 roles. Higher values include the rights of lower ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Role {
+    Auditor = 1,
+    Operator = 2,
+    Admin = 3,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Auditor => "auditor",
+            Role::Operator => "operator",
+            Role::Admin => "admin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "auditor" => Some(Role::Auditor),
+            "operator" => Some(Role::Operator),
+            "admin" => Some(Role::Admin),
+            _ => None,
+        }
+    }
+
+    pub fn parse_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Role::Auditor),
+            2 => Some(Role::Operator),
+            3 => Some(Role::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// Signed-in caller. Bring-up and the ESP token are Admin and not primary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Principal {
+    pub name: [u8; NAME_MAX],
+    pub name_len: u8,
+    pub role: Role,
+    pub is_primary: bool,
+}
+
+impl Principal {
+    pub fn name_str(&self) -> &str {
+        let n = (self.name_len as usize).min(NAME_MAX);
+        core::str::from_utf8(&self.name[..n]).unwrap_or("")
+    }
+
+    fn from_parts(name: &str, role: Role, is_primary: bool) -> Self {
+        let mut buf = [0u8; NAME_MAX];
+        let n = name.len().min(NAME_MAX);
+        buf[..n].copy_from_slice(&name.as_bytes()[..n]);
+        Self {
+            name: buf,
+            name_len: n as u8,
+            role,
+            is_primary,
+        }
+    }
+
+    pub fn bringup() -> Self {
+        Self::from_parts("bring-up", Role::Admin, false)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Session {
     active: bool,
     token: [u8; SESSION_LEN],
     created_s: u64,
     last_seen_s: u64,
+    name: [u8; NAME_MAX],
+    name_len: u8,
+    role: Role,
+    is_primary: bool,
 }
 
 impl Session {
@@ -248,11 +320,25 @@ impl Session {
         token: [0; SESSION_LEN],
         created_s: 0,
         last_seen_s: 0,
+        name: [0; NAME_MAX],
+        name_len: 0,
+        role: Role::Auditor,
+        is_primary: false,
     };
 
     fn revoke(&mut self) {
         volatile_zero(&mut self.token);
+        volatile_zero(&mut self.name);
         *self = Self::FREE;
+    }
+
+    fn principal(&self) -> Principal {
+        Principal {
+            name: self.name,
+            name_len: self.name_len,
+            role: self.role,
+            is_primary: self.is_primary,
+        }
     }
 }
 
@@ -497,25 +583,50 @@ pub fn restore(buf: &[u8]) -> bool {
 /// The password itself is not a bearer. The lab latch is not a bearer
 /// once an account is armed.
 pub fn session_matches(token: &str) -> bool {
-    let Some(got) = hex_decode_16(token) else {
-        return false;
-    };
-    with_swept(|s, now| match s.find(&got) {
-        Some(i) => {
-            s.sessions[i].last_seen_s = now;
-            true
-        }
-        None => false,
-    })
+    session_principal(token, true).is_some()
 }
 
 /// [`session_matches`] for background polls. Expired sessions are still
 /// swept, and a match leaves the idle timer alone.
 pub fn session_matches_passive(token: &str) -> bool {
-    let Some(got) = hex_decode_16(token) else {
-        return false;
-    };
-    with_swept(|s, _| s.find(&got).is_some())
+    session_principal(token, false).is_some()
+}
+
+/// Live session principal. `touch` restarts the idle timer.
+pub fn session_principal(token: &str, touch: bool) -> Option<Principal> {
+    let got = hex_decode_16(token)?;
+    with_swept(|s, now| match s.find(&got) {
+        Some(i) => {
+            if touch {
+                s.sessions[i].last_seen_s = now;
+            }
+            Some(s.sessions[i].principal())
+        }
+        None => None,
+    })
+}
+
+/// Primary admin name when an account is saved.
+pub fn primary_name() -> Option<([u8; NAME_MAX], u8)> {
+    with_state(|s| s.account.map(|a| (a.name, a.name_len)))
+}
+
+pub fn session_is_primary(token: &str) -> bool {
+    session_principal(token, false).is_some_and(|p| p.is_primary)
+}
+
+/// End every session whose principal name equals `name`.
+pub fn revoke_username(name: &str) -> u8 {
+    with_swept(|s, _| {
+        let mut n = 0u8;
+        for sess in s.sessions.iter_mut() {
+            if sess.active && sess.principal().name_str() == name {
+                sess.revoke();
+                n = n.saturating_add(1);
+            }
+        }
+        n
+    })
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -540,7 +651,7 @@ fn fresh_salt() -> Option<[u8; 16]> {
 
 /// Take the first free slot, or evict the least recently used one.
 /// `exclusive` revokes every other session in the same step.
-fn issue_session(exclusive: bool) -> Option<[u8; 16]> {
+fn issue_session(exclusive: bool, principal: Principal) -> Option<[u8; 16]> {
     let mut token = [0u8; SESSION_LEN];
     if !crate::mgmt::csprng::fill(&mut token) {
         return None;
@@ -568,6 +679,10 @@ fn issue_session(exclusive: bool) -> Option<[u8; 16]> {
             token,
             created_s: now,
             last_seen_s: now,
+            name: principal.name,
+            name_len: principal.name_len,
+            role: principal.role,
+            is_primary: principal.is_primary,
         };
     });
     Some(token)
@@ -620,6 +735,10 @@ pub fn ack_dirty(gen: u32) {
 pub enum OperatorHttp {
     NotMine,
     Unauthorized,
+    Forbidden {
+        role: Role,
+        required: Role,
+    },
     Bad,
     Json {
         status: u16,
@@ -660,14 +779,32 @@ pub fn operator_rest(
     if path == "/auth/login" {
         return login(body);
     }
-    if !crate::mgmt::api::auth_allows(token) {
+    let Some(principal) = crate::mgmt::api::auth_principal(token) else {
         return OperatorHttp::Unauthorized;
-    }
+    };
     let current = with_state(|s| s.account);
     if e10 {
+        let min = if path == "/auth/logout" {
+            Role::Auditor
+        } else {
+            Role::Admin
+        };
+        if principal.role < min {
+            return OperatorHttp::Forbidden {
+                role: principal.role,
+                required: min,
+            };
+        }
         let Some(account) = current else {
             return refuse(409, "no_account");
         };
+        if matches!(
+            path,
+            "/auth/totp/enroll" | "/auth/totp/confirm" | "/auth/totp/disable"
+        ) && !principal.is_primary
+        {
+            return refuse(403, "primary_only");
+        }
         return match path {
             "/auth/logout" => logout(token.unwrap_or("")),
             "/auth/logout/all" => revoked(with_swept(|s, _| s.revoke_all())),
@@ -677,11 +814,24 @@ pub fn operator_rest(
             _ => totp_disable(account, body),
         };
     }
+    if principal.role < Role::Admin {
+        return OperatorHttp::Forbidden {
+            role: principal.role,
+            required: Role::Admin,
+        };
+    }
+    if current.is_some() && !principal.is_primary {
+        return refuse(403, "primary_only");
+    }
     let Some((name, password)) = split_body(body) else {
         return OperatorHttp::Bad;
     };
     if !password_ok(password) || !name_ok(name.as_bytes()) {
         return OperatorHttp::Bad;
+    }
+    let same_primary = current.is_some_and(|a| a.name_str() == name);
+    if !same_primary && crate::mgmt::rbac::lookup_role(name).is_some() {
+        return refuse(409, "user_exists");
     }
     let Some(salt) = fresh_salt() else {
         return OperatorHttp::Bad;
@@ -710,7 +860,8 @@ pub fn operator_rest(
     crate::audit_log!(crate::audit::AuditEvent::OperatorAccountSet {
         name_len: account.name_len,
     });
-    let Some(session) = issue_session(true) else {
+    let principal = Principal::from_parts(account.name_str(), Role::Admin, true);
+    let Some(session) = issue_session(true, principal) else {
         with_state(|s| s.revoke_all());
         return OperatorHttp::Bad;
     };
@@ -764,26 +915,40 @@ fn login(body: &str) -> OperatorHttp {
     let Some(account) = with_state(|s| s.account) else {
         return OperatorHttp::Unauthorized;
     };
-    let pass_ok = password_matches(&account, password);
-    if account.name_str() != name || !pass_ok {
-        return failed(OperatorHttp::Unauthorized);
-    }
-    if account.totp_enabled {
-        let Some(unix) = wall_secs() else {
-            return refuse(503, "clock_unsynced");
+    if account.name_str() == name {
+        let pass_ok = password_matches(&account, password);
+        if !pass_ok {
+            return failed(OperatorHttp::Unauthorized);
+        }
+        if account.totp_enabled {
+            let Some(unix) = wall_secs() else {
+                return refuse(503, "clock_unsynced");
+            };
+            if code.is_empty() {
+                return refuse(401, "totp_required");
+            }
+            if !check_totp(&account, unix, code) {
+                return failed(refuse(401, "bad_totp"));
+            }
+        }
+        with_state(|s| s.clear_failures());
+        let principal = Principal::from_parts(account.name_str(), Role::Admin, true);
+        let Some(session) = issue_session(false, principal) else {
+            return OperatorHttp::Bad;
         };
-        if code.is_empty() {
-            return refuse(401, "totp_required");
-        }
-        if !check_totp(&account, unix, code) {
-            return failed(refuse(401, "bad_totp"));
-        }
+        return status_json(200, Some(session));
     }
-    with_state(|s| s.clear_failures());
-    let Some(session) = issue_session(false) else {
-        return OperatorHttp::Bad;
-    };
-    status_json(200, Some(session))
+    match crate::mgmt::rbac::verify(name, password) {
+        Some(role) => {
+            with_state(|s| s.clear_failures());
+            let principal = Principal::from_parts(name, role, false);
+            let Some(session) = issue_session(false, principal) else {
+                return OperatorHttp::Bad;
+            };
+            status_json(200, Some(session))
+        }
+        None => failed(OperatorHttp::Unauthorized),
+    }
 }
 
 fn revoked(n: u8) -> OperatorHttp {
@@ -1267,7 +1432,7 @@ pub fn prop_operator() -> bool {
     let api = include_str!("api.rs");
     http.contains("operator_rest")
         && api.contains("operator::account_armed()")
-        && api.contains("operator::session_matches")
+        && api.contains("operator::session_principal")
         && mega.contains("fn perc_load_operator(")
         && mega.contains("fn flush_operator_uefi(")
         && mega.contains("perc_load_operator(")
@@ -1283,6 +1448,7 @@ pub fn prop_operator() -> bool {
 #[cfg(test)]
 pub fn reset_for_test() {
     with_state(|s| *s = State::empty());
+    crate::mgmt::rbac::reset_for_test();
 }
 
 #[cfg(test)]

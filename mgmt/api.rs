@@ -9,8 +9,8 @@
 //! M7.1 adds a minimal HTTP/1.1 wire codec + host TCP proof (`mgmt/http.rs`) —
 //! still no HTTP crate; firmware NIC listen is stubbed until UEFI Tcp4/SNP.
 
-use crate::audit_log;
 use crate::audit::AuditEvent;
+use crate::audit_log;
 
 use super::{LifecycleError, VmLifecycle, VmSpec, VmTable, MGMT_GUEST_CAP};
 
@@ -141,7 +141,9 @@ pub enum ApiParseError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApiReply {
     Ok,
-    Listed { count: usize },
+    Listed {
+        count: usize,
+    },
     Record {
         guest_id: u64,
         state: VmLifecycle,
@@ -196,32 +198,83 @@ fn rest_method_tag(m: RestMethod) -> u8 {
 /// only the operator token (honest step beyond the toy for iron).
 #[inline]
 pub fn auth_allows(token: Option<&str>) -> bool {
-    auth_check(token, crate::mgmt::operator::session_matches)
+    auth_role(token).is_some()
 }
 
 /// [`auth_allows`] for background polls (E10). A valid session is
 /// accepted without restarting its idle timer.
 #[inline]
 pub fn auth_allows_passive(token: Option<&str>) -> bool {
-    auth_check(token, crate::mgmt::operator::session_matches_passive)
+    auth_role_passive(token).is_some()
 }
 
-fn auth_check(token: Option<&str>, session: fn(&str) -> bool) -> bool {
+/// Role of a live bearer. Bring-up and the ESP token are Admin until an
+/// operator account is saved.
+pub fn auth_role(token: Option<&str>) -> Option<crate::mgmt::operator::Role> {
+    auth_principal(token).map(|p| p.role)
+}
+
+/// [`auth_role`] without restarting the session idle timer.
+pub fn auth_role_passive(token: Option<&str>) -> Option<crate::mgmt::operator::Role> {
+    auth_principal_passive(token).map(|p| p.role)
+}
+
+/// Principal of a live bearer.
+pub fn auth_principal(token: Option<&str>) -> Option<crate::mgmt::operator::Principal> {
+    auth_who(token, true)
+}
+
+/// [`auth_principal`] without restarting the session idle timer.
+pub fn auth_principal_passive(token: Option<&str>) -> Option<crate::mgmt::operator::Principal> {
+    auth_who(token, false)
+}
+
+/// Outcome of a role check used by HTTP and the raw binary handlers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Authz {
+    Allow,
+    Unauthorized,
+    Forbidden {
+        role: crate::mgmt::operator::Role,
+        required: crate::mgmt::operator::Role,
+    },
+}
+
+/// Require at least `min`. Unauthenticated stays 401; a weaker role is 403.
+pub fn authorize_min(
+    token: Option<&str>,
+    min: crate::mgmt::operator::Role,
+    passive: bool,
+) -> Authz {
+    let principal = if passive {
+        auth_principal_passive(token)
+    } else {
+        auth_principal(token)
+    };
+    match principal {
+        None => Authz::Unauthorized,
+        Some(p) if p.role < min => Authz::Forbidden {
+            role: p.role,
+            required: min,
+        },
+        Some(_) => Authz::Allow,
+    }
+}
+
+fn auth_who(token: Option<&str>, touch: bool) -> Option<crate::mgmt::operator::Principal> {
     let _ = AUTH_GAP_NOTE;
     let _ = AUTH_TOKEN_SOURCE_NOTE;
     let _ = M6_AUTH_OK_MARKER;
-    let Some(t) = token else {
-        return false;
-    };
+    let t = token?;
     // A saved operator account replaces the lab latch and any ESP token.
     // The bearer is the session from sign-in, not the password.
     if crate::mgmt::operator::account_armed() {
-        return session(t);
+        return crate::mgmt::operator::session_principal(t, touch);
     }
     if let Some(op) = operator_token_str() {
-        return t == op;
+        return (t == op).then(crate::mgmt::operator::Principal::bringup);
     }
-    t == BRINGUP_AUTH_TOKEN
+    (t == BRINGUP_AUTH_TOKEN).then(crate::mgmt::operator::Principal::bringup)
 }
 
 /// Parse a single CLI line: `create|start|stop|destroy <id>` or `list`.
@@ -395,9 +448,7 @@ pub(crate) fn dispatch_rest_authed(
                 // Product ISO (ADR-014) → RayNu-F; iso=0 stays E4 SHELL.
                 let kind = table
                     .get(guest_id)
-                    .map(|r| {
-                        super::spa_launch::kind_for_record(r.iso_id, r.image_type, r.disk_mib)
-                    })
+                    .map(|r| super::spa_launch::kind_for_record(r.iso_id, r.image_type, r.disk_mib))
                     .unwrap_or(super::spa_launch::SpaStartKind::Shell);
                 super::spa_launch::note_spa_start_kind(guest_id, kind);
                 if kind == super::spa_launch::SpaStartKind::RayNuF {
