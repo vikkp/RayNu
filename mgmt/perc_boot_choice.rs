@@ -707,6 +707,7 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_guest_name();
         crate::mgmt::megaraid::flush_backup();
         crate::mgmt::megaraid::flush_nfs();
+        crate::mgmt::megaraid::flush_iscsi();
         crate::mgmt::megaraid::flush_seeds();
         crate::mgmt::disk_clone::tick_clone();
         crate::mgmt::guest_snap::tick_snap();

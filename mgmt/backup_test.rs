@@ -229,6 +229,7 @@ fn backup_lba_sits_five_below_the_seeds_and_overlaps_nothing() {
         let fw_len = fw_update::SLOT_BYTES as u64 / 512;
         let spans = [
             ("name", guest_name::name_lba(bytes).unwrap(), 1),
+            ("iscsi", iscsi_store::iscsi_lba(bytes).unwrap(), 1),
             ("seed", seed, cloud_init::SEED_TOTAL_SECTORS as u64),
             ("pin", guest_pin::pin_lba(bytes).unwrap(), 1),
             ("quota", guest_quota::quota_lba(bytes).unwrap(), 1),

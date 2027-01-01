@@ -244,6 +244,9 @@ pub fn start_clone(
     if crate::mgmt::nfs_store::is_busy_disk(src_off) {
         return Err("nfs_busy");
     }
+    if crate::mgmt::iscsi_store::is_busy_disk(src_off) {
+        return Err("iscsi_busy");
+    }
     #[cfg(all(target_os = "uefi", feature = "uefi-bin"))]
     {
         if !crate::mgmt::megaraid::perc_async_ready() {

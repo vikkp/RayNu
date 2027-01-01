@@ -258,4 +258,6 @@ button.tools-on{border-color:var(--nav);color:var(--nav)}
 .nfs-card{margin-top:.8rem}
 .nfs-files{font-size:.82rem;margin:.4rem 0}
 .nfs-files button{margin-left:.4rem}
+.is-card{margin-top:.8rem}
+.is-badge{font-size:.82rem;color:var(--muted)}
 

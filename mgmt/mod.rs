@@ -316,6 +316,8 @@ pub mod auth;
 pub mod backup;
 pub mod nfs_wire;
 pub mod nfs_store;
+pub mod iscsi_wire;
+pub mod iscsi_store;
 #[cfg(feature = "uefi-bin")]
 pub mod bcm5720;
 pub mod bcm5720_mmio;

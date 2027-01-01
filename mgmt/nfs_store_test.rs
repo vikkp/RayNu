@@ -33,6 +33,7 @@ fn quiesce() {
     crate::mgmt::guest_snap::reset_for_test();
     crate::mgmt::thin_store::reset_for_test();
     crate::mgmt::backup::reset_for_test();
+    crate::mgmt::iscsi_store::reset_for_test();
     disk_store::reset_for_test();
     for s in 0..crate::guest::slot::MAX_GUESTS {
         crate::guest::slot::set_on(s, false);
@@ -570,6 +571,10 @@ fn nfs_lba_sits_six_below_the_seeds_and_overlaps_nothing() {
         let seed = cloud_init::seed_lba(bytes).unwrap();
         assert_eq!(lba, seed - 6);
         assert_eq!(backup::backup_lba(bytes), Some(seed - 5));
+        assert_eq!(
+            crate::mgmt::iscsi_store::iscsi_lba(bytes),
+            Some(seed - 7)
+        );
         assert!(lba < backup::backup_lba(bytes).unwrap());
         assert!(lba > 0);
         let last = megaraid::spare_last_lba(bytes).unwrap();
@@ -579,6 +584,7 @@ fn nfs_lba_sits_six_below_the_seeds_and_overlaps_nothing() {
         let fw_len = fw_update::SLOT_BYTES as u64 / 512;
         let spans = [
             ("backup", backup::backup_lba(bytes).unwrap(), 1),
+            ("iscsi", crate::mgmt::iscsi_store::iscsi_lba(bytes).unwrap(), 1),
             ("name", guest_name::name_lba(bytes).unwrap(), 1),
             ("seed", seed, cloud_init::SEED_TOTAL_SECTORS as u64),
             ("pin", guest_pin::pin_lba(bytes).unwrap(), 1),
@@ -1111,4 +1117,44 @@ fn config_rejects_wrong_json_types_and_bad_base64() {
     assert!(base64_decode(b"Zg=A", &mut out).is_none());
     assert!(base64_decode(b"Zg==Zg==", &mut out).is_none());
     assert_eq!(base64_decode(b"Zg==", &mut out), Some(1));
+}
+
+#[test]
+fn iscsi_export_import_refuse_nfs_busy_disk() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    let mut nas = Nas::new(vec![1u8; d.disk_bytes as usize]);
+    mount_nas(&mut nas);
+    start_export(b"disk.raw", d.spare_off).unwrap();
+    assert!(is_busy_disk(d.spare_off));
+    let body = format!("{{\"disk_off\":{}}}", d.spare_off);
+    let export = crate::mgmt::iscsi_store::iscsi_rest(
+        RestMethod::Post,
+        crate::mgmt::iscsi_store::EXPORT_PATH,
+        true,
+        &body,
+    );
+    match export {
+        crate::mgmt::iscsi_store::IscsiHttp::Ready { status, len } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&crate::mgmt::iscsi_store::json_bytes()[..len]).unwrap();
+            assert!(text.contains("nfs_busy"), "{text}");
+        }
+        _ => panic!("iscsi export"),
+    }
+    let import = crate::mgmt::iscsi_store::iscsi_rest(
+        RestMethod::Post,
+        crate::mgmt::iscsi_store::IMPORT_PATH,
+        true,
+        &body,
+    );
+    match import {
+        crate::mgmt::iscsi_store::IscsiHttp::Ready { status, len } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&crate::mgmt::iscsi_store::json_bytes()[..len]).unwrap();
+            assert!(text.contains("nfs_busy"), "{text}");
+        }
+        _ => panic!("iscsi import"),
+    }
+    drive_until_idle(&mut nas);
 }

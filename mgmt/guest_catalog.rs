@@ -63,6 +63,7 @@ const SNAP_DELETE_PATH: &str = "/perc/snapshots/{id}";
 const SNAPSHOTTING: &[u8] = b"{\"ok\":false,\"reason\":\"snapshotting\"}";
 const BACKING_UP: &[u8] = b"{\"ok\":false,\"reason\":\"backing_up\"}";
 const NFS_BUSY: &[u8] = b"{\"ok\":false,\"reason\":\"nfs_busy\"}";
+const ISCSI_BUSY: &[u8] = b"{\"ok\":false,\"reason\":\"iscsi_busy\"}";
 const LINUX_PREFIX: &str = "/perc/guests/1/linux/";
 /// OpenAPI contract path (B12). Firmware matches [`LINUX_PREFIX`].
 const LINUX_CREATE_PATH: &str = "/perc/guests/1/linux/{mib}";
@@ -2247,6 +2248,9 @@ fn start_tail() -> GuestCatalogHttp {
     if crate::mgmt::nfs_store::is_busy_disk(off) {
         return ready(409, NFS_BUSY, None);
     }
+    if crate::mgmt::iscsi_store::is_busy_disk(off) {
+        return ready(409, ISCSI_BUSY, None);
+    }
     let slot = match slot_for_start(VmcsGuest::Tail(off)) {
         Ok(s) => s,
         Err(body) => return ready(200, body, None),
@@ -2312,6 +2316,9 @@ fn start_disk_at(spare_off: u64) -> GuestCatalogHttp {
     }
     if crate::mgmt::nfs_store::is_busy_disk(spare_off) {
         return ready(409, NFS_BUSY, None);
+    }
+    if crate::mgmt::iscsi_store::is_busy_disk(spare_off) {
+        return ready(409, ISCSI_BUSY, None);
     }
     let slot = match slot_for_start(crate::mgmt::perc_boot_choice::VmcsGuest::Tail(spare_off)) {
         Ok(s) => s,
@@ -2400,6 +2407,12 @@ fn store_tail(
 fn store_choice(choice: u8, installed: bool) -> GuestCatalogHttp {
     if crate::mgmt::backup::is_busy(0) {
         return ready(409, BACKING_UP, None);
+    }
+    if crate::mgmt::nfs_store::is_busy_disk(0) {
+        return ready(409, NFS_BUSY, None);
+    }
+    if crate::mgmt::iscsi_store::is_busy_disk(0) {
+        return ready(409, ISCSI_BUSY, None);
     }
     let slot = if choice == CHOICE_BOOT {
         slot_for_start(crate::mgmt::perc_boot_choice::VmcsGuest::Window)

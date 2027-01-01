@@ -543,6 +543,11 @@ pub fn reset_for_test() {
     SOCK_ABORT.store(false, Ordering::Release);
 }
 
+#[cfg(test)]
+pub fn set_mounted_for_test() {
+    with_nfs(|sh| sh.mnt.on = true);
+}
+
 /// True when `fail()` asked the LOM stepper to abort the NFS socket.
 pub fn take_sock_abort() -> bool {
     SOCK_ABORT.swap(false, Ordering::AcqRel)
@@ -605,6 +610,9 @@ pub fn disk_guard(off: u64) -> Option<&'static str> {
     }
     if crate::mgmt::backup::is_busy(off) {
         return Some("backing_up");
+    }
+    if crate::mgmt::iscsi_store::is_busy_disk(off) {
+        return Some("iscsi_busy");
     }
     None
 }
@@ -2038,7 +2046,7 @@ fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
         "busy" | "running" | "cloning" | "snapshotting" | "thin" | "template" | "backing_up"
-        | "nfs_busy" => 409,
+        | "nfs_busy" | "iscsi_busy" => 409,
         _ => 400,
     }
 }

@@ -239,6 +239,33 @@ paths:
   /perc/nfs/import-disk:
     post:
       summary: Stream an NFSv3 file into a stopped thick LD1 tail disk with bulk PERC writes. 409 when running, thin, template, cloning, snapshotting, backing_up, or nfs_busy.
+  /perc/iscsi:
+    get:
+      summary: iSCSI portal, MPIO path health, LUN identity, and last transfer SHA-256. The CHAP secret is not returned; has_chap reports whether one is saved.
+  /perc/iscsi/config:
+    post:
+      summary: Save the iSCSI portal, MPIO policy, and optional CHAP. Omitting chap_secret keeps the saved secret; chap_secret empty clears CHAP. 400 on a bad IQN, IP, port, or policy.
+  /perc/iscsi/discover:
+    post:
+      summary: Start SendTargets=All discovery on path 0. 409 when another iSCSI op is active. 400 when the portal is unconfigured.
+  /perc/iscsi/login:
+    post:
+      summary: Log in path 0 and, when configured, path 1, then INQUIRY, TEST UNIT READY, and READ CAPACITY. CHAP is fail-closed when chap_user is set. 409 when busy.
+  /perc/iscsi/logout:
+    post:
+      summary: RFC 7143 Logout on every active path. 409 when busy.
+  /perc/iscsi/probe:
+    post:
+      summary: NOP-Out health check on ready paths and re-login of degraded paths. 409 when busy.
+  /perc/iscsi/rw:
+    post:
+      summary: Direct LUN read or write of at most 4096 bytes. Body {op, lba, count|data_b64}. GET reports path_used, failover_count, sha256, and data_b64.
+  /perc/iscsi/export-disk:
+    post:
+      summary: Stream a stopped thick disk to the iSCSI LUN in 8 KiB WRITE chunks. 409 when busy, running, cloning, snapshotting, or backing up.
+  /perc/iscsi/import-disk:
+    post:
+      summary: Stream the iSCSI LUN onto a stopped thick disk in 8 KiB READ chunks using bulk PERC writes. 409 when busy, running, cloning, snapshotting, or backing up.
   /perc/snapshots:
     get:
       summary: List guest snapshots and the current snapshot job
