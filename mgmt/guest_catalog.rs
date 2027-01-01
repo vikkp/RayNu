@@ -780,10 +780,12 @@ fn name_rest(method: RestMethod, authed: bool, body: &str) -> GuestCatalogHttp {
     }
 }
 
-/// `GET /perc/metering` (B18) over the disks `GET /perc/guests` lists.
-pub fn metering_json(buf: &mut [u8]) -> usize {
-    let mut offs = [0u64; crate::mgmt::guest_quota::METER_DISKS];
+/// Disks `GET /perc/metering` and `GET /metrics` list: the window, then tails.
+pub fn meter_disk_offs(offs: &mut [u64]) -> usize {
     let mut n = usize::from(crate::mgmt::megaraid::perc_image_boot_latched());
+    if n > 0 && !offs.is_empty() {
+        offs[0] = 0;
+    }
     let (tails, count) = discovered_tails();
     for d in tails[..count].iter().filter(|d| d.disk_bytes != 0) {
         if n < offs.len() {
@@ -791,6 +793,13 @@ pub fn metering_json(buf: &mut [u8]) -> usize {
             n += 1;
         }
     }
+    n
+}
+
+/// `GET /perc/metering` (B18) over the disks `GET /perc/guests` lists.
+pub fn metering_json(buf: &mut [u8]) -> usize {
+    let mut offs = [0u64; crate::mgmt::guest_quota::METER_DISKS];
+    let n = meter_disk_offs(&mut offs);
     crate::mgmt::guest_quota::metering_json(&offs[..n], buf)
 }
 

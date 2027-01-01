@@ -171,6 +171,12 @@ pub const COMMANDS: &[Spec] = &[
         "Show hardware topology and health",
     ),
     spec(
+        "host metrics",
+        "",
+        &[],
+        "Print Prometheus metrics from GET /metrics",
+    ),
+    spec(
         "host hardware-poll",
         "",
         &[],

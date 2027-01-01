@@ -373,6 +373,7 @@ pub mod host_nic_poll;
 pub mod host_overview;
 pub mod host_panic;
 pub mod host_power;
+pub mod metrics;
 pub mod http;
 pub mod http_listen;
 pub mod iso;

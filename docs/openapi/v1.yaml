@@ -392,6 +392,9 @@ paths:
   /perc/metering:
     get:
       summary: Per-disk quotas and resource meters. live covers the current run and is null when stopped. total covers host uptime. totals sums every disk.
+  /metrics:
+    get:
+      summary: Prometheus 0.0.4 host and per-guest metrics. Content-Type text/plain; version=0.0.4; charset=utf-8. Bearer required. X-Raynu-Idle 1 leaves the idle timer alone.
   /perc/quota/{off}:
     post:
       summary: Replace the limits of a disk and apply them at once when it runs. JSON body cpu_pct, disk_iops, disk_mbps, net_mbps, ram_cap_mib. 0 or an omitted key is unlimited.
