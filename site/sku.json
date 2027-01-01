@@ -26,8 +26,8 @@
     },
     "Final": {
       "lived": 94,
-      "in flight": 0,
-      "planned": 40,
+      "in flight": 2,
+      "planned": 38,
       "total": 134
     }
   },
@@ -856,10 +856,10 @@
         {
           "id": "E7",
           "capability": "Roles: admin, operator, auditor (read-only)",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "ADR-021",
-          "note": "",
+          "note": "PR #560 (`cursor/wave-14-e7-rbac-ac61`) — admin, operator, and auditor (read-only) RBAC at seed_lba - 8; in Pass-1 audit/fixup ahead of Nindak and R640 iron proof.",
           "wave": "14"
         },
         {
@@ -919,10 +919,10 @@
         {
           "id": "E14",
           "capability": "Per-guest metrics: CPU, RAM, disk I/O, network; Prometheus endpoint",
-          "status": "planned",
+          "status": "in flight",
           "ships": "Final",
           "ref": "[A]",
-          "note": "",
+          "note": "PR #559 (`cursor/wave-14-e14-prometheus-metrics-f370`) — per-guest CPU/RAM/disk/net metrics and Prometheus GET /metrics endpoint; in Pass-1 audit/fixup ahead of Nindak and R640 iron proof.",
           "wave": "14"
         },
         {
@@ -962,8 +962,8 @@
         },
         "Final": {
           "lived": 11,
-          "in flight": 0,
-          "planned": 6,
+          "in flight": 2,
+          "planned": 4,
           "total": 17
         }
       }
@@ -1805,8 +1805,8 @@
       "why": "TPM measured boot is the only iron row.",
       "counts": {
         "lived": 2,
-        "in flight": 0,
-        "planned": 10,
+        "in flight": 2,
+        "planned": 8,
         "total": 12
       },
       "closed": false
