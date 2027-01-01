@@ -641,6 +641,7 @@ pub fn maybe_tick_bcm5720_standing_spa() {
     crate::mgmt::megaraid::flush_backup();
     crate::mgmt::megaraid::flush_nfs();
     crate::mgmt::megaraid::flush_iscsi();
+    crate::mgmt::megaraid::flush_rbac();
 }
 
 fn d10_write_u64(prefix: &str, v: u64) {

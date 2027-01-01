@@ -1306,8 +1306,16 @@ fn e7_rbac_cli_roles_and_forbidden() {
     );
 
     admin
-        .run("auth users add reader --role auditor --password correct-horse")
+        .run("auth users add reader --role auditor")
         .ok();
+    let argv_pass = admin
+        .run("auth users add reader --role auditor --password correct-horse")
+        .code(2);
+    assert!(
+        argv_pass.err.contains("--password-stdin") && !argv_pass.err.contains("correct-horse"),
+        "{}",
+        argv_pass.err
+    );
     let listed = admin.run("auth users list").ok();
     assert!(
         listed.out.contains("admin") && listed.out.contains("reader"),

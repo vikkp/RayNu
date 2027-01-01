@@ -679,11 +679,7 @@ impl App<'_, '_> {
         if !matches!(role, "admin" | "operator" | "auditor") {
             return Err(Error::usage("role must be admin, operator, or auditor"));
         }
-        let pass = if let Some(p) = self.inv.flag("password") {
-            p.to_string()
-        } else {
-            self.password("RAYNU_PASSWORD", &format!("Password for {name}: "))?
-        };
+        let pass = self.password("RAYNU_PASSWORD", &format!("Password for {name}: "))?;
         let body = Json::object()
             .with("name", name)
             .with("password", pass)

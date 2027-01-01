@@ -41,20 +41,34 @@
 
   function loadMe() {
     if (!R.api) return Promise.resolve();
-    if (R.getAuth && R.getAuth() === false) {
+    if (!R.getAuth || R.getAuth() !== true) {
       me = null;
       paintBadge();
       paintCard();
       if (listEl) listEl.textContent = "";
       return Promise.resolve();
     }
-    return R.api("GET", "/auth/me").then(handle).then(function (x) {
-      me = x.res.ok ? x.j : null;
-      paintBadge();
-      paintCard();
-      if (!x.res.ok) return;
-      if (isAdmin()) loadUsers();
-      else if (listEl) listEl.textContent = "Users are visible to admins.";
+    return R.api("GET", "/auth/me").then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (j) {
+        if (res.status === 401) {
+          me = null;
+          paintBadge();
+          paintCard();
+          if (listEl) listEl.textContent = "";
+          return;
+        }
+        if (res.status === 403) {
+          say("Forbidden (" + (j.role || "?") + " needs " + (j.required || "admin") + ")");
+        } else if (!res.ok) {
+          say("Refused (" + (j.reason || res.status) + ")");
+        }
+        me = res.ok ? j : null;
+        paintBadge();
+        paintCard();
+        if (!res.ok) return;
+        if (isAdmin()) loadUsers();
+        else if (listEl) listEl.textContent = "Users are visible to admins.";
+      });
     }).catch(function () {});
   }
 
@@ -89,7 +103,7 @@
           del.onclick = function () {
             R.api("DELETE", "/auth/users/" + encodeURIComponent(u.name)).then(handle).then(function (y) {
               if (y.res.ok) { say("User deleted"); loadUsers(); }
-            });
+            }).catch(function () { say("User delete dropped"); });
           };
           row.appendChild(del);
         }
@@ -186,14 +200,15 @@
   }
 
   mount();
-  var lastAuth = null;
+  var lastKey = (R.getAuth && R.getAuth() === true && R.auth) ? R.auth() : "";
   var prevAuth = R.onAuth;
   R.onAuth = function (ok) {
     if (prevAuth) prevAuth(ok);
-    if (ok !== lastAuth) {
-      lastAuth = ok;
+    var key = ok === true ? (R.auth ? R.auth() : "1") : "";
+    if (key !== lastKey) {
+      lastKey = key;
       loadMe();
     }
   };
-  if (!R.getAuth || R.getAuth() !== false) loadMe();
+  if (R.getAuth && R.getAuth() === true) loadMe();
 })();

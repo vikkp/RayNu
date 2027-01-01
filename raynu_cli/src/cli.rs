@@ -166,7 +166,6 @@ pub const COMMANDS: &[Spec] = &[
                 "admin|operator|auditor",
                 "Role for the local account",
             ),
-            opt("password", "password", "Password for the local account"),
             PW,
         ],
         "Create or update a local RBAC account",
@@ -691,9 +690,7 @@ pub fn parse(argv: &[String]) -> Result<Parsed> {
                     }
                 }
             };
-            if matches!(name, "password" | "pass" | "passwd" | "idrac-password")
-                && leaf.map(|s| s.cmd) != Some("auth users add")
-            {
+            if matches!(name, "password" | "pass" | "passwd" | "idrac-password") {
                 return Err(Error::usage(
                     "passwords are not accepted on the command line; use --password-stdin or the interactive prompt",
                 ));

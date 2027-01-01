@@ -294,6 +294,58 @@ fn persist() -> bool {
     true
 }
 
+fn put_bytes(buf: &mut [u8], n: &mut usize, s: &[u8]) {
+    let room = buf.len().saturating_sub(*n);
+    let take = s.len().min(room);
+    buf[*n..*n + take].copy_from_slice(&s[..take]);
+    *n += take;
+}
+
+fn put_u8(buf: &mut [u8], n: &mut usize, mut v: u8) {
+    if v >= 100 {
+        put_bytes(buf, n, &[b'0' + v / 100]);
+        v %= 100;
+        put_bytes(buf, n, &[b'0' + v / 10]);
+        v %= 10;
+    } else if v >= 10 {
+        put_bytes(buf, n, &[b'0' + v / 10]);
+        v %= 10;
+    }
+    put_bytes(buf, n, &[b'0' + v]);
+}
+
+fn emit_audit(line: &str) {
+    crate::boot::serial::write_line_nowait(line);
+}
+
+/// COM2 audit for a saved extra account. Never logs a password, salt, hash, or token.
+fn audit_saved(name: &str, role: Role, updated: u8) {
+    let mut buf = [0u8; 96];
+    let mut n = 0usize;
+    put_bytes(&mut buf, &mut n, b"RAYNU-V-AUDIT: RbacUserSaved name=");
+    put_bytes(&mut buf, &mut n, name.as_bytes());
+    put_bytes(&mut buf, &mut n, b" role=");
+    put_bytes(&mut buf, &mut n, role.as_str().as_bytes());
+    put_bytes(&mut buf, &mut n, b" updated=");
+    put_u8(&mut buf, &mut n, updated);
+    if let Ok(line) = core::str::from_utf8(&buf[..n]) {
+        emit_audit(line);
+    }
+}
+
+/// COM2 audit for a deleted extra account. Never logs a password, salt, hash, or token.
+fn audit_deleted(name: &str, revoked: u8) {
+    let mut buf = [0u8; 96];
+    let mut n = 0usize;
+    put_bytes(&mut buf, &mut n, b"RAYNU-V-AUDIT: RbacUserDeleted name=");
+    put_bytes(&mut buf, &mut n, name.as_bytes());
+    put_bytes(&mut buf, &mut n, b" revoked=");
+    put_u8(&mut buf, &mut n, revoked);
+    if let Ok(line) = core::str::from_utf8(&buf[..n]) {
+        emit_audit(line);
+    }
+}
+
 /// Install a decoded sector. A bad image leaves the table empty.
 pub fn restore(buf: &[u8]) -> bool {
     let decoded = decode(buf);
@@ -551,6 +603,7 @@ fn upsert_user(token: Option<&str>, body: &str) -> RbacHttp {
                 if updated == 1 {
                     operator::revoke_username(name);
                 }
+                audit_saved(name, role, updated);
                 json(200, |w| {
                     w.s("{\"ok\":true,\"name\":\"");
                     w.s(name);
@@ -586,10 +639,11 @@ fn delete_user(token: Option<&str>, name: &str) -> RbacHttp {
     if !found {
         return refuse(404, "not_found");
     }
-    operator::revoke_username(name);
+    let revoked = operator::revoke_username(name);
     if !persist() {
         return RbacHttp::Bad;
     }
+    audit_deleted(name, revoked);
     json(200, |w| {
         w.s("{\"ok\":true,\"deleted\":\"");
         w.s(name);
@@ -630,6 +684,21 @@ fn parse_user_fields(body: &str) -> Option<UserFields> {
         role: [0; 16],
         role_len: None,
     };
+    let mut tmp = [0u8; operator::PASS_MAX];
+    let parsed = parse_user_fields_into(body, &mut f, &mut tmp);
+    volatile_zero(&mut tmp);
+    if parsed.is_none() {
+        volatile_zero(&mut f.password);
+        return None;
+    }
+    Some(f)
+}
+
+fn parse_user_fields_into(
+    body: &str,
+    f: &mut UserFields,
+    tmp: &mut [u8; operator::PASS_MAX],
+) -> Option<()> {
     let b = body.as_bytes();
     let mut i = 0;
     let skip = |i: &mut usize| {
@@ -671,7 +740,7 @@ fn parse_user_fields(body: &str) -> Option<UserFields> {
             return None;
         }
         i += 1;
-        let mut tmp = [0u8; operator::PASS_MAX];
+        volatile_zero(tmp);
         let mut n = 0;
         loop {
             let c = *b.get(i)?;
@@ -708,12 +777,9 @@ fn parse_user_fields(body: &str) -> Option<UserFields> {
                 f.role[..n].copy_from_slice(&tmp[..n]);
                 f.role_len = Some(n);
             }
-            _ => {
-                volatile_zero(&mut tmp);
-                return None;
-            }
+            _ => return None,
         }
-        volatile_zero(&mut tmp);
+        volatile_zero(tmp);
         skip(&mut i);
         match b.get(i) {
             Some(&b',') => {
@@ -726,7 +792,7 @@ fn parse_user_fields(body: &str) -> Option<UserFields> {
                     && f.name_len.is_some()
                     && f.pass_len.is_some()
                     && f.role_len.is_some())
-                .then_some(f);
+                .then_some(());
             }
             _ => return None,
         }

@@ -237,3 +237,15 @@ fn rbac_names_reject_leading_dot_and_dash() {
     assert!(!name_ok(b"-alice"));
     assert!(!name_ok(b"0123456789abcdefg"));
 }
+
+#[test]
+fn flush_rbac_is_called_from_tick_loops() {
+    let coexist = include_str!("host_nic_coexist.rs");
+    let listen = include_str!("host_nic_listen.rs");
+    let wait = include_str!("perc_boot_choice.rs");
+    let mega = include_str!("megaraid.rs");
+    assert!(mega.contains("pub fn flush_rbac("));
+    assert!(coexist.contains("flush_rbac()"));
+    assert!(listen.contains("flush_rbac()"));
+    assert!(wait.contains("flush_rbac()"));
+}

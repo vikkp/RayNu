@@ -701,6 +701,7 @@ fn firmware_wait() {
         crate::mgmt::megaraid::flush_host_addr();
         crate::mgmt::megaraid::flush_port_roles();
         crate::mgmt::megaraid::flush_operator();
+        crate::mgmt::megaraid::flush_rbac();
         crate::mgmt::megaraid::flush_guest_cpu();
         crate::mgmt::megaraid::flush_guest_pin();
         crate::mgmt::megaraid::flush_guest_quota();
