@@ -169,6 +169,12 @@ pub fn decode(buf: &[u8]) -> Option<[User; USER_CAP]> {
         if !user_ok(&user) {
             return None;
         }
+        if users[..i]
+            .iter()
+            .any(|prev| prev.name_str() == user.name_str())
+        {
+            return None;
+        }
         users[i] = user;
     }
     Some(users)
@@ -383,16 +389,6 @@ fn refuse(status: u16, reason: &str) -> RbacHttp {
     })
 }
 
-fn forbidden(role: Role, required: Role) -> RbacHttp {
-    json(403, |w| {
-        w.s("{\"ok\":false,\"reason\":\"forbidden\",\"role\":\"");
-        w.s(role.as_str());
-        w.s("\",\"required\":\"");
-        w.s(required.as_str());
-        w.s("\"}");
-    })
-}
-
 fn require(token: Option<&str>, min: Role, passive: bool) -> Result<operator::Principal, RbacHttp> {
     let principal = if passive {
         crate::mgmt::api::auth_principal_passive(token)
@@ -401,7 +397,10 @@ fn require(token: Option<&str>, min: Role, passive: bool) -> Result<operator::Pr
     };
     match principal {
         None => Err(RbacHttp::Unauthorized),
-        Some(p) if p.role < min => Err(forbidden(p.role, min)),
+        Some(p) if p.role < min => Err(RbacHttp::Forbidden {
+            role: p.role,
+            required: min,
+        }),
         Some(p) => Ok(p),
     }
 }
@@ -495,71 +494,75 @@ fn upsert_user(token: Option<&str>, body: &str) -> RbacHttp {
     if let Err(e) = require(token, Role::Admin, false) {
         return e;
     }
-    let Some(fields) = parse_user_fields(body) else {
+    let Some(mut fields) = parse_user_fields(body) else {
         return RbacHttp::Bad;
     };
-    let Some(name) = fields.name() else {
-        return refuse(400, "bad_name");
-    };
-    let Some(password) = fields.password() else {
-        return refuse(400, "bad_password");
-    };
-    let Some(role) = fields.role().and_then(Role::parse) else {
-        return refuse(400, "bad_role");
-    };
-    if !name_ok(name.as_bytes()) {
-        return refuse(400, "bad_name");
-    }
-    if !operator::password_ok(password) {
-        return refuse(400, "bad_password");
-    }
-    if is_primary_name(name) {
-        return refuse(409, "primary_account");
-    }
-    let Some(salt) = fresh_salt() else {
-        return RbacHttp::Bad;
-    };
-    let mut hash = operator::password_hash(&salt, password);
-    let mut rec = User::EMPTY;
-    rec.name[..name.len()].copy_from_slice(name.as_bytes());
-    rec.name_len = name.len() as u8;
-    rec.role = role;
-    rec.salt = salt;
-    rec.hash = hash;
-    volatile_zero(&mut hash);
-    let outcome = with_state(|s| {
-        if let Some(i) = s.find(name) {
-            s.users[i].scrub();
-            s.users[i] = rec;
-            1u8
-        } else if s.count() >= USER_CAP {
-            2
-        } else if let Some(i) = s.users.iter().position(|u| !u.occupied()) {
-            s.users[i] = rec;
-            0
-        } else {
-            2
+    let reply = (|| {
+        let Some(name) = fields.name() else {
+            return refuse(400, "bad_name");
+        };
+        let Some(password) = fields.password() else {
+            return refuse(400, "bad_password");
+        };
+        let Some(role) = fields.role().and_then(Role::parse) else {
+            return refuse(400, "bad_role");
+        };
+        if !name_ok(name.as_bytes()) {
+            return refuse(400, "bad_name");
         }
-    });
-    rec.scrub();
-    match outcome {
-        2 => refuse(409, "full"),
-        updated => {
-            if !persist() {
-                return RbacHttp::Bad;
-            }
-            if updated == 1 {
-                operator::revoke_username(name);
-            }
-            json(200, |w| {
-                w.s("{\"ok\":true,\"name\":\"");
-                w.s(name);
-                w.s("\",\"role\":\"");
-                w.s(role.as_str());
-                w.s("\",\"primary\":false}");
-            })
+        if !operator::password_ok(password) {
+            return refuse(400, "bad_password");
         }
-    }
+        if is_primary_name(name) {
+            return refuse(409, "primary_account");
+        }
+        let Some(salt) = fresh_salt() else {
+            return RbacHttp::Bad;
+        };
+        let mut hash = operator::password_hash(&salt, password);
+        let mut rec = User::EMPTY;
+        rec.name[..name.len()].copy_from_slice(name.as_bytes());
+        rec.name_len = name.len() as u8;
+        rec.role = role;
+        rec.salt = salt;
+        rec.hash = hash;
+        volatile_zero(&mut hash);
+        let outcome = with_state(|s| {
+            if let Some(i) = s.find(name) {
+                s.users[i].scrub();
+                s.users[i] = rec;
+                1u8
+            } else if s.count() >= USER_CAP {
+                2
+            } else if let Some(i) = s.users.iter().position(|u| !u.occupied()) {
+                s.users[i] = rec;
+                0
+            } else {
+                2
+            }
+        });
+        rec.scrub();
+        match outcome {
+            2 => refuse(409, "full"),
+            updated => {
+                if !persist() {
+                    return RbacHttp::Bad;
+                }
+                if updated == 1 {
+                    operator::revoke_username(name);
+                }
+                json(200, |w| {
+                    w.s("{\"ok\":true,\"name\":\"");
+                    w.s(name);
+                    w.s("\",\"role\":\"");
+                    w.s(role.as_str());
+                    w.s("\",\"primary\":false}");
+                })
+            }
+        }
+    })();
+    volatile_zero(&mut fields.password);
+    reply
 }
 
 fn delete_user(token: Option<&str>, name: &str) -> RbacHttp {

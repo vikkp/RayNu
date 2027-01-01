@@ -250,6 +250,7 @@ pub fn raw_authz(head: &str, method: RestMethod, path: &str, out: &mut [u8]) -> 
     let token = auth_token_from_headers(head);
     let idle = idle_from_headers(head);
     let passive = idle && matches!(method, RestMethod::Get);
+    let path = path.split('?').next().unwrap_or(path);
     let Some(min) = required_role(method, path) else {
         return None;
     };

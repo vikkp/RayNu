@@ -45,13 +45,16 @@
       me = null;
       paintBadge();
       paintCard();
+      if (listEl) listEl.textContent = "";
       return Promise.resolve();
     }
     return R.api("GET", "/auth/me").then(handle).then(function (x) {
       me = x.res.ok ? x.j : null;
       paintBadge();
       paintCard();
-      if (x.res.ok) loadUsers();
+      if (!x.res.ok) return;
+      if (isAdmin()) loadUsers();
+      else if (listEl) listEl.textContent = "Users are visible to admins.";
     }).catch(function () {});
   }
 
@@ -59,6 +62,10 @@
     if (!listEl) return;
     if (!R.getAuth || R.getAuth() === false) {
       listEl.textContent = "";
+      return;
+    }
+    if (!isAdmin()) {
+      listEl.textContent = "Users are visible to admins.";
       return;
     }
     R.api("GET", "/auth/users").then(handle).then(function (x) {
@@ -179,15 +186,14 @@
   }
 
   mount();
+  var lastAuth = null;
   var prevAuth = R.onAuth;
   R.onAuth = function (ok) {
     if (prevAuth) prevAuth(ok);
-    loadMe();
-  };
-  var prevOp = R.onOp;
-  R.onOp = function (j) {
-    if (prevOp) prevOp(j);
-    loadMe();
+    if (ok !== lastAuth) {
+      lastAuth = ok;
+      loadMe();
+    }
   };
   if (!R.getAuth || R.getAuth() !== false) loadMe();
 })();

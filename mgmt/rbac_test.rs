@@ -122,6 +122,112 @@ fn restore_verify_and_password_round_trip() {
     assert_eq!(verify("alice", "correct-horse"), None);
 }
 
+fn token_of(reply: crate::mgmt::operator::OperatorHttp) -> String {
+    match reply {
+        crate::mgmt::operator::OperatorHttp::Json { status, len, body } => {
+            assert_eq!(status, 200);
+            let s = core::str::from_utf8(&body[..len]).unwrap();
+            s.split("\"token\":\"")
+                .nth(1)
+                .unwrap()
+                .split('"')
+                .next()
+                .unwrap()
+                .to_string()
+        }
+        _ => panic!("expected token"),
+    }
+}
+
+fn save_primary() -> String {
+    operator::reset_for_test();
+    token_of(crate::mgmt::operator::operator_rest(
+        crate::mgmt::api::RestMethod::Post,
+        "/auth/operator",
+        Some(crate::mgmt::api::BRINGUP_AUTH_TOKEN),
+        "vikkp\ncorrect-horse",
+    ))
+}
+
+fn operator_status(path: &str, token: &str, body: &str) -> (u16, String) {
+    match crate::mgmt::operator::operator_rest(
+        crate::mgmt::api::RestMethod::Post,
+        path,
+        Some(token),
+        body,
+    ) {
+        crate::mgmt::operator::OperatorHttp::Json { status, len, body } => {
+            (status, String::from_utf8(body[..len].to_vec()).unwrap())
+        }
+        crate::mgmt::operator::OperatorHttp::Unauthorized => (401, "unauthorized".into()),
+        crate::mgmt::operator::OperatorHttp::Forbidden { role, required } => (
+            403,
+            format!(
+                "{{\"ok\":false,\"reason\":\"forbidden\",\"role\":\"{}\",\"required\":\"{}\"}}",
+                role.as_str(),
+                required.as_str()
+            ),
+        ),
+        crate::mgmt::operator::OperatorHttp::Bad => (400, "bad request".into()),
+        crate::mgmt::operator::OperatorHttp::NotMine => (404, String::new()),
+    }
+}
+
+#[test]
+fn non_primary_admin_cannot_overwrite_primary_account() {
+    let primary = save_primary();
+    match rbac_rest(
+        crate::mgmt::api::RestMethod::Post,
+        "/auth/users",
+        Some(&primary),
+        "{\"name\":\"deputy\",\"password\":\"correct-horse\",\"role\":\"admin\"}",
+    ) {
+        RbacHttp::Json { status, .. } => assert_eq!(status, 200),
+        _ => panic!("create deputy"),
+    }
+    let deputy = token_of(crate::mgmt::operator::operator_rest(
+        crate::mgmt::api::RestMethod::Post,
+        "/auth/login",
+        None,
+        "deputy\ncorrect-horse",
+    ));
+    let denied = operator_status("/auth/operator", &deputy, "vikkp\nnew-password");
+    assert_eq!(denied.0, 403);
+    assert!(denied.1.contains("primary_only"), "{}", denied.1);
+    let ok = operator_status("/auth/operator", &primary, "vikkp\ncorrect-horse");
+    assert_eq!(ok.0, 200, "{}", ok.1);
+}
+
+#[test]
+fn primary_rename_cannot_shadow_rbac_user() {
+    let primary = save_primary();
+    match rbac_rest(
+        crate::mgmt::api::RestMethod::Post,
+        "/auth/users",
+        Some(&primary),
+        "{\"name\":\"alice\",\"password\":\"correct-horse\",\"role\":\"auditor\"}",
+    ) {
+        RbacHttp::Json { status, .. } => assert_eq!(status, 200),
+        _ => panic!("create alice"),
+    }
+    let clash = operator_status("/auth/operator", &primary, "alice\ncorrect-horse");
+    assert_eq!(clash.0, 409);
+    assert!(clash.1.contains("user_exists"), "{}", clash.1);
+    let keep = operator_status("/auth/operator", &primary, "vikkp\ncorrect-horse");
+    assert_eq!(keep.0, 200, "{}", keep.1);
+}
+
+#[test]
+fn decode_rejects_duplicate_usernames() {
+    let users = [
+        sample_user("alice", Role::Auditor, "correct-horse"),
+        sample_user("alice", Role::Operator, "correct-horse"),
+    ];
+    let mut buf = [0u8; 512];
+    assert!(encode(&users, &mut buf));
+    assert!(decode(&buf).is_none());
+}
+
 #[test]
 fn rbac_names_reject_leading_dot_and_dash() {
     assert!(name_ok(b"alice"));

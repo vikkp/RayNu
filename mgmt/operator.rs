@@ -820,11 +820,18 @@ pub fn operator_rest(
             required: Role::Admin,
         };
     }
+    if current.is_some() && !principal.is_primary {
+        return refuse(403, "primary_only");
+    }
     let Some((name, password)) = split_body(body) else {
         return OperatorHttp::Bad;
     };
     if !password_ok(password) || !name_ok(name.as_bytes()) {
         return OperatorHttp::Bad;
+    }
+    let same_primary = current.is_some_and(|a| a.name_str() == name);
+    if !same_primary && crate::mgmt::rbac::lookup_role(name).is_some() {
+        return refuse(409, "user_exists");
     }
     let Some(salt) = fresh_salt() else {
         return OperatorHttp::Bad;

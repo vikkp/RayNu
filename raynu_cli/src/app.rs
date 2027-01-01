@@ -699,6 +699,9 @@ impl App<'_, '_> {
             .inv
             .opt_arg(0)
             .ok_or_else(|| Error::usage("pass a user name"))?;
+        if !rbac_user_name_ok(name) {
+            return Err(Error::usage("invalid user name"));
+        }
         let c = self.authed()?;
         let path = format!("/auth/users/{name}");
         let r = Typed(&c).call(&Request::delete(&path))?;
@@ -905,6 +908,17 @@ impl App<'_, '_> {
         }
         Ok(())
     }
+}
+
+fn rbac_user_name_ok(name: &str) -> bool {
+    let b = name.as_bytes();
+    if b.is_empty() || b.len() > 16 {
+        return false;
+    }
+    b.iter()
+        .all(|&c| c.is_ascii_alphanumeric() || c == b'.' || c == b'_' || c == b'-')
+        && b[0] != b'.'
+        && b[0] != b'-'
 }
 
 fn read_pem(path: &str) -> Result<String> {
