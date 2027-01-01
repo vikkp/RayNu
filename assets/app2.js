@@ -1033,3 +1033,23 @@ var prevSpare=R.onSpare;R.onSpare=function(b){if(prevSpare)prevSpare(b);var s=gs
 var box=$("ds-disks");if(box&&window.MutationObserver)new MutationObserver(function(){disks()}).observe(box,{childList:true});
 setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
 })();
+// C19 NFS
+(function(){var R=window.__raynu;if(!R||!R.api)return;var ds=document.getElementById("ds");if(!ds)return;var c=document.createElement("div");c.className="panel nfs-card";
+c.innerHTML="<h3>NFSv3 Datastore</h3><div class=fgrid><label>Host IP<input id=nfs-host></label><label>Export path<input id=nfs-exp value=/export></label><label>NFS Port<input id=nfs-np type=number value=0></label><label>Mount Port<input id=nfs-mp type=number value=0></label></div><div class=toolbar><button class=pri id=nfs-save type=button>Save NFS</button><button class=ghost id=nfs-mnt type=button>Mount</button><button class=ghost id=nfs-ref type=button>Refresh</button><button class=ghost id=nfs-um type=button>Unmount</button></div><p class=note id=nfs-st></p><div class=nfs-files id=nfs-files></div><div class=toolbar><input id=nfs-new placeholder=filename><button class=ghost id=nfs-cr type=button>Create file</button></div>";
+var bk=document.querySelector(".bk-card");if(bk)bk.after(c);else ds.after(c);
+var $=function(id){return document.getElementById(id)},A=R.getAuth?R.getAuth():null,t0=0,busy=0,filled=0;
+function vis(){return ds.offsetParent!==null}
+function paint(j){busy=!!j.busy;var free=((j.abytes||0)/1048576).toFixed(0),tot=((j.tbytes||0)/1048576).toFixed(0);var sha=String(j.last_sha256||"").slice(0,16);
+$("nfs-st").textContent=(j.mounted?"mounted":"unmounted")+" · "+free+" / "+tot+" MiB"+(j.busy?" · "+(j.op||"op")+" "+(j.bytes_done||0)+"/"+(j.bytes_total||0):"")+(j.last_err?" · "+j.last_err:"")+(sha&&j.last_ok?" · "+sha:"");
+if(!filled){$("nfs-host").value=j.host!=="0.0.0.0"?j.host:"";$("nfs-exp").value=j.export||"/export";$("nfs-np").value=j.nfs_port||0;$("nfs-mp").value=j.mount_port||0;filled=1}
+var box=$("nfs-files");if(document.activeElement&&box.contains(document.activeElement))return;box.innerHTML="";(j.files||[]).forEach(function(f){var row=document.createElement("div");row.textContent=f.name+" "+f.size+" ";var b=document.createElement("button");b.type="button";b.className="ghost";b.textContent="Delete";b.onclick=function(){post("/perc/nfs/files/delete",JSON.stringify({name:f.name}),"Deleted")};row.appendChild(b);box.appendChild(row)})}
+function load(f){if(R.getAuth&&R.getAuth()===false)return;if(!f&&!busy&&!vis())return;var n=Date.now();if(!f&&n-t0<(busy?2000:7000))return;t0=n;R.api("GET","/perc/nfs").then(function(r){return r.ok?r.json():0}).then(function(j){if(j)paint(j)}).catch(function(){})}
+function post(p,b,ok){R.api("POST",p,b).then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(R.setS)R.setS(r.ok?ok:"Refused ("+(j.reason||r.status)+")")})}).then(function(){if(p.indexOf("config")>=0)filled=0;load(1)}).catch(function(){if(R.setS)R.setS("Dropped")})}
+$("nfs-save").onclick=function(){post("/perc/nfs/config",JSON.stringify({enabled:true,host:$("nfs-host").value.trim(),export:$("nfs-exp").value.trim(),nfs_port:+$("nfs-np").value||0,mount_port:+$("nfs-mp").value||0}),"NFS saved")};
+$("nfs-mnt").onclick=function(){post("/perc/nfs/mount","{}","Mount started")};
+$("nfs-ref").onclick=function(){post("/perc/nfs/refresh","{}","Refresh started")};
+$("nfs-um").onclick=function(){post("/perc/nfs/unmount","{}","Unmount started")};
+$("nfs-cr").onclick=function(){post("/perc/nfs/files/create",JSON.stringify({name:$("nfs-new").value.trim()}),"Create started")};
+var prev=R.onAuth;R.onAuth=function(ok){if(prev)prev(ok);var became=ok===true&&A!==true;A=ok;if(became){filled=0;load(1)}};
+setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
+})();

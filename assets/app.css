@@ -255,4 +255,7 @@ button.tools-on{border-color:var(--nav);color:var(--nav)}
 .bk-badge{font-size:.82rem;color:var(--muted)}
 .bk-badge.ok{color:#146c39;font-weight:600}
 .bk-badge.bad{color:#a32222;font-weight:600}
+.nfs-card{margin-top:.8rem}
+.nfs-files{font-size:.82rem;margin:.4rem 0}
+.nfs-files button{margin-left:.4rem}
 

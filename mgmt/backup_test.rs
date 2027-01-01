@@ -244,6 +244,7 @@ fn backup_lba_sits_five_below_the_seeds_and_overlaps_nothing() {
             ("autostart", guest_autostart::autostart_lba(bytes).unwrap(), 1),
             ("audit", megaraid::audit_image_lba(bytes).unwrap(), 16),
             ("nic", guest_nic::catalog_lba(bytes).unwrap(), 1),
+            ("nfs", crate::mgmt::nfs_store::nfs_lba(bytes).unwrap(), 1),
             ("signature", last, 1),
             ("fw header", fw.header_lba, 1),
             ("fw slot 0", fw.slot_lba[0], fw_len),
