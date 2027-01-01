@@ -298,6 +298,7 @@ struct Portal {
     write_lba: u64,
     write_left: u32,
     chap_id: u8,
+    scsi_itt: u32,
 }
 
 impl Portal {
@@ -312,6 +313,7 @@ impl Portal {
             write_lba: 0,
             write_left: 0,
             chap_id: 1,
+            scsi_itt: 0,
         }
     }
 }
@@ -328,6 +330,8 @@ struct Fabric {
     writes: usize,
     now: u64,
     nop_echo: bool,
+    check_condition: bool,
+    stall0: bool,
 }
 
 impl Fabric {
@@ -344,6 +348,8 @@ impl Fabric {
             writes: 0,
             now: 1,
             nop_echo: true,
+            check_condition: false,
+            stall0: false,
         }
     }
 
@@ -386,6 +392,7 @@ impl Fabric {
         bhs[0] = wire::OP_SCSI_RSP;
         bhs[1] = 0x80;
         bhs[3] = status;
+        bhs[16..20].copy_from_slice(&portal.scsi_itt.to_be_bytes());
         bhs[24..28].copy_from_slice(&portal.stat_sn.to_be_bytes());
         bhs[32..36].copy_from_slice(&64u32.to_be_bytes());
         portal.stat_sn = portal.stat_sn.wrapping_add(1);
@@ -403,6 +410,7 @@ impl Fabric {
             if last {
                 bhs[3] = 0;
             }
+            bhs[16..20].copy_from_slice(&portal.scsi_itt.to_be_bytes());
             bhs[24..28].copy_from_slice(&portal.stat_sn.to_be_bytes());
             bhs[40..44].copy_from_slice(&(off as u32).to_be_bytes());
             if last {
@@ -414,6 +422,9 @@ impl Fabric {
     }
 
     fn handle(&mut self, path: usize) {
+        if self.stall0 && path == 0 {
+            return;
+        }
         loop {
             if self.p[path].inn.len() < 48 {
                 return;
@@ -470,7 +481,10 @@ impl Fabric {
                 self.p[path].up = false;
                 self.p[path].closed = true;
             }
-            wire::OP_SCSI_CMD => self.on_scsi(path, bhs),
+            wire::OP_SCSI_CMD => {
+                self.p[path].scsi_itt = wire::be32(&bhs[16..20]);
+                self.on_scsi(path, bhs);
+            }
             wire::OP_DATA_OUT => self.on_data_out(path, bhs, data),
             _ => {}
         }
@@ -585,6 +599,17 @@ impl Fabric {
                 };
                 let off = (lba as usize).saturating_mul(512);
                 let n = blocks.saturating_mul(512);
+                if self.check_condition {
+                    let mut bhs = [0u8; 48];
+                    bhs[0] = wire::OP_DATA_IN;
+                    bhs[1] = 0x81;
+                    bhs[3] = 0x02;
+                    bhs[16..20].copy_from_slice(&self.p[path].scsi_itt.to_be_bytes());
+                    bhs[24..28].copy_from_slice(&self.p[path].stat_sn.to_be_bytes());
+                    self.p[path].stat_sn = self.p[path].stat_sn.wrapping_add(1);
+                    Self::push_pdu(&mut self.p[path], bhs, &[]);
+                    return;
+                }
                 let mut data = vec![0u8; n];
                 if off + n <= self.lun.len() {
                     data.copy_from_slice(&self.lun[off..off + n]);
@@ -605,6 +630,7 @@ impl Fabric {
                 let mut r2t = [0u8; 48];
                 r2t[0] = wire::OP_R2T;
                 r2t[1] = 0x80;
+                r2t[16..20].copy_from_slice(&self.p[path].scsi_itt.to_be_bytes());
                 r2t[20..24].copy_from_slice(&1u32.to_be_bytes());
                 r2t[24..28].copy_from_slice(&self.p[path].stat_sn.to_be_bytes());
                 r2t[44..48].copy_from_slice(&self.p[path].write_left.to_be_bytes());
@@ -956,7 +982,7 @@ fn rest_401_400_404_409_guards() {
     assert_eq!(rest(RestMethod::Post, CONFIG_PATH, true, "{").0, 400);
     let d = disk_store::carve(64).unwrap();
     save_cfg(false);
-    let mut io = Fabric::new(64 * 1024);
+    let mut io = Fabric::new(d.disk_bytes as usize);
     login_ok(&mut io);
     start_export(d.spare_off, 0).unwrap();
     assert!(is_busy_disk(d.spare_off));
@@ -1077,4 +1103,138 @@ fn config_preserves_or_clears_chap_secret() {
     )
     .unwrap();
     assert!(!config().has_chap());
+}
+
+#[test]
+fn import_refuses_template_window_and_lun_overflow() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    disk_store::set_template(d.spare_off, true).unwrap();
+    let body = format!(r#"{{"disk_off":{}}}"#, d.spare_off);
+    let (st, text) = rest(RestMethod::Post, IMPORT_PATH, true, &body);
+    assert_eq!(st, 409, "{text}");
+    assert!(text.contains("template"), "{text}");
+    disk_store::set_template(d.spare_off, false).unwrap();
+
+    let (st, text) = rest(RestMethod::Post, IMPORT_PATH, true, r#"{"disk_off":0}"#);
+    assert_eq!(st, 404, "{text}");
+    assert!(text.contains("nodisk"), "{text}");
+    let (st, text) = rest(RestMethod::Post, EXPORT_PATH, true, r#"{"disk_off":0}"#);
+    assert_eq!(st, 404, "{text}");
+
+    let overflow = format!(r#"{{"disk_off":{},"lun_lba":1}}"#, d.spare_off);
+    let (st, text) = rest(RestMethod::Post, EXPORT_PATH, true, &overflow);
+    assert_eq!(st, 400, "{text}");
+    assert!(text.contains("badlba"), "{text}");
+    let (st, text) = rest(RestMethod::Post, IMPORT_PATH, true, &overflow);
+    assert_eq!(st, 400, "{text}");
+    assert!(text.contains("badlba"), "{text}");
+}
+
+#[test]
+fn data_in_check_condition_fails_and_counts_cmds_err() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.check_condition = true;
+    start_rw_read(0, 512).unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"last_ok\":false"), "{body}");
+    assert!(body.contains("scsi"), "{body}");
+    let err = body
+        .split("\"path0\":{\"state\":\"")
+        .nth(1)
+        .unwrap()
+        .split("\"cmds_err\":")
+        .nth(1)
+        .unwrap();
+    let n: u32 = err
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .unwrap();
+    assert!(n >= 1, "{body}");
+}
+
+#[test]
+fn stall_timeout_fails_over_to_path1() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.stall0 = true;
+    let payload = vec![0x22u8; 512];
+    start_rw_write(0, &payload).unwrap();
+    drive(&mut io, 20);
+    assert!(is_running());
+    io.now = io.now.saturating_add(16_000);
+    drive(&mut io, 8000);
+    assert!(!is_running());
+    assert_eq!(failover_count(), 1);
+    assert_eq!(&io.lun[..512], &payload[..]);
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"last_ok\":true"), "{body}");
+}
+
+#[test]
+fn concurrent_rw_write_does_not_clobber_active_buffer() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    let first = vec![0xABu8; 512];
+    start_rw_write(0, &first).unwrap();
+    let mut b64 = [0u8; 684];
+    let n = crate::mgmt::guest_addr::base64_encode(&[0xCDu8; 512], &mut b64).unwrap();
+    let body = format!(
+        r#"{{"op":"write","lba":1,"data_b64":"{}"}}"#,
+        core::str::from_utf8(&b64[..n]).unwrap()
+    );
+    let (st, text) = rest(RestMethod::Post, RW_PATH, true, &body);
+    assert_eq!(st, 409, "{text}");
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    assert_eq!(&io.lun[..512], &first[..]);
+}
+
+#[test]
+fn sendtargets_keeps_dual_portal_addresses() {
+    let mut out = [wire::Target::empty(); wire::TARGET_CAP];
+    let text =
+        b"TargetName=iqn.tgt\0TargetAddress=10.99.99.10:3260,1\0TargetAddress=10.99.99.11:3260,2\0";
+    let n = wire::parse_send_targets(text, &mut out);
+    assert_eq!(n, 2);
+    assert_eq!(&out[0].name[..7], b"iqn.tgt");
+    assert_eq!(&out[1].name[..7], b"iqn.tgt");
+    assert_eq!(out[0].ip, [10, 99, 99, 10]);
+    assert_eq!(out[1].ip, [10, 99, 99, 11]);
+    assert_eq!(out[0].tpgt, 1);
+    assert_eq!(out[1].tpgt, 2);
+}
+
+#[test]
+fn chap_user_rejects_json_breakers() {
+    assert!(!chap_field_ok(b"us\"er"));
+    assert!(!chap_field_ok(b"us\\er"));
+    assert!(chap_field_ok(b"user"));
 }

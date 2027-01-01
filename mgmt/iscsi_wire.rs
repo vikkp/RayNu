@@ -841,6 +841,17 @@ pub fn parse_send_targets(data: &[u8], out: &mut [Target; TARGET_CAP]) -> usize 
             if n == 0 {
                 continue;
             }
+            // A second TargetAddress under the same TargetName is another portal.
+            if out[n - 1].ip != [0; 4] {
+                if n >= TARGET_CAP {
+                    continue;
+                }
+                out[n] = out[n - 1];
+                out[n].ip = [0; 4];
+                out[n].port = 3260;
+                out[n].tpgt = 1;
+                n += 1;
+            }
             let slot = &mut out[n - 1];
             let (hostport, tpgt) = match addr.iter().position(|&c| c == b',') {
                 Some(at) => (&addr[..at], parse_u16(&addr[at + 1..]).unwrap_or(1)),

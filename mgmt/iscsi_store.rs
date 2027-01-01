@@ -143,7 +143,9 @@ pub fn iqn_ok(s: &[u8], max: usize) -> bool {
 }
 
 pub fn chap_field_ok(s: &[u8]) -> bool {
-    s.len() <= CHAP_FIELD && s.iter().all(|&c| (0x21..=0x7e).contains(&c))
+    s.len() <= CHAP_FIELD
+        && s.iter()
+            .all(|&c| (0x21..=0x7e).contains(&c) && c != b'"' && c != b'\\')
 }
 
 pub fn parse_ipv4(s: &str) -> Option<[u8; 4]> {
@@ -379,8 +381,10 @@ struct Scsi {
     r2t_ttt: u32,
     r2t_off: u32,
     r2t_want: u32,
+    r2t_sent: u32,
     data_sn: u32,
     status: u8,
+    itt: u32,
     retry: bool,
 }
 
@@ -397,8 +401,10 @@ impl Scsi {
             r2t_ttt: 0,
             r2t_off: 0,
             r2t_want: 0,
+            r2t_sent: 0,
             data_sn: 0,
             status: 0,
+            itt: 0,
             retry: false,
         }
     }
@@ -534,6 +540,7 @@ static TEXT_BUF: Cell<[u8; TEXT_CAP]> = Cell(UnsafeCell::new([0; TEXT_CAP]));
 static CHAL_BUF: Cell<[u8; wire::CHAP_MAX]> = Cell(UnsafeCell::new([0; wire::CHAP_MAX]));
 static JSON_BUF: Cell<[u8; JSON_CAP]> = Cell(UnsafeCell::new([0; JSON_CAP]));
 static RW_DATA: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
+static RW_SCRATCH: Cell<[u8; RW_MAX]> = Cell(UnsafeCell::new([0; RW_MAX]));
 static B64_BUF: Cell<[u8; 5472]> = Cell(UnsafeCell::new([0; 5472]));
 
 fn with_iscsi<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
@@ -582,6 +589,9 @@ fn json_buf() -> &'static mut [u8; JSON_CAP] {
 }
 fn rw_data() -> &'static mut [u8; RW_MAX] {
     unsafe { &mut *RW_DATA.0.get() }
+}
+fn rw_scratch() -> &'static mut [u8; RW_MAX] {
+    unsafe { &mut *RW_SCRATCH.0.get() }
 }
 fn b64_buf() -> &'static mut [u8; 5472] {
     unsafe { &mut *B64_BUF.0.get() }
@@ -896,8 +906,8 @@ pub fn start_rw_write(lba: u64, data: &[u8]) -> Result<(), &'static str> {
     if !with_iscsi(|sh| sh.lun.ready) {
         return Err("nologin");
     }
-    rw_data()[..data.len()].copy_from_slice(data);
     begin(Op::RwWrite)?;
+    rw_data()[..data.len()].copy_from_slice(data);
     with_iscsi(|sh| {
         sh.job.rw_lba = lba;
         sh.job.rw_len = data.len();
@@ -907,14 +917,31 @@ pub fn start_rw_write(lba: u64, data: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 
-pub fn start_export(disk_off: u64, lun_lba: u64) -> Result<(), &'static str> {
+fn xfer_disk_ok(disk_off: u64, lun_lba: u64) -> Result<u64, &'static str> {
+    if disk_off == 0 {
+        return Err("nodisk");
+    }
     let bytes = crate::mgmt::disk_store::disk_size(disk_off).ok_or("nodisk")?;
+    if bytes == 0 || bytes % 512 != 0 {
+        return Err("nodisk");
+    }
     if let Some(why) = disk_guard(disk_off) {
         return Err(why);
     }
-    if !with_iscsi(|sh| sh.lun.ready) {
+    let (ready, last) = with_iscsi(|sh| (sh.lun.ready, sh.lun.last_lba));
+    if !ready {
         return Err("nologin");
     }
+    let blocks = bytes / 512;
+    let end = lun_lba.checked_add(blocks).ok_or("badlba")?;
+    if end > last.saturating_add(1) {
+        return Err("badlba");
+    }
+    Ok(bytes)
+}
+
+pub fn start_export(disk_off: u64, lun_lba: u64) -> Result<(), &'static str> {
+    let bytes = xfer_disk_ok(disk_off, lun_lba)?;
     begin(Op::Export)?;
     STREAM_HASH.reset();
     with_iscsi(|sh| {
@@ -928,13 +955,10 @@ pub fn start_export(disk_off: u64, lun_lba: u64) -> Result<(), &'static str> {
 }
 
 pub fn start_import(disk_off: u64, lun_lba: u64) -> Result<(), &'static str> {
-    let bytes = crate::mgmt::disk_store::disk_size(disk_off).ok_or("nodisk")?;
-    if let Some(why) = disk_guard(disk_off) {
-        return Err(why);
+    if crate::mgmt::disk_store::is_template(disk_off) {
+        return Err("template");
     }
-    if !with_iscsi(|sh| sh.lun.ready) {
-        return Err("nologin");
-    }
+    let bytes = xfer_disk_ok(disk_off, lun_lba)?;
     begin(Op::Import)?;
     STREAM_HASH.reset();
     with_iscsi(|sh| {
@@ -1423,6 +1447,7 @@ fn scsi_send_cmd(path: u8) -> Result<(), &'static str> {
     let _ = itt;
     let itt = next_itt(path);
     with_iscsi(|sh| {
+        sh.scsi.itt = itt;
         sh.paths[path as usize].cmd_sn = sh.paths[path as usize].cmd_sn.wrapping_add(1);
     });
     let out = tx_buf(path);
@@ -1451,34 +1476,57 @@ fn scsi_on_pdu(path: u8) -> Result<bool, &'static str> {
     match wire::opcode(&bhs) {
         wire::OP_DATA_IN => {
             let di = wire::parse_data_in(&bhs).ok_or("scsi")?;
+            if di.itt != with_iscsi(|sh| sh.scsi.itt) {
+                return Err("scsi");
+            }
             note_stat(path, di.stat_sn);
             let off = di.offset as usize;
             if off.saturating_add(dlen) > SCSI_CAP {
                 return Err("scsi");
             }
             scsi_buf()[off..off + dlen].copy_from_slice(&rx_buf(path)[48..48 + dlen]);
+            let mut check = false;
             with_iscsi(|sh| {
                 sh.scsi.got = sh.scsi.got.max(off + dlen);
                 if di.status_bit {
                     sh.scsi.status = di.status;
                     sh.scsi.step = ScsiStep::Done;
+                    if di.status == 0 {
+                        sh.paths[path as usize].cmds_ok =
+                            sh.paths[path as usize].cmds_ok.saturating_add(1);
+                    } else {
+                        sh.paths[path as usize].cmds_err =
+                            sh.paths[path as usize].cmds_err.saturating_add(1);
+                        check = true;
+                    }
                 }
             });
+            if check {
+                return Err("scsi");
+            }
             Ok(with_iscsi(|sh| sh.scsi.step == ScsiStep::Done))
         }
         wire::OP_R2T => {
             let r = wire::parse_r2t(&bhs).ok_or("scsi")?;
+            if r.itt != with_iscsi(|sh| sh.scsi.itt) {
+                return Err("scsi");
+            }
             note_stat(path, r.stat_sn);
             with_iscsi(|sh| {
                 sh.scsi.r2t_ttt = r.ttt;
                 sh.scsi.r2t_off = r.offset;
                 sh.scsi.r2t_want = r.want;
+                sh.scsi.r2t_sent = 0;
+                sh.scsi.data_sn = 0;
                 sh.scsi.step = ScsiStep::SendData;
             });
             Ok(false)
         }
         wire::OP_SCSI_RSP => {
             let rsp = wire::parse_scsi_rsp(&bhs).ok_or("scsi")?;
+            if rsp.itt != with_iscsi(|sh| sh.scsi.itt) {
+                return Err("scsi");
+            }
             note_stat(path, rsp.stat_sn);
             with_iscsi(|sh| {
                 sh.paths[path as usize].max_cmd = rsp.max_cmd;
@@ -1508,22 +1556,17 @@ fn scsi_on_pdu(path: u8) -> Result<bool, &'static str> {
 }
 
 fn scsi_send_data(path: u8) -> Result<(), &'static str> {
-    let (scsi, lun, exp_stat, itt) = with_iscsi(|sh| {
-        (
-            sh.scsi,
-            sh.cfg.lun,
-            sh.paths[path as usize].exp_stat,
-            sh.paths[path as usize].itt.wrapping_sub(1),
-        )
-    });
-    let off = scsi.r2t_off as usize;
-    let want = (scsi.r2t_want as usize)
-        .min(XFER)
-        .min(SCSI_CAP.saturating_sub(off));
+    let (scsi, lun, exp_stat) =
+        with_iscsi(|sh| (sh.scsi, sh.cfg.lun, sh.paths[path as usize].exp_stat));
+    let itt = scsi.itt;
+    let off = (scsi.r2t_off as usize).saturating_add(scsi.r2t_sent as usize);
+    let remain = (scsi.r2t_want.saturating_sub(scsi.r2t_sent)) as usize;
+    let want = remain.min(XFER).min(SCSI_CAP.saturating_sub(off));
     if want == 0 {
         return Err("scsi");
     }
-    let last = off + want >= scsi.exp_len as usize;
+    // RFC 7143: F marks the end of this R2T sequence.
+    let last = want == remain;
     let out = tx_buf(path);
     let n = wire::build_data_out(
         last,
@@ -1531,7 +1574,7 @@ fn scsi_send_data(path: u8) -> Result<(), &'static str> {
         itt,
         scsi.r2t_ttt,
         scsi.data_sn,
-        scsi.r2t_off,
+        scsi.r2t_off.saturating_add(scsi.r2t_sent),
         exp_stat,
         &scsi_buf()[off..off + want],
         out,
@@ -1540,7 +1583,12 @@ fn scsi_send_data(path: u8) -> Result<(), &'static str> {
     queue_tx(path, n);
     with_iscsi(|sh| {
         sh.scsi.data_sn = sh.scsi.data_sn.wrapping_add(1);
-        sh.scsi.step = ScsiStep::Wait;
+        sh.scsi.r2t_sent = sh.scsi.r2t_sent.saturating_add(want as u32);
+        sh.scsi.step = if sh.scsi.r2t_sent >= sh.scsi.r2t_want {
+            ScsiStep::Wait
+        } else {
+            ScsiStep::SendData
+        };
     });
     Ok(())
 }
@@ -1565,6 +1613,7 @@ fn transport_fail(io: &mut impl IscsiIo, path: u8, err: &str) -> bool {
                 sh.scsi.step = ScsiStep::SendCmd;
                 sh.scsi.got = 0;
                 sh.job.path = o;
+                sh.job.last_progress_ms = io.now_ms();
             });
             return true;
         }
@@ -2305,6 +2354,20 @@ impl Write for JsonBuf<'_> {
     }
 }
 
+fn json_escape(w: &mut JsonBuf<'_>, raw: &[u8]) {
+    for &c in raw {
+        match c {
+            b'"' => w.s("\\\""),
+            b'\\' => w.s("\\\\"),
+            0x20..=0x7e => {
+                let b = [c];
+                w.bytes(&b);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn trim_ascii(b: &[u8]) -> &[u8] {
     let mut s = 0;
     let mut e = b.len();
@@ -2330,30 +2393,12 @@ pub fn status_json(out: &mut [u8]) -> usize {
             sh.last_sha256,
             sh.last_err,
             sh.last_ok,
-            sh.target_n,
-            sh.targets,
             sh.rw_path,
             sh.rw_len,
             sh.job.op,
         )
     });
-    let (
-        cfg,
-        p0,
-        p1,
-        busy,
-        lun,
-        active,
-        fo,
-        sha,
-        last_err,
-        last_ok,
-        tn,
-        targets,
-        rw_path,
-        rw_len,
-        op,
-    ) = snap;
+    let (cfg, p0, p1, busy, lun, active, fo, sha, last_err, last_ok, rw_path, rw_len, op) = snap;
     let mut w = JsonBuf::new(out);
     w.s("{\"ok\":true,\"enabled\":");
     w.s(if cfg.enabled { "true" } else { "false" });
@@ -2386,7 +2431,7 @@ pub fn status_json(out: &mut [u8]) -> usize {
     w.s("\",\"path1_port\":");
     w.u(u64::from(cfg.path1_port));
     w.s(",\"chap_user\":\"");
-    w.bytes(cfg.chap_user_bytes());
+    json_escape(&mut w, cfg.chap_user_bytes());
     w.s("\",\"has_chap\":");
     w.s(if cfg.has_chap() { "true" } else { "false" });
     w.s(",\"busy\":");
@@ -2394,9 +2439,9 @@ pub fn status_json(out: &mut [u8]) -> usize {
     w.s(",\"logged_in\":");
     w.s(if lun.ready { "true" } else { "false" });
     w.s(",\"vendor\":\"");
-    w.bytes(trim_ascii(&lun.vendor));
+    json_escape(&mut w, trim_ascii(&lun.vendor));
     w.s("\",\"product\":\"");
-    w.bytes(trim_ascii(&lun.product));
+    json_escape(&mut w, trim_ascii(&lun.product));
     w.s("\",\"capacity\":");
     let cap = if lun.block == 0 {
         0
@@ -2425,19 +2470,24 @@ pub fn status_json(out: &mut [u8]) -> usize {
     w.s(",\"cmds_err\":");
     w.u(u64::from(p1.cmds_err));
     w.s("},\"targets\":[");
-    for i in 0..usize::from(tn) {
-        if i > 0 {
-            w.s(",");
+    with_iscsi(|sh| {
+        for i in 0..usize::from(sh.target_n) {
+            if i > 0 {
+                w.s(",");
+            }
+            w.s("{\"name\":\"");
+            json_escape(
+                &mut w,
+                &sh.targets[i].name[..usize::from(sh.targets[i].name_len)],
+            );
+            w.s("\",\"ip\":\"");
+            let ip = sh.targets[i].ip;
+            let _ = write!(w, "{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
+            w.s("\",\"port\":");
+            w.u(u64::from(sh.targets[i].port));
+            w.s("}");
         }
-        w.s("{\"name\":\"");
-        w.bytes(&targets[i].name[..usize::from(targets[i].name_len)]);
-        w.s("\",\"ip\":\"");
-        let ip = targets[i].ip;
-        let _ = write!(w, "{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
-        w.s("\",\"port\":");
-        w.u(u64::from(targets[i].port));
-        w.s("}");
-    }
+    });
     w.s("],\"last_sha256\":\"");
     let mut hex = [0u8; 64];
     hex32(&sha, &mut hex);
@@ -2619,9 +2669,8 @@ fn refused(status: u16, why: &str) -> IscsiHttp {
 fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
-        "busy" | "running" | "cloning" | "snapshotting" | "thin" | "backing_up" | "iscsi_busy" => {
-            409
-        }
+        "busy" | "running" | "cloning" | "snapshotting" | "thin" | "backing_up" | "iscsi_busy"
+        | "template" => 409,
         _ => 400,
     }
 }
@@ -2839,8 +2888,8 @@ fn parse_rw(body: &str) -> Result<(), &'static str> {
         }
         b"write" => {
             let raw = data.ok_or("baddata")?;
-            let n = b64_decode(raw, rw_data()).ok_or("baddata")?;
-            start_rw_write(lba, &rw_data()[..n])
+            let n = b64_decode(raw, rw_scratch()).ok_or("baddata")?;
+            start_rw_write(lba, &rw_scratch()[..n])
         }
         _ => Err("badjson"),
     }
