@@ -86,6 +86,7 @@ pub fn route(inv: &Invocation) -> Result<Option<Route>> {
         "host overview" => get("/host/overview"),
         "host clock" => get("/host/clock"),
         "host hardware" => get("/host/hardware"),
+        "host metrics" => get("/metrics"),
         "host hardware-poll" => post("/host/hardware/poll"),
         "host idrac get" => get("/host/idrac"),
         "host idrac clear" => danger("/host/idrac/clear", "Clear the iDRAC configuration?"),

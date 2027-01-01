@@ -905,6 +905,61 @@ pub fn total(spare_off: u64) -> Meter {
     locked(|b| total_in(b, spare_off, now()).0)
 }
 
+/// Read-only meters of one disk. `live` is default when the disk is stopped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskMeter {
+    pub spare_off: u64,
+    pub running: bool,
+    pub live: Meter,
+    pub total: Meter,
+}
+
+impl DiskMeter {
+    pub const EMPTY: Self = Self {
+        spare_off: 0,
+        running: false,
+        live: Meter([0; COUNTERS]),
+        total: Meter([0; COUNTERS]),
+    };
+}
+
+fn meter_of(b: &Bank, spare_off: u64, t: u64) -> DiskMeter {
+    let (total, run) = total_in(b, spare_off, t);
+    match run {
+        Some((_, live)) => DiskMeter {
+            spare_off,
+            running: true,
+            live,
+            total,
+        },
+        None => DiskMeter {
+            spare_off,
+            running: false,
+            live: Meter::default(),
+            total,
+        },
+    }
+}
+
+/// Snapshot `spare_off` without changing counters or quotas.
+pub fn disk_meter(spare_off: u64) -> DiskMeter {
+    let t = now();
+    locked(|b| meter_of(b, spare_off, t))
+}
+
+/// Snapshot every disk in `offs` under one clock read and one bank lock.
+/// Returns the number of rows written.
+pub fn snapshot_disks(offs: &[u64], out: &mut [DiskMeter]) -> usize {
+    let t = now();
+    let n = offs.len().min(out.len());
+    locked(|b| {
+        for i in 0..n {
+            out[i] = meter_of(b, offs[i], t);
+        }
+    });
+    n
+}
+
 // ---- RAM admission --------------------------------------------------------
 
 /// `ram_mib` fits the ceiling of `spare_off`.

@@ -397,31 +397,50 @@ fn format_http_html(status: u16, content_type: &str, body: &[u8], out: &mut [u8]
     Some(need)
 }
 
+/// Header room reserved at the front of an in-place reply.
+const HTTP_HEADER_ROOM: usize = 384;
+
+/// Render a 200 body inside `out`, so a large body needs no stack copy.
+/// `cap` is the maximum body size. A zero-length render is a size refusal.
+fn render_in_place(
+    out: &mut [u8],
+    cap: usize,
+    content_type: &str,
+    render: impl FnOnce(&mut [u8]) -> usize,
+) -> Option<usize> {
+    let end = out.len().min(HTTP_HEADER_ROOM + cap);
+    let n = if end > HTTP_HEADER_ROOM {
+        render(&mut out[HTTP_HEADER_ROOM..end])
+    } else {
+        0
+    };
+    if n == 0 {
+        if content_type.starts_with("application/json") {
+            return format_http_response(
+                409,
+                "application/json",
+                b"{\"ok\":false,\"reason\":\"size\"}",
+                out,
+            );
+        }
+        return format_http_response(409, "text/plain; charset=utf-8", b"metrics truncated", out);
+    }
+    let header = HeaderBuf::new(200, status_text(200), content_type, n);
+    if header.len() > HTTP_HEADER_ROOM || header.len().saturating_add(n) > out.len() {
+        return format_http_response(500, "text/plain; charset=utf-8", b"reply truncated", out);
+    }
+    out[..header.len()].copy_from_slice(header.as_bytes());
+    out.copy_within(HTTP_HEADER_ROOM..HTTP_HEADER_ROOM + n, header.len());
+    Some(header.len() + n)
+}
+
 /// Render a 200 JSON body inside `out`, so a large body needs no stack copy.
 fn render_json_in_place(
     out: &mut [u8],
     cap: usize,
     render: impl FnOnce(&mut [u8]) -> usize,
 ) -> Option<usize> {
-    const ROOM: usize = 384;
-    let end = out.len().min(ROOM + cap);
-    let n = if end > ROOM {
-        render(&mut out[ROOM..end])
-    } else {
-        0
-    };
-    if n == 0 {
-        return format_http_response(
-            409,
-            "application/json",
-            b"{\"ok\":false,\"reason\":\"size\"}",
-            out,
-        );
-    }
-    let header = HeaderBuf::new(200, status_text(200), "application/json", n);
-    out[..header.len()].copy_from_slice(header.as_bytes());
-    out.copy_within(ROOM..ROOM + n, header.len());
-    Some(header.len() + n)
+    render_in_place(out, cap, "application/json", render)
 }
 
 /// Tiny fixed header builder (no alloc).
@@ -743,6 +762,21 @@ pub fn handle_http_request(
         }
     }
     // ADR-021 B17: `/perc/topology` and `/perc/pin/{off}` are served here too.
+    // ADR-021 E14. Prometheus scrape. Authenticated; idle GETs stay passive.
+    if parsed.path == crate::mgmt::metrics::METRICS_PATH {
+        if !authorize() {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        if !matches!(parsed.method, RestMethod::Get) {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        return render_in_place(
+            out,
+            crate::mgmt::metrics::METRICS_BODY_CAP,
+            crate::mgmt::metrics::METRICS_CONTENT_TYPE,
+            crate::mgmt::metrics::render_metrics,
+        );
+    }
     // ADR-021 B18. `/perc/quota/{off}` is served by the guest catalog. The
     // meters of every disk can outgrow its body, so they render in place.
     if parsed.path == crate::mgmt::guest_quota::METERING_PATH {

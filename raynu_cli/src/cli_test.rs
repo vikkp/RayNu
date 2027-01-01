@@ -26,6 +26,7 @@ const ROUTES: &[(&str, &str, &str)] = &[
     ("host overview", "GET", "/host/overview"),
     ("host clock", "GET", "/host/clock"),
     ("host hardware", "GET", "/host/hardware"),
+    ("host metrics", "GET", "/metrics"),
     ("host hardware-poll", "POST", "/host/hardware/poll"),
     ("host idrac get", "GET", "/host/idrac"),
     ("host idrac clear --yes", "POST", "/host/idrac/clear"),

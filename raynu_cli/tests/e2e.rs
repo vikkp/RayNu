@@ -698,6 +698,13 @@ fn host_configuration() {
     );
     c.run("host clock").ok();
     assert!(c.run("host hardware").ok().out.contains("[topo]"));
+    let metrics = c.run("host metrics").ok();
+    assert!(
+        metrics.out.contains("# HELP raynu_host_uptime_seconds")
+            && metrics.out.contains("# TYPE raynu_guest_up gauge"),
+        "{}",
+        metrics.out
+    );
     c.run("host hardware-poll").code(5);
 
     let pin = "cd".repeat(32);
