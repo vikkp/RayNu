@@ -332,6 +332,13 @@ struct Fabric {
     nop_echo: bool,
     check_condition: bool,
     stall0: bool,
+    stall1: bool,
+    oper_hold: bool,
+    short_read: bool,
+    sparse_read: bool,
+    bad_r2t: bool,
+    soft_close0: bool,
+    last_login: Vec<u8>,
 }
 
 impl Fabric {
@@ -350,6 +357,13 @@ impl Fabric {
             nop_echo: true,
             check_condition: false,
             stall0: false,
+            stall1: false,
+            oper_hold: false,
+            short_read: false,
+            sparse_read: false,
+            bad_r2t: false,
+            soft_close0: false,
+            last_login: Vec::new(),
         }
     }
 
@@ -422,7 +436,7 @@ impl Fabric {
     }
 
     fn handle(&mut self, path: usize) {
-        if self.stall0 && path == 0 {
+        if (self.stall0 && path == 0) || (self.stall1 && path == 1) {
             return;
         }
         loop {
@@ -447,7 +461,10 @@ impl Fabric {
 
     fn dispatch(&mut self, path: usize, bhs: &[u8; 48], data: &[u8]) {
         match wire::opcode(bhs) {
-            wire::OP_LOGIN_REQ => self.on_login(path, bhs, data),
+            wire::OP_LOGIN_REQ => {
+                self.last_login = data.to_vec();
+                self.on_login(path, bhs, data);
+            }
             wire::OP_TEXT_REQ => {
                 let mut body = Vec::new();
                 body.extend_from_slice(b"TargetName=iqn.tgt\0");
@@ -535,13 +552,32 @@ impl Fabric {
             return;
         }
         if csg == wire::STAGE_SECURITY {
+            let discovery = wire::find_kv(data, b"SessionType") == Some(b"Discovery");
+            let nsg = if discovery {
+                wire::STAGE_FULL
+            } else {
+                wire::STAGE_OPERATIONAL
+            };
+            if discovery {
+                self.p[path].tsih = 1;
+            }
             Self::login_rsp(
                 &mut self.p[path],
                 true,
                 wire::STAGE_SECURITY,
-                wire::STAGE_OPERATIONAL,
+                nsg,
                 0,
                 b"AuthMethod=None\0",
+            );
+        } else if self.oper_hold {
+            self.oper_hold = false;
+            Self::login_rsp(
+                &mut self.p[path],
+                false,
+                wire::STAGE_OPERATIONAL,
+                wire::STAGE_OPERATIONAL,
+                0,
+                b"MaxRecvDataSegmentLength=8192\0",
             );
         } else {
             self.p[path].tsih = 1;
@@ -610,9 +646,23 @@ impl Fabric {
                     Self::push_pdu(&mut self.p[path], bhs, &[]);
                     return;
                 }
+                if self.sparse_read {
+                    let mut bhs = [0u8; 48];
+                    bhs[0] = wire::OP_DATA_IN;
+                    bhs[1] = 0x81;
+                    bhs[16..20].copy_from_slice(&self.p[path].scsi_itt.to_be_bytes());
+                    bhs[24..28].copy_from_slice(&self.p[path].stat_sn.to_be_bytes());
+                    bhs[40..44].copy_from_slice(&512u32.to_be_bytes());
+                    self.p[path].stat_sn = self.p[path].stat_sn.wrapping_add(1);
+                    Self::push_pdu(&mut self.p[path], bhs, &[0u8; 512]);
+                    return;
+                }
                 let mut data = vec![0u8; n];
                 if off + n <= self.lun.len() {
                     data.copy_from_slice(&self.lun[off..off + n]);
+                }
+                if self.short_read && data.len() > 512 {
+                    data.truncate(512);
                 }
                 Self::data_in(&mut self.p[path], &data);
             }
@@ -633,7 +683,12 @@ impl Fabric {
                 r2t[16..20].copy_from_slice(&self.p[path].scsi_itt.to_be_bytes());
                 r2t[20..24].copy_from_slice(&1u32.to_be_bytes());
                 r2t[24..28].copy_from_slice(&self.p[path].stat_sn.to_be_bytes());
-                r2t[44..48].copy_from_slice(&self.p[path].write_left.to_be_bytes());
+                let want = if self.bad_r2t {
+                    self.p[path].write_left.saturating_add(512)
+                } else {
+                    self.p[path].write_left
+                };
+                r2t[44..48].copy_from_slice(&want.to_be_bytes());
                 Self::push_pdu(&mut self.p[path], r2t, &[]);
             }
             _ => Self::scsi_rsp(&mut self.p[path], 2),
@@ -670,6 +725,9 @@ impl IscsiIo for Fabric {
         Ok(())
     }
     fn is_up(&self, path: u8) -> bool {
+        if self.soft_close0 && path == 0 {
+            return false;
+        }
         self.p[path as usize].up
     }
     fn send(&mut self, path: u8, data: &[u8]) -> Result<usize, &'static str> {
@@ -681,6 +739,9 @@ impl IscsiIo for Fabric {
         Ok(data.len())
     }
     fn recv(&mut self, path: u8, buf: &mut [u8]) -> Result<usize, &'static str> {
+        if self.soft_close0 && path == 0 {
+            return Ok(0);
+        }
         if !self.p[path as usize].up && self.p[path as usize].out.is_empty() {
             return Err("reset");
         }
@@ -690,6 +751,9 @@ impl IscsiIo for Fabric {
         Ok(n)
     }
     fn peer_closed(&self, path: u8) -> bool {
+        if self.soft_close0 && path == 0 {
+            return true;
+        }
         self.p[path as usize].closed
     }
     fn abort(&mut self, path: u8) {
@@ -1237,4 +1301,228 @@ fn chap_user_rejects_json_breakers() {
     assert!(!chap_field_ok(b"us\"er"));
     assert!(!chap_field_ok(b"us\\er"));
     assert!(chap_field_ok(b"user"));
+}
+
+#[test]
+fn oper_recv_accepts_t0_then_full_feature() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    io.oper_hold = true;
+    login_ok(&mut io);
+}
+
+#[test]
+fn discovery_login_omits_normal_only_keys() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    start_discover().unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let keys = String::from_utf8_lossy(&io.last_login);
+    assert!(!keys.contains("InitialR2T"), "{keys}");
+    assert!(!keys.contains("ImmediateData"), "{keys}");
+    assert!(!keys.contains("FirstBurstLength"), "{keys}");
+    assert!(!keys.contains("MaxBurstLength"), "{keys}");
+    assert!(!keys.contains("MaxConnections"), "{keys}");
+}
+
+#[test]
+fn half_configured_chap_is_400() {
+    let _rig = Rig::new();
+    let user_only = r#"{"enabled":true,"target_iqn":"iqn.tgt","path0_ip":"10.99.99.10","path0_port":3260,"chap_user":"user"}"#;
+    let (st, body) = rest(RestMethod::Post, CONFIG_PATH, true, user_only);
+    assert_eq!(st, 400, "{body}");
+    assert!(body.contains("badchap"), "{body}");
+    let secret_only = r#"{"enabled":true,"target_iqn":"iqn.tgt","path0_ip":"10.99.99.10","path0_port":3260,"chap_secret":"secret"}"#;
+    let (st, body) = rest(RestMethod::Post, CONFIG_PATH, true, secret_only);
+    assert_eq!(st, 400, "{body}");
+    assert!(body.contains("badchap"), "{body}");
+}
+
+#[test]
+fn short_and_sparse_datain_and_oob_r2t_are_refused() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.lun[..1024].fill(0x5a);
+    io.short_read = true;
+    start_rw_read(0, 1024).unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"last_ok\":false"), "{body}");
+
+    io.short_read = false;
+    io.sparse_read = true;
+    start_rw_read(0, 1024).unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"last_ok\":false"), "{body}");
+
+    io.sparse_read = false;
+    io.bad_r2t = true;
+    io.lun[..512].fill(0);
+    start_rw_write(0, &[0x11u8; 512]).unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    assert_eq!(&io.lun[..512], &[0u8; 512]);
+}
+
+#[test]
+fn path1_login_timeout_keeps_path0() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    io.stall1 = true;
+    start_login().unwrap();
+    drive(&mut io, 40);
+    io.now = io.now.saturating_add(16_000);
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"logged_in\":true"), "{body}");
+    assert!(body.contains("\"path0\":{\"state\":\"ready\""), "{body}");
+}
+
+#[test]
+fn probe_peer_closed_degrades_only_dead_path() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.soft_close0 = true;
+    start_probe().unwrap();
+    drive(&mut io, 2000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"path0\":{\"state\":\"degraded\""), "{body}");
+    assert!(body.contains("\"path1\":{\"state\":\"ready\""), "{body}");
+}
+
+#[test]
+fn config_and_discover_refuse_while_logged_in() {
+    let _rig = Rig::new();
+    save_cfg(false);
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    let save =
+        r#"{"enabled":true,"target_iqn":"iqn.tgt","path0_ip":"10.99.99.10","path0_port":3260}"#;
+    let (st, body) = rest(RestMethod::Post, CONFIG_PATH, true, save);
+    assert_eq!(st, 409, "{body}");
+    assert!(body.contains("logged_in"), "{body}");
+    let (st, body) = rest(RestMethod::Post, DISCOVER_PATH, true, "{}");
+    assert_eq!(st, 409, "{body}");
+    assert!(body.contains("logged_in"), "{body}");
+}
+
+#[test]
+fn status_json_worst_case_fits_list_cap() {
+    let _rig = Rig::new();
+    reset_for_test();
+    with_iscsi(|sh| {
+        sh.target_n = 16;
+        for t in sh.targets.iter_mut() {
+            t.name = [b'n'; 96];
+            t.name_len = 96;
+            t.ip = [10, 0, 0, 1];
+            t.port = 3260;
+        }
+        sh.rw_len = 4096;
+        sh.last_ok = true;
+    });
+    rw_data().fill(0x5a);
+    let mut out = vec![0u8; LIST_CAP];
+    let n = status_json(&mut out);
+    assert!(n > 0 && n <= LIST_CAP, "{n}");
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(text.starts_with('{') && text.ends_with('}'));
+    assert!(text.contains("data_b64"));
+}
+
+#[test]
+fn backup_and_template_refuse_iscsi_busy() {
+    let _rig = Rig::new();
+    let d = disk_store::carve(64).unwrap();
+    save_cfg(false);
+    let mut io = Fabric::new(d.disk_bytes as usize);
+    io.disk_off = d.spare_off;
+    io.disk = vec![0u8; d.disk_bytes as usize];
+    login_ok(&mut io);
+    start_export(d.spare_off, 0).unwrap();
+    assert_eq!(
+        crate::mgmt::backup::disk_guard(d.spare_off),
+        Some("iscsi_busy")
+    );
+    crate::mgmt::backup::save_config(
+        true,
+        d.spare_off,
+        60,
+        [10, 99, 99, 10],
+        9000,
+        b"/backup/disk.raw",
+        None,
+    )
+    .unwrap();
+    let run = crate::mgmt::backup::backup_rest(
+        RestMethod::Post,
+        crate::mgmt::backup::RUN_PATH,
+        true,
+        "{}",
+    );
+    match run {
+        crate::mgmt::backup::BackupHttp::Ready { status, body, len } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&body[..len]).unwrap();
+            assert!(text.contains("iscsi_busy"), "{text}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        disk_store::set_template(d.spare_off, true).unwrap_err(),
+        "iscsi_busy"
+    );
+    let post = disk_store::disk_store_rest(
+        RestMethod::Post,
+        &format!("/perc/disks/{}/template", d.spare_off),
+        true,
+    );
+    match post {
+        disk_store::StoreHttp::Json { status, body, len } => {
+            assert_eq!(status, 409);
+            let text = core::str::from_utf8(&body[..len]).unwrap();
+            assert!(text.contains("iscsi_busy"), "{text}");
+        }
+        _ => panic!("template"),
+    }
+    drive(&mut io, 200_000);
 }

@@ -229,8 +229,12 @@ pub fn decode(buf: &[u8]) -> Option<Config> {
     }
     cfg.path.copy_from_slice(&buf[32..32 + PATH_MAX]);
     cfg.token.copy_from_slice(&buf[128..128 + TOKEN_MAX]);
-    if cfg.path[usize::from(cfg.path_len)..].iter().any(|&b| b != 0)
-        || cfg.token[usize::from(cfg.token_len)..].iter().any(|&b| b != 0)
+    if cfg.path[usize::from(cfg.path_len)..]
+        .iter()
+        .any(|&b| b != 0)
+        || cfg.token[usize::from(cfg.token_len)..]
+            .iter()
+            .any(|&b| b != 0)
     {
         return None;
     }
@@ -261,7 +265,12 @@ pub fn schedule_due(cfg: &Config, now_unix: u64) -> bool {
 }
 
 /// Write a PUT request. `None` when the path or token would break the header.
-pub fn write_put_headers(cfg: &Config, disk_bytes: u64, disk_off: u64, out: &mut [u8]) -> Option<usize> {
+pub fn write_put_headers(
+    cfg: &Config,
+    disk_bytes: u64,
+    disk_off: u64,
+    out: &mut [u8],
+) -> Option<usize> {
     if !path_ok(cfg.path_bytes()) || !token_ok(cfg.token_bytes()) || cfg.port == 0 {
         return None;
     }
@@ -736,7 +745,13 @@ fn begin_run(disk_off: u64, scheduled: bool) -> Result<(), &'static str> {
         sh.job.hasher = Sha256Stream::new();
         Ok(())
     })?;
-    audit("BackupStarted", disk_off, bytes, None, if scheduled { "scheduled" } else { "" });
+    audit(
+        "BackupStarted",
+        disk_off,
+        bytes,
+        None,
+        if scheduled { "scheduled" } else { "" },
+    );
     Ok(())
 }
 
@@ -1432,7 +1447,11 @@ pub enum BackupHttp {
     NotMine,
     Unauthorized,
     BadMethod,
-    Ready { status: u16, len: usize, body: [u8; JSON_CAP] },
+    Ready {
+        status: u16,
+        len: usize,
+        body: [u8; JSON_CAP],
+    },
 }
 
 fn refused(status: u16, why: &str) -> BackupHttp {
@@ -1451,13 +1470,18 @@ fn refused(status: u16, why: &str) -> BackupHttp {
 fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
-        "busy" | "running" | "cloning" | "snapshotting" | "thin" => 409,
+        "busy" | "running" | "cloning" | "snapshotting" | "thin" | "iscsi_busy" => 409,
         _ => 400,
     }
 }
 
 /// REST for `/perc/backup`, `/config`, `/run`, and `/cancel`.
-pub fn backup_rest(method: crate::mgmt::api::RestMethod, path: &str, authed: bool, body: &str) -> BackupHttp {
+pub fn backup_rest(
+    method: crate::mgmt::api::RestMethod,
+    path: &str,
+    authed: bool,
+    body: &str,
+) -> BackupHttp {
     use crate::mgmt::api::RestMethod;
     let mine = matches!(path, GET_PATH | CONFIG_PATH | RUN_PATH | CANCEL_PATH);
     if !mine {

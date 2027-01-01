@@ -398,12 +398,25 @@ fn format_http_html(status: u16, content_type: &str, body: &[u8], out: &mut [u8]
 }
 
 /// Render a 200 JSON body inside `out`, so a large body needs no stack copy.
-fn render_json_in_place(out: &mut [u8], cap: usize, render: impl FnOnce(&mut [u8]) -> usize) -> Option<usize> {
+fn render_json_in_place(
+    out: &mut [u8],
+    cap: usize,
+    render: impl FnOnce(&mut [u8]) -> usize,
+) -> Option<usize> {
     const ROOM: usize = 384;
     let end = out.len().min(ROOM + cap);
-    let n = if end > ROOM { render(&mut out[ROOM..end]) } else { 0 };
+    let n = if end > ROOM {
+        render(&mut out[ROOM..end])
+    } else {
+        0
+    };
     if n == 0 {
-        return format_http_response(409, "application/json", b"{\"ok\":false,\"reason\":\"size\"}", out);
+        return format_http_response(
+            409,
+            "application/json",
+            b"{\"ok\":false,\"reason\":\"size\"}",
+            out,
+        );
     }
     let header = HeaderBuf::new(200, status_text(200), "application/json", n);
     out[..header.len()].copy_from_slice(header.as_bytes());
@@ -652,11 +665,7 @@ pub fn handle_http_request(
     // Spare image is latched: Overview chooses boot-as-is or a clean
     // reinstall before RayNu-F. Host tests have no image latch, so POST
     // is 409. Not an iron marker.
-    match crate::mgmt::perc_boot_choice::perc_choice_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-    ) {
+    match crate::mgmt::perc_boot_choice::perc_choice_rest(parsed.method, parsed.path, authorize()) {
         crate::mgmt::perc_boot_choice::PercChoiceHttp::NotMine => {}
         crate::mgmt::perc_boot_choice::PercChoiceHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -705,11 +714,7 @@ pub fn handle_http_request(
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
-    match crate::mgmt::disk_store::disk_store_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-    ) {
+    match crate::mgmt::disk_store::disk_store_rest(parsed.method, parsed.path, authorize()) {
         crate::mgmt::disk_store::StoreHttp::NotMine => {}
         crate::mgmt::disk_store::StoreHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -750,17 +755,21 @@ pub fn handle_http_request(
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
         return if parsed.path == "/perc/snapshots" {
-            render_json_in_place(out, crate::mgmt::guest_snap::LIST_CAP, crate::mgmt::guest_snap::list_json)
+            render_json_in_place(
+                out,
+                crate::mgmt::guest_snap::LIST_CAP,
+                crate::mgmt::guest_snap::list_json,
+            )
         } else {
-            render_json_in_place(out, crate::mgmt::guest_snap::STATUS_CAP, crate::mgmt::guest_snap::status_json)
+            render_json_in_place(
+                out,
+                crate::mgmt::guest_snap::STATUS_CAP,
+                crate::mgmt::guest_snap::status_json,
+            )
         };
     }
-    match crate::mgmt::backup::backup_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-        http_body(raw),
-    ) {
+    match crate::mgmt::backup::backup_rest(parsed.method, parsed.path, authorize(), http_body(raw))
+    {
         crate::mgmt::backup::BackupHttp::NotMine => {}
         crate::mgmt::backup::BackupHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -786,7 +795,15 @@ pub fn handle_http_request(
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
         crate::mgmt::iscsi_store::IscsiHttp::Ready { status, len } => {
+            if status == 200 && parsed.method == RestMethod::Get && parsed.path == "/perc/iscsi" {
+                return render_json_in_place(
+                    out,
+                    crate::mgmt::iscsi_store::LIST_CAP,
+                    crate::mgmt::iscsi_store::status_json,
+                );
+            }
             let body = crate::mgmt::iscsi_store::json_bytes();
+            let _ = len;
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
@@ -855,11 +872,7 @@ pub fn handle_http_request(
     }
     // ADR-021 A7. Stage, roll back, or keep a spare slot. The chunk body
     // is binary and is handled before this UTF-8 parser.
-    match crate::mgmt::fw_update::host_update_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-    ) {
+    match crate::mgmt::fw_update::host_update_rest(parsed.method, parsed.path, authorize()) {
         crate::mgmt::fw_update::UpdateHttp::NotMine => {}
         crate::mgmt::fw_update::UpdateHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -907,7 +920,9 @@ pub fn handle_http_request(
                     crate::mgmt::megaraid::flush_idrac();
                     format_http_response(200, "application/json", b"{\"ok\":true}", out)
                 }
-                Err(_) => format_http_response(400, "text/plain; charset=utf-8", b"bad request", out),
+                Err(_) => {
+                    format_http_response(400, "text/plain; charset=utf-8", b"bad request", out)
+                }
             };
         }
         if parsed.path == "/host/idrac/clear" && matches!(parsed.method, RestMethod::Post) {
@@ -917,7 +932,12 @@ pub fn handle_http_request(
         }
         if parsed.path == "/host/hardware/poll" && matches!(parsed.method, RestMethod::Post) {
             if !crate::idrac::hw_events::poll_now() {
-                return format_http_response(409, "text/plain; charset=utf-8", b"unconfigured", out);
+                return format_http_response(
+                    409,
+                    "text/plain; charset=utf-8",
+                    b"unconfigured",
+                    out,
+                );
             }
             return format_http_response(200, "application/json", b"{\"ok\":true}", out);
         }
@@ -968,11 +988,7 @@ pub fn handle_http_request(
     }
     // ADR-021 D9. Overview saves the management address for the next boot.
     // This listener stays on the address it already bound.
-    match crate::mgmt::host_addr::host_addr_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-    ) {
+    match crate::mgmt::host_addr::host_addr_rest(parsed.method, parsed.path, authorize()) {
         crate::mgmt::host_addr::HostAddrHttp::NotMine => {}
         crate::mgmt::host_addr::HostAddrHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -986,11 +1002,7 @@ pub fn handle_http_request(
     }
     // ADR-021 D12. Overview saves port roles for the next boot.
     // This boot's rings stay on the functions they already bound.
-    match crate::mgmt::port_roles::host_ports_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-    ) {
+    match crate::mgmt::port_roles::host_ports_rest(parsed.method, parsed.path, authorize()) {
         crate::mgmt::port_roles::HostPortsHttp::NotMine => {}
         crate::mgmt::port_roles::HostPortsHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -1039,7 +1051,12 @@ pub fn handle_http_request(
             }
             crate::mgmt::fb_console::ConsolePath::Fb { slot, y, hash } => {
                 if !matches!(parsed.method, RestMethod::Get) {
-                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                    return format_http_response(
+                        400,
+                        "text/plain; charset=utf-8",
+                        b"bad request",
+                        out,
+                    );
                 }
                 return match crate::mgmt::fb_console::with_frame(slot, y, hash, |body| {
                     format_http_response(200, "application/octet-stream", body, out)
@@ -1055,7 +1072,12 @@ pub fn handle_http_request(
             }
             crate::mgmt::fb_console::ConsolePath::Mouse { slot } => {
                 if !matches!(parsed.method, RestMethod::Post) {
-                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                    return format_http_response(
+                        400,
+                        "text/plain; charset=utf-8",
+                        b"bad request",
+                        out,
+                    );
                 }
                 return match crate::mgmt::fb_console::take_mouse(slot, http_body(raw).as_bytes()) {
                     crate::mgmt::fb_console::KbdResult::Bad => {
@@ -1073,9 +1095,17 @@ pub fn handle_http_request(
             }
             crate::mgmt::fb_console::ConsolePath::Kbd { slot } => {
                 if !matches!(parsed.method, RestMethod::Post) {
-                    return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+                    return format_http_response(
+                        400,
+                        "text/plain; charset=utf-8",
+                        b"bad request",
+                        out,
+                    );
                 }
-                return match crate::mgmt::fb_console::take_scancodes(slot, http_body(raw).as_bytes()) {
+                return match crate::mgmt::fb_console::take_scancodes(
+                    slot,
+                    http_body(raw).as_bytes(),
+                ) {
                     crate::mgmt::fb_console::KbdResult::Bad => {
                         format_http_response(400, "text/plain; charset=utf-8", b"bad hex", out)
                     }

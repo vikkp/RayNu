@@ -529,12 +529,8 @@ pub fn arm_bcm5720_coexist() -> bool {
         {
             COEXIST_UDP_HANDLE = Some(udp_handle);
         }
-        let f3_rx = tcp::SocketBuffer::new(
-            (&mut *core::ptr::addr_of_mut!(F3_RX)).as_mut_slice(),
-        );
-        let f3_tx = tcp::SocketBuffer::new(
-            (&mut *core::ptr::addr_of_mut!(F3_TX)).as_mut_slice(),
-        );
+        let f3_rx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(F3_RX)).as_mut_slice());
+        let f3_tx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(F3_TX)).as_mut_slice());
         F3_HANDLE = Some(sockets.add(tcp::Socket::new(f3_rx, f3_tx)));
         let bk_rx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(BK_RX)).as_mut_slice());
         let bk_tx = tcp::SocketBuffer::new((&mut *core::ptr::addr_of_mut!(BK_TX)).as_mut_slice());
@@ -733,8 +729,7 @@ fn d10_ntp_tick(sockets: &mut SocketSet) {
 /// is not set.
 fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
     use crate::idrac::redfish_live::{
-        self, http_complete_eof, parse_power_json, parse_thermal_json, valid_redfish_path,
-        WalkStep,
+        self, http_complete_eof, parse_power_json, parse_thermal_json, valid_redfish_path, WalkStep,
     };
     let cfg = redfish_live::config();
     if !cfg.configured {
@@ -870,8 +865,7 @@ fn f3_redfish_tick(iface: &mut Interface, sockets: &mut SocketSet) {
                         Ok(thermal) => {
                             F3_THERMAL = thermal;
                             f3_abort(sockets, handle);
-                            if !f3_begin(iface, sockets, handle, crate::arch::cpu::rdtsc(), false)
-                            {
+                            if !f3_begin(iface, sockets, handle, crate::arch::cpu::rdtsc(), false) {
                                 f3_fail(sockets, handle, now_ms, b"connect");
                             }
                             return;
@@ -1056,7 +1050,7 @@ impl crate::mgmt::backup::ExportIo for BkIo<'_, '_> {
             BK_SEQ = BK_SEQ.wrapping_add(1);
             BK_SEQ
         };
-        let local = 57344 + (seq % 8191);
+        let local = 57344 + (seq % 4096);
         let remote = (
             IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])),
             port,
@@ -1240,7 +1234,8 @@ fn f3_request(cfg: &crate::idrac::redfish_live::IdracConfig, path: &[u8], out: &
     let mut tok = [0u8; 160];
     let ul = cfg.user_len as usize;
     let pl = cfg.pass_len as usize;
-    if let Some(tn) = crate::idrac::redfish_live::basic_token(&cfg.user[..ul], &cfg.pass[..pl], &mut tok)
+    if let Some(tn) =
+        crate::idrac::redfish_live::basic_token(&cfg.user[..ul], &cfg.pass[..pl], &mut tok)
     {
         put(&tok[..tn]);
     }
@@ -1358,7 +1353,15 @@ fn f3_publish(
         unsafe {
             F3_PRINTED = word;
         }
-        f3_print(thermal.temp_n, max_c, thermal.fan_n, max_rpm, ok, power.psu_n, power.total_watts);
+        f3_print(
+            thermal.temp_n,
+            max_c,
+            thermal.fan_n,
+            max_rpm,
+            ok,
+            power.psu_n,
+            power.total_watts,
+        );
     }
 }
 

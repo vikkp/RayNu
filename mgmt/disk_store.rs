@@ -177,7 +177,9 @@ pub fn reset_for_test() {
 }
 
 fn checksum(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
+    bytes
+        .iter()
+        .fold(0u32, |a, b| a.wrapping_add(u32::from(*b)))
 }
 
 pub fn encode_table(table: &DiskTable, buf: &mut [u8; 512]) -> bool {
@@ -362,7 +364,13 @@ fn disk_ent_of(off: u64) -> Option<DiskEnt> {
 
 /// Attach in memory. Refuses a second attach, a small VD, and a foreign GPT
 /// unless `force` is set. Does not write VD LBA 0.
-pub fn attach_vd(id: u8, bytes: u64, foreign: bool, raynu_sig: bool, force: bool) -> Result<(), &'static str> {
+pub fn attach_vd(
+    id: u8,
+    bytes: u64,
+    foreign: bool,
+    raynu_sig: bool,
+    force: bool,
+) -> Result<(), &'static str> {
     if attached() {
         return Err("already_attached");
     }
@@ -389,7 +397,11 @@ pub fn attach_vd(id: u8, bytes: u64, foreign: bool, raynu_sig: bool, force: bool
 }
 
 pub fn disk_known(off: u64) -> bool {
-    with_table(|t| t.ents[..t.count as usize].iter().any(|e| e.spare_off == off))
+    with_table(|t| {
+        t.ents[..t.count as usize]
+            .iter()
+            .any(|e| e.spare_off == off)
+    })
 }
 
 pub fn disk_bytes_of(off: u64) -> Option<u64> {
@@ -415,8 +427,7 @@ pub fn busy(off: u64) -> bool {
             continue;
         }
         let hit = crate::guest::slot::with_slot(slot, || {
-            crate::mgmt::perc_boot_choice::armed_tail()
-                .is_some_and(|(o, _)| o == off)
+            crate::mgmt::perc_boot_choice::armed_tail().is_some_and(|(o, _)| o == off)
         });
         if hit {
             return true;
@@ -560,6 +571,9 @@ pub fn set_template(off: u64, on: bool) -> Result<(), &'static str> {
     if clone_blocked(off) {
         return Err("cloning");
     }
+    if crate::mgmt::iscsi_store::is_busy_disk(off) {
+        return Err("iscsi_busy");
+    }
     snap_guard(off)?;
     if on && (autostarted(off) || shown_autostart(off)) {
         return Err("autostart");
@@ -613,7 +627,10 @@ fn last_fit(table: &DiskTable, need: u64, ceiling: u64) -> Option<u64> {
     for e in table.ents[..n].iter().rev() {
         let start = end.checked_sub(need)? & !(ALIGN - 1);
         let occupied_end = e.spare_off.saturating_add(occ_bytes(*e));
-        if start >= occupied_end && start >= table.data_start_off && start.saturating_add(need) <= end {
+        if start >= occupied_end
+            && start >= table.data_start_off
+            && start.saturating_add(need) <= end
+        {
             return Some(start);
         }
         if e.spare_off < end {
@@ -691,10 +708,7 @@ pub fn ensure_large_iso_extent(iso_bytes: u64) -> Result<u64, &'static str> {
     if iso_bytes == 0 || iso_bytes % 512 != 0 {
         return Err("align");
     }
-    let need = iso_bytes
-        .checked_add(ALIGN - 1)
-        .ok_or("align")?
-        & !(ALIGN - 1);
+    let need = iso_bytes.checked_add(ALIGN - 1).ok_or("align")? & !(ALIGN - 1);
     let cap = ceiling().ok_or("ceiling")?;
     with_table(|t| {
         if let Some(e) = t.ents[..t.count as usize]
@@ -737,7 +751,10 @@ pub fn delete_large_iso_extent() -> Result<(), &'static str> {
     }
     with_table(|t| {
         let n = t.count as usize;
-        let Some(i) = t.ents[..n].iter().position(|e| e.flags == DISK_FLAG_LARGE_ISO) else {
+        let Some(i) = t.ents[..n]
+            .iter()
+            .position(|e| e.flags == DISK_FLAG_LARGE_ISO)
+        else {
             return Err("empty");
         };
         let prev = *t;
@@ -1374,7 +1391,8 @@ pub fn vds_json(buf: &mut [u8]) -> usize {
         if !put(buf, &mut n, b",\"bytes\":") || !put_u64(buf, &mut n, v.size_bytes) {
             return 0;
         }
-        if !put(buf, &mut n, b",\"gib\":") || !put_u64(buf, &mut n, v.size_bytes / (1024 * 1024 * 1024))
+        if !put(buf, &mut n, b",\"gib\":")
+            || !put_u64(buf, &mut n, v.size_bytes / (1024 * 1024 * 1024))
         {
             return 0;
         }
@@ -1423,7 +1441,11 @@ pub fn vds_json(buf: &mut [u8]) -> usize {
 pub enum StoreHttp {
     NotMine,
     Unauthorized,
-    Json { status: u16, len: usize, body: [u8; 4096] },
+    Json {
+        status: u16,
+        len: usize,
+        body: [u8; 4096],
+    },
 }
 
 /// `GET /perc/vds`, `POST /perc/vds/{id}/attach`, `POST /perc/vds/{id}/attach/force`,
@@ -1656,7 +1678,11 @@ fn disk_post(rest: &str, body: &mut [u8; 4096]) -> StoreHttp {
 
 fn json_install(slot: usize, body: &mut [u8; 4096]) -> StoreHttp {
     let mut n = 0usize;
-    let _ = put(body, &mut n, b"{\"ok\":true,\"reason\":\"install\",\"slot\":");
+    let _ = put(
+        body,
+        &mut n,
+        b"{\"ok\":true,\"reason\":\"install\",\"slot\":",
+    );
     let _ = put_u64(body, &mut n, slot as u64);
     let _ = put(body, &mut n, b"}");
     StoreHttp::Json {
@@ -1893,8 +1919,8 @@ mod tests {
         LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
     use crate::mgmt::megaraid::{
-        datastore_last_lba, disk_table_lba, iso_meta_lba, vd_size_usable,
-        DiscoveredVd, HIGH_META_RESERVE, IRON_LD1_BYTES,
+        datastore_last_lba, disk_table_lba, iso_meta_lba, vd_size_usable, DiscoveredVd,
+        HIGH_META_RESERVE, IRON_LD1_BYTES,
     };
 
     fn gib(n: u64) -> u64 {
@@ -1943,7 +1969,10 @@ mod tests {
             assert!(map.slot_lba[0] < map.slot_lba[1]);
             assert!(map.slot_lba[1] < map.header_lba);
             assert!(map.header_lba < idrac);
-            assert!(map.header_lba < ports, "port roles above the firmware header");
+            assert!(
+                map.header_lba < ports,
+                "port roles above the firmware header"
+            );
             assert!(map.header_lba < iso);
             let floor0 = crate::mgmt::iso_library::library_floor(bytes, 0).unwrap();
             assert_eq!(floor0, bytes - HIGH_META_RESERVE);
@@ -2265,10 +2294,7 @@ mod tests {
         });
         assert!(crate::mgmt::guest_cpu::save(off, 4).is_ok());
         crate::arch::host_smp::set_cores_online_for_test(2);
-        assert_eq!(
-            crate::mgmt::guest_cpu::start_refusal(off),
-            Some((4, 2))
-        );
+        assert_eq!(crate::mgmt::guest_cpu::start_refusal(off), Some((4, 2)));
         let refused = disk_store_rest(
             RestMethod::Post,
             &format!("/perc/disks/{off}/install"),

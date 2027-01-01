@@ -539,9 +539,14 @@ pub fn parse_logout_rsp(bhs: &[u8]) -> Option<u8> {
 }
 
 fn put_lun(bhs: &mut [u8; BHS_LEN], lun: u16) {
-    bhs[8] = 0;
-    bhs[9] = 0;
-    bhs[8..10].copy_from_slice(&lun.to_be_bytes());
+    let enc = if lun <= 255 {
+        lun
+    } else if lun <= 16383 {
+        0x4000 | lun
+    } else {
+        0
+    };
+    bhs[8..10].copy_from_slice(&enc.to_be_bytes());
 }
 
 pub fn build_scsi_cmd(
@@ -926,6 +931,22 @@ pub fn login_security_keys(
         if chap { b"CHAP" } else { b"None" },
     ) {
         return None;
+    }
+    Some(n)
+}
+
+/// Discovery operational keys. RFC 7143 forbids the Normal-only burst keys.
+pub fn login_discovery_oper_keys(out: &mut [u8]) -> Option<usize> {
+    let mut n = 0usize;
+    let pairs: &[(&[u8], &[u8])] = &[
+        (b"HeaderDigest", b"None"),
+        (b"DataDigest", b"None"),
+        (b"MaxRecvDataSegmentLength", b"8192"),
+    ];
+    for (k, v) in pairs {
+        if !put_kv(out, &mut n, k, v) {
+            return None;
+        }
     }
     Some(n)
 }

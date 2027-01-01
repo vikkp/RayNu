@@ -45,7 +45,8 @@ pub const RW_PATH: &str = "/perc/iscsi/rw";
 pub const EXPORT_PATH: &str = "/perc/iscsi/export-disk";
 pub const IMPORT_PATH: &str = "/perc/iscsi/import-disk";
 pub const BODY_MAX: usize = 8192;
-pub const JSON_CAP: usize = 8192;
+pub const JSON_CAP: usize = 12 * 1024;
+pub const LIST_CAP: usize = 12 * 1024;
 
 /// LBA of the iSCSI sector: seven below the seeds, strictly below C15
 /// `backup_lba` (`seed_lba - 5`), leaving `seed_lba - 6` reserved for C19,
@@ -125,7 +126,7 @@ impl Config {
         &self.chap_secret[..usize::from(self.chap_secret_len)]
     }
     pub fn has_chap(&self) -> bool {
-        self.chap_user_len > 0
+        self.chap_user_len > 0 && self.chap_secret_len > 0
     }
     pub fn dual(&self) -> bool {
         self.path1_port != 0 && self.path1_ip != [0; 4]
@@ -258,6 +259,12 @@ pub fn decode(buf: &[u8]) -> Option<Config> {
     if !chap_field_ok(cfg.chap_user_bytes()) || !chap_field_ok(cfg.chap_secret_bytes()) {
         return None;
     }
+    if (cfg.chap_user_len == 0) != (cfg.chap_secret_len == 0) {
+        return None;
+    }
+    if cfg.lun > 16383 {
+        return None;
+    }
     Some(cfg)
 }
 
@@ -296,6 +303,8 @@ enum LoginStep {
     ChapRRecv,
     OperSend,
     OperRecv,
+    OperConfirmSend,
+    OperConfirmRecv,
 }
 
 #[derive(Clone, Copy)]
@@ -319,6 +328,7 @@ struct Path {
     rx_len: usize,
     armed: bool,
     last_progress_ms: u64,
+    oper_rounds: u8,
 }
 
 impl Path {
@@ -343,6 +353,7 @@ impl Path {
             rx_len: 0,
             armed: false,
             last_progress_ms: 0,
+            oper_rounds: 0,
         }
     }
 }
@@ -440,6 +451,7 @@ struct Job {
     last_progress_ms: u64,
     probe_path: u8,
     logout_path: u8,
+    sync_sent: bool,
 }
 
 impl Job {
@@ -458,6 +470,7 @@ impl Job {
             last_progress_ms: 0,
             probe_path: 0,
             logout_path: 0,
+            sync_sent: false,
         }
     }
     fn busy(&self) -> bool {
@@ -597,6 +610,24 @@ fn b64_buf() -> &'static mut [u8; 5472] {
     unsafe { &mut *B64_BUF.0.get() }
 }
 
+fn reset_live(sh: &mut Shared) {
+    sh.job = Job::idle();
+    sh.scsi = Scsi::idle();
+    sh.paths = [Path::idle(0), Path::idle(1)];
+    sh.lun = Lun::empty();
+    sh.target_n = 0;
+    sh.active_path = 0;
+    sh.failover_count = 0;
+}
+
+fn session_held(sh: &Shared) -> bool {
+    sh.lun.ready
+        || sh
+            .paths
+            .iter()
+            .any(|p| matches!(p.health, Health::Ready | Health::LoggingIn))
+}
+
 fn mark_dirty(sh: &mut Shared) {
     sh.gen = sh.gen.wrapping_add(1);
     sh.dirty = true;
@@ -607,10 +638,7 @@ pub fn restore(sector: &[u8]) -> bool {
         Some(cfg) => {
             with_iscsi(|sh| {
                 sh.cfg = cfg;
-                sh.job = Job::idle();
-                sh.scsi = Scsi::idle();
-                sh.paths = [Path::idle(0), Path::idle(1)];
-                sh.lun = Lun::empty();
+                reset_live(sh);
                 sh.dirty = false;
             });
             true
@@ -618,7 +646,7 @@ pub fn restore(sector: &[u8]) -> bool {
         None => {
             with_iscsi(|sh| {
                 sh.cfg = Config::empty();
-                sh.job = Job::idle();
+                reset_live(sh);
                 sh.dirty = false;
             });
             false
@@ -779,6 +807,9 @@ pub fn save_config(
     if path1_port != 0 && path1_ip == [0; 4] {
         return Err("badip");
     }
+    if lun > 16383 {
+        return Err("badlun");
+    }
     if let Some(u) = chap_user {
         if !chap_field_ok(u) {
             return Err("badchap");
@@ -793,6 +824,10 @@ pub fn save_config(
         if sh.job.busy() {
             return Err("busy");
         }
+        if session_held(sh) {
+            return Err("logged_in");
+        }
+        let prev = sh.cfg.clone();
         sh.cfg.enabled = enabled;
         sh.cfg.target_iqn.fill(0);
         sh.cfg.target_iqn[..target.len()].copy_from_slice(target);
@@ -810,6 +845,10 @@ pub fn save_config(
             sh.cfg.chap_user.fill(0);
             sh.cfg.chap_user[..u.len()].copy_from_slice(u);
             sh.cfg.chap_user_len = u.len() as u8;
+            if u.is_empty() && chap_secret.is_none() {
+                sh.cfg.chap_secret.fill(0);
+                sh.cfg.chap_secret_len = 0;
+            }
         }
         if let Some(s) = chap_secret {
             sh.cfg.chap_secret.fill(0);
@@ -819,6 +858,10 @@ pub fn save_config(
                 sh.cfg.chap_user.fill(0);
                 sh.cfg.chap_user_len = 0;
             }
+        }
+        if (sh.cfg.chap_user_len == 0) != (sh.cfg.chap_secret_len == 0) {
+            sh.cfg = prev;
+            return Err("badchap");
         }
         mark_dirty(sh);
         Ok(())
@@ -844,6 +887,9 @@ fn begin(op: Op) -> Result<(), &'static str> {
 }
 
 pub fn start_discover() -> Result<(), &'static str> {
+    if with_iscsi(|sh| session_held(sh)) {
+        return Err("logged_in");
+    }
     begin(Op::Discover)?;
     audit("IscsiDiscover", "");
     Ok(())
@@ -1151,6 +1197,8 @@ fn build_security(path: u8, discovery: bool) -> Result<(), &'static str> {
     let transit = !chap;
     let nsg = if chap {
         wire::STAGE_SECURITY
+    } else if discovery {
+        wire::STAGE_FULL
     } else {
         wire::STAGE_OPERATIONAL
     };
@@ -1259,12 +1307,24 @@ fn build_chap_r(path: u8) -> Result<(), &'static str> {
 static CHAL_LEN: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 
 fn build_oper(path: u8) -> Result<(), &'static str> {
-    let (itt, cmd, exp, isid, tsih, cid) = with_iscsi(|sh| {
+    let (itt, cmd, exp, isid, tsih, cid, discovery) = with_iscsi(|sh| {
         let p = &sh.paths[path as usize];
-        (p.itt, p.cmd_sn, p.exp_stat, p.isid, p.tsih, p.cid)
+        (
+            p.itt,
+            p.cmd_sn,
+            p.exp_stat,
+            p.isid,
+            p.tsih,
+            p.cid,
+            p.discovery,
+        )
     });
     let text = text_buf();
-    let n = wire::login_oper_keys(text).ok_or("text")?;
+    let n = if discovery {
+        wire::login_discovery_oper_keys(text).ok_or("text")?
+    } else {
+        wire::login_oper_keys(text).ok_or("text")?
+    };
     let out = tx_buf(path);
     let wire_n = wire::build_login_req(
         true,
@@ -1335,16 +1395,34 @@ fn handle_login_rsp(path: u8, expect: LoginStep) -> Result<LoginStep, &'static s
             Ok(LoginStep::ChapRSend)
         }
         LoginStep::ChapRRecv => {
-            if rsp.transit && (rsp.nsg == wire::STAGE_FULL || rsp.csg == wire::STAGE_FULL) {
+            if !rsp.transit {
+                return Err("chap");
+            }
+            if rsp.nsg == wire::STAGE_FULL || rsp.csg == wire::STAGE_FULL {
                 finish_login(path, &rsp);
                 Ok(LoginStep::Idle)
             } else {
                 Ok(LoginStep::OperSend)
             }
         }
-        LoginStep::OperRecv => {
-            finish_login(path, &rsp);
-            Ok(LoginStep::Idle)
+        LoginStep::OperRecv | LoginStep::OperConfirmRecv => {
+            if rsp.transit && rsp.nsg == wire::STAGE_FULL {
+                finish_login(path, &rsp);
+                Ok(LoginStep::Idle)
+            } else if !rsp.transit {
+                let rounds = with_iscsi(|sh| {
+                    let p = &mut sh.paths[path as usize];
+                    p.oper_rounds = p.oper_rounds.saturating_add(1);
+                    p.oper_rounds
+                });
+                if rounds > 4 {
+                    Err("login")
+                } else {
+                    Ok(LoginStep::OperConfirmSend)
+                }
+            } else {
+                Err("login")
+            }
         }
         _ => Err("login"),
     }
@@ -1481,17 +1559,36 @@ fn scsi_on_pdu(path: u8) -> Result<bool, &'static str> {
             }
             note_stat(path, di.stat_sn);
             let off = di.offset as usize;
-            if off.saturating_add(dlen) > SCSI_CAP {
+            let (got, exp) = with_iscsi(|sh| (sh.scsi.got, sh.scsi.exp_len as usize));
+            if off != got || off.saturating_add(dlen) > exp || off.saturating_add(dlen) > SCSI_CAP {
                 return Err("scsi");
             }
             scsi_buf()[off..off + dlen].copy_from_slice(&rx_buf(path)[48..48 + dlen]);
             let mut check = false;
             with_iscsi(|sh| {
-                sh.scsi.got = sh.scsi.got.max(off + dlen);
+                sh.scsi.got = off + dlen;
                 if di.status_bit {
                     sh.scsi.status = di.status;
                     sh.scsi.step = ScsiStep::Done;
-                    if di.status == 0 {
+                    let flags_bad = bhs[1] & 0x06 != 0 || di.residual != 0;
+                    let cdb0 = sh.scsi.cdb[0];
+                    let exact = matches!(
+                        cdb0,
+                        wire::SCSI_READ10
+                            | wire::SCSI_READ16
+                            | wire::SCSI_READ_CAP10
+                            | wire::SCSI_READ_CAP16
+                    );
+                    let short = if sh.scsi.exp_len == 0 {
+                        false
+                    } else if exact {
+                        sh.scsi.got != sh.scsi.exp_len as usize
+                    } else if cdb0 == wire::SCSI_INQUIRY {
+                        sh.scsi.got < 32
+                    } else {
+                        false
+                    };
+                    if di.status == 0 && !flags_bad && !short {
                         sh.paths[path as usize].cmds_ok =
                             sh.paths[path as usize].cmds_ok.saturating_add(1);
                     } else {
@@ -1509,6 +1606,15 @@ fn scsi_on_pdu(path: u8) -> Result<bool, &'static str> {
         wire::OP_R2T => {
             let r = wire::parse_r2t(&bhs).ok_or("scsi")?;
             if r.itt != with_iscsi(|sh| sh.scsi.itt) {
+                return Err("scsi");
+            }
+            let exp = with_iscsi(|sh| sh.scsi.exp_len);
+            if r.want == 0
+                || r.offset
+                    .checked_add(r.want)
+                    .map(|end| end > exp)
+                    .unwrap_or(true)
+            {
                 return Err("scsi");
             }
             note_stat(path, r.stat_sn);
@@ -1540,7 +1646,15 @@ fn scsi_on_pdu(path: u8) -> Result<bool, &'static str> {
                         sh.paths[path as usize].cmds_err.saturating_add(1);
                 }
             });
-            if rsp.status != 0 || rsp.response != 0 {
+            let cdb0 = with_iscsi(|sh| sh.scsi.cdb[0]);
+            let rw = matches!(
+                cdb0,
+                wire::SCSI_READ10 | wire::SCSI_READ16 | wire::SCSI_WRITE10 | wire::SCSI_WRITE16
+            );
+            if rsp.status != 0
+                || rsp.response != 0
+                || (rw && (rsp.flags & 0x06 != 0 || rsp.residual != 0))
+            {
                 return Err("scsi");
             }
             Ok(true)
@@ -1561,7 +1675,8 @@ fn scsi_send_data(path: u8) -> Result<(), &'static str> {
     let itt = scsi.itt;
     let off = (scsi.r2t_off as usize).saturating_add(scsi.r2t_sent as usize);
     let remain = (scsi.r2t_want.saturating_sub(scsi.r2t_sent)) as usize;
-    let want = remain.min(XFER).min(SCSI_CAP.saturating_sub(off));
+    let exp = scsi.exp_len as usize;
+    let want = remain.min(XFER).min(exp.saturating_sub(off));
     if want == 0 {
         return Err("scsi");
     }
@@ -1596,13 +1711,8 @@ fn scsi_send_data(path: u8) -> Result<(), &'static str> {
 fn transport_fail(io: &mut impl IscsiIo, path: u8, err: &str) -> bool {
     io.abort(path);
     mark_path(path, Health::Degraded, err);
-    let retry = with_iscsi(|sh| {
-        !sh.scsi.retry
-            && matches!(
-                sh.job.op,
-                Op::RwRead | Op::RwWrite | Op::Export | Op::Import | Op::Login
-            )
-    });
+    let retry =
+        with_iscsi(|sh| !sh.scsi.retry && matches!(sh.job.phase, Phase::Scsi | Phase::Cap16));
     if retry {
         if let Some(o) = other_ready(path) {
             with_iscsi(|sh| {
@@ -1637,6 +1747,15 @@ pub fn tick_iscsi(io: &mut impl IscsiIo) {
     });
     let (started, last) = with_iscsi(|sh| (sh.job.started_ms, sh.job.last_progress_ms));
     if started != 0 && now.saturating_sub(last) > STALL_MS {
+        let (op, phase, path0_ready) =
+            with_iscsi(|sh| (sh.job.op, sh.job.phase, sh.paths[0].health == Health::Ready));
+        if op == Op::Login && phase == Phase::Path1 && path0_ready {
+            io.abort(1);
+            mark_path(1, Health::Failed, "timeout");
+            with_iscsi(|sh| sh.job.last_progress_ms = now);
+            start_inquiry();
+            return;
+        }
         let path = with_iscsi(|sh| sh.job.path);
         if transport_fail(io, path, "timeout") {
             return;
@@ -1738,7 +1857,16 @@ fn drive_login(io: &mut impl IscsiIo, path: u8, discovery: bool) -> Result<bool,
             with_iscsi(|sh| sh.paths[path as usize].login = LoginStep::OperRecv);
             Ok(false)
         }
-        LoginStep::SecRecv | LoginStep::ChapARecv | LoginStep::ChapRRecv | LoginStep::OperRecv => {
+        LoginStep::OperConfirmSend => {
+            build_oper_confirm(path)?;
+            with_iscsi(|sh| sh.paths[path as usize].login = LoginStep::OperConfirmRecv);
+            Ok(false)
+        }
+        LoginStep::SecRecv
+        | LoginStep::ChapARecv
+        | LoginStep::ChapRRecv
+        | LoginStep::OperRecv
+        | LoginStep::OperConfirmRecv => {
             if !send_queued(io, path)? {
                 return Ok(false);
             }
@@ -1772,10 +1900,40 @@ fn arm_login(path: u8, discovery: bool) {
         p.rx_len = 0;
         p.cmd_sn = 1;
         p.exp_stat = 0;
+        p.oper_rounds = 0;
     });
 }
 
+fn build_oper_confirm(path: u8) -> Result<(), &'static str> {
+    let (itt, cmd, exp, isid, tsih, cid) = with_iscsi(|sh| {
+        let p = &sh.paths[path as usize];
+        (p.itt, p.cmd_sn, p.exp_stat, p.isid, p.tsih, p.cid)
+    });
+    let out = tx_buf(path);
+    let wire_n = wire::build_login_req(
+        true,
+        wire::STAGE_OPERATIONAL,
+        wire::STAGE_FULL,
+        &isid,
+        tsih,
+        itt,
+        cid,
+        cmd,
+        exp,
+        &[],
+        out,
+    )
+    .ok_or("pdu")?;
+    queue_tx(path, wire_n);
+    Ok(())
+}
+
+fn dead_peer(io: &impl IscsiIo, path: u8) -> bool {
+    !io.is_up(path) && io.peer_closed(path)
+}
+
 fn tick_discover(io: &mut impl IscsiIo) {
+    with_iscsi(|sh| sh.job.path = 0);
     let phase = with_iscsi(|sh| sh.job.phase);
     match phase {
         Phase::Path0 => {
@@ -1789,6 +1947,7 @@ fn tick_discover(io: &mut impl IscsiIo) {
                 Ok(false) => {}
                 Err(e) => {
                     io.abort(0);
+                    mark_path(0, Health::Disconnected, e);
                     finish_op(false, e);
                 }
             }
@@ -1820,8 +1979,17 @@ fn tick_discover(io: &mut impl IscsiIo) {
                 Ok(true) => {}
             }
             match recv_pdu(io, 0) {
-                Ok(false) => return,
+                Ok(false) => {
+                    if dead_peer(io, 0) {
+                        io.abort(0);
+                        mark_path(0, Health::Disconnected, "reset");
+                        finish_op(false, "reset");
+                    }
+                    return;
+                }
                 Err(e) => {
+                    io.abort(0);
+                    mark_path(0, Health::Disconnected, e);
                     finish_op(false, e);
                     return;
                 }
@@ -1847,6 +2015,7 @@ fn tick_login(io: &mut impl IscsiIo) {
     let phase = with_iscsi(|sh| sh.job.phase);
     match phase {
         Phase::Path0 => {
+            with_iscsi(|sh| sh.job.path = 0);
             if with_iscsi(|sh| {
                 sh.paths[0].login == LoginStep::Idle && sh.paths[0].health != Health::Ready
             }) {
@@ -1872,6 +2041,7 @@ fn tick_login(io: &mut impl IscsiIo) {
             }
         }
         Phase::Path1 => {
+            with_iscsi(|sh| sh.job.path = 1);
             if with_iscsi(|sh| {
                 sh.paths[1].login == LoginStep::Idle && sh.paths[1].health != Health::Ready
             }) {
@@ -2037,6 +2207,10 @@ fn tick_rw(io: &mut impl IscsiIo) {
         Ok(true) => {
             let (op, len, path) = with_iscsi(|sh| (sh.job.op, sh.job.rw_len, sh.scsi.path));
             if op == Op::RwRead {
+                if with_iscsi(|sh| sh.scsi.got) != len {
+                    finish_op(false, "scsi");
+                    return;
+                }
                 rw_data()[..len].copy_from_slice(&scsi_buf()[..len]);
             }
             let mut hasher = Sha256Stream::new();
@@ -2063,15 +2237,26 @@ fn tick_stream(io: &mut impl IscsiIo) {
                 return;
             }
             Ok(true) => {
-                let (op, done, total, disk_off) = with_iscsi(|sh| {
+                let (op, done, total, disk_off, sync_sent) = with_iscsi(|sh| {
                     (
                         sh.job.op,
                         sh.job.bytes_done,
                         sh.job.bytes_total,
                         sh.job.disk_off,
+                        sh.job.sync_sent,
                     )
                 });
+                if done >= total && sync_sent {
+                    let sha = hash_stream_placeholder();
+                    with_iscsi(|sh| sh.last_sha256 = sha);
+                    finish_op(true, "");
+                    return;
+                }
                 let chunk = ((total - done) as usize).min(XFER);
+                if op == Op::Import && with_iscsi(|sh| sh.scsi.got) != chunk {
+                    finish_op(false, "scsi");
+                    return;
+                }
                 STREAM_HASH.update(&scsi_buf()[..chunk]);
                 if op == Op::Import {
                     // ISCSI_LOCK is not held. PercLock lives inside write_disk.
@@ -2097,9 +2282,12 @@ fn tick_stream(io: &mut impl IscsiIo) {
         )
     });
     if done >= total {
-        if let Some(p) = pick_path() {
-            // best-effort sync; ignore if a previous scsi is idle
-            let _ = p;
+        if op == Op::Export && !with_iscsi(|sh| sh.job.sync_sent) {
+            if let Some(p) = pick_path() {
+                with_iscsi(|sh| sh.job.sync_sent = true);
+                start_scsi(p, false, false, 0, wire::cdb_sync10());
+                return;
+            }
         }
         let sha = hash_stream_placeholder();
         with_iscsi(|sh| sh.last_sha256 = sha);
@@ -2168,6 +2356,7 @@ impl HashHold {
 
 fn tick_logout(io: &mut impl IscsiIo) {
     let path = with_iscsi(|sh| sh.job.logout_path);
+    with_iscsi(|sh| sh.job.path = path.min(1));
     if path > 1 {
         for i in 0..2u8 {
             io.close(i);
@@ -2211,7 +2400,16 @@ fn tick_logout(io: &mut impl IscsiIo) {
         Ok(true) => {}
     }
     match recv_pdu(io, path) {
-        Ok(false) => return,
+        Ok(false) => {
+            if dead_peer(io, path) {
+                io.abort(path);
+                mark_path(path, Health::Disconnected, "");
+                with_iscsi(|sh| {
+                    sh.job.logout_path = path + 1;
+                    sh.job.phase = Phase::LogoutSend;
+                });
+            }
+        }
         Err(_) | Ok(true) => {
             io.close(path);
             mark_path(path, Health::Disconnected, "");
@@ -2226,6 +2424,7 @@ fn tick_logout(io: &mut impl IscsiIo) {
 
 fn tick_probe(io: &mut impl IscsiIo) {
     let path = with_iscsi(|sh| sh.job.probe_path);
+    with_iscsi(|sh| sh.job.path = path.min(1));
     let dual = with_iscsi(|sh| sh.cfg.dual());
     if path > 1 || (path == 1 && !dual) {
         finish_op(true, "");
@@ -2281,7 +2480,15 @@ fn tick_probe(io: &mut impl IscsiIo) {
         Ok(true) => {}
     }
     match recv_pdu(io, path) {
-        Ok(false) => return,
+        Ok(false) => {
+            if dead_peer(io, path) {
+                mark_path(path, Health::Degraded, "reset");
+                with_iscsi(|sh| {
+                    sh.job.probe_path = path + 1;
+                    sh.job.phase = Phase::NopSend;
+                });
+            }
+        }
         Err(e) => {
             mark_path(path, Health::Degraded, e);
             with_iscsi(|sh| {
@@ -2670,7 +2877,7 @@ fn status_for(why: &str) -> u16 {
     match why {
         "nodisk" => 404,
         "busy" | "running" | "cloning" | "snapshotting" | "thin" | "backing_up" | "iscsi_busy"
-        | "template" => 409,
+        | "template" | "logged_in" => 409,
         _ => 400,
     }
 }
@@ -2825,6 +3032,10 @@ fn parse_and_save(body: &str) -> Result<(), &'static str> {
             j.need(b',')?;
         }
     }
+    j.ws();
+    if j.i != j.b.len() {
+        return Err("badjson");
+    }
     let target = target.ok_or("badiqn")?;
     let init = initiator.unwrap_or(DEFAULT_INITIATOR);
     let ip0 = parse_ipv4(p0.ok_or("badip")?).ok_or("badip")?;
@@ -2880,6 +3091,10 @@ fn parse_rw(body: &str) -> Result<(), &'static str> {
             j.need(b',')?;
         }
     }
+    j.ws();
+    if j.i != j.b.len() {
+        return Err("badjson");
+    }
     let lba = lba.ok_or("badlba")?;
     match op.ok_or("badjson")? {
         b"read" => {
@@ -2904,7 +3119,7 @@ fn parse_xfer(body: &str, export: bool) -> Result<(), &'static str> {
         i: 0,
     };
     let mut off = None;
-    let mut lun_lba = 0u64;
+    let mut lun_lba = None;
     j.need(b'{')?;
     if !j.eat(b'}') {
         loop {
@@ -2912,7 +3127,7 @@ fn parse_xfer(body: &str, export: bool) -> Result<(), &'static str> {
             j.need(b':')?;
             match key {
                 b"disk_off" if off.is_none() => off = Some(j.u64()?),
-                b"lun_lba" => lun_lba = j.u64()?,
+                b"lun_lba" if lun_lba.is_none() => lun_lba = Some(j.u64()?),
                 _ => return Err("badjson"),
             }
             if j.eat(b'}') {
@@ -2921,6 +3136,11 @@ fn parse_xfer(body: &str, export: bool) -> Result<(), &'static str> {
             j.need(b',')?;
         }
     }
+    j.ws();
+    if j.i != j.b.len() {
+        return Err("badjson");
+    }
+    let lun_lba = lun_lba.unwrap_or(0);
     let off = off.ok_or("nodisk")?;
     if export {
         start_export(off, lun_lba)
