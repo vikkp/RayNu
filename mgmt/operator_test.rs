@@ -13,6 +13,14 @@ fn call(path: &str, token: Option<&str>, body: &str) -> (u16, String) {
             (status, String::from_utf8(body[..len].to_vec()).unwrap())
         }
         OperatorHttp::Unauthorized => (401, "unauthorized".into()),
+        OperatorHttp::Forbidden { role, required } => (
+            403,
+            format!(
+                "{{\"ok\":false,\"reason\":\"forbidden\",\"role\":\"{}\",\"required\":\"{}\"}}",
+                role.as_str(),
+                required.as_str()
+            ),
+        ),
         OperatorHttp::Bad => (400, "bad request".into()),
         OperatorHttp::NotMine => (404, String::new()),
     }

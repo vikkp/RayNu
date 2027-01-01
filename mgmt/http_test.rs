@@ -784,6 +784,7 @@ fn auth_token(reply: &str) -> String {
 fn e10_status_lines() {
     let mut out = [0u8; 512];
     for (code, line) in [
+        (403, "HTTP/1.1 403 Forbidden\r\n"),
         (409, "HTTP/1.1 409 Conflict\r\n"),
         (429, "HTTP/1.1 429 Too Many Requests\r\n"),
         (503, "HTTP/1.1 503 Service Unavailable\r\n"),
@@ -1092,11 +1093,15 @@ fn in_place_json_matches_the_copied_reply() {
     assert!(tiny[..n].starts_with(b"HTTP/1.1 409"));
 
     let _ = crate::mgmt::operator::restore(&[]);
-    let hw = exchange("GET /host/hardware HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n");
+    let hw =
+        exchange("GET /host/hardware HTTP/1.1\r\nAuthorization: Bearer raynu-v-bringup\r\n\r\n");
     assert!(hw.starts_with("HTTP/1.1 200"), "{hw}");
     let (head, json) = hw.split_once("\r\n\r\n").unwrap();
     assert!(head.contains(&format!("Content-Length: {}\r\n", json.len())));
-    assert!(json.starts_with("{\"topo\":") && json.ends_with("]}"), "{json}");
+    assert!(
+        json.starts_with("{\"topo\":") && json.ends_with("]}"),
+        "{json}"
+    );
     assert!(json.contains("\"storage\":{"), "{json}");
 
     // E10: a background /host/hardware poll uses passive auth and does not
@@ -1112,4 +1117,62 @@ fn in_place_json_matches_the_copied_reply() {
         "idle /host/hardware must not extend the session"
     );
     crate::mgmt::operator::reset_for_test();
+}
+
+#[test]
+fn e7_rbac_roles_and_forbidden() {
+    use crate::mgmt::operator;
+    operator::reset_for_test();
+    let creds = "vikkp\ncorrect-horse";
+    let admin = auth_token(&auth_call(
+        "POST",
+        "/auth/operator",
+        BRINGUP_AUTH_TOKEN,
+        creds,
+    ));
+    let me = auth_call("GET", "/auth/me", &admin, "");
+    assert!(me.starts_with("HTTP/1.1 200"), "{me}");
+    assert!(me.contains("\"user\":\"vikkp\""), "{me}");
+    assert!(me.contains("\"role\":\"admin\""), "{me}");
+    assert!(me.contains("\"primary\":true"), "{me}");
+
+    let created = auth_call(
+        "POST",
+        "/auth/users",
+        &admin,
+        "{\"name\":\"reader\",\"password\":\"correct-horse\",\"role\":\"auditor\"}",
+    );
+    assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+    let listed = auth_call("GET", "/auth/users", &admin, "");
+    assert!(listed.contains("\"name\":\"vikkp\""), "{listed}");
+    assert!(listed.contains("\"name\":\"reader\""), "{listed}");
+    assert!(
+        !listed.contains("salt") && !listed.contains("hash"),
+        "{listed}"
+    );
+
+    let reader = auth_token(&auth_call(
+        "POST",
+        "/auth/login",
+        "",
+        "reader\ncorrect-horse",
+    ));
+    let clock = auth_call("GET", "/host/clock", &reader, "");
+    assert!(clock.starts_with("HTTP/1.1 200"), "{clock}");
+    let denied = auth_call("POST", "/host/poweroff", &reader, "");
+    assert!(denied.starts_with("HTTP/1.1 403 Forbidden"), "{denied}");
+    assert!(denied.contains("\"reason\":\"forbidden\""), "{denied}");
+    assert!(denied.contains("\"role\":\"auditor\""), "{denied}");
+    assert!(denied.contains("\"required\":\"admin\""), "{denied}");
+    let users_denied = auth_call("GET", "/auth/users", &reader, "");
+    assert!(users_denied.starts_with("HTTP/1.1 403"), "{users_denied}");
+
+    let gone = auth_call("DELETE", "/auth/users/vikkp", &admin, "");
+    assert!(gone.starts_with("HTTP/1.1 409"), "{gone}");
+    assert!(gone.contains("primary_account"), "{gone}");
+    let deleted = auth_call("DELETE", "/auth/users/reader", &admin, "");
+    assert!(deleted.starts_with("HTTP/1.1 200"), "{deleted}");
+    let revoked = auth_call("GET", "/host/clock", &reader, "");
+    assert!(revoked.starts_with("HTTP/1.1 401"), "{revoked}");
+    operator::reset_for_test();
 }

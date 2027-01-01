@@ -34,6 +34,17 @@ paths:
   /auth/totp/disable:
     post:
       summary: Disable TOTP with the password and a current code
+  /auth/me:
+    get:
+      summary: Signed-in user, role, and whether the caller is the primary admin
+  /auth/users:
+    get:
+      summary: List local accounts without salts or password hashes
+    post:
+      summary: Create or update a non-primary local account
+  /auth/users/{name}:
+    delete:
+      summary: Delete a non-primary local account and revoke its sessions
   /host/overview:
     get:
       summary: One-poll Overview body

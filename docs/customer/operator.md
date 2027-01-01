@@ -2,7 +2,7 @@
 
 Day-to-day work happens in the browser at `https://<management-address>:8443/`. Reload the page until it answers. You do not need a serial console to see that the host is up, that a guest is running, or that an update has been saved. The [Operator CLI](#operator-cli-raynu) runs many of the same tasks from a terminal on your own machine.
 
-Last updated 2027-01-01. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 thin provisioning `C12`, datastore snapshots `C13`, disk export and import `C14`, scheduled backup `C15`, disk health `C16`, and NFSv3 datastore `C19`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
+Last updated 2027-01-01. This manual covers what has been verified on the lab Dell PowerEdge R640: Shipment 1, the Wave 11 port roles, the Wave 12 guest features `B10`, `B11`, `B12`, `B13`, `B14`, `B15`, `B16`, `B17`, and `B18`, the Wave 13 thin provisioning `C12`, datastore snapshots `C13`, disk export and import `C14`, scheduled backup `C15`, disk health `C16`, NFSv3 datastore `C19`, and iSCSI SAN `C18`, the Wave 14 operator CLI `E13` and session security `E10`, and Wave 16 FinOps metering `G5`. Addresses, guest numbers, and build IDs in the examples come from that lab.
 
 > The [Support Matrix](support-matrix.md) and [Releases & Support](support-policy.md) describe the tagged Shipment 1 release, `v0.1.9-wave9-closed`. The Wave 11, Wave 12, Wave 13, Wave 14, and Wave 16 features in this manual, and the workspace layout, come from later builds on `main`. They are not in that tag yet.
 
@@ -490,6 +490,21 @@ The same tab chooses which jacks carry management and guest traffic: **Dual (LOM
 
 In **Configure → Access & TLS**, **Save account** stores the operator name and a password of 8 to 64 characters. A saved account replaces the bring-up login.
 
+### Roles and RBAC (`E7`)
+
+The host has three roles. **Admin** can change host, security, and user settings. **Operator** can run guests, disks, snapshots, ISO, and console input. **Auditor** can read status, logs, and the audit export, and can sign out.
+
+The saved operator account is always the primary admin. It cannot be deleted or demoted. Until that account is saved, the bring-up login stays admin so first-time setup still works.
+
+An admin manages extra local accounts under **Configure → Access & TLS → Users & Roles (RBAC)**, or with:
+
+- `GET /auth/me` — signed-in user, role, and primary flag
+- `GET /auth/users` — list accounts (no salts or password hashes)
+- `POST /auth/users` — create or update a non-primary account (`name`, `password`, `role`)
+- `DELETE /auth/users/{name}` — delete a non-primary account and revoke its sessions
+
+CLI: `raynu auth me`, `raynu auth users list`, `raynu auth users add <name> --role <admin|operator|auditor> [--password ...]`, `raynu auth users delete <name>`. A signed-in caller with too weak a role gets HTTP `403` `Forbidden`.
+
 ### TLS certificate
 
 Paste one certificate into **Certificate PEM** and its PKCS#8 RSA-2048 key into **Key PEM**, then press **Save certificate**. The next connection uses it. The open page keeps the certificate it already has. **Use lab certificate** removes yours. On success the line reads `Certificate: operator` with the size in bytes.
@@ -553,6 +568,10 @@ Login saves the host, the trust setting, and the session token in `~/.config/ray
 | `raynu logs host\|guest [--follow]` | Shows the host log or a guest serial log. `logs guest <slot>` picks a slot. `--follow` keeps printing new output. |
 | `raynu api <method> <path>` | Sends a raw `GET`, `POST`, or `DELETE` request, such as `raynu api GET /host/clock`. |
 | `raynu logout` | Revokes the session on the host with `POST /auth/logout`, then removes the saved session token from your config file. |
+| `raynu auth me` | Shows the signed-in user, role, and primary flag. |
+| `raynu auth users list` | Lists local RBAC accounts. |
+| `raynu auth users add <name> --role <admin\|operator\|auditor> [--password ...]` | Creates or updates a non-primary local account. |
+| `raynu auth users delete <name>` | Deletes a non-primary local account and revokes its sessions. |
 
 Add `--json` to any command for machine-readable output.
 

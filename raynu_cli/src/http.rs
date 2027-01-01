@@ -155,6 +155,9 @@ impl Request {
     pub fn post(path: impl Into<String>) -> Self {
         Self::new(Method::Post, path)
     }
+    pub fn delete(path: impl Into<String>) -> Self {
+        Self::new(Method::Delete, path)
+    }
     pub fn header(mut self, k: &str, v: &str) -> Self {
         self.headers.push((k.into(), v.into()));
         self

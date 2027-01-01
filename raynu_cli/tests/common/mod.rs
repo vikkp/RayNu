@@ -275,6 +275,7 @@ fn serve_tls(st: &Mutex<State>, tls: &mut crate::mgmt::tls12::Tls12Listen, mut s
 
 fn reset_firmware() {
     mgmt::operator::restore(&[]);
+    mgmt::rbac::restore(&[]);
     mgmt::host_cert::restore(&[]);
     for s in 0..4 {
         r640_hypervisor::guest::slot::with_slot(s, || {

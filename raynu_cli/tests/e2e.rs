@@ -1207,7 +1207,9 @@ fn disk_export_import_round_trip_raw_qcow2_vmdk() {
 
     let raw_path = s.file("src.raw", &img);
     let imported = c
-        .run(&format!("{tls} --json disk import {raw_path} --format raw --name c14raw"))
+        .run(&format!(
+            "{tls} --json disk import {raw_path} --format raw --name c14raw"
+        ))
         .ok()
         .json();
     assert_eq!(imported.str_of("sha256"), Some(want.as_str()));
@@ -1221,7 +1223,11 @@ fn disk_export_import_round_trip_raw_qcow2_vmdk() {
     // Coalescing keeps the call count well below one POST per 48 KiB chunk.
     assert!(zero_calls > 0 && zero_calls < 64, "zero calls {zero_calls}");
 
-    for (fmt, name) in [("raw", "out.raw"), ("qcow2", "out.qcow2"), ("vmdk", "out.vmdk")] {
+    for (fmt, name) in [
+        ("raw", "out.raw"),
+        ("qcow2", "out.qcow2"),
+        ("vmdk", "out.vmdk"),
+    ] {
         let out = s.file(name, []);
         let exported = c
             .run(&format!(
@@ -1282,4 +1288,54 @@ fn disk_import_off_requires_yes() {
         "{tls} disk import {raw_path} --off {off} --format raw --yes"
     ))
     .ok();
+}
+
+#[test]
+fn e7_rbac_cli_roles_and_forbidden() {
+    let s = Server::plain();
+    add_operator();
+    let admin = s.bare().env("RAYNU_PASSWORD", "correct-horse");
+    admin
+        .run(&format!("--host {} login --user admin", s.url))
+        .ok();
+    let me = admin.run("auth me").ok();
+    assert!(
+        me.out.contains("admin") && me.out.contains("admin"),
+        "{}",
+        me.out
+    );
+
+    admin
+        .run("auth users add reader --role auditor --password correct-horse")
+        .ok();
+    let listed = admin.run("auth users list").ok();
+    assert!(
+        listed.out.contains("admin") && listed.out.contains("reader"),
+        "{}",
+        listed.out
+    );
+
+    let reader = s.bare().env("RAYNU_PASSWORD", "correct-horse");
+    reader
+        .run(&format!(
+            "--host {} --profile reader login --user reader",
+            s.url
+        ))
+        .ok();
+    reader.run("--profile reader host clock").ok();
+    let denied = reader.run("--profile reader host poweroff --yes").code(5);
+    assert!(
+        denied.err.contains("Forbidden") || denied.err.contains("403"),
+        "{}",
+        denied.err
+    );
+    let users = reader.run("--profile reader auth users list").code(5);
+    assert!(
+        users.err.contains("Forbidden") || users.err.contains("403"),
+        "{}",
+        users.err
+    );
+
+    admin.run("auth users delete reader").ok();
+    reader.run("--profile reader host clock").code(3);
 }

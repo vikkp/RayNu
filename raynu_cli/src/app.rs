@@ -129,6 +129,8 @@ fn check_status(req: &Request, resp: Response) -> Result<Response> {
     );
     let mut e = if resp.status == 401 {
         Error::auth(format!("{what}; run `raynu login`"))
+    } else if resp.status == 403 {
+        Error::api(format!("{what}; Forbidden"))
     } else {
         Error::api(what)
     };
@@ -315,6 +317,10 @@ impl App<'_, '_> {
             "login" => self.login(),
             "logout" => self.logout(),
             "whoami" => self.whoami(),
+            "auth me" => self.auth_me(),
+            "auth users list" => self.auth_users_list(),
+            "auth users add" => self.auth_users_add(),
+            "auth users delete" => self.auth_users_delete(),
             c if c.starts_with("profile ") => self.profile(),
             "host idrac set" => {
                 let f = routes::idrac_fields(inv)?;
@@ -614,6 +620,89 @@ impl App<'_, '_> {
         ]
         .map(|(k, v)| (k.to_string(), v));
         self.out(render::kv(&pairs).as_bytes())
+    }
+
+    fn auth_me(&mut self) -> Result<()> {
+        let c = self.authed()?;
+        let r = Typed(&c).call(&Request::get("/auth/me"))?;
+        if self.inv.global.json {
+            return self.emit(&r);
+        }
+        let j = r.json()?;
+        let user = j.str_of("user").unwrap_or("-");
+        let role = j.str_of("role").unwrap_or("-");
+        let primary = j.bool_of("primary").unwrap_or(false);
+        let pairs = [
+            ("user", user.to_string()),
+            ("role", role.to_string()),
+            ("primary", if primary { "yes" } else { "no" }.to_string()),
+        ]
+        .map(|(k, v)| (k.to_string(), v));
+        self.out(render::kv(&pairs).as_bytes())
+    }
+
+    fn auth_users_list(&mut self) -> Result<()> {
+        let c = self.authed()?;
+        let r = Typed(&c).call(&Request::get("/auth/users"))?;
+        if self.inv.global.json {
+            return self.emit(&r);
+        }
+        let j = r.json()?;
+        let users = j.get("users").and_then(|u| u.as_array()).unwrap_or(&[]);
+        if users.is_empty() {
+            return self.out(b"No local users\n");
+        }
+        let head = ["NAME", "ROLE", "PRIMARY"].map(String::from);
+        let rows: Vec<Vec<String>> = users
+            .iter()
+            .map(|u| {
+                vec![
+                    u.str_of("name").unwrap_or("-").to_string(),
+                    u.str_of("role").unwrap_or("-").to_string(),
+                    if u.bool_of("primary").unwrap_or(false) {
+                        "yes".into()
+                    } else {
+                        "no".into()
+                    },
+                ]
+            })
+            .collect();
+        self.out(render::table(&head, &rows).as_bytes())
+    }
+
+    fn auth_users_add(&mut self) -> Result<()> {
+        let name = self
+            .inv
+            .opt_arg(0)
+            .ok_or_else(|| Error::usage("pass a user name"))?;
+        let role = self.inv.require("role")?;
+        if !matches!(role, "admin" | "operator" | "auditor") {
+            return Err(Error::usage("role must be admin, operator, or auditor"));
+        }
+        let pass = if let Some(p) = self.inv.flag("password") {
+            p.to_string()
+        } else {
+            self.password("RAYNU_PASSWORD", &format!("Password for {name}: "))?
+        };
+        let body = Json::object()
+            .with("name", name)
+            .with("password", pass)
+            .with("role", role)
+            .compact();
+        let c = self.authed()?;
+        let r = Typed(&c).call(&Request::post("/auth/users").body("application/json", body))?;
+        self.emit(&r)
+    }
+
+    fn auth_users_delete(&mut self) -> Result<()> {
+        let name = self
+            .inv
+            .opt_arg(0)
+            .ok_or_else(|| Error::usage("pass a user name"))?;
+        let c = self.authed()?;
+        let path = format!("/auth/users/{name}");
+        let r = Typed(&c).call(&Request::delete(&path))?;
+        self.emit(&r)
     }
 
     fn profile(&mut self) -> Result<()> {

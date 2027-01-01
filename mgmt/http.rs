@@ -11,8 +11,8 @@
 //! real TCP listener + browser-shaped exchange.
 
 use super::api::{
-    auth_allows, auth_allows_passive, dispatch_rest_authed, ApiReply, RestMethod, RestRequest,
-    RestResponse, BRINGUP_AUTH_TOKEN,
+    auth_allows, auth_allows_passive, authorize_min, dispatch_rest_authed, ApiReply, Authz,
+    RestMethod, RestRequest, RestResponse, BRINGUP_AUTH_TOKEN,
 };
 use super::datastore::{dispatch_store_rest_authed, ImageTable};
 use super::guest_fw::{dispatch_guest_fw_rest_authed, is_guest_fw_path};
@@ -22,6 +22,7 @@ use super::iso::{
     is_iso_firmware_path, is_iso_uefi_path, IsoDeployPlan,
 };
 use super::iso_install::{dispatch_iso_install_rest_authed, InstallToDiskPlan};
+use super::operator::Role;
 use super::webui::{load_webui, webui_raw_bytes};
 use super::VmTable;
 
@@ -133,6 +134,134 @@ fn request_authorized(parsed: &ParsedHttpRequest<'_>) -> bool {
     true
 }
 
+fn request_passive(parsed: &ParsedHttpRequest<'_>) -> bool {
+    parsed.idle && matches!(parsed.method, RestMethod::Get)
+}
+
+/// Minimum role for one route. `None` is public.
+pub fn required_role(method: RestMethod, path: &str) -> Option<Role> {
+    if matches!(method, RestMethod::Get)
+        && matches!(
+            path,
+            "/" | "/index.html"
+                | "/app.js"
+                | "/app2.js"
+                | "/app3.js"
+                | "/app.css"
+                | "/auth/operator"
+        )
+    {
+        return None;
+    }
+    if path == "/auth/login" && matches!(method, RestMethod::Post) {
+        return None;
+    }
+    if path == "/auth/logout" && matches!(method, RestMethod::Post) {
+        return Some(Role::Auditor);
+    }
+    if path == "/auth/me" && matches!(method, RestMethod::Get) {
+        return Some(Role::Auditor);
+    }
+    if path == "/auth/users"
+        || path.starts_with("/auth/users/")
+        || path == "/auth/operator"
+        || path == "/auth/session-policy"
+        || path == "/auth/logout/all"
+        || path.starts_with("/auth/totp/")
+        || path == "/host/poweroff"
+        || path == "/host/panic"
+        || path.starts_with("/host/update/chunk/")
+        || (path.starts_with("/perc/vds/") && path.contains("/attach"))
+    {
+        return Some(Role::Admin);
+    }
+    if matches!(method, RestMethod::Post)
+        && (path.starts_with("/host/addr")
+            || path.starts_with("/host/cert")
+            || path.starts_with("/host/ports")
+            || path.starts_with("/host/idrac")
+            || path.starts_with("/host/update"))
+    {
+        return Some(Role::Admin);
+    }
+    if path.contains("/chunk/") && path.starts_with("/perc/disks/") {
+        return Some(Role::Operator);
+    }
+    if path.starts_with("/perc/library/") && path != "/perc/library/status" {
+        return Some(Role::Operator);
+    }
+    if matches!(method, RestMethod::Get) {
+        return Some(Role::Auditor);
+    }
+    Some(Role::Operator)
+}
+
+fn forbidden_body(role: Role, required: Role, buf: &mut [u8; 96]) -> usize {
+    let s = role.as_str();
+    let r = required.as_str();
+    let prefix = b"{\"ok\":false,\"reason\":\"forbidden\",\"role\":\"";
+    let mid = b"\",\"required\":\"";
+    let mut n = 0;
+    buf[n..n + prefix.len()].copy_from_slice(prefix);
+    n += prefix.len();
+    buf[n..n + s.len()].copy_from_slice(s.as_bytes());
+    n += s.len();
+    buf[n..n + mid.len()].copy_from_slice(mid);
+    n += mid.len();
+    buf[n..n + r.len()].copy_from_slice(r.as_bytes());
+    n += r.len();
+    buf[n] = b'"';
+    n += 1;
+    buf[n] = b'}';
+    n + 1
+}
+
+/// COM2 line for a 403. Never logs tokens, passwords, or secrets.
+pub fn log_authz_denied(role: Role, required: Role) {
+    let mut line = [0u8; 64];
+    let prefix = b"boot: E7 authz denied role=";
+    let mid = b" required=";
+    let mut n = 0;
+    line[n..n + prefix.len()].copy_from_slice(prefix);
+    n += prefix.len();
+    let rs = role.as_str().as_bytes();
+    line[n..n + rs.len()].copy_from_slice(rs);
+    n += rs.len();
+    line[n..n + mid.len()].copy_from_slice(mid);
+    n += mid.len();
+    let qs = required.as_str().as_bytes();
+    line[n..n + qs.len()].copy_from_slice(qs);
+    n += qs.len();
+    if let Ok(text) = core::str::from_utf8(&line[..n]) {
+        crate::boot::serial::write_line_nowait(text);
+    }
+}
+
+/// JSON 403 used by the UTF-8 codec and the raw binary handlers.
+pub fn format_forbidden(role: Role, required: Role, out: &mut [u8]) -> Option<usize> {
+    log_authz_denied(role, required);
+    let mut body = [0u8; 96];
+    let n = forbidden_body(role, required, &mut body);
+    format_http_response(403, "application/json", &body[..n], out)
+}
+
+/// Role gate for a raw header block. `None` when the caller may proceed.
+pub fn raw_authz(head: &str, method: RestMethod, path: &str, out: &mut [u8]) -> Option<usize> {
+    let token = auth_token_from_headers(head);
+    let idle = idle_from_headers(head);
+    let passive = idle && matches!(method, RestMethod::Get);
+    let Some(min) = required_role(method, path) else {
+        return None;
+    };
+    match authorize_min(token, min, passive) {
+        Authz::Allow => None,
+        Authz::Unauthorized => {
+            format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out)
+        }
+        Authz::Forbidden { role, required } => format_forbidden(role, required, out),
+    }
+}
+
 /// Body after the header block (`\r\n\r\n` or `\n\n`). Empty when missing.
 pub fn http_body(raw: &str) -> &str {
     if let Some((_, body)) = raw.split_once("\r\n\r\n") {
@@ -185,6 +314,7 @@ fn status_text(code: u16) -> &'static str {
         201 => "Created",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
         429 => "Too Many Requests",
@@ -571,6 +701,22 @@ pub fn handle_http_request(
         let body = webui_raw_bytes();
         return format_http_html(200, "text/html; charset=utf-8", body, out);
     }
+    if let Some(min) = required_role(parsed.method, parsed.path) {
+        match authorize_min(parsed.auth_token, min, request_passive(&parsed)) {
+            Authz::Allow => {}
+            Authz::Unauthorized => {
+                return format_http_response(
+                    401,
+                    "text/plain; charset=utf-8",
+                    b"unauthorized",
+                    out,
+                );
+            }
+            Authz::Forbidden { role, required } => {
+                return format_forbidden(role, required, out);
+            }
+        }
+    }
     let authorize = || request_authorized(&parsed);
     // C14: chunked disk transfer. Binary POST bodies are also handled on
     // the raw path before this UTF-8 parser.
@@ -779,12 +925,8 @@ pub fn handle_http_request(
             )
         };
     }
-    match crate::mgmt::nfs_store::nfs_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-        http_body(raw),
-    ) {
+    match crate::mgmt::nfs_store::nfs_rest(parsed.method, parsed.path, authorize(), http_body(raw))
+    {
         crate::mgmt::nfs_store::NfsHttp::NotMine => {}
         crate::mgmt::nfs_store::NfsHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -803,12 +945,8 @@ pub fn handle_http_request(
             );
         }
     }
-    match crate::mgmt::backup::backup_rest(
-        parsed.method,
-        parsed.path,
-        authorize(),
-        http_body(raw),
-    ) {
+    match crate::mgmt::backup::backup_rest(parsed.method, parsed.path, authorize(), http_body(raw))
+    {
         crate::mgmt::backup::BackupHttp::NotMine => {}
         crate::mgmt::backup::BackupHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
@@ -883,10 +1021,33 @@ pub fn handle_http_request(
         crate::mgmt::operator::OperatorHttp::Unauthorized => {
             return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
         }
+        crate::mgmt::operator::OperatorHttp::Forbidden { role, required } => {
+            return format_forbidden(role, required, out);
+        }
         crate::mgmt::operator::OperatorHttp::Bad => {
             return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
         }
         crate::mgmt::operator::OperatorHttp::Json { status, len, body } => {
+            return format_http_response(status, "application/json", &body[..len], out);
+        }
+    }
+    match crate::mgmt::rbac::rbac_rest(
+        parsed.method,
+        parsed.path,
+        parsed.auth_token,
+        http_body(raw),
+    ) {
+        crate::mgmt::rbac::RbacHttp::NotMine => {}
+        crate::mgmt::rbac::RbacHttp::Unauthorized => {
+            return format_http_response(401, "text/plain; charset=utf-8", b"unauthorized", out);
+        }
+        crate::mgmt::rbac::RbacHttp::Forbidden { role, required } => {
+            return format_forbidden(role, required, out);
+        }
+        crate::mgmt::rbac::RbacHttp::Bad => {
+            return format_http_response(400, "text/plain; charset=utf-8", b"bad request", out);
+        }
+        crate::mgmt::rbac::RbacHttp::Json { status, len, body } => {
             return format_http_response(status, "application/json", &body[..len], out);
         }
     }
