@@ -1430,6 +1430,111 @@ fn probe_peer_closed_degrades_only_dead_path() {
 }
 
 #[test]
+fn probe_reconnects_degraded_path_to_ready() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.soft_close0 = true;
+    start_probe().unwrap();
+    drive(&mut io, 2000);
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"path0\":{\"state\":\"degraded\""), "{body}");
+    io.soft_close0 = false;
+    start_probe().unwrap();
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"path0\":{\"state\":\"ready\""), "{body}");
+    assert!(body.contains("\"path1\":{\"state\":\"ready\""), "{body}");
+}
+
+#[test]
+fn probe_timeout_degrades_only_stalled_path() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.stall0 = true;
+    start_probe().unwrap();
+    drive(&mut io, 20);
+    assert!(is_running());
+    io.now = io.now.saturating_add(16_000);
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"path0\":{\"state\":\"degraded\""), "{body}");
+    assert!(body.contains("\"path1\":{\"state\":\"ready\""), "{body}");
+    assert!(io.p[1].up, "healthy path 1 socket was aborted");
+}
+
+#[test]
+fn logout_timeout_disconnects_stalled_path_and_clears_ready() {
+    let _rig = Rig::new();
+    save_config(
+        true,
+        b"iqn.tgt",
+        DEFAULT_INITIATOR,
+        0,
+        POLICY_FAILOVER,
+        [10, 99, 99, 10],
+        3260,
+        [10, 99, 99, 11],
+        3260,
+        None,
+        None,
+    )
+    .unwrap();
+    let mut io = Fabric::new(64 * 1024);
+    login_ok(&mut io);
+    io.stall0 = true;
+    start_logout().unwrap();
+    drive(&mut io, 20);
+    assert!(is_running());
+    io.now = io.now.saturating_add(16_000);
+    drive(&mut io, 4000);
+    assert!(!is_running());
+    let (_, body) = rest(RestMethod::Get, GET_PATH, true, "");
+    assert!(body.contains("\"logged_in\":false"), "{body}");
+    assert!(body.contains("\"path0\":{\"state\":\"disconnected\""), "{body}");
+    save_cfg(true);
+}
+
+#[test]
+fn b64_decode_rejects_midstream_padding() {
+    let mut out = [0u8; 8];
+    assert!(b64_decode(b"Zg=A", &mut out).is_none());
+    assert!(b64_decode(b"Zg==Zg==", &mut out).is_none());
+    assert_eq!(b64_decode(b"Zg==", &mut out), Some(1));
+}
+
+#[test]
 fn config_and_discover_refuse_while_logged_in() {
     let _rig = Rig::new();
     save_cfg(false);

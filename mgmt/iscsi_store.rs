@@ -1756,6 +1756,38 @@ pub fn tick_iscsi(io: &mut impl IscsiIo) {
             start_inquiry();
             return;
         }
+        if op == Op::Probe {
+            let path = with_iscsi(|sh| sh.job.probe_path.min(1));
+            let was_logging_in =
+                with_iscsi(|sh| sh.paths[path as usize].health == Health::LoggingIn);
+            io.abort(path);
+            mark_path(
+                path,
+                if was_logging_in {
+                    Health::Failed
+                } else {
+                    Health::Degraded
+                },
+                "timeout",
+            );
+            with_iscsi(|sh| {
+                sh.job.last_progress_ms = now;
+                sh.job.probe_path = path + 1;
+                sh.job.phase = Phase::NopSend;
+            });
+            return;
+        }
+        if op == Op::Logout {
+            let path = with_iscsi(|sh| sh.job.logout_path.min(1));
+            io.abort(path);
+            mark_path(path, Health::Disconnected, "");
+            with_iscsi(|sh| {
+                sh.job.last_progress_ms = now;
+                sh.job.logout_path = path + 1;
+                sh.job.phase = Phase::LogoutSend;
+            });
+            return;
+        }
         let path = with_iscsi(|sh| sh.job.path);
         if transport_fail(io, path, "timeout") {
             return;
@@ -2096,7 +2128,7 @@ fn tick_login_scsi(io: &mut impl IscsiIo) {
                     start_scsi(p, true, false, 8, wire::cdb_read_cap10());
                 }
             } else if cdb0 == wire::SCSI_READ_CAP10 {
-                if let Some((last, block)) = wire::parse_cap10(&scsi_buf()[..8]) {
+                if let Some((last, block)) = wire::parse_cap10(&scsi_buf()[..8.min(scsi_got())]) {
                     if last == 0xffff_ffff {
                         with_iscsi(|sh| sh.job.phase = Phase::Cap16);
                         if let Some(p) = pick_path() {
@@ -2431,7 +2463,10 @@ fn tick_probe(io: &mut impl IscsiIo) {
         return;
     }
     let health = with_iscsi(|sh| sh.paths[path as usize].health);
-    if health == Health::Degraded || health == Health::Failed || health == Health::Disconnected {
+    if matches!(
+        health,
+        Health::Degraded | Health::Failed | Health::Disconnected | Health::LoggingIn
+    ) {
         if health != Health::Disconnected || with_iscsi(|sh| sh.lun.ready) {
             if with_iscsi(|sh| sh.paths[path as usize].login == LoginStep::Idle) {
                 arm_login(path, false);
@@ -2440,6 +2475,7 @@ fn tick_probe(io: &mut impl IscsiIo) {
                 Ok(true) => with_iscsi(|sh| sh.job.probe_path = path + 1),
                 Ok(false) => {}
                 Err(_) => {
+                    io.abort(path);
                     mark_path(path, Health::Failed, "probe");
                     with_iscsi(|sh| sh.job.probe_path = path + 1);
                 }
@@ -2820,6 +2856,12 @@ fn b64_decode(text: &[u8], out: &mut [u8]) -> Option<usize> {
             (val(text[i + 3])?, false)
         };
         if cpad && !dpad {
+            return None;
+        }
+        if (cpad || dpad) && i + 4 != text.len() {
+            return None;
+        }
+        if text[i] == b'=' || text[i + 1] == b'=' {
             return None;
         }
         let a = val(text[i])?;
