@@ -1072,3 +1072,9 @@ $("is-out").onclick=function(){post("/perc/iscsi/logout","{}","Logout started")}
 var prev=R.onAuth;R.onAuth=function(ok){if(prev)prev(ok);var became=ok===true&&A!==true;A=ok;if(became){filled=0;load(1)}};
 setInterval(function(){load(0)},2000);if(!R.getAuth||R.getAuth()!==false)load(1)
 })();
+
+if (!document.querySelector('script[src="/app3.js"]')) {
+  var app3 = document.createElement("script");
+  app3.src = "/app3.js";
+  document.head.appendChild(app3);
+}
